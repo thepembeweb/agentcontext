@@ -1,0 +1,36 @@
+{
+  "name": "@agentcontext/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:e2e:mock": "cross-env AGENTCONTEXT_E2E_MODE=mock playwright test --config=playwright.config.ts --project=mock",
+    "test:e2e:simulated": "cross-env AGENTCONTEXT_E2E_MODE=simulated playwright test --config=playwright.config.ts --project=simulated"
+  },
+  "dependencies": {
+    "@agentcontext/api-client": "workspace:*",
+    "@agentcontext/mock-handlers": "workspace:*",
+    "@tanstack/react-query": "5.90.2",
+    "msw": "2.11.3",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.0",
+    "@types/react": "19.1.16",
+    "@types/react-dom": "19.1.9",
+    "@vitejs/plugin-react": "5.0.2",
+    "cross-env": "7.0.3",
+    "typescript": "5.9.3",
+    "vite": "7.1.7"
+  },
+  "msw": {
+    "workerDirectory": [
+      "public"
+    ]
+  }
+}
