@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
+import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
@@ -80,26 +81,7 @@ for (const [name, { manifest }] of workspacePackages) {
     errors.push(`${name} is missing from the dependency boundary allowlist.`);
     continue;
   }
-  const dependencies = {
-    ...manifest.dependencies,
-    ...manifest.peerDependencies,
-    ...manifest.optionalDependencies
-  };
-  for (const dependency of Object.keys(dependencies)) {
-    if (
-      dependency.startsWith("@agentcontext/") &&
-      (!workspacePackages.has(dependency) || !allowed.includes(dependency))
-    ) {
-      errors.push(`${name} may not depend on ${dependency}.`);
-    }
-    for (const dependency of Object.keys(manifest.devDependencies ?? {})) {
-      if (dependency.startsWith("@agentcontext/") &&
-          (!workspacePackages.has(dependency) ||
-            (!allowed.includes(dependency) && !(allowedDevDependencies[name] ?? []).includes(dependency)))) {
-        errors.push(`${name} may not have a development dependency on ${dependency}.`);
-      }
-    }
-  }
+  errors.push(...dependencyErrors(name, manifest, workspacePackages, allowed, allowedDevDependencies[name] ?? []));
 }
 
 const nodeBuiltins = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
@@ -112,7 +94,12 @@ function visitBrowserPackage(name) {
   const workspacePackage = workspacePackages.get(name);
   if (!workspacePackage) return;
   browserPackages.push(workspacePackage);
-  for (const dependency of Object.keys(workspacePackage.manifest.dependencies ?? {})) {
+  const dependencies = {
+    ...workspacePackage.manifest.dependencies,
+    ...workspacePackage.manifest.peerDependencies,
+    ...workspacePackage.manifest.optionalDependencies
+  };
+  for (const dependency of Object.keys(dependencies)) {
     if (!dependency.startsWith("@agentcontext/")) continue;
     visitBrowserPackage(dependency);
   }
@@ -126,15 +113,12 @@ async function sourceFiles(directory) {
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await sourceFiles(entryPath)));
-    } else if (/\.(?:ts|tsx|js|jsx|mjs)$/.test(entry.name)) {
+    } else if (/\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/.test(entry.name)) {
       files.push(entryPath);
     }
   }
   return files;
 }
-
-const importPattern =
-  /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
 
 for (const { directory, manifest } of workspacePackages.values()) {
   const sourceDirectory = path.join(directory, "src");
@@ -149,8 +133,14 @@ for (const { directory, manifest } of workspacePackages.values()) {
   for (const file of files) {
     const testFile = /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
     const source = await readFile(file, "utf8");
-    for (const match of source.matchAll(importPattern)) {
-      const specifier = match[1] ?? match[2];
+    for (const specifier of sourceImports(file, source)) {
+      if (specifier === null) {
+        if (!testFile && (visitedBrowserPackages.has(manifest.name) ||
+            manifest.name === "@agentcontext/domain" || manifest.name === "@agentcontext/application")) {
+          errors.push(`${path.relative(root, file)} has a non-literal module import that cannot be checked.`);
+        }
+        continue;
+      }
       const internalPackage = specifier.match(/^(@agentcontext\/[^/]+)/)?.[1];
       if (specifier.startsWith(".")) {
         const target = path.resolve(path.dirname(file), specifier);
@@ -163,7 +153,8 @@ for (const { directory, manifest } of workspacePackages.values()) {
         internalPackage &&
         !(manifest.dependencies ?? {})[internalPackage] &&
         !(testFile && (manifest.devDependencies ?? {})[internalPackage]) &&
-        !(manifest.peerDependencies ?? {})[internalPackage]
+        !(manifest.peerDependencies ?? {})[internalPackage] &&
+        !(manifest.optionalDependencies ?? {})[internalPackage]
       ) {
         errors.push(
           `${path.relative(root, file)} imports undeclared workspace dependency ${internalPackage}.`
@@ -171,6 +162,11 @@ for (const { directory, manifest } of workspacePackages.values()) {
       }
 
       const moduleName = specifier.replace(/^node:/, "");
+      if (!testFile &&
+          (manifest.name === "@agentcontext/domain" || manifest.name === "@agentcontext/application") &&
+          !specifier.startsWith(".") && !internalPackage) {
+        errors.push(`${path.relative(root, file)} imports external module "${specifier}" in a protected layer.`);
+      }
       if (
         visitedBrowserPackages.has(manifest.name) && !testFile &&
         (specifier.startsWith("node:") ||

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupServer } from "msw/node";
 import { apiContract, ApiError } from "@agentcontext/contracts";
-import { createMockHandlers } from "@agentcontext/mock-handlers";
+import { createContractHandler, createMockHandlers } from "@agentcontext/mock-handlers";
 import { buildServer } from "./server";
 
 type Operation = keyof typeof apiContract;
@@ -13,6 +13,35 @@ interface RequestOptions {
 interface HttpResult { status: number; body: unknown }
 type Send = (operation: Operation, options?: RequestOptions) => Promise<HttpResult>;
 const owner = "owner";
+
+describe("MSW contract handler factory", () => {
+  it.each(["GET", "POST", "PUT", "PATCH", "DELETE"])("preserves %s requests", async (method) => {
+    const handler = createContractHandler({ method, path: "/test/:id" }, async (request) => ({
+      status: 200,
+      body: { params: request.params, query: request.query, body: request.body ?? null }
+    }));
+    const server = setupServer(handler);
+    server.listen({ onUnhandledRequest: "error" });
+    try {
+      const response = await fetch("http://agentcontext.test/test/item?tag=one&tag=two", {
+        method,
+        ...(method === "GET" ? {} : { body: "{\"value\":1}" })
+      });
+      expect(await response.json()).toEqual({
+        params: { id: "item" },
+        query: { tag: ["one", "two"] },
+        body: method === "GET" ? null : "{\"value\":1}"
+      });
+    } finally {
+      server.close();
+    }
+  });
+
+  it("rejects unsupported methods", () => {
+    expect(() => createContractHandler({ method: "HEAD", path: "/test" }, async () => ({ status: 200, body: null })))
+      .toThrow("Unsupported HTTP method: HEAD");
+  });
+});
 
 function url(operation: Operation, id = "workspace-platform") {
   return apiContract[operation].path.replace(":id", encodeURIComponent(id));

@@ -33,3 +33,18 @@ The repository was empty apart from specifications and required an infrastructur
 - The explicitly supplied demo principal is checked by an injected authorization
   port. Demo policy separates read from create; it is not authentication or IAM.
 - A demo-only scenario controller owns reset and deterministic ID state.
+
+## Milestone 1 groundwork (in progress)
+
+- Shared transport operations are grouped by domain; each group receives only its
+  own dependencies, while the central executor retains contract coverage,
+  response validation and error mapping.
+- The MSW route factory supports GET, POST, PUT, PATCH and DELETE, carries query
+  parameters and request bodies, and rejects unsupported methods explicitly.
+- Dependency checks validate development dependencies independently, parse
+  source imports with TypeScript, and prohibit external runtime dependencies
+  and imports in the domain and application layers.
+
+This groundwork does not implement Milestone 1 authentication or IAM. The
+Milestone 0.1 demo principal is still in use until the session architecture is
+implemented.

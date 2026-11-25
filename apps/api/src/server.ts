@@ -43,6 +43,7 @@ export function buildServer(clock: Clock = new DeterministicClock()) {
         const header = request.headers["x-demo-principal"];
         const result = await executeOperation(operation, {
           params: request.params,
+          query: request.query,
           principal: typeof header === "string" ? header : null,
           body: typeof request.body === "string" ? request.body : undefined,
           requestId: request.id

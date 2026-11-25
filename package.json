@@ -15,7 +15,7 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "test:contract": "pnpm --filter @agentcontext/contracts test && pnpm --filter @agentcontext/api test",
-    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
     "check:openapi": "node --import tsx/esm scripts/check-openapi.mjs",
     "test:e2e:mock": "pnpm --filter @agentcontext/web test:e2e:mock",
     "test:e2e:simulated": "pnpm --filter @agentcontext/web test:e2e:simulated",
