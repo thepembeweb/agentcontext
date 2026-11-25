@@ -22,3 +22,14 @@ The repository was empty apart from specifications and required an infrastructur
 - Milestone 0 has one shared business rule implementation and transport-specific validation.
 - Browser bundles remain independent of Node/Fastify.
 - Real IAM, MongoDB, AWS, and external model adapters are deferred.
+
+## Milestone 0.1 hardening
+
+- The ts-rest router is the operation inventory for Fastify, MSW, the client,
+  OpenAPI and contract coverage; a shared browser-safe transport executor validates
+  complete requests and declared response envelopes.
+- Asynchronous workspace and agent ports allow future durable adapters. Agent
+  insertion must atomically enforce case-insensitive name uniqueness per workspace.
+- The explicitly supplied demo principal is checked by an injected authorization
+  port. Demo policy separates read from create; it is not authentication or IAM.
+- A demo-only scenario controller owns reset and deterministic ID state.

@@ -1,4 +1,6 @@
-import { AgentDto, ApiError, HealthResponse, type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType } from "@agentcontext/contracts";
+import { initClient, type ApiFetcher } from "@ts-rest/core";
+import { z } from "zod";
+import { apiContract, AgentResponse, AgentsResponse, ApiError, HealthResponse, type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType } from "@agentcontext/contracts";
 
 export interface ApiClientOptions {
   baseUrl?: string;
@@ -11,53 +13,46 @@ export class AgentContextApiError extends Error {
   }
 }
 
+const contractFetch: ApiFetcher = async ({ route, path, method, headers, body }) => {
+  const response = await fetch(path, { method, headers, ...(body == null ? {} : { body }) });
+  const schema = route.responses[response.status];
+  if (!(schema instanceof z.ZodType)) throw new Error(`Undeclared or unsupported API response status ${response.status}`);
+  const data: unknown = response.status === 204 ? null : await response.json();
+  return { status: response.status, body: schema.parse(data), headers: response.headers };
+};
+
 export class AgentContextApiClient {
-  constructor(private readonly options: ApiClientOptions = {}) {}
+  private readonly client;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.client = initClient(apiContract, {
+      baseUrl: options.baseUrl ?? "",
+      baseHeaders: options.principal ? { "x-demo-principal": options.principal } : {},
+      api: contractFetch,
+      throwOnUnknownStatus: true
+    });
+  }
 
   async health(): Promise<HealthResponseType> {
-    const response = await fetch(`${this.options.baseUrl ?? ""}/api/v1/health`);
-    if (!response.ok) throw await this.parseError(response);
-    return HealthResponse.parse(await response.json());
+    const response = await this.client.health();
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return HealthResponse.parse(response.body);
   }
 
   async listAgents(workspaceId: string): Promise<Agent[]> {
-    const response = await this.request("GET", `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`);
-    if (!response.ok) throw await this.parseError(response);
-    const body = await response.json() as { data: unknown[] };
-    return body.data.map((agent) => AgentDto.parse(agent));
+    const response = await this.client.listAgents({ params: { id: workspaceId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return AgentsResponse.parse(response.body).data;
   }
 
   async createAgent(workspaceId: string, input: CreateAgentInputType): Promise<Agent> {
-    const response = await this.request("POST", `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, input);
-    if (!response.ok) throw await this.parseError(response);
-    const body = await response.json() as { data: unknown };
-    return AgentDto.parse(body.data);
+    const response = await this.client.createAgent({ params: { id: workspaceId }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return AgentResponse.parse(response.body).data;
   }
 
   async reset(): Promise<void> {
-    const response = await this.request("POST", "/api/v1/demo/reset", {});
-    if (!response.ok) throw await this.parseError(response);
-  }
-
-  private request(method: string, path: string, body?: unknown): Promise<Response> {
-    const headers = new Headers({ "x-demo-principal": this.options.principal ?? "owner" });
-    if (body !== undefined) headers.set("content-type", "application/json");
-    const init: RequestInit = body === undefined
-      ? { method, headers }
-      : { method, headers, body: JSON.stringify(body) };
-    return fetch(`${this.options.baseUrl ?? ""}${path}`, init);
-  }
-
-  private async parseError(response: Response): Promise<AgentContextApiError> {
-    try {
-      const details = ApiError.parse(await response.json());
-      return new AgentContextApiError(details);
-    } catch {
-      return new AgentContextApiError({
-        code: "INTERNAL",
-        message: `Unexpected API response (${response.status})`,
-        requestId: "api-client"
-      });
-    }
+    const response = await this.client.resetDemo({ body: {} });
+    if (response.status !== 204) throw new AgentContextApiError(ApiError.parse(response.body));
   }
 }

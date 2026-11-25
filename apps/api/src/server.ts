@@ -1,89 +1,60 @@
-import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { AgentDto, ApiError, CreateAgentInput, HealthResponse } from "@agentcontext/contracts";
-import { InMemoryAgentRepository, DeterministicClock, SequentialIdGenerator } from "@agentcontext/adapters-mock";
+import Fastify from "fastify";
+import { apiContract, ApiError } from "@agentcontext/contracts";
+import { AgentService } from "@agentcontext/application";
 import {
-  AgentService,
-  DuplicateAgentError,
-  InvalidAgentError,
-  WorkspaceAccessDeniedError,
-  WorkspaceNotFoundError
-} from "@agentcontext/application";
-import type { DemoPrincipal } from "@agentcontext/domain";
+  DemoAuthorization, DemoScenarioController, InMemoryAgentRepository,
+  InMemoryWorkspaceRepository, DeterministicClock, SequentialIdGenerator
+} from "@agentcontext/adapters-mock";
+import { executeOperation, type Operation } from "@agentcontext/transport";
+import type { Clock } from "@agentcontext/ports";
 
-export function buildServer() {
-  const app = Fastify({ logger: false });
+export function buildServer(clock: Clock = new DeterministicClock()) {
+  const app = Fastify({ logger: false, genReqId: () => crypto.randomUUID() });
   const repository = new InMemoryAgentRepository();
   const ids = new SequentialIdGenerator();
-  const clock = new DeterministicClock();
-  const service = new AgentService(repository, ids);
+  const scenario = new DemoScenarioController(repository, ids);
+  const deps = {
+    service: new AgentService(repository, new InMemoryWorkspaceRepository(), new DemoAuthorization(), ids),
+    clock,
+    mode: "simulated" as const,
+    reset: () => scenario.reset()
+  };
 
-  function principal(request: FastifyRequest): DemoPrincipal {
-    const value = request.headers["x-demo-principal"];
-    const header = Array.isArray(value) ? value[0] : value;
-    return header === "editor" || header === "viewer" ? header : "owner";
-  }
-
-  function error(reply: FastifyReply, code: "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INTERNAL", message: string, status: number) {
-    reply.status(status).send(ApiError.parse({
-      code,
-      message,
-      requestId: "simulated-request"
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_request, body, done) => done(null, body));
+  app.setErrorHandler((error, request, reply) => {
+    const clientError = error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500;
+    if (!clientError) console.error("Unexpected Fastify error", request.id, error);
+    return reply.status(clientError ? 400 : 500).send(ApiError.parse({
+      code: clientError ? "BAD_REQUEST" : "INTERNAL",
+      message: error.code === "FST_ERR_CTP_EMPTY_JSON_BODY"
+        ? "Request body must be valid JSON"
+        : clientError ? "Invalid request" : "Unexpected server error",
+      requestId: request.id
     }));
-  }
+  });
 
-  app.get("/api/v1/health", async (_request, reply) => {
-    const payload = HealthResponse.parse({
-      status: "ok",
-      mode: "simulated",
-      timestamp: clock.now().toISOString()
+  for (const operation of Object.keys(apiContract) as Operation[]) {
+    const route = apiContract[operation];
+    app.route({
+      method: route.method,
+      url: route.path,
+      handler: async (request, reply) => {
+        const header = request.headers["x-demo-principal"];
+        const result = await executeOperation(operation, {
+          params: request.params,
+          principal: typeof header === "string" ? header : null,
+          body: typeof request.body === "string" ? request.body : undefined,
+          requestId: request.id
+        }, deps);
+        return reply.status(result.status).send(result.status === 204 ? undefined : result.body);
+      }
     });
-    return reply.send(payload);
-  });
-
-  app.get<{ Params: { id: string } }>("/api/v1/workspaces/:id/agents", async (request, reply) => {
-    try {
-      const agents = service.list(request.params.id, principal(request));
-      return reply.send({ data: agents.map((agent) => AgentDto.parse(agent)) });
-    } catch (caught) {
-      if (caught instanceof WorkspaceNotFoundError) return error(reply, "NOT_FOUND", caught.message, 404);
-      if (caught instanceof WorkspaceAccessDeniedError) return error(reply, "FORBIDDEN", caught.message, 403);
-      return error(reply, "INTERNAL", "Unexpected server error", 500);
-    }
-  });
-
-  app.post<{ Params: { id: string }; Body: unknown }>("/api/v1/workspaces/:id/agents", async (request, reply) => {
-    const parsed = CreateAgentInput.safeParse(request.body);
-    if (!parsed.success) return error(reply, "BAD_REQUEST", "Invalid create agent input", 400);
-    try {
-      const agent = service.create({
-        workspaceId: request.params.id,
-        name: parsed.data.name,
-        archetype: parsed.data.archetype,
-        principal: principal(request)
-      });
-      return reply.status(201).send({ data: AgentDto.parse(agent) });
-    } catch (caught) {
-      if (caught instanceof WorkspaceNotFoundError) return error(reply, "NOT_FOUND", caught.message, 404);
-      if (caught instanceof WorkspaceAccessDeniedError) return error(reply, "FORBIDDEN", caught.message, 403);
-      if (caught instanceof DuplicateAgentError) return error(reply, "CONFLICT", caught.message, 409);
-      if (caught instanceof InvalidAgentError) return error(reply, "BAD_REQUEST", caught.message, 400);
-      return error(reply, "INTERNAL", "Unexpected server error", 500);
-    }
-  });
-
-  app.post("/api/v1/demo/reset", async (request, reply) => {
-    if (request.body !== undefined && !(typeof request.body === "object" && request.body !== null && Object.keys(request.body).length === 0)) {
-      return error(reply, "BAD_REQUEST", "Reset body must be an empty object", 400);
-    }
-    ids.reset();
-    service.reset();
-    return reply.status(204).send();
-  });
-
+  }
   return app;
 }
 
-const isEntry = (process.argv[1]?.replaceAll("\\", "/").endsWith("/apps/api/src/server.ts") ?? false);
+const isEntry = process.argv[1]?.replaceAll("\\", "/").endsWith("/apps/api/src/server.ts") ?? false;
 if (isEntry) {
   const app = buildServer();
   await app.listen({ host: "127.0.0.1", port: 3001 });

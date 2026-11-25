@@ -1,51 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { AgentService, DuplicateAgentError, WorkspaceAccessDeniedError, WorkspaceNotFoundError } from "./index";
-import { InMemoryAgentRepository } from "@agentcontext/adapters-mock";
+import { DemoAuthorization, InMemoryAgentRepository, InMemoryWorkspaceRepository, SequentialIdGenerator } from "@agentcontext/adapters-mock";
 
-const ids = { next: (prefix: string) => `${prefix}-test-1` };
+function createService() {
+  const repository = new InMemoryAgentRepository();
+  return new AgentService(repository, new InMemoryWorkspaceRepository(), new DemoAuthorization(), new SequentialIdGenerator());
+}
 
 describe("AgentService", () => {
-  it("lists deterministic seeded agents", () => {
-    const repository = new InMemoryAgentRepository();
-    const service = new AgentService(repository, ids);
-    expect(service.list("workspace-platform", "owner").map((agent) => agent.id)).toEqual([
-      "agent-lambda-investigator",
-      "agent-checkout-knowledge"
+  it("lists deterministic seeded agents", async () => {
+    expect((await createService().list("workspace-platform", "owner")).map((agent) => agent.id)).toEqual([
+      "agent-lambda-investigator", "agent-checkout-knowledge"
     ]);
   });
 
-  it("creates and reflects a subsequent read", () => {
-    const repository = new InMemoryAgentRepository();
-    const service = new AgentService(repository, ids);
-    service.create({
-      workspaceId: "workspace-platform",
-      name: "New Investigator",
-      archetype: "investigator",
-      principal: "owner"
-    });
-    expect(service.list("workspace-platform", "owner").some((agent) => agent.name === "New Investigator")).toBe(true);
+  it("creates and reflects a subsequent read", async () => {
+    const service = createService();
+    await service.create({ workspaceId: "workspace-platform", name: "New Investigator", archetype: "investigator", principal: "owner" });
+    expect((await service.list("workspace-platform", "owner")).some((agent) => agent.name === "New Investigator")).toBe(true);
   });
 
-  it("rejects duplicate names", () => {
-    const service = new AgentService(new InMemoryAgentRepository(), ids);
-    expect(() => service.create({
-      workspaceId: "workspace-platform",
-      name: "Lambda Investigator",
-      archetype: "investigator",
-      principal: "owner"
-    })).toThrow(DuplicateAgentError);
+  it("atomically rejects concurrent duplicate names", async () => {
+    const service = createService();
+    const command = { workspaceId: "workspace-platform", name: "New Agent", archetype: "investigator" as const, principal: "owner" as const };
+    const results = await Promise.allSettled([service.create(command), service.create({ ...command, name: "new agent" })]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected" && result.reason instanceof DuplicateAgentError)).toHaveLength(1);
   });
 
-  it("returns consistent access and missing workspace errors", () => {
-    const service = new AgentService(new InMemoryAgentRepository(), ids);
-    expect(() => service.list("workspace-restricted", "viewer")).toThrow(WorkspaceAccessDeniedError);
-    expect(() => service.list("workspace-missing", "owner")).toThrow(WorkspaceNotFoundError);
-  });
-
-  it("reset restores the seed", () => {
-    const service = new AgentService(new InMemoryAgentRepository(), ids);
-    service.create({ workspaceId: "workspace-platform", name: "Temporary", archetype: "workflow", principal: "owner" });
-    service.reset();
-    expect(service.list("workspace-platform", "owner")).toHaveLength(2);
+  it("denies missing workspace and unauthorized operations", async () => {
+    const service = createService();
+    await expect(service.list("workspace-restricted", "viewer")).rejects.toBeInstanceOf(WorkspaceAccessDeniedError);
+    await expect(service.list("workspace-missing", "owner")).rejects.toBeInstanceOf(WorkspaceNotFoundError);
+    await expect(service.create({ workspaceId: "workspace-platform", name: "Denied", archetype: "workflow", principal: "viewer" })).rejects.toBeInstanceOf(WorkspaceAccessDeniedError);
   });
 });

@@ -1,5 +1,5 @@
 import type { Agent, DemoPrincipal } from "@agentcontext/domain";
-import type { AgentRepository, IdGenerator } from "@agentcontext/ports";
+import type { AgentRepository, Authorization, IdGenerator, WorkspaceRepository } from "@agentcontext/ports";
 
 export class WorkspaceNotFoundError extends Error {}
 export class WorkspaceAccessDeniedError extends Error {}
@@ -16,50 +16,42 @@ export interface CreateAgentCommand {
 export class AgentService {
   constructor(
     private readonly repository: AgentRepository,
+    private readonly workspaces: WorkspaceRepository,
+    private readonly authorization: Authorization,
     private readonly ids: IdGenerator
   ) {}
 
-  reset(): void {
-    this.repository.reset();
-  }
-
-  list(workspaceId: string, principal: DemoPrincipal): readonly Agent[] {
-    this.ensureWorkspace(workspaceId);
-    this.ensureAccess(workspaceId, principal);
+  async list(workspaceId: string, principal: DemoPrincipal): Promise<readonly Agent[]> {
+    await this.ensureWorkspace(workspaceId);
+    await this.ensureAccess(workspaceId, principal, "read");
     return this.repository.listByWorkspace(workspaceId);
   }
 
-  create(command: CreateAgentCommand): Agent {
-    this.ensureWorkspace(command.workspaceId);
-    this.ensureAccess(command.workspaceId, command.principal);
+  async create(command: CreateAgentCommand): Promise<Agent> {
+    await this.ensureWorkspace(command.workspaceId);
+    await this.ensureAccess(command.workspaceId, command.principal, "create");
     if (!command.name.trim()) throw new InvalidAgentError("Agent name is required");
     const name = command.name.trim();
-    if (this.repository.findByName(command.workspaceId, name)) {
-      throw new DuplicateAgentError(`Agent "${name}" already exists`);
-    }
-    return this.repository.create({
+    const result = await this.repository.createUnique({
       id: this.ids.next("agent"),
       workspaceId: command.workspaceId,
       name,
       archetype: command.archetype,
       status: "draft"
     });
+    if (!result.created) throw new DuplicateAgentError(`Agent "${name}" already exists`);
+    return result.agent;
   }
 
-  health(): { status: "ok" } {
-    return { status: "ok" };
-  }
-
-  private ensureWorkspace(workspaceId: string): void {
-    if (!this.repository.workspaceExists(workspaceId)) {
+  private async ensureWorkspace(workspaceId: string): Promise<void> {
+    if (!await this.workspaces.exists(workspaceId)) {
       throw new WorkspaceNotFoundError(`Workspace "${workspaceId}" was not found`);
     }
   }
 
-  private ensureAccess(workspaceId: string, principal: DemoPrincipal): void {
-    const allowed =
-      workspaceId === "workspace-platform" ||
-      (workspaceId === "workspace-restricted" && principal === "owner");
-    if (!allowed) throw new WorkspaceAccessDeniedError("The demo principal cannot access this workspace");
+  private async ensureAccess(workspaceId: string, principal: DemoPrincipal, action: "read" | "create"): Promise<void> {
+    if (!await this.authorization.allows(principal, workspaceId, action)) {
+      throw new WorkspaceAccessDeniedError("The demo principal cannot perform this action in this workspace");
+    }
   }
 }

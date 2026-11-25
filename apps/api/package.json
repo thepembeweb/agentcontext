@@ -15,10 +15,14 @@
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",
+    "@agentcontext/ports": "workspace:*",
+    "@agentcontext/transport": "workspace:*",
     "@agentcontext/agent-framework": "workspace:*",
     "fastify": "5.6.1"
   },
   "devDependencies": {
+    "@agentcontext/mock-handlers": "workspace:*",
+    "msw": "2.11.3",
     "@types/node": "22.18.11",
     "tsx": "4.20.6",
     "typescript": "5.9.3",

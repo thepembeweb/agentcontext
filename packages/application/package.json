@@ -14,10 +14,10 @@
   },
   "dependencies": {
     "@agentcontext/domain": "workspace:*",
-    "@agentcontext/ports": "workspace:*",
-    "@agentcontext/adapters-mock": "workspace:*"
+    "@agentcontext/ports": "workspace:*"
   },
   "devDependencies": {
+    "@agentcontext/adapters-mock": "workspace:*",
     "typescript": "5.9.3",
     "vitest": "3.2.4"
   }

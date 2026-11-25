@@ -1,11 +1,17 @@
-import type { Agent } from "@agentcontext/domain";
+import type { Agent, DemoPrincipal } from "@agentcontext/domain";
 
 export interface AgentRepository {
-  reset(): void;
-  workspaceExists(workspaceId: string): boolean;
-  listByWorkspace(workspaceId: string): readonly Agent[];
-  findByName(workspaceId: string, name: string): Agent | undefined;
-  create(agent: Agent): Agent;
+  listByWorkspace(workspaceId: string): Promise<readonly Agent[]>;
+  /** Atomically insert only if the case-insensitive name is unique within the workspace. */
+  createUnique(agent: Agent): Promise<{ created: true; agent: Agent } | { created: false }>;
+}
+
+export interface WorkspaceRepository {
+  exists(workspaceId: string): Promise<boolean>;
+}
+
+export interface Authorization {
+  allows(principal: DemoPrincipal, workspaceId: string, action: "read" | "create"): Promise<boolean>;
 }
 
 export interface Clock {

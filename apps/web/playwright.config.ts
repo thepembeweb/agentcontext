@@ -18,9 +18,9 @@ export default defineConfig({
   webServer: simulated
     ? [
         { command: "pnpm --filter @agentcontext/api dev", url: "http://127.0.0.1:3001/api/v1/health", reuseExistingServer: false },
-        { command: "pnpm dev -- --mode simulated", url: "http://127.0.0.1:5173", reuseExistingServer: false }
+        { command: "pnpm dev --mode simulated", url: "http://127.0.0.1:5173", reuseExistingServer: false }
       ]
     : [
-        { command: "pnpm dev -- --mode mock", url: "http://127.0.0.1:5173", reuseExistingServer: false }
+        { command: "pnpm dev --mode mock", url: "http://127.0.0.1:5173", reuseExistingServer: false }
       ]
 });

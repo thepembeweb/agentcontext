@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@agentcontext/api-client": "workspace:*",
+    "@agentcontext/contracts": "workspace:*",
     "@agentcontext/mock-handlers": "workspace:*",
     "@tanstack/react-query": "5.90.2",
     "msw": "2.11.3",

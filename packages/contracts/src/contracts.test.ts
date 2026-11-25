@@ -25,10 +25,11 @@ describe("Milestone 0 contracts", () => {
     }).code).toBe("NOT_FOUND");
   });
 
-  it("generates OpenAPI for all three operations", () => {
+  it("generates OpenAPI for all operations", () => {
     expect(generatedDocument.paths["/api/v1/health"]?.get).toBeDefined();
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.get).toBeDefined();
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.post).toBeDefined();
+    expect(generatedDocument.paths["/api/v1/demo/reset"]?.post).toBeDefined();
   });
 
 });

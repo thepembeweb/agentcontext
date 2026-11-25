@@ -1,16 +1,19 @@
-# Milestone 0 API Contract Parity
+# Milestone 0.1 API contract parity
 
-Generated contract source: `packages/contracts/src/index.ts`
-OpenAPI source: `packages/contracts/src/openapi.ts`
-Generated artifact: `packages/contracts/openapi.json`
+The canonical operation inventory and schemas are in
+`packages/contracts/src/index.ts`; generated OpenAPI is
+`packages/contracts/openapi.json`. The same HTTP scenarios in
+`apps/api/src/server.test.ts` run against MSW and Fastify and validate the
+complete response against the schema registered for its actual status.
 
-| Operation | Contract status | Browser MSW | Fastify simulated | Notes |
-|---|---|---|---|---|
-| GET /api/v1/health | Implemented | 200 schema validated | 200 schema validated | Mock and simulated mode labels differ intentionally |
-| GET /api/v1/workspaces/:id/agents | Implemented | 200/403/404 typed | 200/403/404 typed | Shared deterministic seed |
-| POST /api/v1/workspaces/:id/agents | Implemented | 201/400/403/404/409 typed | 201/400/403/404/409 typed | Shared Zod input and Agent DTO |
-| POST /api/v1/demo/reset | Demo-only implemented | 204 | 204 | Reset is outside the target production inventory |
+| Operation | Declared statuses | Both transports exercised |
+|---|---|---|
+| `health` GET `/api/v1/health` | 200, 400, 500 | 200, 500 |
+| `listAgents` GET `/api/v1/workspaces/:id/agents` | 200, 400, 401, 403, 404, 500 | 200, 401, 403, 404 |
+| `createAgent` POST `/api/v1/workspaces/:id/agents` | 201, 400, 401, 403, 404, 409, 500 | 201, 400, 401, 403, 404, 409 |
+| `resetDemo` POST `/api/v1/demo/reset` | 204, 400, 401, 403, 500 | 204, 400, 401, 403 |
 
-## Error parity
-
-The `BAD_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, and `CONFLICT` envelopes use the shared Zod `ApiError` schema. Both transports map the same service exceptions to the same status families.
+The contract coverage assertion fails if a new operation lacks a shared-suite
+entry. Internal failures use typed 500 responses, and malformed JSON produces a
+typed 400 in both transports. Health intentionally identifies the actual mode.
+Real-mode transports and production adapters remain unimplemented.

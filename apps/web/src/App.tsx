@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
+import { AgentArchetype, DemoPrincipalSchema } from "@agentcontext/contracts";
 
 interface AppProps {
   runtimeMode: "mock" | "simulated";
@@ -23,7 +24,7 @@ export default function App({ runtimeMode }: AppProps) {
     mutationFn: (input: { name: string; archetype: typeof archetype }) => client.createAgent(workspaceId, input),
     onSuccess: async () => {
       setName("");
-      await queryClient.invalidateQueries({ queryKey: ["agents", workspaceId, principal] });
+      await queryClient.invalidateQueries({ queryKey: ["agents", workspaceId] });
     }
   });
   const reset = useMutation({
@@ -66,12 +67,10 @@ export default function App({ runtimeMode }: AppProps) {
             <label>
               Demo principal
               <select value={principal} onChange={(event) => setPrincipal(event.target.value as typeof principal)}>
-                <option value="owner">Owner</option>
-                <option value="editor">Editor</option>
-                <option value="viewer">Viewer</option>
+                {DemoPrincipalSchema.options.map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
-            <button type="button" onClick={() => reset.mutate()}>Reset demo</button>
+            <button type="button" onClick={() => reset.mutate()} disabled={reset.isPending}>Reset demo</button>
           </div>
           <form onSubmit={submit} style={{ display: "flex", gap: 8, marginBottom: 16 }}>
             <input
@@ -81,15 +80,12 @@ export default function App({ runtimeMode }: AppProps) {
               placeholder="Agent name"
             />
             <select aria-label="Agent archetype" value={archetype} onChange={(event) => setArchetype(event.target.value as typeof archetype)}>
-              <option value="investigator">investigator</option>
-              <option value="knowledge">knowledge</option>
-              <option value="interview">interview</option>
-              <option value="scout">scout</option>
-              <option value="workflow">workflow</option>
+              {AgentArchetype.options.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
             <button type="submit" disabled={create.isPending}>Create agent</button>
           </form>
           {errorMessage && <p role="alert">{errorMessage}</p>}
+          {reset.error && <p role="alert">Reset failed: {reset.error.message}</p>}
           {agents.isLoading && <p>Loading agents...</p>}
           {agents.isError && <p role="alert">{agents.error instanceof AgentContextApiError ? agents.error.details.message : "Could not load agents"}</p>}
           {agents.data && (

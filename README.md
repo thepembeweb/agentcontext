@@ -1,6 +1,6 @@
 # AgentContext
 
-AgentContext is an offline-first, contract-first TypeScript monorepo. Milestone 0 establishes the foundation, browser mock, local simulated API, and LangGraph smoke test.
+AgentContext is an offline-first, contract-first TypeScript monorepo. Milestone 0.1 hardens the foundation, browser mock, local simulated API, and LangGraph smoke test.
 
 ## Requirements
 
@@ -12,7 +12,7 @@ AgentContext is an offline-first, contract-first TypeScript monorepo. Milestone 
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm exec playwright install chromium
+pnpm --filter @agentcontext/web exec playwright install chromium
 ```
 
 ## Run modes
@@ -44,6 +44,8 @@ pnpm test:e2e:mock
 pnpm test:e2e:simulated
 pnpm typecheck
 pnpm lint
+pnpm check:boundaries
+pnpm check:openapi
 pnpm build
 ```
 
@@ -66,6 +68,7 @@ packages/
   ports/               Repository and infrastructure interfaces
   application/         Shared Agent application service
   adapters-mock/       Stateful deterministic in-memory repository
+  transport/           Shared contract-driven HTTP execution and validation
   mock-handlers/       Browser-safe MSW handlers
   agent-framework/     LangGraph smoke graph
 specs/                  Authoritative architecture and milestone specs
@@ -80,18 +83,24 @@ flowchart LR
   UI[React + TanStack Query] --> Client[Typed API client]
   Client -->|MSW in browser| Mock[Mock handlers]
   Client -->|HTTP| API[Fastify API]
-  Mock --> Service[Shared AgentService]
-  API --> Service
+  Mock --> Transport[Shared contract executor]
+  API --> Transport
+  Transport --> Service[Shared AgentService]
   Service --> Repository[AgentRepository port]
   Repository --> Memory[InMemory repository]
-  Graph[LangGraph smoke graph] -->|Milestone 0 only| API
+  Graph[Independent LangGraph smoke graph]
 
   Contracts[Zod + ts-rest contracts] --> Client
   Contracts --> Mock
   Contracts --> API
 ```
 
-The mock and simulated transports share the same application service and in-memory adapter. MSW and Fastify validate shared Zod schemas and typed error envelopes. The web bundle excludes the Fastify server and LangGraph runtime.
+Fastify and MSW register methods and paths from the ts-rest contract and share a
+browser-safe executor for request and response validation. The typed client also
+uses the contract. Agent and workspace ports are asynchronous; the repository
+atomically enforces workspace-scoped, case-insensitive name uniqueness. State is
+shared between users of one simulated server, resettable and lost on restart;
+browser mock state is local to the page. These are development modes only.
 
 ## Architecture decisions
 
@@ -101,4 +110,8 @@ The mock and simulated transports share the same application service and in-memo
 
 ## Demo principal
 
-Use the demo principal selector in the Agents screen. `owner` may access Platform and Restricted; `editor` and `viewer` may access Platform. This header is demo-only and must not be interpreted as production authentication.
+Use the demo principal selector in the Agents screen. The explicit `x-demo-principal`
+header is required for protected operations: `owner` can read and create in both
+workspaces and reset the demo; `editor` can read and create in Platform; `viewer`
+can read Platform only. Missing or invalid values return 401. This client-supplied
+header is demo-only and is not production authentication.
