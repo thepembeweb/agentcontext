@@ -16,8 +16,9 @@
 - `pnpm dev:simulated`: local web proxy returned simulated health.
 
 The LangGraph test executes a compiled two-node graph without network calls.
-The GitHub Actions workflow runs the validation on Linux and Windows; see the PR
-checks for the actual hosted run outcome.
+The GitHub Actions workflow runs the validation on Ubuntu 24.04 and Windows; see
+the PR checks for the actual hosted run outcome. Ubuntu is pinned because
+Playwright 1.55 does not support the Ubuntu 26.04 `ubuntu-latest` runner.
 
 ## Limitations
 
