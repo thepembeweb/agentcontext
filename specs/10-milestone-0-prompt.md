@@ -1,0 +1,12 @@
+# Copilot assignment — Milestone 0
+Read all specs and engineering instructions. First inspect repository and report existing structure, conflicts and migration proposal; if nonempty, do not destructively restructure without approval. For a new repo, implement foundation only.
+## Tasks
+1. Initialise pnpm workspace, Turborepo, strict TypeScript, lint, Vitest and Playwright; pin compatible dependency versions and Node version. Minimal packages: contracts, api-client, application/domain/ports as needed, adapters-mock, mock-handlers, apps/web and apps/api.
+2. Define Zod and ts-rest contracts for GET /api/v1/health, GET and POST /api/v1/workspaces/:id/agents. Agent DTO id, workspaceId, name, archetype, status; create input name/archetype; typed errors. Generate OpenAPI. Use explicit synthetic principal in demo-only composition; full IAM milestone 1. Do not imply production security.
+3. Implement shared agent service and in-memory repository with deterministic seed, workspace scope and duplicate/conflict handling. Inject clock/IDs. Implement Fastify routes and MSW handlers using shared service and schemas. Browser-safe imports only. Validate request and response.
+4. Build minimal React shell with Knowledge, Agents, Governance navigation; only Agents list/create functional; other screens clearly marked future. Use typed client and TanStack Query. No hardcoded business data in UI. Browser mock and simulated mode use same UI.
+5. Add actual LangGraph smoke test with two nodes and scripted tool call or structured model output, no network. Do not build full agent runtime yet.
+6. Add scripts dev:mock, dev:simulated, test, test:contract, test:e2e:mock, test:e2e:simulated, build, lint, typecheck. Real mode not implemented; fail explicitly if invoked. CI runs offline suites; no AWS/MongoDB/OpenAI credentials.
+7. Add README setup, architecture diagram, ADRs, contract coverage report, test evidence and known limitations. Include persistent instructions.
+## Acceptance
+Fresh clone installs with frozen lockfile; both modes list same seeded agents, create agent and reflect subsequent reads; invalid input returns typed 400; missing workspace/denied access handled consistently for demo principal; duplicate returns 409; reset deterministic; unhandled MSW requests fail tests; actual graph smoke test passes; no external calls. Browser mock has no server; simulated uses local Fastify. CI passes or report exact blockers. Stop after milestone 0 and prepare PR for review. Do not implement production adapters or provision infrastructure.

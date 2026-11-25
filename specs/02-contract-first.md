@@ -1,0 +1,45 @@
+# Contract-first API specification
+Zod schemas are canonical wire definitions; infer TypeScript types. Use ts-rest for REST contracts and generate OpenAPI from the same definitions. Pin mutually compatible versions after a proof of concept. Validate incoming and outgoing payloads at transport boundaries, including errors. JSON timestamps ISO UTC, opaque IDs, explicit enums, pagination cursor, bounded page size. Never expose persistence records or secrets.
+## Endpoint inventory (prefix /api/v1)
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /auth/login | session |
+| POST | /auth/logout | revoke session |
+| GET | /me | current identity |
+| GET, POST | /workspaces | list/create |
+| GET, POST | /workspaces/:id/members | membership |
+| PATCH, DELETE | /workspaces/:id/members/:userId | role/revoke |
+| GET, POST | /workspaces/:id/collections | knowledge collections |
+| GET, POST | /collections/:id/documents | documents |
+| GET, PATCH, DELETE | /documents/:id | document CRUD |
+| POST | /documents/:id/publish | publish approved revision |
+| GET, POST | /workspaces/:id/notes | quick notes |
+| GET, POST | /workspaces/:id/sources | sources |
+| POST | /sources/:id/sync | ingestion job |
+| GET, POST | /workspaces/:id/connectors | connector configuration |
+| POST | /workspaces/:id/search | authorised retrieval |
+| POST | /workspaces/:id/refinements | refinement session |
+| POST | /refinements/:id/answers | interview answer |
+| GET, POST | /workspaces/:id/agents | profiles |
+| GET, PATCH | /agents/:id | profile |
+| GET, POST | /workspaces/:id/skills | skills |
+| GET | /workspaces/:id/tools | tool registry |
+| POST | /agent-executions | start execution |
+| GET | /agent-executions/:id | execution state |
+| GET | /agent-executions/:id/events | SSE/replay |
+| POST | /agent-executions/:id/cancel | cancellation |
+| GET, POST | /workspaces/:id/triggers | triggers |
+| GET | /workspaces/:id/artifacts | artifacts |
+| GET | /artifacts/:id | artifact version |
+| GET, POST | /workspaces/:id/policies | policies |
+| GET | /workspaces/:id/approvals | pending approvals |
+| POST | /approvals/:id/decision | approve/deny |
+| GET | /workspaces/:id/audit-events | audit |
+| GET, POST | /workspaces/:id/evaluations | evaluation runs |
+| GET | /evaluations/:id | results |
+
+Inventory is a target, not a requirement to implement all routes in milestone 0. Define each route before its feature. All resource IDs resolved server-side to workspace and checked against principal. Error envelope `{code,message,requestId,details?}`; 400 invalid, 401 unauthenticated, 403 forbidden, 404 missing/concealed, 409 conflict, 429 rate limited, 503 unavailable. Mutations use revision checks where concurrent edits matter; execution start and approval support idempotency. Never trust caller-supplied identity.
+## Execution protocol
+POST returns 202 with executionId and status. States queued/running/awaiting_approval/completed/failed/cancelled. SSE event envelope: executionId, sequence, eventId, timestamp, type, payload; discriminated Zod union for node started/finished, tool requested/result, approval required/resolved, output delta, terminal status. Resume via Last-Event-ID or cursor; deduplicate by sequence; authorised replay. Use separate SSE contract and tests if REST tooling cannot express streaming. No raw chain-of-thought or secrets in events.
+## Change policy
+Same PR updates schema, client, handlers, fixtures, route and tests. Generate OpenAPI in CI and detect breaking changes. Explicitly track unsupported mode capabilities; no silent success. API client uses TanStack Query with stable query keys, invalidation after mutations and typed error mapping.
