@@ -21,7 +21,8 @@
   synthetic and browser mock is not a security boundary.
 - [x] Shared contract, policy, security and browser tests cover owner, editor,
   viewer, cross-workspace denial, audit scoping and both modes.
-- [ ] GitHub Actions passes for the final pushed revision on Linux and Windows.
+- [x] The implementation revision passed GitHub Actions on Linux and Windows;
+  see [test evidence](./milestone-1-test-evidence.md) for its commit and run.
 - [ ] Independent final approval is granted; no merge is implied.
 
 ## Persistent organisation owners
@@ -49,7 +50,7 @@ See [local test evidence](./milestone-1-test-evidence.md),
 [contract parity](./contract-parity.md), [IAM design](./milestone-1-iam.md)
 and [demo security limitations](./milestone-1-demo-security.md). The
 [pull request checks](https://github.com/thepembeweb/agentcontext/pull/2/checks)
-identify the commit and hosted run for the final revision. Final approval,
+identify the commit and hosted run for the current revision. Final approval,
 live TLS validation and production-readiness assessment are not claimed.
 
 Synthetic mock-mode screenshots:

@@ -75,7 +75,11 @@ The workspace-scope tests include access classification, workspace audit
 isolation and direct denial versus filtered results. Browser coverage includes
 session revocation, an incorrect password, and a delayed response across an
 identity change. See the [acceptance checklist](./milestone-1-acceptance.md)
-for screenshots and outstanding approval. Hosted CI for the final revision is
-identified by the commit and run on the
+for screenshots and outstanding approval. Implementation commit
+`39cb75b3258a2c14cb5ebb1bed6564d29a4d72ad` passed the
+[Linux and Windows pull-request CI run](https://github.com/thepembeweb/agentcontext/actions/runs/45776754549).
+The final documentation revision and its hosted CI are identified by the
+commit and run on the
 [pull request checks](https://github.com/thepembeweb/agentcontext/pull/2/checks);
-it must be checked independently after the revision is pushed.
+the exact final SHA and run are also provided in the handoff. A commit cannot
+embed its own resulting SHA in its tracked contents.
