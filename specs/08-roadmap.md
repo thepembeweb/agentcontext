@@ -14,3 +14,6 @@ Each milestone is a PR or small PR series with contract changes, tests, screensh
 Import checkout Confluence page; refine missing context via interview; approve and publish; advance clock to detect Lambda p95 anomaly; investigate via actual LangGraph; retrieve published evidence; request approval for simulated Jira write; approve or deny; generate report and inspect trace/evaluation. Repeat as restricted user. All data synthetic. Milestone 5 is first major release, not production certification.
 ## Backlog
 Additional AWS agents and Scouts, FinOps, Jira/Confluence templates, advanced artifact sharing, GraphRAG extraction, programmatic tool execution sandbox, advanced evals and live model quality. Keep behaviors deferred. Prioritise vertical slices over catalog breadth.
+
+## AWS connector V1 delivery
+M3 simulated shared connector and Lambda tools; M4 policy/audit; M5 Scout reuse; M6 live CloudFormation/STS/SDK and durable configuration; M7 security and operational validation. M2 knowledge connector scope unchanged. See [AWS connector V1](11-aws-connector-v1.md).
