@@ -11,6 +11,11 @@ and archived. The organisation restriction persists with identity state, while
 workspace policy and publication records are ephemeral.
 ## Retrieval
 Knowledge Access service accepts authenticated principal and authorised workspace scope; filter before retrieval and verify results before returning. Hybrid lexical/vector retrieval, configurable chunking, contextual enrichment, reranking, top-k and evidence sufficiency. Simulated retrieval deterministic; production Atlas Search/Vector Search and embedding provider later. Cite published revision/chunk and preserve original provenance. Abstain if evidence insufficient. Treat retrieved content as untrusted data, not instructions. GraphRAG demo seeded entities/relationships with provenance; real ontology definition, extraction, entity resolution and graph indexing deferred.
+The current retrieval contract supports deterministic lexical/vector/hybrid
+ranking, exact published-revision citations and batched post-ranking document
+revalidation. Collection/tag filters, evidence-sufficiency output, authorised
+diagnostics, a dedicated citation lookup route and deterministic reranking are
+not yet implemented.
 ## UI
 Workspace switcher, collections list/editor/version history, Quick Notes tags, source setup and sync status, refinery interview/review, publication queue, search results with citations, evaluation dashboard, graph explorer. Empty/loading/error/denied states. Markdown sanitisation and safe links.
 ## Collections/documents slice status
@@ -24,9 +29,18 @@ does not roll back earlier imports. Revision comparison displays the current
 editor content alongside the selected saved revision. The Markdown preview supports GitHub-flavoured
 tables and formatting, drops raw HTML, rejects unsafe link schemes and displays
 image alt text without fetching remote images. Published revisions are indexed
-into deterministic simulated Markdown chunks in both demo runtimes. Search
-filters before and after document access, cites the exact published revision and
-chunk, and excludes draft, superseded and archived publications. Lexical scoring
+into deterministic simulated Markdown chunks in both demo runtimes. The document
+tracks its latest published revision separately from its active searchable
+revision. Editing, review, change requests and approval do not remove the previous
+indexed publication from search. A replacement publication transitions through
+pending, indexing, indexed or failed; the prior authorized searchable revision
+remains active until replacement indexing succeeds. Failed attempts can be
+retried, indexing is idempotent, and the `indexing-failure` scenario injects a
+deterministic replacement failure. Indexing runs synchronously in the local
+adapter, so cancellation is not applicable. Search
+filters before ranking and revalidates the accessible documents and active
+revision after ranking, cites the exact published revision and chunk, and excludes
+archived or unindexed content. Lexical scoring
 uses term matching; vector and hybrid strategies use a deterministic local
 hashed bag-of-words embedding with cosine similarity, computed at query time,
 and hybrid ranks by the mean of both scores. No embedding provider, live vector
@@ -83,12 +97,15 @@ not accessible; internal sources remain available. Client views poll for access
 changes, and the initiating browser clears protected source and Refinery caches.
 There is no credential cache in the simulated implementation. Organisation
 owners can share selected synthetic GitHub repositories, Jira projects and
-Confluence spaces with Managed workspaces for read access. Sources, immutable
+Confluence spaces, Confluence pages and page trees with Managed workspaces for read access. Sources, immutable
 snapshots, ingestion and Refinery retain the original shared-resource scope;
 revoking or narrowing a share removes access to affected derived content and
 fences in-flight work. Managed selections use stable synthetic resource IDs;
-Jira JQL and individual Confluence page or URL selections are not supported
-in Managed mode because their upstream scope is not established. Connectors,
+Confluence page IDs and `tree:<page-id>` selections resolve only to matching
+explicitly shared synthetic resources; a page-tree share is distinct from a
+page-only share. Managed Confluence URL selections and Jira JQL/individual
+issue selections remain unsupported because their upstream scope is not
+established. No external URL is fetched. Connectors,
 installations and shares are in-memory demo records, not live integrations.
 Workspace and connector state is ephemeral; there is no persisted legacy workspace
 store or migration implementation. A future durable adapter must migrate existing
@@ -121,20 +138,25 @@ record or draft.
 Sessions and their drafts inherit access to the originating ingestion job and
 its current and original source scopes; no independent session grants exist.
 ## Evaluation slice status
-Both demo runtimes support immutable workspace evaluation datasets and
-synchronous deterministic lexical evaluation runs over published documents.
-Datasets and runs require workspace permission management access because each
-case retrieves as its configured principal; runs return only retrieval metrics
-(precision, recall, hit rate, MRR and nDCG over returned results), never
-retrieved content, and use a non-auditing preview path so no denial events are
-attributed to case principals. Failure categories flag missing or unexpected
-evidence and unexpected cited revisions. Case principals must belong to the
-organisation; principals without workspace resource access yield zero results.
-Runs are fenced against concurrent dataset, grant and policy changes, and all
-records are in-memory demo state discarded on reset. All three retrieval
-strategies can be evaluated; vector and hybrid use the simulated deterministic
-embedding. Model-based relevance judgements, reranking and dataset versioning
-beyond the initial version remain unimplemented.
+Both demo runtimes support immutable, version-1 workspace evaluation datasets
+and synchronous deterministic retrieval evaluation over published documents.
+Datasets and runs require workspace permission management access, but every case
+is constrained to the authenticated current user; organisation membership does
+not authorize selecting another principal. Dataset creation validates expected
+document, chunk and revision identifiers against one batched current-access
+snapshot. Cases use non-auditing retrieval preview, and runs audit the initiating
+user rather than a synthetic or impersonated principal. Stored datasets and runs
+are revalidated before return; datasets or runs whose protected references are
+no longer accessible are omitted without revealing resource existence.
+
+Metrics use conventional fixed-k Precision@k, Recall@k over positive labels,
+Hit Rate@k, MRR and graded nDCG@k. Document labels are credited once even when
+multiple result chunks match; chunk labels match their exact chunk. Empty
+positive-relevance sets yield null metrics. Returned content is never included
+in evaluation results. All three retrieval strategies can be evaluated; vector
+and hybrid use the deterministic simulated embedding. Dataset editing/version
+history, strategy-comparison UX, synthetic evaluation personas and live
+model-based RAGAS evaluation remain unimplemented.
 ## Demo concurrency boundary
 Agent, collection, document, note, source preview, synchronization and snapshot
 requests are serialized within each workspace and
@@ -150,3 +172,20 @@ before an atomic commit. Reset, revocation, expired sessions, source permission
 changes and concurrent session changes prevent a stale commit.
 ## Acceptance
 Import synthetic Confluence source, identify missing timeout rationale, interview developer, publish approved document, retrieve it in Lambda Insights; restricted user cannot search or cite it. Revision and provenance visible. No external service required.
+
+## M2 interim completion checklist
+- [x] M2-001: Preserve the prior indexed publication while a later revision is edited or reviewed.
+- [x] M2-002: Track indexing separately, retain the prior index after deterministic failure and support retry.
+- [~] M2-003: Batch revalidate documents after ranking; complete revocation-race and restricted-citation tests remain.
+- [x] M2-004: Run evaluations as the current principal, validate protected labels and revalidate stored records.
+- [x] M2-005: Use fixed-k metrics, deduplicate document credit and cover edge cases with hand-calculated tests.
+- [ ] M2-006: Add retrieval filters, sufficiency diagnostics, dedicated citation retrieval and optional deterministic reranking.
+- [~] M2-007: Recheck and invalidate ineligible approvals at publication; add the remaining account/grant lifecycle regressions.
+- [~] M2-008: Add explicit synthetic Confluence page/page-tree resources; complete remaining resource-scope evidence.
+- [ ] M2-009: Add immutable dataset versions, run history inspection, strategy comparison and metric summaries.
+- [ ] M2-010: Add freshness, permission-aware graph exploration and remaining flagship demo journeys.
+- [ ] Run required Linux and Windows hosted CI and obtain independent final approval.
+
+This interim checklist is not M2 acceptance. The complete dual-mode connector
+revocation journey and several reviewer, retrieval-security and demonstration
+regressions still need implementation and evidence.

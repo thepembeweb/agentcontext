@@ -59,6 +59,8 @@ export interface PublicationCommit {
 
 export interface PublicationTransactions {
   commitReview(commit: PublicationCommit, clock: Clock): Promise<PlatformWriteResult>;
+  indexPublication(publication: Publication, document: KnowledgeDocument, proof: AuthorisationWriteProof,
+    clock: Clock): Promise<PlatformWriteResult>;
   archivePublication(previous: Publication, document: KnowledgeDocument, audit: AuditEvent,
     proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
 }

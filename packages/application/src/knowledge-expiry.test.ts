@@ -50,7 +50,8 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     name: "Collection", description: "", tags: [], status: "active", createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   const document: KnowledgeDocument = { id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection",
     title: "Document", slug: "document", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision",
-    publishedRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
+    publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null,
+    createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   await store.seedCollection(collection);
   await store.seedDraftDocument(document, { id: "revision", documentId: "document", workspaceId: "workspace",
     revisionNumber: 1, parentRevisionId: null, markdown: "draft",

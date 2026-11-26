@@ -22,7 +22,8 @@ import {
   RefineryDraftInput, RefineryVersionInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse,
   RefineryConversionInput,
   PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, SubmitPublicationReviewInput,
-  PublicationReviewVersionInput, PublicationChangeRequestInput, RetrievalInput, RetrievalResponse,
+  PublicationReviewVersionInput, PublicationChangeRequestInput, PublicationResponse,
+  RetrievalInput, RetrievalResponse,
   EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse
 } from "./knowledge-resources";
@@ -66,7 +67,7 @@ export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
 export const DemoScenarioId = z.enum([
   "healthy", "new-organisation", "restricted-user", "suspended-account",
-  "temporary-password", "cross-workspace-denial", "explicit-resource-denial"
+  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure"
 ]);
 export const DemoScenario = z.object({
   id: DemoScenarioId, name: z.string().min(1), description: z.string().min(1)
@@ -153,6 +154,11 @@ const publicationContract = c.router({
     method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/publications/:publicationId/archive",
     pathParams: PublicationParams, body: ResetInput,
     responses: { 204: z.null(), ...knowledgeErrors }, summary: "Archive an active publication"
+  },
+  retryPublicationIndexing: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/publications/:publicationId/retry-indexing",
+    pathParams: PublicationParams, body: ResetInput,
+    responses: { 200: PublicationResponse, ...knowledgeErrors }, summary: "Retry deterministic publication indexing"
   }
 });
 

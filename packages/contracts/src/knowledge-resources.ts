@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  ConnectorProviders, ConnectorStatuses, EvaluationRunStatuses, IngestionJobStatuses, IngestionStages,
+  ConnectorProviders, ConnectorStatuses, EvaluationRunStatuses, IndexingStatuses, IngestionJobStatuses, IngestionStages,
   KnowledgeEvidenceTypes, PublicationStatuses, QuickNoteStatuses, RefinementSessionStatuses,
   RetrievalStrategies, SourceSyncStatuses, VerificationStatuses
 } from "@agentcontext/domain";
@@ -106,7 +106,7 @@ export const KnowledgeSourcesResponse = z.object({ data: z.array(KnowledgeSource
 
 export const ConnectorResourceDto = z.object({
   id, connectorId: id, installationId: id, providerResourceId: id, name: title,
-  kind: z.enum(["repository", "project", "space"]), capabilities: z.array(z.literal("read")).min(1).max(1)
+  kind: z.enum(["repository", "project", "space", "page", "page-tree"]), capabilities: z.array(z.literal("read")).min(1).max(1)
 }).strict() satisfies z.ZodType<ConnectorResource>;
 export const ConnectorWorkspaceShareDto = z.object({
   id, organisationId: id, connectorId: id, workspaceId: id, resourceIds: z.array(id).min(1).max(100),
@@ -244,8 +244,10 @@ export const RefineriesResponse = z.object({ data: z.array(RefineryRecordDto) })
 
 export const PublicationDto = z.object({
   id, workspaceId: id, documentId: id, revisionId: id, approvedBy: id, publishedBy: id,
-  publishedAt: timestamp, status: z.enum(PublicationStatuses)
+  publishedAt: timestamp, status: z.enum(PublicationStatuses), indexingStatus: z.enum(IndexingStatuses),
+  indexingAttempt: z.number().int().nonnegative()
 }).strict() satisfies z.ZodType<Publication>;
+export const PublicationResponse = z.object({ data: PublicationDto }).strict();
 export const PublicationsResponse = z.object({ data: z.array(PublicationDto) }).strict();
 
 export const KnowledgeChunkDto = z.object({

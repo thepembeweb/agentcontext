@@ -79,7 +79,7 @@ const workspaceOperationsForConcurrency = new Set<Operation>([
   "listCollections", "getCollection", "createCollection", "updateCollection", "archiveCollection",
   "listDocuments", "getDocument", "createDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
   "listPublicationReviews", "listDocumentPublications", "submitPublicationReview", "requestPublicationChanges",
-  "approvePublicationReview", "publishReview", "archivePublication",
+  "approvePublicationReview", "publishReview", "archivePublication", "retryPublicationIndexing",
   "searchKnowledge",
   "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationRuns", "runEvaluation",
   "previewSource", "syncSource", "listSourceSnapshots",

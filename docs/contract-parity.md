@@ -28,6 +28,7 @@ response against the schema registered for its actual status.
 | Create and remove resource grants | 201, 204 |
 | Evaluate resource access | 200 |
 | Governance overview and audit-event list/detail | 200 |
+| Retry failed publication indexing | 200 |
 
 The contract coverage assertion fails if a declared operation lacks a shared
 suite entry. The suite also exercises authentication and CSRF failures, denied
@@ -47,6 +48,12 @@ Workspace listings include membership, administration, resource eligibility and
 effective workspace-level permissions; resource decisions remain separate.
 Resource grant management requires an active
 workspace owner membership, including for organisation owners.
+
+The shared publication journey exercises indexing failure, retry and retrieval
+continuity against both browser mock and simulated HTTP transports. The
+canonical connector resource schema includes synthetic Confluence `page` and
+`page-tree` kinds; demo-runtime and browser E2E regressions verify their
+distinct explicit share boundaries and stable source identifiers in both modes.
 
 Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the

@@ -321,12 +321,14 @@ function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, c
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId] });
   const operation = useMutation({
     mutationFn: async (action: { type: "submit" } | { type: "approve" | "publish" | "changes"; id: string; version: number } |
+      { type: "retry"; id: string } |
       { type: "archive"; id: string }) => {
       await requirePermission(action.type === "submit" ? "documentUpdate" : "documentPublish");
       if (action.type === "submit") return client.submitPublicationReview(workspaceId, document.id, document.currentDraftRevisionId ?? "");
       if (action.type === "approve") return client.approvePublicationReview(workspaceId, action.id, action.version);
       if (action.type === "publish") return client.publishReview(workspaceId, action.id, action.version);
       if (action.type === "changes") return client.requestPublicationChanges(workspaceId, action.id, action.version, message);
+      if (action.type === "retry") return client.retryPublicationIndexing(workspaceId, document.id, action.id);
       return client.archivePublication(workspaceId, document.id, action.id);
     },
     onSuccess: async () => { setMessage(""); await refresh(); }
@@ -355,7 +357,10 @@ function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, c
         operation.mutate({ type: "publish", id: review.id, version: review.version })}>Publish revision</button>}
     </div>)}
     <h4>Publication history</h4>
-    {history.data?.map((item) => <p key={item.id}>Revision {item.revisionId} · {item.status} · published by {item.publishedBy}
+    {history.data?.map((item) => <p key={item.id}>Revision {item.revisionId} · {item.status} · indexing {item.indexingStatus}
+      · published by {item.publishedBy}
+      {item.indexingStatus === "failed" && <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
+        operation.mutate({ type: "retry", id: item.id })}>Retry indexing</button>}
       {item.status === "published" && <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
         operation.mutate({ type: "archive", id: item.id })}>Archive publication</button>}</p>)}
   </div>;

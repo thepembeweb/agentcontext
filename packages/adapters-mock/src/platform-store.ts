@@ -51,9 +51,16 @@ async function createChunks(document: KnowledgeDocument, revision: DocumentRevis
 }
 
 export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
+  private indexingFailureAfter: number | null = null;
+
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState }) {
     super();
     this.state.durable = durable ?? null;
+  }
+
+  injectIndexingFailureAfter(successfulAttempts: number): void {
+    if (!Number.isSafeInteger(successfulAttempts) || successfulAttempts < 0) throw new RangeError("Invalid indexing failure schedule");
+    this.indexingFailureAfter = successfulAttempts;
   }
   readonly access: AccessRevision = { current: async () => this.state.accessRevision };
   readonly organisations: OrganisationRepository = {
@@ -449,7 +456,9 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           new Set(data.resources.map((item) => item.providerResourceId)).size !== data.resources.length ||
           data.resources.some((item) => item.connectorId !== data.connector.id || item.installationId !== data.installation.id ||
             !item.id || !item.name || !item.providerResourceId || item.providerResourceId.length > 128 ||
-            item.kind !== (data.connector.provider === "github" ? "repository" : data.connector.provider === "jira" ? "project" : "space") ||
+            !(data.connector.provider === "github" ? item.kind === "repository" :
+              data.connector.provider === "jira" ? item.kind === "project" :
+                ["space", "page", "page-tree"].includes(item.kind)) ||
             item.capabilities.length !== 1 || item.capabilities[0] !== "read" || this.state.connectorResources.has(item.id))) {
         throw new Error("Invalid organisation connector");
       }
@@ -792,6 +801,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           document.organisationId !== stored.organisationId || document.collectionId !== stored.collectionId ||
           document.createdAt !== stored.createdAt || document.createdBy !== stored.createdBy ||
           document.publishedRevisionId !== stored.publishedRevisionId ||
+          document.searchableRevisionId !== stored.searchableRevisionId ||
           JSON.stringify(document.sourceNote) !== JSON.stringify(stored.sourceNote) || document.archivedAt !== null ||
           document.status !== "draft" || document.currentDraftRevisionId !== draft.id ||
           !document.title || document.title !== document.title.trim() || document.title.length > 200 ||
@@ -862,12 +872,6 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   async commitReview(input: PublicationCommit, clock: Clock): Promise<PlatformWriteResult> {
     const data = structuredClone(input);
-    const chunks = input.publication
-      ? await createChunks(input.updatedDocument, this.state.revisions.get(input.updatedReview.revisionId)
-        ?? { id: input.updatedReview.revisionId, documentId: input.updatedDocument.id, workspaceId: input.updatedDocument.workspaceId,
-          revisionNumber: 1, parentRevisionId: null, markdown: "", contentHash: "", changeSummary: "", provenance: [],
-          createdBy: input.updatedReview.authorId, createdAt: input.updatedReview.submittedAt }, input.publication)
-      : [];
     return this.state.write(() => {
       if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
       const { previousDocument: before, updatedDocument: document, previousReview: previous, updatedReview: review, audit, publication } = data;
@@ -882,7 +886,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (!revision || revision.workspaceId !== workspace.id || revision.documentId !== stored.id ||
           stored.currentDraftRevisionId !== revision.id || revision.createdBy !== review.authorId) return "conflict";
       if (review.workspaceId !== workspace.id || review.documentId !== stored.id || !review.id ||
-          JSON.stringify({ ...document, status: stored.status, publishedRevisionId: stored.publishedRevisionId, updatedAt: stored.updatedAt }) !== JSON.stringify(stored) ||
+          JSON.stringify({ ...document, status: stored.status, publishedRevisionId: stored.publishedRevisionId,
+            searchableRevisionId: stored.searchableRevisionId, updatedAt: stored.updatedAt }) !== JSON.stringify(stored) ||
           !Number.isFinite(Date.parse(document.updatedAt))) throw new Error("Invalid publication document transition");
       this.validateAudit(audit, workspace);
       if (audit.resourceType !== "publication-review" || audit.resourceId !== review.id || audit.outcome !== "success") {
@@ -909,6 +914,21 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
               review.changeRequest.message.length > 1000 || JSON.stringify(review.approvals) !== JSON.stringify(previous.approvals) ||
               document.status !== "draft" || document.publishedRevisionId !== stored.publishedRevisionId || publication !== null) {
             throw new Error("Invalid change request");
+          }
+        } else if (audit.action === "publication:approval:invalidate") {
+          const previousApproval = previous.approvals.at(-1);
+          const invalidatedApproval = review.approvals.at(-1);
+          if (previous.status !== "approved" || review.status !== "awaiting-review" || !previousApproval ||
+            previousApproval.invalidatedAt !== null || !invalidatedApproval ||
+            invalidatedApproval.invalidatedAt !== audit.timestamp ||
+            JSON.stringify({ ...invalidatedApproval, invalidatedAt: previousApproval.invalidatedAt }) !== JSON.stringify(previousApproval) ||
+            JSON.stringify(review.approvals.slice(0, -1)) !== JSON.stringify(previous.approvals.slice(0, -1)) ||
+            document.status !== stored.status || document.publishedRevisionId !== stored.publishedRevisionId ||
+            document.searchableRevisionId !== stored.searchableRevisionId || publication !== null ||
+            audit.metadata.reviewerId !== previousApproval.reviewerId || audit.metadata.authorId !== previousApproval.authorId ||
+            audit.metadata.revisionId !== previousApproval.revisionId || audit.metadata.reviewPolicy !== previousApproval.policy ||
+            audit.metadata.selfApproval !== previousApproval.selfApproval) {
+          throw new Error("Invalid publication approval invalidation");
           }
         } else if (audit.action === "publication:approve") {
           const approval = review.approvals.at(-1);
@@ -957,13 +977,66 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           }
         }
         this.state.publications.set(publication.id, publication);
-        for (const chunk of chunks) this.state.chunks.set(chunk.id, chunk);
       }
       this.state.documents.set(document.id, document);
       this.state.publicationReviews.set(review.id, review);
       this.state.auditEvents.set(audit.id, audit);
       this.state.accessRevision += 1;
       return previous ? "updated" : "created";
+    });
+  }
+
+  async indexPublication(publication: Publication, document: KnowledgeDocument, proof: AuthorisationWriteProof,
+    clock: Clock): Promise<PlatformWriteResult> {
+    const inputPublication = structuredClone(publication);
+    const inputDocument = structuredClone(document);
+    const authorization = { ...proof };
+    const started = await this.state.write(() => {
+      if (!this.matchesKnowledgeProof(authorization, clock)) return "stale_authorisation" as const;
+      const workspace = this.state.workspaces.get(inputDocument.workspaceId);
+      const storedDocument = this.state.documents.get(inputDocument.id);
+      const storedPublication = this.state.publications.get(inputPublication.id);
+      if (!workspace || !storedDocument || !storedPublication) return "not_found" as const;
+      if (workspace.status !== "active" || storedDocument.status === "archived" || storedDocument.archivedAt !== null) {
+        return "archived" as const;
+      }
+      if (storedPublication.status !== "published" || storedPublication.revisionId !== inputDocument.publishedRevisionId ||
+          storedDocument.publishedRevisionId !== inputPublication.revisionId ||
+          storedPublication.documentId !== storedDocument.id || storedPublication.workspaceId !== storedDocument.workspaceId) {
+        return "conflict" as const;
+      }
+      if (storedPublication.indexingStatus === "indexed") return "updated" as const;
+      if (!["pending", "failed"].includes(storedPublication.indexingStatus) ||
+          storedDocument.searchableRevisionId !== inputDocument.searchableRevisionId) return "conflict" as const;
+      const indexing = { ...storedPublication, indexingStatus: "indexing" as const,
+        indexingAttempt: storedPublication.indexingAttempt + 1 };
+      this.state.publications.set(indexing.id, indexing);
+      const shouldFail = this.indexingFailureAfter === 0;
+      if (this.indexingFailureAfter !== null) {
+        this.indexingFailureAfter = shouldFail ? null : this.indexingFailureAfter - 1;
+      }
+      return { publication: indexing, shouldFail } as const;
+    });
+    if (started === "updated" || typeof started === "string") return started;
+
+    const revision = this.state.revisions.get(started.publication.revisionId);
+    if (!revision) throw new Error("Published revision is unavailable for indexing");
+    const chunks = started.shouldFail ? [] : await createChunks(inputDocument, revision, started.publication);
+    return this.state.write(() => {
+      const currentPublication = this.state.publications.get(started.publication.id);
+      const currentDocument = this.state.documents.get(inputDocument.id);
+      if (!currentPublication || !currentDocument || currentPublication.indexingStatus !== "indexing" ||
+          currentPublication.indexingAttempt !== started.publication.indexingAttempt ||
+          currentDocument.publishedRevisionId !== started.publication.revisionId) return "conflict";
+      if (started.shouldFail || !this.matchesKnowledgeProof(authorization, clock) ||
+          currentDocument.status === "archived" || currentDocument.archivedAt !== null) {
+        this.state.publications.set(currentPublication.id, { ...currentPublication, indexingStatus: "failed" });
+        return started.shouldFail ? "updated" : "stale_authorisation";
+      }
+      this.state.publications.set(currentPublication.id, { ...currentPublication, indexingStatus: "indexed" });
+      this.state.documents.set(currentDocument.id, { ...currentDocument, searchableRevisionId: revision.id });
+      for (const chunk of chunks) this.state.chunks.set(chunk.id, chunk);
+      return "updated";
     });
   }
 
@@ -980,14 +1053,21 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (JSON.stringify(stored) !== JSON.stringify(data.document) ||
           JSON.stringify(this.state.publications.get(data.previous.id)) !== JSON.stringify(data.previous) ||
           data.previous.documentId !== stored.id || data.previous.workspaceId !== stored.workspaceId ||
-          data.previous.status !== "published" || stored.publishedRevisionId !== data.previous.revisionId) return "conflict";
+          !["published", "superseded"].includes(data.previous.status) ||
+          (stored.publishedRevisionId !== data.previous.revisionId &&
+            stored.searchableRevisionId !== data.previous.revisionId)) return "conflict";
       this.validateAudit(data.audit, workspace);
       if (data.audit.action !== "publication:archive" || data.audit.resourceType !== "publication" ||
           data.audit.resourceId !== data.previous.id || data.audit.outcome !== "success" ||
           data.audit.metadata.revisionId !== data.previous.revisionId) throw new Error("Invalid publication archive audit");
       this.state.publications.set(data.previous.id, { ...data.previous, status: "archived" });
-      this.state.documents.set(stored.id, { ...stored, publishedRevisionId: null,
-        status: stored.status === "published" ? "draft" : stored.status, updatedAt: data.audit.timestamp });
+      this.state.documents.set(stored.id, {
+        ...stored,
+        publishedRevisionId: stored.publishedRevisionId === data.previous.revisionId ? null : stored.publishedRevisionId,
+        searchableRevisionId: stored.searchableRevisionId === data.previous.revisionId ? null : stored.searchableRevisionId,
+        status: stored.publishedRevisionId === data.previous.revisionId && stored.status === "published" ? "draft" : stored.status,
+        updatedAt: data.audit.timestamp
+      });
       this.state.auditEvents.set(data.audit.id, data.audit);
       this.state.accessRevision += 1;
       return "updated";

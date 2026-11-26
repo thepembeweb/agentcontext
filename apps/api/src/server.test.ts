@@ -186,7 +186,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
-        "publishReview", "listDocumentPublications", "archivePublication", "searchKnowledge",
+        "publishReview", "listDocumentPublications", "archivePublication", "retryPublicationIndexing", "searchKnowledge",
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
@@ -360,7 +360,8 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: grant.data.id });
       await check("publishReview", 409, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 4 }) });
       await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify(grantInput) });
-      await check("publishReview", 200, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 4 }) });
+      await check("approvePublicationReview", 200, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 5 }) });
+      await check("publishReview", 200, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 6 }) });
       const firstSearch = await check("searchKnowledge", 200, { ...maya, ...ctx,
         body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
         { data: { documentId: string; revisionId: string; citation: { chunkId: string } }[] };
@@ -387,11 +388,29 @@ for (const mode of ["mock", "simulated"] as const) {
         title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Second",
         changeSummary: "Edited", expectedRevisionId: doc.data.currentDraftRevisionId
       }) }) as { data: { currentDraftRevisionId: string } };
+      const continuityAfterEdit = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string; revisionId: string }[] };
+      expect(continuityAfterEdit.data).toContainEqual(expect.objectContaining({
+        documentId, revisionId: doc.data.currentDraftRevisionId
+      }));
       const second = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
         body: JSON.stringify({ expectedRevisionId: edited.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      const continuityInReview = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string; revisionId: string }[] };
+      expect(continuityInReview.data).toContainEqual(expect.objectContaining({
+        documentId, revisionId: doc.data.currentDraftRevisionId
+      }));
       const secondReview = { ...ctx, reviewId: second.data.id };
       await check("requestPublicationChanges", 200, { ...sam, ...secondReview,
         body: JSON.stringify({ expectedVersion: 1, message: "Please revise" }) });
+      const continuityAfterChanges = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string; revisionId: string }[] };
+      expect(continuityAfterChanges.data).toContainEqual(expect.objectContaining({
+        documentId, revisionId: doc.data.currentDraftRevisionId
+      }));
       await check("approvePublicationReview", 409, { ...sam, ...secondReview, body: JSON.stringify({ expectedVersion: 2 }) });
       const third = await check("saveDocument", 200, { ...maya, ...ctx, documentId, body: JSON.stringify({
         title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Revised",
@@ -401,6 +420,12 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ expectedRevisionId: third.data.currentDraftRevisionId }) }) as { data: { id: string } };
       const thirdReview = { ...ctx, reviewId: thirdSubmitted.data.id };
       await check("approvePublicationReview", 200, { ...maya, ...thirdReview, body: JSON.stringify({ expectedVersion: 1 }) });
+      const continuityAfterApproval = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string; revisionId: string }[] };
+      expect(continuityAfterApproval.data).toContainEqual(expect.objectContaining({
+        documentId, revisionId: doc.data.currentDraftRevisionId
+      }));
       await check("publishReview", 200, { ...maya, ...thirdReview, body: JSON.stringify({ expectedVersion: 2 }) });
       const history = await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId }) as
         { data: { id: string; revisionId: string; status: string }[] };
@@ -437,7 +462,60 @@ for (const mode of ["mock", "simulated"] as const) {
       ]));
     });
 
-    it("evaluates retrieval quality per principal without auditing synthetic denials", async () => {
+    it("keeps the previous indexed revision searchable until a replacement indexes successfully", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const admin = await login("olivia@example.test");
+      await check("loadDemoScenario", 204, { ...admin, id: "indexing-failure", body: "{}" });
+      const maya = await login("maya@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const firstDraft = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Index continuity", slug: "index-continuity",
+        description: "", tags: [], markdown: "alpha searchable content", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const firstReview = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: firstDraft.data.id,
+        body: JSON.stringify({ expectedRevisionId: firstDraft.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: firstReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: firstReview.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "alpha", strategy: "lexical", topK: 10 }) }) as
+        { data: { revisionId: string }[] }).data.map((item) => item.revisionId)).toContain(firstDraft.data.currentDraftRevisionId);
+
+      const secondDraft = await check("saveDocument", 200, { ...maya, ...ctx, documentId: firstDraft.data.id,
+        body: JSON.stringify({ title: "Index continuity", slug: "index-continuity", description: "", tags: [],
+          markdown: "beta replacement content", changeSummary: "Replacement",
+          expectedRevisionId: firstDraft.data.currentDraftRevisionId }) }) as { data: { currentDraftRevisionId: string } };
+      const secondReview = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: firstDraft.data.id,
+        body: JSON.stringify({ expectedRevisionId: secondDraft.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: secondReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: secondReview.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      const failedHistory = await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId: firstDraft.data.id }) as
+        { data: { id: string; revisionId: string; indexingStatus: string; indexingAttempt: number }[] };
+      const failed = failedHistory.data.find((item) => item.revisionId === secondDraft.data.currentDraftRevisionId);
+      expect(failed).toMatchObject({ indexingStatus: "failed", indexingAttempt: 1 });
+      expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "alpha", strategy: "lexical", topK: 10 }) }) as
+        { data: { revisionId: string }[] }).data.map((item) => item.revisionId)).toContain(firstDraft.data.currentDraftRevisionId);
+      expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "beta", strategy: "lexical", topK: 10 }) }) as
+        { data: { revisionId: string }[] }).data).toEqual([]);
+      const retried = await check("retryPublicationIndexing", 200, { ...maya, ...ctx, documentId: firstDraft.data.id,
+        publicationId: failed!.id, body: "{}" }) as { data: { indexingStatus: string; indexingAttempt: number } };
+      expect(retried.data).toMatchObject({ indexingStatus: "indexed", indexingAttempt: 2 });
+      expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "beta", strategy: "lexical", topK: 10 }) }) as
+        { data: { revisionId: string }[] }).data.map((item) => item.revisionId)).toContain(secondDraft.data.currentDraftRevisionId);
+      expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "alpha", strategy: "lexical", topK: 10 }) }) as
+        { data: { revisionId: string }[] }).data).toEqual([]);
+    });
+
+    it("isolates evaluations to the current principal and reports deterministic metrics", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, {
         body: JSON.stringify({ email, password: demoPassword })
       }));
@@ -458,8 +536,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const datasetInput = { name: "Retrieval quality", description: "Synthetic relevance labels", cases: [
         { query: "duplicate events", principalId: "user-maya", relevanceLabels: [label],
           expectedCitationRevisionIds: [doc.data.currentDraftRevisionId], expectedEvidenceAvailability: "sufficient" },
-        { query: "duplicate events", principalId: "user-olivia", relevanceLabels: [label],
-          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "insufficient" },
+        { query: "no-such-term", principalId: "user-maya", relevanceLabels: [label],
+          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "sufficient" },
         { query: "duplicate events", principalId: "user-maya", relevanceLabels: [],
           expectedCitationRevisionIds: [], expectedEvidenceAvailability: "insufficient" }
       ] };
@@ -467,7 +545,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listEvaluationDatasets", 403, { ...sam, ...ctx });
       await check("listEvaluationRuns", 403, { ...sam, ...ctx });
       await check("createEvaluationDataset", 400, { ...maya, ...ctx, body: JSON.stringify({
-        ...datasetInput, cases: [{ ...datasetInput.cases[0], principalId: "user-unknown" }]
+        ...datasetInput, cases: [{ ...datasetInput.cases[0], principalId: "user-olivia" }]
       }) });
       const dataset = await check("createEvaluationDataset", 201, { ...maya, ...ctx,
         body: JSON.stringify(datasetInput) }) as { data: { id: string; version: number } };
@@ -480,12 +558,13 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(run.data).toMatchObject({
         status: "completed", datasetId: dataset.data.id, datasetVersion: 1,
         results: [
-          { metrics: { precisionAtK: 1, recallAtK: 1, hitRateAtK: 1, reciprocalRank: 1, ndcgAtK: 1 }, failureCategory: null },
-          { metrics: { precisionAtK: 0, recallAtK: 0, hitRateAtK: 0, reciprocalRank: 0, ndcgAtK: 0 }, failureCategory: null },
+          { metrics: { precisionAtK: 0.1, recallAtK: 1, hitRateAtK: 1, reciprocalRank: 1, ndcgAtK: 1 }, failureCategory: null },
+          { metrics: { precisionAtK: 0, recallAtK: 0, hitRateAtK: 0, reciprocalRank: 0, ndcgAtK: 0 },
+            failureCategory: "missing-evidence" },
           { metrics: { precisionAtK: null, recallAtK: null, hitRateAtK: null, reciprocalRank: null, ndcgAtK: null },
             failureCategory: "unexpected-evidence" }
         ],
-        aggregateMetrics: { precisionAtK: 0.5, recallAtK: 0.5, hitRateAtK: 0.5, reciprocalRank: 0.5, ndcgAtK: 0.5 }
+        aggregateMetrics: { precisionAtK: 0.05, recallAtK: 0.5, hitRateAtK: 0.5, reciprocalRank: 0.5, ndcgAtK: 0.5 }
       });
       expect((await check("listEvaluationDatasets", 200, { ...maya, ...ctx }) as { data: { id: string }[] }).data
         .map((item) => item.id)).toContain(dataset.data.id);
@@ -546,6 +625,12 @@ for (const mode of ["mock", "simulated"] as const) {
       timestamp = "2026-11-25T19:54:02.589Z";
       await check("publishReview", 409, { ...maya, ...target,
         body: JSON.stringify({ expectedVersion: 4 }) });
+      const expiredApproval = await check("listPublicationReviews", 200, { ...maya, ...ctx }) as
+        { data: { id: string; version: number; status: string; approvals: { invalidatedAt: string | null }[] }[] };
+      expect(expiredApproval.data).toContainEqual(expect.objectContaining({
+        id: review.data.id, version: 5, status: "awaiting-review",
+        approvals: expect.arrayContaining([expect.objectContaining({ invalidatedAt: expect.any(String) })])
+      }));
       await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: expiringGrant.data.id });
       timestamp = "2026-11-25T19:53:57.589Z";
 
@@ -579,6 +664,16 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ expectedVersion: 4 }) });
       await check("publishReview", 409, { ...maya, ...membershipTarget,
         body: JSON.stringify({ expectedVersion: 2 }) });
+      const membershipQueue = await check("listPublicationReviews", 200, { ...maya, ...ctx }) as
+        { data: { id: string; version: number; status: string; approvals: { invalidatedAt: string | null }[] }[] };
+      expect(membershipQueue.data).toContainEqual(expect.objectContaining({
+        id: membershipReview.data.id, version: 3, status: "awaiting-review",
+        approvals: expect.arrayContaining([expect.objectContaining({ invalidatedAt: expect.any(String) })])
+      }));
+      await check("approvePublicationReview", 200, { ...maya, ...membershipTarget,
+        body: JSON.stringify({ expectedVersion: 3 }) });
+      await check("publishReview", 200, { ...maya, ...membershipTarget,
+        body: JSON.stringify({ expectedVersion: 4 }) });
       await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: membershipGrant.data.id });
     });
 
@@ -1491,7 +1586,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(7);
+      expect(inventory.data.scenarios).toHaveLength(8);
       await check("listDemoScenarios", 401);
       await check("listDemoScenarios", 403, viewer);
       await check("loadDemoScenario", 403, { ...viewer, id: "healthy", body: "{}" });

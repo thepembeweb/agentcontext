@@ -197,6 +197,11 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const [space, setSpace] = useState(source?.type === "confluence" ? source.configuration.space ?? "" : "");
   const [pageId, setPageId] = useState(source?.type === "confluence" ? source.configuration.pageId ?? "" : "");
   const [children, setChildren] = useState(source?.type === "confluence" ? source.configuration.includeChildren : false);
+  const [managedConfluenceResourceId, setManagedConfluenceResourceId] = useState(source?.type === "confluence"
+    ? source.configuration.pageId
+      ? source.configuration.includeChildren ? `tree:${source.configuration.pageId}` : source.configuration.pageId
+      : source.configuration.space ?? ""
+    : "");
   const [project, setProject] = useState(source?.type === "jira" ? source.configuration.project : "");
   const [issue, setIssue] = useState(source?.type === "jira" ? source.configuration.issue ?? "" : "");
   const [jql, setJql] = useState(source?.type === "jira" ? source.configuration.jql ?? "" : "");
@@ -210,12 +215,25 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
   const selectedConnector = connectors.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
+  const selectedManagedConfluenceResource = selectedConnector?.resources.find(
+    (resource) => resource.providerResourceId === managedConfluenceResourceId
+  );
   const list = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
   const input = (): SourceInput => {
     if (type === "collection") return { name, type, connectorId: null, configuration: { collectionId } };
     if (type === "quick-notes") return { name, type, connectorId: null, configuration: { noteIds } };
-    if (type === "confluence") return { name, type, connectorId, configuration: { pageUrl: managed ? null : pageUrl || null, space: space || null,
-      pageId: managed ? null : pageId || null, includeChildren: children } };
+    if (type === "confluence") {
+      const managedKind = selectedManagedConfluenceResource?.kind;
+      const managedPageId = selectedManagedConfluenceResource?.kind === "page-tree"
+        ? selectedManagedConfluenceResource.providerResourceId.slice("tree:".length)
+        : selectedManagedConfluenceResource?.kind === "page" ? selectedManagedConfluenceResource.providerResourceId : null;
+      return { name, type, connectorId, configuration: {
+        pageUrl: managed ? null : pageUrl || null,
+        space: managed ? managedKind === "space" ? managedConfluenceResourceId : null : space || null,
+        pageId: managed ? managedPageId : pageId || null,
+        includeChildren: managed ? managedKind === "page-tree" : children
+      } };
+    }
     if (type === "jira") return { name, type, connectorId, configuration: { project, issue: managed ? null : issue || null,
       jql: managed ? null : jql || null, issueType: issueType || null } };
     return { name, type, connectorId, configuration: { repository, branch, directory, filePaths: list(files), extensions: list(extensions) } };
@@ -258,17 +276,19 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
       onChange={(event) => setConnectorId(event.target.value)}><option value="">Select connector</option>
       {options.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
     {managed && (type === "confluence" || type === "jira" || type === "git") &&
-      <label>Shared resource<select required value={type === "confluence" ? space : type === "jira" ? project : repository}
+      <label>Shared resource<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
         onChange={(event) => {
-          if (type === "confluence") setSpace(event.target.value);
+          if (type === "confluence") setManagedConfluenceResourceId(event.target.value);
           else if (type === "jira") setProject(event.target.value);
           else setRepository(event.target.value);
-        }}><option value="">Select shared resource</option>{selectedConnector.resources.map((resource) =>
+        }}><option value="">Select shared resource</option>{selectedConnector.resources
+          .filter((resource) => type !== "confluence" || ["space", "page", "page-tree"].includes(resource.kind))
+          .map((resource) =>
           <option key={resource.id} value={resource.providerResourceId}>{resource.name}</option>)}</select></label>}
     {type === "confluence" && <>{!managed && <><label>Page URL<input type="url" value={pageUrl} onChange={(event) => setPageUrl(event.target.value)} /></label>
       <label>Space<input value={space} onChange={(event) => setSpace(event.target.value)} /></label>
       <label>Page ID<input value={pageId} onChange={(event) => setPageId(event.target.value)} /></label></>}
-      <label><input type="checkbox" checked={children} onChange={(event) => setChildren(event.target.checked)} />Include child pages</label></>}
+      {!managed && <label><input type="checkbox" checked={children} onChange={(event) => setChildren(event.target.checked)} />Include child pages</label>}</>}
     {type === "jira" && <>{!managed && <><label>Project<input required value={project} onChange={(event) => setProject(event.target.value)} /></label>
       <label>Issue<input value={issue} onChange={(event) => setIssue(event.target.value)} /></label>
       <label>JQL<input value={jql} onChange={(event) => setJql(event.target.value)} /></label></>}

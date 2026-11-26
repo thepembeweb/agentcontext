@@ -90,22 +90,64 @@ export class PublicationService {
     const approval = review.approvals.at(-1);
     if (review.status !== "approved" || !approval || approval.invalidatedAt !== null) throw new PlatformConflictError("Revision is not approved");
     const policy = await this.effectivePolicy(document);
+    let reviewerEligible = true;
+    let proof = publisherProof;
     if (approval.selfApproval) {
       const membership = await this.deps.memberships.findByWorkspaceAndUser(workspaceId, approval.reviewerId);
       if (policy !== "allow-owner-self-approval" || membership?.status !== "active" || membership.role !== "owner") {
-        throw new PlatformConflictError("Approval is no longer eligible");
+        reviewerEligible = false;
       }
     }
-    const reviewer = { ...actor, principalId: approval.reviewerId };
-    const reviewProof = await this.reviewerAccess(reviewer, document);
-    const proof = this.combine(publisherProof, reviewProof);
+    if (reviewerEligible) {
+      const reviewer = { ...actor, principalId: approval.reviewerId };
+      try {
+        const reviewProof = await this.reviewerAccess(reviewer, document);
+        proof = this.combine(publisherProof, reviewProof);
+      } catch (error) {
+        if (!(error instanceof PlatformConflictError)) throw error;
+        reviewerEligible = false;
+      }
+    }
+    if (!reviewerEligible) {
+      const now = this.deps.clock.now().toISOString();
+      const invalidated = { ...approval, invalidatedAt: now };
+      const updatedReview: PublicationReview = { ...review, status: "awaiting-review",
+        approvals: review.approvals.map((item) => item.id === approval.id ? invalidated : item),
+        version: review.version + 1 };
+      const freshPublisherProof = await this.access(actor, document, "knowledge:publish");
+      await this.commit(actor, document, review, updatedReview, { ...document, updatedAt: now },
+        "publication:approval:invalidate", freshPublisherProof, invalidated);
+      throw new PlatformConflictError("Reviewer eligibility changed; revision returned to awaiting review");
+    }
     const now = this.deps.clock.now().toISOString();
     const publication: Publication = { id: this.deps.ids.next("publication"), workspaceId, documentId: document.id,
-      revisionId: review.revisionId, approvedBy: approval.reviewerId, publishedBy: actor.principalId, publishedAt: now, status: "published" };
+      revisionId: review.revisionId, approvedBy: approval.reviewerId, publishedBy: actor.principalId, publishedAt: now,
+      status: "published", indexingStatus: "pending", indexingAttempt: 0 };
     const updated: PublicationReview = { ...review, status: "published", version: review.version + 1 };
-    await this.commit(actor, document, review, updated,
-      { ...document, status: "published", publishedRevisionId: review.revisionId, updatedAt: now },
+    const publishedDocument = { ...document, status: "published" as const,
+      publishedRevisionId: review.revisionId, updatedAt: now };
+    await this.commit(actor, document, review, updated, publishedDocument,
       "publication:publish", proof, approval, publication);
+    const indexingProof = await this.access(actor, publishedDocument, "knowledge:publish");
+    const indexed = await this.deps.transactions.indexPublication(publication, publishedDocument, indexingProof, this.deps.clock);
+    if (indexed !== "updated") throw new PlatformConflictError("Publication indexing was interrupted; retry indexing");
+    return updated;
+  }
+
+  async retryIndexing(actor: RequestActor, workspaceId: string, documentId: string, publicationId: string): Promise<Publication> {
+    const document = await this.deps.knowledge.getDocument(actor, workspaceId, documentId);
+    const proof = await this.access(actor, document, "knowledge:publish");
+    const publication = (await this.deps.reader.listPublications(workspaceId, documentId))
+      .find((item) => item.id === publicationId);
+    if (!publication) throw new PlatformNotFoundError("Publication not found");
+    if (publication.indexingStatus !== "failed" || publication.status === "archived") {
+      throw new PlatformConflictError("Publication is not eligible for indexing retry");
+    }
+    const result = await this.deps.transactions.indexPublication(publication, document, proof, this.deps.clock);
+    if (result !== "updated") throw new PlatformConflictError("Publication or access changed; retry");
+    const updated = (await this.deps.reader.listPublications(workspaceId, documentId))
+      .find((item) => item.id === publicationId);
+    if (!updated) throw new PlatformNotFoundError("Publication not found");
     return updated;
   }
 

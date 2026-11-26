@@ -77,6 +77,38 @@ describe("shared demo runtime", () => {
     await expect(runtime.state.sources.previewSource(maya, "workspace-engineering", expansive)).rejects.toThrow();
   });
 
+  it("requires explicit Confluence page or page-tree sharing and uses stable page identifiers", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const admin = { principalId: "user-olivia", organisationId: demoOrganisation.id, requestId: "request" };
+    const maya = { ...admin, principalId: "user-maya" };
+    const connector = await runtime.state.sources.createOrganisationConnector(admin,
+      { name: "Managed Confluence", provider: "confluence", configuration: { accountLabel: "" } });
+    const page = connector.resources.find((resource) => resource.providerResourceId === "page-checkout-architecture");
+    const tree = connector.resources.find((resource) => resource.providerResourceId === "tree:page-checkout-architecture");
+    if (!page || !tree) throw new Error("Missing synthetic Confluence page resources");
+    const share = (resourceId: string, expectedRevision: number | null) =>
+      runtime.state.sources.saveOrganisationShare(admin, connector.id, {
+        workspaceId: "workspace-engineering", resourceIds: [resourceId], status: "active", expectedRevision
+      });
+    const pageSelection = (includeChildren: boolean) => ({
+      name: "Checkout architecture", type: "confluence" as const, connectorId: connector.id,
+      configuration: { pageUrl: null, space: null, pageId: "page-checkout-architecture", includeChildren }
+    });
+
+    await share(page.id, null);
+    const selectedPage = await runtime.state.sources.previewSource(maya, "workspace-engineering", pageSelection(false));
+    expect(selectedPage.items.map((item) => item.externalResourceId)).toEqual(["page-checkout-architecture"]);
+    await expect(runtime.state.sources.previewSource(maya, "workspace-engineering", pageSelection(true))).rejects.toThrow();
+    await expect(runtime.state.sources.previewSource(maya, "workspace-engineering", {
+      ...pageSelection(false), configuration: { ...pageSelection(false).configuration, pageUrl: "https://example.test/page" }
+    })).rejects.toThrow();
+
+    await share(tree.id, 1);
+    const selectedTree = await runtime.state.sources.previewSource(maya, "workspace-engineering", pageSelection(true));
+    expect(selectedTree.items.map((item) => item.externalResourceId)).toEqual(["tree:page-checkout-architecture"]);
+    await expect(runtime.state.sources.previewSource(maya, "workspace-engineering", pageSelection(false))).rejects.toThrow();
+  });
+
   it("rechecks original managed resources for snapshots, ingestion and refinement after share changes", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
     const session = await runtime.state.authentication.login("maya@example.test", demoPassword, "client", "request");
@@ -489,7 +521,8 @@ describe("shared demo runtime", () => {
     const revision = revisions[0];
     if (!revision) throw new Error("Missing knowledge revision fixture");
     expect(document).toMatchObject({
-      collectionId: collection.id, status: "draft", currentDraftRevisionId: revision.id, publishedRevisionId: null
+      collectionId: collection.id, status: "draft", currentDraftRevisionId: revision.id,
+      publishedRevisionId: null, searchableRevisionId: null
     });
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(revision.markdown));
     expect(Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")).toBe(revision.contentHash);
@@ -507,7 +540,7 @@ describe("shared demo runtime", () => {
 
   it("loads each documented scenario and restores its fixture state", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
-    expect(new Set(demoScenarios.map((scenario) => scenario.id)).size).toBe(7);
+    expect(new Set(demoScenarios.map((scenario) => scenario.id)).size).toBe(8);
     for (const scenario of demoScenarios) {
       await runtime.load(scenario.id);
       expect(runtime.scenario).toBe(scenario.id);

@@ -115,6 +115,35 @@ test("shares a simulated organisation connector with a managed workspace", async
   await expect(page.getByText("Shared browser source")).toHaveCount(0);
 });
 
+test("selects explicitly shared Confluence pages and page trees in Managed mode", async ({ page }) => {
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Organisation", exact: true }).click();
+  await page.getByLabel("Organisation connector name").fill("Browser shared Confluence");
+  await page.getByLabel("Organisation connector provider").selectOption("confluence");
+  await page.getByRole("button", { name: "Create organisation connector" }).click();
+  const card = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "Browser shared Confluence (confluence)" })
+  });
+  await expect(card).toBeVisible();
+  await card.getByLabel("Share workspace").selectOption("workspace-engineering");
+  await card.getByLabel("Checkout architecture page", { exact: true }).check();
+  await card.getByLabel("Checkout architecture page tree", { exact: true }).check();
+  await card.getByRole("button", { name: "Save connector share" }).click();
+  await expect(card.getByText("Share status: active")).toBeVisible();
+
+  await signOut(page);
+  await signIn(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-engineering");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await page.getByLabel("Source type").selectOption("confluence");
+  await page.getByLabel("Source name").fill("Shared page tree");
+  await page.getByRole("combobox", { name: "Connector", exact: true }).selectOption({ label: "Browser shared Confluence" });
+  await page.getByLabel("Shared resource").selectOption({ label: "Checkout architecture page tree" });
+  await page.getByRole("button", { name: "Preview selection" }).click();
+  await expect(page.getByText("Synthetic Confluence page tree", { exact: false })).toBeVisible();
+});
+
 test("allows an organisation owner to restrict and restore independent connectors", async ({ page }) => {
   await signOut(page);
   await signIn(page, "olivia");

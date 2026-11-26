@@ -15,7 +15,7 @@ export const KnowledgeDocumentDto = z.object({
   id, organisationId: id, workspaceId: id, collectionId: id, title: z.string().trim().min(1).max(200),
   slug: z.string().min(1).max(200).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   description: z.string().max(1000), tags, status: z.enum(KnowledgeDocumentStatuses),
-  currentDraftRevisionId: id.nullable(), publishedRevisionId: id.nullable(),
+  currentDraftRevisionId: id.nullable(), publishedRevisionId: id.nullable(), searchableRevisionId: id.nullable().default(null),
   sourceNote: z.object({ id, version: z.number().int().positive() }).strict().nullable(),
   refinerySource: z.object({ sourceId: id, sessionId: id }).strict().nullable().default(null),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp, archivedAt: timestamp.nullable()

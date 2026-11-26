@@ -28,7 +28,6 @@ export function EvaluationsPanel({ client, workspace, userId }: {
   const [description, setDescription] = useState("");
   const [cases, setCases] = useState<CaseInput[]>([]);
   const [query, setQuery] = useState("");
-  const [principalId, setPrincipalId] = useState(userId);
   const [availability, setAvailability] = useState<"sufficient" | "insufficient">("sufficient");
   const [relevantDocumentId, setRelevantDocumentId] = useState("");
   const [relevance, setRelevance] = useState(3);
@@ -51,21 +50,21 @@ export function EvaluationsPanel({ client, workspace, userId }: {
   }
   const addCase = () => {
     setCases((previous) => [...previous, {
-      query, principalId, expectedEvidenceAvailability: availability, expectedCitationRevisionIds: [],
+      query, principalId: userId, expectedEvidenceAvailability: availability, expectedCitationRevisionIds: [],
       relevanceLabels: relevantDocumentId ? [{ documentId: relevantDocumentId, chunkId: null, relevance }] : []
     }]);
     setQuery(""); setRelevantDocumentId("");
   };
   return <section><h2>Knowledge Evaluations</h2>
     <p>Deterministic retrieval evaluation over published documents; vector and hybrid strategies use a simulated
-      embedding. Requires permission management access; cases run as their principal and report metrics only.</p>
+      embedding. Requires permission management access; each case runs as the current user and reports metrics only.</p>
     <ErrorMessage error={datasets.error || runs.error} />
     <div className="card stack"><h3>Create evaluation dataset</h3>
       <label>Dataset name<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
       <label>Description<input maxLength={1000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <h4>Add case</h4>
       <label>Query<input maxLength={10000} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-      <label>Principal user ID<input maxLength={128} value={principalId} onChange={(event) => setPrincipalId(event.target.value)} /></label>
+      <p>Evaluation principal: current user</p>
       <label>Expected evidence<select value={availability}
         onChange={(event) => setAvailability(event.target.value === "insufficient" ? "insufficient" : "sufficient")}>
         <option value="sufficient">sufficient</option><option value="insufficient">insufficient</option>
@@ -74,7 +73,7 @@ export function EvaluationsPanel({ client, workspace, userId }: {
         onChange={(event) => setRelevantDocumentId(event.target.value)} /></label>
       <label>Relevance (0-3)<input type="number" min={0} max={3} value={relevance}
         onChange={(event) => setRelevance(Math.min(3, Math.max(0, Number(event.target.value) || 0)))} /></label>
-      <button type="button" className="secondary" disabled={!query.trim() || !principalId} onClick={addCase}>Add case</button>
+      <button type="button" className="secondary" disabled={!query.trim()} onClick={addCase}>Add case</button>
       <ul>{cases.map((item, index) => <li key={index}>{item.query} · {item.principalId} · {item.expectedEvidenceAvailability}
         {item.relevanceLabels.length > 0 && ` · relevant: ${item.relevanceLabels[0]?.documentId}`}</li>)}</ul>
       <button type="button" disabled={create.isPending || !name.trim() || cases.length === 0}

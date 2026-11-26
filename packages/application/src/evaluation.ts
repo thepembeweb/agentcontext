@@ -1,6 +1,6 @@
 import { RetrievalStrategies, type EvaluationCase, type EvaluationDataset, type EvaluationRun, type RetrievalMetrics, type RetrievalResult } from "@agentcontext/domain";
 import type {
-  AccountRepository, AuthorisationService, Clock, EvaluationDirectory, EvaluationTransactions, IdGenerator, WorkspaceDirectory
+  AuthorisationService, Clock, EvaluationDirectory, EvaluationTransactions, IdGenerator, WorkspaceDirectory
 } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
 import type { RetrievalService } from "./retrieval";
@@ -10,68 +10,91 @@ type CaseInput = Omit<EvaluationCase, "id">;
 export interface DatasetInput { name: string; description: string; cases: CaseInput[] }
 export interface RunInput { datasetId: string; strategy: (typeof RetrievalStrategies)[number]; topK: number }
 
-function clamp(value: number): number {
-  return Math.min(1, Math.max(0, value));
-}
-
 function gain(relevance: number, rank: number): number {
   return (2 ** relevance - 1) / Math.log2(rank + 1);
 }
 
-/** Deterministic retrieval metrics for one case; metrics are null when no relevant labels define them. */
+function targetKey(label: CaseInput["relevanceLabels"][number]): string {
+  return label.chunkId === null ? `document:${label.documentId}` : `chunk:${label.documentId}:${label.chunkId}`;
+}
+
+/** Standard fixed-k metrics; a document-level label credits at most one result chunk per document. */
 export function caseMetrics(testCase: CaseInput, results: readonly Pick<RetrievalResult, "documentId" | "chunkId">[],
   topK: number): RetrievalMetrics {
   const relevant = testCase.relevanceLabels.filter((label) => label.relevance > 0);
+  const topResults = results.slice(0, topK);
   const matches = (label: CaseInput["relevanceLabels"][number], result: Pick<RetrievalResult, "documentId" | "chunkId">) =>
     label.documentId === result.documentId && (label.chunkId === null || label.chunkId === result.chunkId);
   if (relevant.length === 0) {
     return { precisionAtK: null, recallAtK: null, hitRateAtK: null, reciprocalRank: null, ndcgAtK: null };
   }
-  const relevantResults = results.filter((result) => relevant.some((label) => matches(label, result)));
-  const matchedLabels = relevant.filter((label) => results.some((result) => matches(label, result)));
-  const firstRank = results.findIndex((result) => relevant.some((label) => matches(label, result))) + 1;
-  const dcg = results.reduce((total, result, index) => {
-    const best = Math.max(0, ...testCase.relevanceLabels.filter((label) => matches(label, result)).map((label) => label.relevance));
+  const credited = new Set<string>();
+  let relevantResultCount = 0;
+  let firstRank = 0;
+  const dcg = topResults.reduce((total, result, index) => {
+    const available = relevant.filter((label) => matches(label, result) && !credited.has(targetKey(label)));
+    if (available.length === 0) return total;
+    const best = available.reduce((maximum, label) => Math.max(maximum, label.relevance), 0);
+    const bestLabel = available.find((label) => label.relevance === best);
+    if (!bestLabel) return total;
+    credited.add(targetKey(bestLabel));
+    relevantResultCount++;
+    if (firstRank === 0) firstRank = index + 1;
     return total + gain(best, index + 1);
   }, 0);
-  const ideal = [...testCase.relevanceLabels.map((label) => label.relevance)].sort((left, right) => right - left)
+  const ideal = relevant.map((label) => label.relevance).sort((left, right) => right - left)
     .slice(0, topK).reduce((total, relevance, index) => total + gain(relevance, index + 1), 0);
+  const idcg = ideal;
+  const matchedTargets = credited.size;
   return {
-    precisionAtK: clamp(relevantResults.length / Math.max(results.length, 1)),
-    recallAtK: clamp(matchedLabels.length / relevant.length),
-    hitRateAtK: relevantResults.length > 0 ? 1 : 0,
-    reciprocalRank: firstRank > 0 ? clamp(1 / firstRank) : 0,
-    ndcgAtK: ideal > 0 ? clamp(dcg / ideal) : null
+    precisionAtK: relevantResultCount / topK,
+    recallAtK: matchedTargets / relevant.length,
+    hitRateAtK: relevantResultCount > 0 ? 1 : 0,
+    reciprocalRank: firstRank > 0 ? 1 / firstRank : 0,
+    ndcgAtK: idcg > 0 ? dcg / idcg : null
   };
 }
 
 function aggregate(results: readonly { metrics: RetrievalMetrics }[]): RetrievalMetrics | null {
   if (results.length === 0) return null;
-  const keys = ["precisionAtK", "recallAtK", "hitRateAtK", "reciprocalRank", "ndcgAtK"] as const;
-  const totals = Object.fromEntries(keys.map((key) => {
+  type MetricKey = "precisionAtK" | "recallAtK" | "hitRateAtK" | "reciprocalRank" | "ndcgAtK";
+  const average = (key: MetricKey) => {
     const values = results.map((result) => result.metrics[key]).filter((value): value is number => value !== null);
-    return [key, values.length ? clamp(values.reduce((sum, value) => sum + value, 0) / values.length) : null];
-  }));
-  return totals as unknown as RetrievalMetrics;
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+  };
+  return {
+    precisionAtK: average("precisionAtK"),
+    recallAtK: average("recallAtK"),
+    hitRateAtK: average("hitRateAtK"),
+    reciprocalRank: average("reciprocalRank"),
+    ndcgAtK: average("ndcgAtK")
+  };
 }
 
 export class EvaluationService {
   constructor(private readonly deps: {
     reader: EvaluationDirectory; transactions: EvaluationTransactions; retrieval: RetrievalService;
-    accounts: AccountRepository; workspaces: WorkspaceDirectory; authorisation: AuthorisationService;
+    workspaces: WorkspaceDirectory; authorisation: AuthorisationService;
     clock: Clock; ids: IdGenerator; audit: AuditService;
   }) {}
 
   async listDatasets(actor: RequestActor, workspaceId: string): Promise<readonly EvaluationDataset[]> {
     await this.requireWorkspace(workspaceId);
     await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
-    return this.deps.reader.listDatasets(workspaceId);
+    const datasets = await this.deps.reader.listDatasets(workspaceId);
+    const accessible = await this.accessibleDatasetIds(actor, workspaceId, datasets);
+    return datasets.filter((dataset) => accessible.has(dataset.id));
   }
 
   async listRuns(actor: RequestActor, workspaceId: string): Promise<readonly EvaluationRun[]> {
     await this.requireWorkspace(workspaceId);
     await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
-    return this.deps.reader.listRuns(workspaceId);
+    const runs = await this.deps.reader.listRuns(workspaceId);
+    const datasets = await Promise.all([...new Set(runs.map((run) => run.datasetId))]
+      .map((id) => this.deps.reader.findDataset(workspaceId, id)));
+    const accessible = await this.accessibleDatasetIds(actor, workspaceId,
+      datasets.filter((dataset): dataset is EvaluationDataset => dataset !== null));
+    return runs.filter((run) => accessible.has(run.datasetId));
   }
 
   async createDataset(actor: RequestActor, workspaceId: string, input: DatasetInput): Promise<EvaluationDataset> {
@@ -94,10 +117,10 @@ export class EvaluationService {
           !["sufficient", "insufficient"].includes(item.expectedEvidenceAvailability)) {
         throw new PlatformInvalidInputError("Invalid evaluation case");
       }
-      const principal = await this.deps.accounts.findById(item.principalId);
-      if (!principal || principal.user.organisationId !== actor.organisationId) {
-        throw new PlatformInvalidInputError("Evaluation case principal is not in this organisation");
-      }
+      if (item.principalId !== actor.principalId) throw new PlatformInvalidInputError("Invalid evaluation case");
+    }
+    if (!await this.casesAreAccessible(actor, workspaceId, input.cases)) {
+      throw new PlatformInvalidInputError("Invalid evaluation dataset");
     }
     const dataset: EvaluationDataset = {
       id: this.deps.ids.next("evaluation-dataset"), workspaceId, name, description: input.description, version: 1,
@@ -125,10 +148,13 @@ export class EvaluationService {
     }
     const dataset = await this.deps.reader.findDataset(workspaceId, input.datasetId);
     if (!dataset) throw new PlatformNotFoundError("Evaluation dataset not found");
+    if (!(await this.accessibleDatasetIds(actor, workspaceId, [dataset])).has(dataset.id)) {
+      throw new PlatformNotFoundError("Evaluation dataset not found");
+    }
     const createdAt = this.deps.clock.now().toISOString();
     const results: EvaluationRun["results"] = [];
     for (const testCase of dataset.cases) {
-      const retrieved = await this.deps.retrieval.preview({ ...actor, principalId: testCase.principalId }, workspaceId,
+      const retrieved = await this.deps.retrieval.preview(actor, workspaceId,
         { query: testCase.query, strategy: input.strategy, topK: input.topK });
       const failureCategory = testCase.expectedEvidenceAvailability === "sufficient" && retrieved.length === 0
         ? "missing-evidence"
@@ -158,5 +184,26 @@ export class EvaluationService {
 
   private async requireWorkspace(workspaceId: string): Promise<void> {
     if (!await this.deps.workspaces.findById(workspaceId)) throw new PlatformNotFoundError("Workspace not found");
+  }
+
+  private async accessibleDatasetIds(actor: RequestActor, workspaceId: string,
+    datasets: readonly EvaluationDataset[]): Promise<ReadonlySet<string>> {
+    const references = await this.deps.retrieval.accessibleReferenceIds(actor, workspaceId);
+    return new Set(datasets.filter((dataset) => dataset.workspaceId === workspaceId &&
+      dataset.cases.every((testCase) => this.caseIsAccessible(actor, testCase, references))
+    ).map((dataset) => dataset.id));
+  }
+
+  private async casesAreAccessible(actor: RequestActor, workspaceId: string, cases: readonly CaseInput[]): Promise<boolean> {
+    const references = await this.deps.retrieval.accessibleReferenceIds(actor, workspaceId);
+    return cases.every((testCase) => this.caseIsAccessible(actor, testCase, references));
+  }
+
+  private caseIsAccessible(actor: RequestActor, testCase: CaseInput,
+    references: Awaited<ReturnType<RetrievalService["accessibleReferenceIds"]>>): boolean {
+    return testCase.principalId === actor.principalId &&
+      testCase.relevanceLabels.every((label) => references.documentIds.has(label.documentId) &&
+        (label.chunkId === null || references.chunkIds.has(label.chunkId))) &&
+      testCase.expectedCitationRevisionIds.every((revisionId) => references.revisionIds.has(revisionId));
   }
 }

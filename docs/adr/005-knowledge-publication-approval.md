@@ -28,11 +28,11 @@ workspace owner status; it never bypasses publication permission. A single
 member does not relax these rules.
 
 Revalidate the effective policy and reviewer eligibility when approving and
-publishing. When a policy change makes an unpublished self-approval ineligible,
-preserve and invalidate the approval, return the revision to awaiting review,
-and require a new independent approval. Later policy relaxation does not
-reinstate it. Existing publications are not automatically unpublished. Editing
-creates a new revision requiring its own approval.
+publishing. When policy tightening or a reviewer becoming ineligible invalidates
+an unpublished approval, preserve and invalidate the approval, return the
+revision to awaiting review, and require a new eligible approval. Later policy
+relaxation does not reinstate it. Existing publications are not automatically
+unpublished. Editing creates a new revision requiring its own approval.
 
 Audit policy changes, approvals, invalidations, reapprovals and publications
 without recording source content. Approval audit data includes reviewer, author,
@@ -40,9 +40,15 @@ policy, revision ID and whether it was self-approval. Apply equivalent rules in
 browser mock and simulated modes with atomic state changes and authorization
 revalidation.
 
-Publication does not independently verify claims, grant access to restricted
-sources, or itself implement indexing or retrieval. Source restrictions and
-provenance must continue to apply to derived revisions and publications.
+Publication does not independently verify claims or grant access to restricted
+sources. Indexing has an explicit per-publication state separate from review and
+document lifecycle. The document's latest published revision is distinct from
+its active searchable revision. A replacement becomes searchable only after
+deterministic local indexing succeeds; a failed replacement leaves the prior
+authorized indexed revision active and can be retried. The mock adapter supports
+a deterministic failure schedule; no external indexing service is used. Source
+restrictions and provenance must continue to apply to derived revisions and
+publications.
 
 ## Connector migration
 Use the approved [connector access modes](../../specs/12-connector-access-modes.md)
@@ -60,5 +66,5 @@ restriction is deliberately narrow and does not implement the M4 policy engine.
 The organisation restriction and its audit are persisted with identity state.
 Workspace configuration and publication records are ephemeral like other
 workspace data. Setting a policy does not itself create, approve or publish a
-revision. Refinery drafts are not yet converted into documents, and publication
-does not make revisions searchable.
+revision. Refinery handoff creates an unpublished document draft; approval and
+publication remain separate from indexing and search activation.

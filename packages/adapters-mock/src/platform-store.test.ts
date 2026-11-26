@@ -219,7 +219,7 @@ describe("in-memory platform transactions", () => {
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: "collection",
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const revision = {
@@ -262,7 +262,7 @@ describe("in-memory platform transactions", () => {
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: actualCollection.id,
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const draft = {
@@ -297,7 +297,7 @@ describe("in-memory platform transactions", () => {
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: "collection",
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const draft = {

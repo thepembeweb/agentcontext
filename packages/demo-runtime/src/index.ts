@@ -38,7 +38,8 @@ export const demoScenarios = [
   { id: "suspended-account", name: "Suspended account", description: "Try signing in as the suspended demo user." },
   { id: "temporary-password", name: "Temporary-password login", description: "Sign in as the temporary demo user and replace the password." },
   { id: "cross-workspace-denial", name: "Cross-workspace denial", description: "Sign in as Jordan and try accessing a workspace without membership." },
-  { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." }
+  { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." },
+  { id: "indexing-failure", name: "Indexing failure and retry", description: "The next publication indexing attempt fails deterministically and can be retried." }
 ].map((scenario) => DemoScenario.parse(scenario));
 
 const fixtureHashCache = new WeakMap<PasswordHasher, Promise<{ users: string[]; dummy: string }>>();
@@ -68,6 +69,7 @@ function seedEvent(id: string, workspaceId: string, resourceType: string, resour
 async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdType, repository: DurableIdentityRepository) {
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot });
+  if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
   const audit = new AuditService(identity.audit, options.clock, ids);
@@ -182,7 +184,7 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
   const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge });
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
-    accounts: identity.accounts, workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
+    workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit

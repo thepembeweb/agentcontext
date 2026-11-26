@@ -89,7 +89,8 @@ export const demoKnowledgeDrafts: readonly { document: KnowledgeDocument; revisi
     id: "document-checkout-architecture", organisationId: demoOrganisationId, workspaceId: "workspace-checkout",
     collectionId: "collection-checkout", title: "Checkout Architecture", slug: "checkout-architecture",
     description: "An incomplete synthetic architecture draft.", tags: ["checkout"], status: "draft",
-    currentDraftRevisionId: "revision-checkout-1", publishedRevisionId: null, sourceNote: null, refinerySource: null,
+    currentDraftRevisionId: "revision-checkout-1", publishedRevisionId: null, searchableRevisionId: null,
+    sourceNote: null, refinerySource: null,
     createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp, archivedAt: null
   },
   revision: {

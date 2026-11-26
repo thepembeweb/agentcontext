@@ -16,7 +16,11 @@ const simulatedResources = {
   jira: [{ providerResourceId: "project-checkout", name: "Checkout project", kind: "project" },
     { providerResourceId: "project-inventory", name: "Inventory project", kind: "project" }],
   confluence: [{ providerResourceId: "space-checkout", name: "Checkout space", kind: "space" },
-    { providerResourceId: "space-inventory", name: "Inventory space", kind: "space" }]
+    { providerResourceId: "space-inventory", name: "Inventory space", kind: "space" },
+    { providerResourceId: "page-checkout-architecture", name: "Checkout architecture page", kind: "page" },
+    { providerResourceId: "tree:page-checkout-architecture", name: "Checkout architecture page tree", kind: "page-tree" },
+    { providerResourceId: "page-inventory-operations", name: "Inventory operations page", kind: "page" },
+    { providerResourceId: "tree:page-inventory-operations", name: "Inventory operations page tree", kind: "page-tree" }]
 } as const;
 
 async function hash(value: string): Promise<string> {
@@ -452,8 +456,11 @@ export class SourceService {
       if (connector.ownership.type === "organisation" && !managedScope) throw new PlatformNotFoundError("Source selection not found");
       const managedSelection = managedSourceResource(input);
       const selection = JSON.stringify({ type: input.type, configuration: input.configuration });
-      const externalResourceId = await hash(selection);
-      const content = `# Synthetic ${input.type} content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n`;
+      const externalResourceId = managedSelection?.kind === "page" || managedSelection?.kind === "page-tree"
+        ? managedSelection.providerResourceId : await hash(selection);
+      const content = input.type === "confluence" && input.configuration.pageId
+        ? `# Synthetic Confluence ${input.configuration.includeChildren ? "page tree" : "page"}\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n`
+        : `# Synthetic ${input.type} content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n`;
       items.push({ externalResourceId, sourceLocator: `simulated:${input.type}:${externalResourceId}`, externalRevision: "fixture-1",
         title: input.name, content, contentHash: await hash(content), sourceUpdatedAt: null,
         metadata: { kind: "connector", resourceId: connector.id,

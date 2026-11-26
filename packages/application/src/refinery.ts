@@ -273,7 +273,7 @@ export class RefineryService {
     const revisionId = this.deps.ids.next("revision");
     const document: KnowledgeDocument = { id: documentId, organisationId: actor.organisationId, workspaceId,
       collectionId: collection.id, title: input.title.trim(), slug: input.slug, description: input.description,
-      tags: [...input.tags], status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null,
+      tags: [...input.tags], status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null, searchableRevisionId: null,
       sourceNote: null, refinerySource: { sourceId: job.sourceId, sessionId: id },
       createdBy: actor.principalId, createdAt: now, updatedAt: now, archivedAt: null };
     const revision: DocumentRevision = { id: revisionId, documentId: documentId, workspaceId, revisionNumber: 1,

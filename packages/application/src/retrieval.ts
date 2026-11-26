@@ -57,7 +57,14 @@ export class RetrievalService {
 
   async search(actor: RequestActor, workspaceId: string, input: RetrievalInput): Promise<RetrievalResult[]> {
     const documents = await this.deps.knowledge.listDocuments(actor, workspaceId);
-    return this.rank(workspaceId, documents, input);
+    const results = await this.rank(workspaceId, documents, input);
+    const currentDocuments = await this.deps.knowledge.listDocuments(actor, workspaceId);
+    const current = new Map(currentDocuments.map((document) => [document.id, document]));
+    return results.filter((result) => {
+      const document = current.get(result.documentId);
+      return document?.status !== "archived" && document?.archivedAt === null &&
+        document.searchableRevisionId === result.revisionId;
+    });
   }
 
   /** Non-auditing retrieval preview for authorised evaluation runs; denial yields no results. */
@@ -66,12 +73,37 @@ export class RetrievalService {
     return this.rank(workspaceId, documents, input);
   }
 
+  async accessibleReferenceIds(actor: RequestActor, workspaceId: string): Promise<{
+    documentIds: ReadonlySet<string>;
+    revisionIds: ReadonlySet<string>;
+    chunkIds: ReadonlySet<string>;
+  }> {
+    const documents = await this.deps.knowledge.previewAccessibleDocuments(actor, workspaceId);
+    const activeDocuments = new Map(documents
+      .filter((document) => document.status !== "archived" && document.archivedAt === null &&
+        document.searchableRevisionId !== null)
+      .map((document) => [document.id, document.searchableRevisionId!]));
+    const publications = new Set((await this.deps.publications.listAllPublications(workspaceId))
+      .filter((item) => (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed")
+      .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
+    const chunks = (await this.deps.chunks.listChunks(workspaceId)).filter((chunk) =>
+      activeDocuments.get(chunk.documentId) === chunk.revisionId &&
+      publications.has(`${chunk.documentId}\u0000${chunk.revisionId}\u0000${chunk.publicationId}`));
+    return {
+      documentIds: new Set(chunks.map((chunk) => chunk.documentId)),
+      revisionIds: new Set(chunks.map((chunk) => chunk.revisionId)),
+      chunkIds: new Set(chunks.map((chunk) => chunk.id))
+    };
+  }
+
   private async rank(workspaceId: string, documents: readonly KnowledgeDocument[], input: RetrievalInput): Promise<RetrievalResult[]> {
     const published = new Map(documents
-      .filter((document) => document.status === "published" && document.publishedRevisionId !== null)
+      .filter((document) => document.status !== "archived" && document.archivedAt === null &&
+        document.searchableRevisionId !== null)
       .map((document) => [document.id, document]));
     const publications = new Set((await this.deps.publications.listAllPublications(workspaceId))
-      .filter((item) => item.status === "published").map((item) => item.id));
+      .filter((item) => (item.status === "published" || item.status === "superseded") &&
+        item.indexingStatus === "indexed").map((item) => item.id));
     const terms = tokenize(input.query);
     const queryVector = input.strategy === "lexical" ? null : embedText(input.query);
     const chunks = await this.deps.chunks.listChunks(workspaceId);
@@ -79,7 +111,7 @@ export class RetrievalService {
     for (const chunk of chunks) {
       if (!publications.has(chunk.publicationId)) continue;
       const document = published.get(chunk.documentId);
-      if (!document || document.publishedRevisionId !== chunk.revisionId) continue;
+      if (!document || document.searchableRevisionId !== chunk.revisionId) continue;
       const text = `${chunk.content}\n${chunk.metadata.title ?? ""}`;
       const lower = text.toLowerCase();
       const lexical = terms.reduce((total, term) => total + (lower.includes(term) ? 1 : 0), 0) / Math.max(terms.length, 1);

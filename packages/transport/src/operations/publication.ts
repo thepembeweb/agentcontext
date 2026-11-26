@@ -51,7 +51,14 @@ export function publicationOperations(service: () => Promise<PublicationService>
       if (!params.success || !apiContract.archivePublication.body.safeParse(parseBody(request.body)).success) return invalid();
       await (await service()).archive(user, params.data.id, params.data.documentId, params.data.publicationId);
       return { status: 204, body: null };
+    },
+    retryPublicationIndexing: async (request) => {
+      const user = await actor(request, await authentication(), true);
+      const params = apiContract.retryPublicationIndexing.pathParams.safeParse(request.params);
+      if (!params.success || !apiContract.retryPublicationIndexing.body.safeParse(parseBody(request.body)).success) return invalid();
+      const publication = await (await service()).retryIndexing(user, params.data.id, params.data.documentId, params.data.publicationId);
+      return { status: 200, body: { data: publication } };
     }
   } satisfies Record<"listPublicationReviews" | "listDocumentPublications" | "submitPublicationReview" | "requestPublicationChanges" |
-    "approvePublicationReview" | "publishReview" | "archivePublication", Handler>;
+    "approvePublicationReview" | "publishReview" | "archivePublication" | "retryPublicationIndexing", Handler>;
 }

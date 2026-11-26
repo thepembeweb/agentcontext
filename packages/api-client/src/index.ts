@@ -15,7 +15,7 @@ import {
   KnowledgeSourceInput, KnowledgeSourceResponse, KnowledgeSourcesResponse, SourcePreviewResponse, SourceSnapshotsResponse, SourceSyncResponse,
   IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse,
   RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryConversionInput, RefineryResponse, RefineriesResponse,
-  PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
+  PublicationResponse, PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
   EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
@@ -208,6 +208,11 @@ export class AgentContextApiClient {
     const response = await this.client.publishReview({ params: { id, reviewId }, body: { expectedVersion } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return PublicationReviewResponse.parse(response.body).data;
+  }
+  async retryPublicationIndexing(id: string, documentId: string, publicationId: string) {
+    const response = await this.client.retryPublicationIndexing({ params: { id, documentId, publicationId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationResponse.parse(response.body).data;
   }
   async archivePublication(id: string, documentId: string, publicationId: string) {
     const response = await this.client.archivePublication({ params: { id, documentId, publicationId }, body: {} });

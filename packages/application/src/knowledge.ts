@@ -191,7 +191,7 @@ export class KnowledgeService {
     const document: KnowledgeDocument = {
       id, organisationId: actor.organisationId, workspaceId, collectionId: collection.id,
       title: input.title.trim(), slug: input.slug, description: input.description, tags: [...input.tags],
-      status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null,
+      status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null, searchableRevisionId: null,
       sourceNote: source ? { id: source.note.id, version: source.note.version } : null,
       refinerySource: null,
       createdBy: actor.principalId, createdAt: now, updatedAt: now, archivedAt: null

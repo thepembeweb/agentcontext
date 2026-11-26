@@ -27,6 +27,7 @@ export interface KnowledgeDocument {
   status: (typeof KnowledgeDocumentStatuses)[number];
   currentDraftRevisionId: string | null;
   publishedRevisionId: string | null;
+  searchableRevisionId: string | null;
   sourceNote: { id: string; version: number } | null;
   refinerySource: { sourceId: string; sessionId: string } | null;
   createdBy: string;

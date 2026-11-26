@@ -65,14 +65,18 @@ files without a policy default to allowing Independent connectors.
 
 Organisation owners can create simulated GitHub, Jira and Confluence
 connectors, each with a synthetic installation and stable synthetic repository,
-project or space identifiers. They can explicitly share selected resources
+project, space, page or page-tree identifiers. They can explicitly share selected resources
 with Managed workspaces using the read capability, update shares with optimistic
 revision checks and revoke them. Workspace members see only shared resources
 for connectors they are authorised to read; organisation administration does
-not confer workspace resource access. Managed source selection uses the shared
-repository, project or space identifier. Managed Jira JQL and individual
-Confluence page/URL selections are rejected because their scope cannot be
-verified against the synthetic catalog. Connector and share changes are audited.
+not confer workspace resource access. Managed source selection uses the shared repository, project, space or
+Confluence page/page-tree identifier. The synthetic Confluence catalog exposes
+stable page IDs and distinct `tree:<page-id>` resources; selecting a page tree
+requires an explicit share of that tree resource and does not inherit from a
+page-only share. Managed Jira JQL, individual issue and Confluence URL
+selections remain rejected because their scope cannot be verified against the
+synthetic catalog. No external URL is fetched. Connector and share changes are
+audited.
 
 Shared source resolution checks workspace mode, membership, connector grants,
 share status, selected resource and read capability. Share changes advance the

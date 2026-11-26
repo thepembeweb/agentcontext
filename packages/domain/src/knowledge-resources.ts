@@ -14,6 +14,7 @@ export const IngestionStages = [
 export const VerificationStatuses = ["unverified", "supported", "disputed", "verified", "rejected"] as const;
 export const RefinementSessionStatuses = ["active", "awaiting-answer", "in-review", "completed", "cancelled"] as const;
 export const PublicationStatuses = ["published", "superseded", "archived"] as const;
+export const IndexingStatuses = ["pending", "indexing", "indexed", "failed"] as const;
 export const RetrievalStrategies = ["lexical", "vector", "hybrid"] as const;
 export const EvaluationRunStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
 
@@ -42,9 +43,15 @@ export function managedSourceResource(selection: SourceSelection): { kind: Conne
   if (selection.type === "jira" && !selection.configuration.issue && !selection.configuration.jql) {
     return { kind: "project", providerResourceId: selection.configuration.project };
   }
-  if (selection.type === "confluence" && selection.configuration.space &&
-      !selection.configuration.pageUrl && !selection.configuration.pageId) {
-    return { kind: "space", providerResourceId: selection.configuration.space };
+  if (selection.type === "confluence" && !selection.configuration.pageUrl) {
+    if (selection.configuration.pageId && !selection.configuration.space) {
+      return selection.configuration.includeChildren
+        ? { kind: "page-tree", providerResourceId: `tree:${selection.configuration.pageId}` }
+        : { kind: "page", providerResourceId: selection.configuration.pageId };
+    }
+    if (selection.configuration.space && !selection.configuration.pageId) {
+      return { kind: "space", providerResourceId: selection.configuration.space };
+    }
   }
   return null;
 }
@@ -89,7 +96,7 @@ export interface ConnectorResource {
   installationId: string;
   providerResourceId: string;
   name: string;
-  kind: "repository" | "project" | "space";
+  kind: "repository" | "project" | "space" | "page" | "page-tree";
   capabilities: ("read")[];
 }
 export interface ConnectorWorkspaceShare {
@@ -242,6 +249,8 @@ export interface Publication {
   publishedBy: string;
   publishedAt: string;
   status: (typeof PublicationStatuses)[number];
+  indexingStatus: (typeof IndexingStatuses)[number];
+  indexingAttempt: number;
 }
 
 export interface PublicationApproval {

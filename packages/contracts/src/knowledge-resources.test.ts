@@ -41,7 +41,7 @@ describe("remaining knowledge resource DTOs", () => {
         questions: [{ id: "question", text: "Why?", rationale: "Missing rationale" }], answers: [],
         claimIds: ["claim"], evidenceIds: ["evidence"], unresolvedGapIds: ["gap"], draftRevisionId: null }],
       [PublicationDto, { ...common, documentId: "document", revisionId: "revision", approvedBy: "user",
-        publishedBy: "user", publishedAt: time, status: "published" }],
+        publishedBy: "user", publishedAt: time, status: "published", indexingStatus: "indexed", indexingAttempt: 1 }],
       [KnowledgeChunkDto, { ...common, collectionId: "collection", documentId: "document", revisionId: "revision",
         publicationId: "publication", content: "Example", headingPath: ["Overview"], ordinal: 0,
         contentHash: "a".repeat(64), metadata: {}, provenance: [], embeddingReference: null, indexVersion: "1" }],
