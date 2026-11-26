@@ -11,3 +11,7 @@ Baseline: 25 November 2026. Proposed contract-first/mock-first architecture. Rea
 - [08-roadmap.md](08-roadmap.md)
 - [09-copilot-instructions.md](09-copilot-instructions.md)
 - [10-milestone-0-prompt.md](10-milestone-0-prompt.md)
+
+## Runtime and delivery additions
+- [13 — Agent runtime and execution infrastructure](13-agent-runtime-execution-infrastructure.md)
+- [14 — Focused implementation package roadmap (M3–M7)](14-implementation-package-roadmap.md)
