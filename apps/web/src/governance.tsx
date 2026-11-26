@@ -1,0 +1,410 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type FormEvent } from "react";
+import { AgentContextApiClient } from "@agentcontext/api-client";
+import { CreateGrantInput, CreateWorkspaceInput, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
+import { Dialog, ErrorMessage, TemporaryPassword } from "./ui";
+
+type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
+type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
+type Role = Parameters<AgentContextApiClient["addMember"]>[1]["role"];
+type WorkspaceType = Parameters<AgentContextApiClient["createWorkspace"]>[0]["type"];
+type GrantAction = Parameters<AgentContextApiClient["evaluatePermission"]>[1]["action"];
+
+interface PanelProps {
+  client: AgentContextApiClient;
+  workspace: Workspace | undefined;
+}
+
+function useRefresh() {
+  const queryClient = useQueryClient();
+  return () => queryClient.invalidateQueries();
+}
+
+export function OverviewPanel({ client, workspaces, workspace, user, navigate }: {
+  client: AgentContextApiClient; workspaces: Workspace[]; workspace: Workspace | undefined; user: User; navigate: (view: string) => void;
+}) {
+  const owner = user.organisationRole === "organisation-owner";
+  const overview = useQuery({ queryKey: ["governance-overview"], queryFn: () => client.governanceOverview(), enabled: owner });
+  const audit = useQuery({
+    queryKey: ["audit-recent"], queryFn: () => client.listAuditEvents({ offset: 0, limit: 5 }), enabled: owner
+  });
+  const members = useQuery({
+    queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled: owner && !!workspace
+  });
+  return <>
+    <div className="page-heading"><div><p className="eyebrow">YOUR ORGANISATION</p><h2>Platform overview</h2>
+      <p>Access, workspaces and activity across your organisation.</p></div></div>
+    <div className="metric-grid">
+      <article className="metric"><span>Accessible workspaces</span><strong>{workspaces.length}</strong></article>
+      <article className="metric"><span>Agent workspaces</span><strong>{workspaces.filter((item) => item.type === "agent").length}</strong></article>
+      <article className="metric"><span>Knowledge workspaces</span><strong>{workspaces.filter((item) => item.type === "knowledge").length}</strong></article>
+      {overview.data && <article className="metric"><span>Active users</span><strong>{overview.data.activeUsers}</strong></article>}
+    </div>
+    <ErrorMessage error={overview.error} />
+    <div className="panel-grid">
+      <section className="card"><h3>Accessible workspaces</h3>
+        {workspaces.length === 0 ? <p>No workspaces are available to this account.</p> :
+          <ul className="clean-list">{workspaces.map((item) => <li key={item.id}><strong>{item.name}</strong><span>{item.type} · {item.status}{!item.access.canAccessResources ? " · Admin only" : ""}</span></li>)}</ul>}
+      </section>
+      <section className="card"><h3>Recent activity</h3>
+        {!owner ? <p>Organisation audit activity is available to organisation owners.</p> : audit.isLoading ? <p>Loading activity...</p> :
+          audit.data?.items.length ? <ul className="clean-list">{audit.data.items.map((event) =>
+            <li key={event.id}><strong>{event.action}</strong><span>{event.outcome} · {new Date(event.timestamp).toLocaleString()}</span></li>)}</ul> :
+            audit.data ? <p>No audit activity yet.</p> : null}
+        <ErrorMessage error={audit.error} />
+      </section>
+      <section className="card"><h3>Workspace membership</h3>
+        {!workspace ? <p>Select a workspace to see membership.</p> : !owner ?
+          <p>Workspace owners can manage membership from the Memberships page.</p> : <>
+            <p>{workspace.name}</p>
+            {members.isLoading && <p>Loading members...</p>}
+            <ErrorMessage error={members.error} />
+            {members.data && <p>{members.data.length} members</p>}
+          </>}
+      </section>
+    </div>
+    <div className="pillar-grid">
+      <article className="card"><h3>Knowledge</h3><p>Organise knowledge workspaces. Collections and search are planned.</p></article>
+      <article className="card"><h3>Agents</h3><p>Manage agent profiles in the selected workspace. Execution is planned.</p></article>
+      <article className="card"><h3>Governance</h3><p>Manage membership and inspect access and audit activity.</p></article>
+    </div>
+    <section className="card"><h3>Quick actions</h3><div className="actions">
+      <button className="secondary" onClick={() => navigate("Agents")}>View agents</button>
+      {owner && <button className="secondary" onClick={() => navigate("Workspaces")}>Manage workspaces</button>}
+      {owner && <button className="secondary" onClick={() => navigate("Users")}>Manage users</button>}
+    </div></section>
+  </>;
+}
+
+export function GovernanceOverview({ client, user }: { client: AgentContextApiClient; user: User }) {
+  const overview = useQuery({
+    queryKey: ["governance-overview"], queryFn: () => client.governanceOverview(),
+    enabled: user.organisationRole === "organisation-owner"
+  });
+  const events = useQuery({
+    queryKey: ["audit-recent"], queryFn: () => client.listAuditEvents({ offset: 0, limit: 8 }),
+    enabled: user.organisationRole === "organisation-owner"
+  });
+  return <section><h2>Governance overview</h2><p>Live organisation-level counts and recent activity.</p>
+    {user.organisationRole !== "organisation-owner" ? <p>Organisation-level governance is available to organisation owners.</p> : <>
+      {overview.isLoading && <p>Loading governance...</p>}<ErrorMessage error={overview.error} />
+      {overview.data && <div className="metric-grid">
+        <article className="metric"><span>Active users</span><strong>{overview.data.activeUsers}</strong></article>
+        <article className="metric"><span>Workspaces</span><strong>{overview.data.workspaceCount}</strong></article>
+        <article className="metric"><span>Memberships</span><strong>{overview.data.membershipCount}</strong></article>
+        <article className="metric"><span>Resource grants</span><strong>{overview.data.grantCount}</strong></article>
+        <article className="metric"><span>Permission denials</span><strong>{overview.data.permissionDenials}</strong></article>
+      </div>}
+      <div className="card"><h3>Recent administrative activity</h3><ErrorMessage error={events.error} />
+        {events.isLoading && <p>Loading activity...</p>}
+        {events.data?.items.length === 0 && <p>No audit activity yet.</p>}
+        {events.data && <ul className="clean-list">{events.data.items.map((event) =>
+          <li key={event.id}><strong>{event.action}</strong><span>{event.outcome} · {new Date(event.timestamp).toLocaleString()}</span></li>)}</ul>}
+      </div>
+    </>}
+  </section>;
+}
+
+export function WorkspacesPanel({ client, workspaces, workspace, onSelect, canCreate }: PanelProps & {
+  workspaces: Workspace[]; onSelect: (id: string) => void; canCreate: boolean;
+}) {
+  const refresh = useRefresh();
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [type, setType] = useState<WorkspaceType>("agent");
+  const create = useMutation({
+    mutationFn: () => client.createWorkspace({ name, description, type }),
+    onSuccess: async (created) => { setCreating(false); setName(""); setDescription(""); onSelect(created.id); await refresh(); }
+  });
+  return <section><div className="page-heading"><div><h2>Workspaces</h2><p>Manage workspace metadata and access.</p></div>
+    {canCreate && <button onClick={() => setCreating(true)}>Create workspace</button>}</div>
+    <div className="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Access</th><th /></tr></thead>
+      <tbody>{workspaces.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.type}</td><td>{item.status}</td>
+        <td>{item.access.membershipRole ? `Member: ${item.access.membershipRole}` : "Admin only"}</td>
+        <td><button className="quiet" onClick={() => onSelect(item.id)}>{workspace?.id === item.id ? "Selected" : "Select"}</button></td></tr>)}</tbody></table></div>
+    {workspace && <WorkspaceSettings key={workspace.id} client={client} workspace={workspace} />}
+    {creating && <Dialog title="Create workspace" onClose={() => setCreating(false)}>
+      <form className="stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
+        <label>Workspace name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} /></label>
+        <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
+        <label>Workspace type<select value={type} onChange={(event) => setType(CreateWorkspaceInput.shape.type.parse(event.target.value))}>
+          <option value="agent">Agent</option><option value="knowledge">Knowledge</option></select></label>
+        <ErrorMessage error={create.error} /><button disabled={create.isPending}>Create workspace</button>
+      </form>
+    </Dialog>}
+  </section>;
+}
+
+function WorkspaceSettings({ client, workspace }: { client: AgentContextApiClient; workspace: Workspace }) {
+  const refresh = useRefresh();
+  const [name, setName] = useState(workspace.name);
+  const [description, setDescription] = useState(workspace.description);
+  const update = useMutation({ mutationFn: () => client.updateWorkspace(workspace.id, { name, description }), onSuccess: refresh });
+  const archive = useMutation({ mutationFn: () => client.archiveWorkspace(workspace.id), onSuccess: refresh });
+  const canUpdate = workspace.access.permissions.includes("workspace:update");
+  const canArchive = workspace.access.permissions.includes("workspace:archive");
+  return <section className="card"><h3>Workspace settings: {workspace.name}</h3>
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
+      <label>Name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} disabled={!canUpdate} /></label>
+      <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} disabled={!canUpdate} /></label>
+      <div className="actions">{canUpdate && <button disabled={workspace.status === "archived" || update.isPending}>Save workspace</button>}
+        {canArchive && <button type="button" className="secondary" disabled={workspace.status === "archived" || archive.isPending}
+          onClick={() => { if (window.confirm(`Archive ${workspace.name}?`)) archive.mutate(); }}>Archive workspace</button>}</div>
+      <ErrorMessage error={update.error || archive.error} />
+    </form>
+  </section>;
+}
+
+export function MembersPanel({ client, workspace }: PanelProps) {
+  const refresh = useRefresh();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<Role>("viewer");
+  const [inviting, setInviting] = useState(false);
+  const [secret, setSecret] = useState("");
+  const [inviteError, setInviteError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const canRead = !!workspace?.access.permissions.includes("membership:read");
+  const canInvite = !!workspace?.access.permissions.includes("membership:invite");
+  const canUpdate = !!workspace?.access.permissions.includes("membership:update");
+  const canRemove = !!workspace?.access.permissions.includes("membership:remove");
+  const members = useQuery({
+    queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled: canRead
+  });
+  const change = useMutation({
+    mutationFn: ({ memberId, nextRole }: { memberId: string; nextRole: Role }) => client.updateMember(workspace!.id, memberId, { role: nextRole }),
+    onSuccess: refresh
+  });
+  const remove = useMutation({ mutationFn: (id: string) => client.removeMember(workspace!.id, id), onSuccess: refresh });
+  async function invite(event: FormEvent) {
+    event.preventDefault();
+    if (!workspace) return;
+    setBusy(true); setInviteError(null);
+    try {
+      const result = await client.addMember(workspace.id, { email, role });
+      setInviting(false); setEmail("");
+      if (result.temporaryPassword) setSecret(result.temporaryPassword);
+      await refresh();
+    } catch (error) { setInviteError(error); } finally { setBusy(false); }
+  }
+  return <section><div className="page-heading"><div><h2>Memberships</h2><p>Manage membership for {workspace?.name ?? "the selected workspace"}.</p></div>
+    {workspace && canInvite && <button onClick={() => setInviting(true)} disabled={workspace.status === "archived"}>Invite member</button>}</div>
+    {!workspace && <p>Select a workspace to manage members.</p>}
+    {workspace && !canRead && <p>Membership administration is not available for your role.</p>}
+    {members.isLoading && canRead && <p>Loading members...</p>}<ErrorMessage error={members.error || change.error || remove.error} />
+    {members.data && <div className="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th /></tr></thead>
+      <tbody>{members.data.map(({ membership, user }) => <tr key={membership.id}><td>{user.displayName}</td><td>{user.email}</td>
+        <td><select aria-label={`Role for ${user.displayName}`} value={membership.role} disabled={!canUpdate || workspace?.status === "archived" || change.isPending}
+          onChange={(event) => {
+            const nextRole = UpdateMemberInput.shape.role.parse(event.target.value);
+            if (window.confirm(`Change ${user.displayName}'s workspace role to ${nextRole}?`)) change.mutate({ memberId: membership.id, nextRole });
+          }}>{UpdateMemberInput.shape.role.options.map((value) => <option key={value} value={value}>{value}</option>)}</select></td>
+        <td>{user.status}</td><td>{canRemove && <button className="quiet" disabled={workspace?.status === "archived" || remove.isPending}
+          onClick={() => { if (window.confirm(`Remove ${user.displayName} from this workspace?`)) remove.mutate(membership.id); }}>Remove</button>}</td></tr>)}</tbody></table></div>}
+    {inviting && <Dialog title="Invite member" onClose={() => { setInviting(false); setInviteError(null); }}>
+      <form className="stack" onSubmit={(event) => { void invite(event); }}>
+        <p>Existing accounts keep their credentials. New accounts receive a temporary password.</p>
+        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+        <label>Workspace role<select value={role} onChange={(event) => setRole(UpdateMemberInput.shape.role.parse(event.target.value))}>
+          {UpdateMemberInput.shape.role.options.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <ErrorMessage error={inviteError} /><button disabled={busy}>Add member</button>
+      </form>
+    </Dialog>}
+    {secret && <TemporaryPassword password={secret} onClose={() => setSecret("")} />}
+  </section>;
+}
+
+export function UsersPanel({ client, workspace, currentUser }: PanelProps & { currentUser: User }) {
+  const refresh = useRefresh();
+  const [search, setSearch] = useState("");
+  const [secret, setSecret] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<User | null>(null);
+  const [displayName, setDisplayName] = useState("");
+  const users = useQuery({ queryKey: ["users"], queryFn: () => client.listUsers(), enabled: currentUser.organisationRole === "organisation-owner" });
+  const members = useQuery({
+    queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id),
+    enabled: !!workspace && currentUser.organisationRole === "organisation-owner"
+  });
+  const update = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: "active" | "suspended" | "disabled" }) => client.updateUser(id, { status }),
+    onSuccess: refresh
+  });
+  const revoke = useMutation({ mutationFn: (id: string) => client.revokeUserSessions(id), onSuccess: refresh });
+  const roleChange = useMutation({
+    mutationFn: ({ id, organisationRole }: { id: string; organisationRole: User["organisationRole"] }) =>
+      client.updateUser(id, { organisationRole }),
+    onSuccess: refresh
+  });
+  const edit = useMutation({
+    mutationFn: () => client.updateUser(editing!.id, { displayName }),
+    onSuccess: async () => { setEditing(null); await refresh(); }
+  });
+  async function resetCredentials(id: string) {
+    if (!window.confirm("Reset this user's credentials and revoke their sessions?")) return;
+    setBusy(true); setError(null);
+    try { setSecret((await client.resetUserCredentials(id)).temporaryPassword); await refresh(); }
+    catch (caught) { setError(caught); } finally { setBusy(false); }
+  }
+  const filtered = users.data?.filter((user) => `${user.displayName} ${user.email}`.toLowerCase().includes(search.toLowerCase()));
+  return <section><h2>Users</h2><p>Organisation accounts. Add or invite users from Memberships.</p>
+    {currentUser.organisationRole !== "organisation-owner" ? <p>Organisation user management requires an organisation owner.</p> : <>
+      <label className="search-label">Search users<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <ErrorMessage error={users.error || members.error || update.error || revoke.error || roleChange.error || error} />
+      {users.isLoading && <p>Loading users...</p>}
+      {filtered && <div className="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Organisation role</th>
+        <th>Selected workspace</th><th>Actions</th></tr></thead><tbody>
+        {filtered.map((user) => <tr key={user.id}><td>{user.displayName}</td><td>{user.email}</td><td>{user.status}</td>
+          <td><select aria-label={`Organisation role for ${user.displayName}`} value={user.organisationRole} disabled={roleChange.isPending}
+            onChange={(event) => {
+              const organisationRole = UserDto.shape.organisationRole.parse(event.target.value);
+              if (window.confirm(`Change ${user.displayName}'s organisation role to ${organisationRole}?`)) roleChange.mutate({ id: user.id, organisationRole });
+            }}>{UserDto.shape.organisationRole.options.map((role) => <option value={role} key={role}>{role}</option>)}</select></td>
+          <td>{!workspace ? "No workspace selected" : members.isLoading ? "Loading..." : members.error ? "Unavailable" :
+            members.data?.find((item) => item.user.id === user.id)?.membership.role ?? "Not a member"}</td>
+          <td><div className="actions">
+            <button className="quiet" onClick={() => { setEditing(user); setDisplayName(user.displayName); }}>Edit profile</button>
+            <button className="quiet" disabled={update.isPending} onClick={() => {
+              const status = user.status === "suspended" || user.status === "disabled" ? "active" : "suspended";
+              if (window.confirm(`Set ${user.displayName}'s status to ${status}?`)) update.mutate({ id: user.id, status });
+            }}>{user.status === "suspended" || user.status === "disabled" ? "Activate" : "Suspend"}</button>
+            <button className="quiet" disabled={update.isPending || user.status === "disabled"} onClick={() => {
+              if (window.confirm(`Disable ${user.displayName}?`)) update.mutate({ id: user.id, status: "disabled" });
+            }}>Disable</button>
+            <button className="quiet" disabled={revoke.isPending} onClick={() => {
+              if (window.confirm(`Revoke sessions for ${user.displayName}?`)) revoke.mutate(user.id);
+            }}>Revoke sessions</button>
+            <button className="quiet" disabled={busy} onClick={() => { void resetCredentials(user.id); }}>Reset credentials</button>
+          </div></td></tr>)}</tbody></table></div>}
+    </>}
+    {editing && <Dialog title="Edit user profile" onClose={() => setEditing(null)}>
+      <form className="stack" onSubmit={(event) => { event.preventDefault(); edit.mutate(); }}>
+        <p>{editing.email}</p><label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={100} /></label>
+        <ErrorMessage error={edit.error} /><button disabled={edit.isPending}>Save profile</button>
+      </form>
+    </Dialog>}
+    {secret && <TemporaryPassword password={secret} onClose={() => setSecret("")} />}
+  </section>;
+}
+
+export function PermissionsPanel({ client, workspace }: PanelProps) {
+  const canManage = !!workspace?.access.permissions.includes("permission:manage");
+  const permissions = useQuery({ queryKey: ["permissions", workspace?.id], queryFn: () => client.getPermissions(workspace!.id), enabled: canManage });
+  const roles = ["owner", "editor", "viewer"] as const;
+  const all = permissions.data ? [...new Set(roles.flatMap((role) => permissions.data[role]))].sort() : [];
+  return <section><h2>Roles and permissions</h2><p>Workspace roles are distinct from organisation-owner administration. Resource grants can override resource access.</p>
+    {!workspace && <p>Select a workspace.</p>}
+    {workspace && !canManage && <p>Permission management is not available for your role.</p>}<ErrorMessage error={permissions.error} />
+    {canManage && permissions.isLoading && <p>Loading permissions...</p>}
+    {permissions.data && <div className="table-wrap"><table><thead><tr><th>Permission</th><th>Description</th>{roles.map((role) => <th key={role}>{role}</th>)}</tr></thead>
+      <tbody>{all.map((permission) => <tr key={permission}><td>{permission}</td><td>{permission.replaceAll(":", " · ")}</td>{roles.map((role) =>
+        <td key={role}>{permissions.data[role].includes(permission) ? "Allowed" : "—"}</td>)}</tr>)}</tbody></table></div>}
+  </section>;
+}
+
+export function ResourceAccessPanel({ client, workspace }: PanelProps) {
+  const refresh = useRefresh();
+  const [agentId, setAgentId] = useState("");
+  const [subjectType, setSubjectType] = useState<"user" | "workspace-role">("user");
+  const [subjectId, setSubjectId] = useState("");
+  const [action, setAction] = useState<GrantAction>("agent:read");
+  const [effect, setEffect] = useState<"allow" | "deny">("deny");
+  const [decision, setDecision] = useState<{ allowed: boolean; reasonCode: string } | null>(null);
+  const enabled = !!workspace && workspace.type === "agent" && workspace.access.canAccessResources &&
+    workspace.access.permissions.includes("permission:manage");
+  const agents = useQuery({ queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id), enabled });
+  const members = useQuery({ queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled });
+  const grants = useQuery({ queryKey: ["grants", workspace?.id], queryFn: () => client.listResourceGrants(workspace!.id), enabled });
+  const chosenAgent = agentId || agents.data?.[0]?.id || "";
+  const chosenSubject = subjectId || (subjectType === "user" ? members.data?.[0]?.user.id : "viewer") || "";
+  const create = useMutation({
+    mutationFn: () => client.createResourceGrant(workspace!.id, {
+      resourceType: "agent", resourceId: chosenAgent, subjectType, subjectId: chosenSubject, actions: [action], effect, expiresAt: null
+    }),
+    onSuccess: async () => { setDecision(null); await refresh(); }
+  });
+  const remove = useMutation({ mutationFn: (id: string) => client.deleteResourceGrant(workspace!.id, id), onSuccess: refresh });
+  const evaluate = useMutation({
+    mutationFn: () => client.evaluatePermission(workspace!.id, { userId: chosenSubject, resourceType: "agent", resourceId: chosenAgent, action }),
+    onSuccess: setDecision
+  });
+  return <section><h2>Resource access</h2><p>Manage grants for supported agent resources. Other resource types are planned.</p>
+    {!enabled ? <p>Resource access management requires an agent workspace and permission to manage grants.</p> : <>
+      <ErrorMessage error={agents.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
+      {(agents.isLoading || members.isLoading || grants.isLoading) && <p>Loading resource access...</p>}
+      {agents.data && members.data && grants.data && <>
+        <form className="card stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
+          <h3>Add resource grant</h3>
+          <label>Agent<select value={chosenAgent} onChange={(event) => { setAgentId(event.target.value); setDecision(null); }}>
+            {!chosenAgent && <option value="">No accessible agents</option>}
+            {agents.data.map((agent) => <option value={agent.id} key={agent.id}>{agent.name}</option>)}</select></label>
+          <label>Subject type<select value={subjectType} onChange={(event) => {
+            setSubjectType(CreateGrantInput.shape.subjectType.parse(event.target.value)); setSubjectId(""); setDecision(null);
+          }}><option value="user">User</option><option value="workspace-role">Workspace role</option></select></label>
+          <label>Subject<select value={chosenSubject} onChange={(event) => { setSubjectId(event.target.value); setDecision(null); }}>
+            {subjectType === "user" ? members.data.map(({ user }) => <option value={user.id} key={user.id}>{user.displayName}</option>) :
+              UpdateMemberInput.shape.role.options.map((role) => <option value={role} key={role}>{role}</option>)}</select></label>
+          <label>Action<select value={action} onChange={(event) => { setAction(CreateGrantInput.shape.actions.element.parse(event.target.value)); setDecision(null); }}>
+            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith("agent:")).map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>Effect<select value={effect} onChange={(event) => setEffect(CreateGrantInput.shape.effect.parse(event.target.value))}>
+            <option value="deny">Deny</option><option value="allow">Allow</option></select></label>
+          <div className="actions"><button disabled={!chosenAgent || !chosenSubject || create.isPending}>Add grant</button>
+            <button type="button" className="secondary" disabled={!chosenAgent || !chosenSubject || subjectType !== "user" || evaluate.isPending}
+              onClick={() => evaluate.mutate()}>Evaluate access</button></div>
+          {decision && <p role="status">{decision.allowed ? "Allowed" : "Denied"}: {decision.reasonCode}</p>}
+        </form>
+        <h3>Current grants</h3><div className="table-wrap"><table><thead><tr><th>Resource</th><th>Subject</th><th>Actions</th><th>Effect</th><th /></tr></thead>
+          <tbody>{grants.data.map((grant) => <tr key={grant.id}><td>{agents.data.find((agent) => agent.id === grant.resourceId)?.name ?? grant.resourceId}</td>
+            <td>{grant.subjectType}: {grant.subjectId}</td><td>{grant.actions.join(", ")}</td><td>{grant.effect}</td>
+            <td><button className="quiet" onClick={() => { if (window.confirm("Remove this resource grant?")) remove.mutate(grant.id); }}>Remove</button></td></tr>)}</tbody></table></div>
+      </>}
+    </>}
+  </section>;
+}
+
+export function AuditPanel({ client, workspace, user }: { client: AgentContextApiClient; workspace: Workspace | undefined; user: User }) {
+  const [offset, setOffset] = useState(0);
+  const [action, setAction] = useState("");
+  const [filter, setFilter] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaceFilter, setWorkspaceFilter] = useState("");
+  const [selected, setSelected] = useState("");
+  const organisationOwner = user.organisationRole === "organisation-owner";
+  const scope = organisationOwner ? workspaceFilter || undefined : workspace?.id;
+  const enabled = organisationOwner || !!workspace?.access.permissions.includes("audit:read");
+  const events = useQuery({
+    queryKey: ["audit", offset, filter, scope],
+    queryFn: () => client.listAuditEvents({
+      offset, limit: 10, ...(filter ? { action: filter } : {}), ...(scope ? { workspaceId: scope } : {})
+    }), enabled
+  });
+  const detail = useQuery({
+    queryKey: ["audit-detail", scope, selected], queryFn: () => client.getAuditEvent(selected, scope), enabled: enabled && !!selected
+  });
+  return <section><h2>Audit logs</h2><p>In-memory activity is not durable or tamper-proof.</p>
+    {!enabled && <p>Audit access requires an authorised workspace or organisation owner.</p>}
+    {enabled && <>
+    <form className="inline-form" onSubmit={(event) => { event.preventDefault(); setOffset(0); setFilter(action); setWorkspaceFilter(workspaceId); }}>
+      <label>Filter by action<input value={action} onChange={(event) => setAction(event.target.value)} placeholder="e.g. membership:add" /></label>
+      {organisationOwner ? <label>Filter by workspace ID<input value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} /></label> :
+        <p>Workspace: {workspace?.name}</p>}
+      <button>Apply filter</button></form>
+    <ErrorMessage error={events.error} />
+    {events.isLoading && <p>Loading audit events...</p>}
+    {events.data?.items.length === 0 && <p>No audit events match the filters.</p>}
+    {events.data && <><div className="table-wrap"><table><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Resource</th><th>Workspace</th><th>Outcome</th><th>Request ID</th><th /></tr></thead>
+      <tbody>{events.data.items.map((event) => <tr key={event.id}><td>{new Date(event.timestamp).toLocaleString()}</td><td>{event.actorId ?? "System"}</td>
+        <td>{event.action}</td><td>{event.resourceType}: {event.resourceId ?? "—"}</td><td>{event.workspaceId ?? "Organisation"}</td>
+        <td>{event.outcome}</td><td>{event.requestId}</td><td><button className="quiet" onClick={() => setSelected(event.id)}>Details</button></td></tr>)}</tbody></table></div>
+      <div className="actions"><button className="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 10))}>Previous</button>
+        <span>{events.data.total === 0 ? 0 : offset + 1}–{Math.min(offset + 10, events.data.total)} of {events.data.total}</span>
+        <button className="secondary" disabled={offset + 10 >= events.data.total} onClick={() => setOffset(offset + 10)}>Next</button></div></>}
+    {selected && <Dialog title="Audit event" onClose={() => setSelected("")}>
+      <ErrorMessage error={detail.error} />{detail.isLoading && <p>Loading...</p>}
+      {detail.data && <dl className="details">{Object.entries(detail.data).map(([key, value]) =>
+        <div key={key}><dt>{key}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value ?? "—")}</dd></div>)}</dl>}
+    </Dialog>}
+    </>}
+  </section>;
+}

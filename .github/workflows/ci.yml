@@ -6,7 +6,11 @@ on:
 
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -20,7 +24,13 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm test:contract
+      - run: pnpm check:boundaries
+      - run: pnpm check:openapi
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium
+      - if: runner.os == 'Linux'
+        run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
+      - if: runner.os == 'Windows'
+        run: pnpm --filter @agentcontext/web exec playwright install chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated

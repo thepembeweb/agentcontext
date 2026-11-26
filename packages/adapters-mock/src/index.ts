@@ -1,5 +1,12 @@
-import type { Agent } from "@agentcontext/domain";
-import type { AgentRepository, Clock, IdGenerator } from "@agentcontext/ports";
+import type { Agent, DemoPrincipal } from "@agentcontext/domain";
+import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepository } from "@agentcontext/ports";
+
+export * from "./sessions";
+export * from "./accounts";
+export * from "./audit";
+export * from "./identity-store";
+export * from "./login-throttle";
+export * from "./platform-store";
 
 export const SeededAgents: readonly Agent[] = [
   {
@@ -36,24 +43,39 @@ export class InMemoryAgentRepository implements AgentRepository {
     this.agents = SeededAgents.map((agent) => ({ ...agent }));
   }
 
-  workspaceExists(workspaceId: string): boolean {
-    return workspaceId === "workspace-platform" || workspaceId === "workspace-restricted";
-  }
-
-  listByWorkspace(workspaceId: string): readonly Agent[] {
+  async listByWorkspace(workspaceId: string): Promise<readonly Agent[]> {
     return this.agents.filter((agent) => agent.workspaceId === workspaceId).map((agent) => ({ ...agent }));
   }
 
-  findByName(workspaceId: string, name: string): Agent | undefined {
-    return this.agents.find(
-      (agent) => agent.workspaceId === workspaceId && agent.name.toLowerCase() === name.toLowerCase()
-    );
-  }
-
-  create(agent: Agent): Agent {
+  async createUnique(agent: Agent): Promise<{ created: true; agent: Agent } | { created: false }> {
+    if (this.agents.some((existing) => existing.workspaceId === agent.workspaceId && existing.name.toLowerCase() === agent.name.toLowerCase())) {
+      return { created: false };
+    }
     const copy = { ...agent };
     this.agents.push(copy);
-    return { ...copy };
+    return { created: true, agent: { ...copy } };
+  }
+}
+
+export class InMemoryWorkspaceRepository implements WorkspaceRepository {
+  async exists(workspaceId: string): Promise<boolean> {
+    return workspaceId === "workspace-platform" || workspaceId === "workspace-restricted";
+  }
+}
+
+export class DemoAuthorization implements Authorization {
+  async allows(principal: DemoPrincipal, workspaceId: string, action: "read" | "create"): Promise<boolean> {
+    if (workspaceId === "workspace-restricted" && principal !== "owner") return false;
+    return action === "read" || principal !== "viewer";
+  }
+}
+
+export class DemoScenarioController {
+  constructor(private readonly repository: InMemoryAgentRepository, private readonly ids: SequentialIdGenerator) {}
+
+  async reset(): Promise<void> {
+    this.repository.reset();
+    this.ids.reset();
   }
 }
 
@@ -67,10 +89,15 @@ export class DeterministicClock implements Clock {
 
 export class SequentialIdGenerator implements IdGenerator {
   private sequence = 0;
+  constructor(private readonly reserved: ReadonlySet<string> = new Set()) {}
 
   next(prefix: string): string {
-    this.sequence += 1;
-    return `${prefix}-${String(this.sequence).padStart(4, "0")}`;
+    let id: string;
+    do {
+      this.sequence += 1;
+      id = `${prefix}-${String(this.sequence).padStart(4, "0")}`;
+    } while (this.reserved.has(id));
+    return id;
   }
 
   reset(): void {

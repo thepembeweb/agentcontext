@@ -1,92 +1,98 @@
 import { http, HttpResponse } from "msw";
-import { AgentDto, ApiError, CreateAgentInput } from "@agentcontext/contracts";
+import { apiContract } from "@agentcontext/contracts";
+import { BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
 import {
-  AgentService,
-  DuplicateAgentError,
-  InvalidAgentError,
-  WorkspaceAccessDeniedError,
-  WorkspaceNotFoundError
-} from "@agentcontext/application";
-import { InMemoryAgentRepository, SequentialIdGenerator } from "@agentcontext/adapters-mock";
-import type { DemoPrincipal } from "@agentcontext/domain";
+  executeOperation, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
+} from "@agentcontext/transport";
+import type { Clock } from "@agentcontext/ports";
 
-const repository = new InMemoryAgentRepository();
-const ids = new SequentialIdGenerator();
-export const mockAgentService = new AgentService(repository, ids);
-
-export function resetMockState(): void {
-  ids.reset();
-  mockAgentService.reset();
-}
-
-function principal(request: Request): DemoPrincipal {
-  const value = request.headers.get("x-demo-principal");
-  return value === "editor" || value === "viewer" ? value : "owner";
-}
-
-function error(code: "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT", message: string, requestId = "msw-request") {
-  const parsed = ApiError.parse({ code, message, requestId });
-  return HttpResponse.json(parsed, { status: code === "BAD_REQUEST" ? 400 : code === "FORBIDDEN" ? 403 : code === "NOT_FOUND" ? 404 : 409 });
-}
-
-export const mockHandlers = [
-  http.get("*/api/v1/health", () => {
-    return HttpResponse.json({
-      status: "ok",
-      mode: "mock",
-      timestamp: "2026-11-25T19:53:57.589Z"
+export function createContractHandler(
+  route: { method: string; path: string },
+  execute: (request: TransportRequest) => Promise<TransportResponse>
+) {
+  let method;
+  switch (route.method) {
+    case "GET": method = http.get; break;
+    case "POST": method = http.post; break;
+    case "PUT": method = http.put; break;
+    case "PATCH": method = http.patch; break;
+    case "DELETE": method = http.delete; break;
+    default: throw new Error(`Unsupported HTTP method: ${route.method}`);
+  }
+  return method(`*${route.path}`, async ({ request, params, cookies }) => {
+    const query: Record<string, string | string[]> = {};
+    for (const [key, value] of new URL(request.url).searchParams) {
+      const previous = query[key];
+      query[key] = previous === undefined ? value : Array.isArray(previous) ? [...previous, value] : [previous, value];
+    }
+    const result = await execute({
+      params: Object.fromEntries(Object.entries(params).filter(([key]) => route.path.includes(`:${key}`))),
+      query,
+      contentType: request.headers.get("content-type"),
+      sessionToken: cookies[sessionCookieName] ?? null,
+      csrfToken: request.headers.get("x-csrf-token"),
+      clientKey: "browser-demo",
+      trustedOrigin: (!request.headers.get("origin") || request.headers.get("origin") === new URL(request.url).origin) &&
+        request.headers.get("sec-fetch-site") !== "cross-site",
+      body: request.body === null ? undefined : await request.text(),
+      requestId: crypto.randomUUID()
     });
-  }),
-
-  http.get("*/api/v1/workspaces/:id/agents", ({ params, request }) => {
-    const workspaceId = String(params.id);
-    try {
-      const agents = mockAgentService.list(workspaceId, principal(request)).map((agent) => AgentDto.parse(agent));
-      return HttpResponse.json({ data: agents });
-    } catch (errorValue) {
-      if (errorValue instanceof WorkspaceNotFoundError) return error("NOT_FOUND", errorValue.message);
-      if (errorValue instanceof WorkspaceAccessDeniedError) return error("FORBIDDEN", errorValue.message);
-      throw errorValue;
+    const headers = new Headers();
+    headers.set("cache-control", "no-store");
+    for (const cookie of responseCookies(result.cookies, new URL(request.url).protocol === "https:", false)) {
+      headers.append("set-cookie", cookie);
     }
-  }),
-
-  http.post("*/api/v1/workspaces/:id/agents", async ({ params, request }) => {
-    const workspaceId = String(params.id);
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return error("BAD_REQUEST", "Request body must be valid JSON");
-    }
-
-    const parsed = CreateAgentInput.safeParse(body);
-    if (!parsed.success) {
-      return error("BAD_REQUEST", "Invalid create agent input", "msw-request");
-    }
-
-    try {
-      const agent = mockAgentService.create({
-        workspaceId,
-        name: parsed.data.name,
-        archetype: parsed.data.archetype,
-        principal: principal(request)
+    if (result.status !== 204) headers.set("content-type", "application/json");
+    return result.status === 204
+      ? new HttpResponse(null, { status: 204, headers })
+      : new HttpResponse(JSON.stringify(result.body), {
+        status: result.status,
+        headers
       });
-      return HttpResponse.json({ data: AgentDto.parse(agent) }, { status: 201 });
-    } catch (errorValue) {
-      if (errorValue instanceof WorkspaceNotFoundError) return error("NOT_FOUND", errorValue.message);
-      if (errorValue instanceof WorkspaceAccessDeniedError) return error("FORBIDDEN", errorValue.message);
-      if (errorValue instanceof DuplicateAgentError) return error("CONFLICT", errorValue.message);
-      if (errorValue instanceof InvalidAgentError) return error("BAD_REQUEST", errorValue.message);
-      throw errorValue;
-    }
-  }),
+  });
+}
 
-  http.post("*/api/v1/demo/reset", async ({ request }) => {
-    const body = await request.json().catch(() => null);
-    if (body !== null && (typeof body !== "object" || body === null || Object.keys(body).length !== 0)) {
-      return error("BAD_REQUEST", "Reset body must be an empty object");
-    }
-    resetMockState();
-    return new HttpResponse(null, { status: 204 });
-  })
-];
+const demoHasher = new BrowserDemoPasswordHasher();
+const demoTokens = new BrowserDemoTokenProvider();
+
+export function createMockHandlers(clock: Clock = new SystemClock()) {
+  let runtime: ReturnType<typeof createDemoRuntime> | undefined;
+  const getRuntime = () => {
+    runtime ??= createDemoRuntime({ clock, hasher: demoHasher, tokens: demoTokens });
+    return runtime;
+  };
+  const deps = {
+    service: async () => (await getRuntime()).state.agentService,
+    clock,
+    mode: "mock" as const,
+    reset: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      await current.reset();
+    },
+    listDemoScenarios: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      return { current: current.scenario, scenarios: demoScenarios };
+    },
+    loadDemoScenario: async (actor: { principalId: string; organisationId: string; requestId: string }, id: DemoScenarioIdType) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      await current.load(id);
+    },
+    authentication: async () => (await getRuntime()).state.authentication,
+    workspaces: async () => (await getRuntime()).state.workspaces,
+    users: async () => (await getRuntime()).state.users,
+    governance: async () => (await getRuntime()).state.governance,
+    grants: async () => (await getRuntime()).state.resourceGrants
+  };
+  return (Object.keys(apiContract) as Operation[]).map((operation) => {
+    const route = apiContract[operation];
+    return createContractHandler(route, async (request) => {
+      const current = await getRuntime();
+      return current.run(() => executeOperation(operation, request, deps));
+    });
+  });
+}
+
+export const mockHandlers = createMockHandlers();

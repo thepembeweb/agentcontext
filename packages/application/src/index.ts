@@ -1,65 +1,86 @@
-import type { Agent, DemoPrincipal } from "@agentcontext/domain";
-import type { AgentRepository, IdGenerator } from "@agentcontext/ports";
+import type { Agent } from "@agentcontext/domain";
+import type { AgentReader, AgentTransactions, AuthorisationService, IdGenerator, WorkspaceDirectory } from "@agentcontext/ports";
+import type { AuditService } from "./audit";
+import type { RequestActor } from "./workspaces";
+
+export * from "./permission-policy";
+export * from "./audit";
+export * from "./authentication";
+export * from "./authorisation";
+export * from "./workspaces";
+export * from "./resource-grants";
+export * from "./users";
+export * from "./governance";
 
 export class WorkspaceNotFoundError extends Error {}
-export class WorkspaceAccessDeniedError extends Error {}
 export class DuplicateAgentError extends Error {}
 export class InvalidAgentError extends Error {}
+export class AgentNotFoundError extends Error {}
+export class AgentConflictError extends Error {}
 
 export interface CreateAgentCommand {
   workspaceId: string;
   name: string;
   archetype: Agent["archetype"];
-  principal: DemoPrincipal;
+  actor: RequestActor;
 }
 
 export class AgentService {
   constructor(
-    private readonly repository: AgentRepository,
-    private readonly ids: IdGenerator
+    private readonly repository: AgentReader,
+    private readonly workspaces: WorkspaceDirectory,
+    private readonly authorisation: AuthorisationService,
+    private readonly ids: IdGenerator,
+    private readonly transactions: AgentTransactions,
+    private readonly audit: AuditService
   ) {}
 
-  reset(): void {
-    this.repository.reset();
+  async list(workspaceId: string, actor: RequestActor): Promise<readonly Agent[]> {
+    await this.ensureWorkspace(workspaceId);
+    await this.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
+    const agents = await this.repository.listByWorkspace(workspaceId);
+    const decisions = await Promise.all(agents.map((agent) => this.authorisation.evaluate({
+      ...actor, workspaceId, action: "agent:read", resource: { id: agent.id, workspaceId, type: "agent" }
+    })));
+    return agents.filter((_agent, index) => decisions[index]?.allowed);
   }
 
-  list(workspaceId: string, principal: DemoPrincipal): readonly Agent[] {
-    this.ensureWorkspace(workspaceId);
-    this.ensureAccess(workspaceId, principal);
-    return this.repository.listByWorkspace(workspaceId);
+  async get(workspaceId: string, agentId: string, actor: RequestActor): Promise<Agent> {
+    await this.ensureWorkspace(workspaceId);
+    await this.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
+    const agent = (await this.repository.listByWorkspace(workspaceId)).find((item) => item.id === agentId);
+    if (!agent) throw new AgentNotFoundError("Agent not found");
+    await this.authorisation.require({
+      ...actor, workspaceId, action: "agent:read", resource: { id: agent.id, workspaceId: agent.workspaceId, type: "agent" }
+    });
+    return agent;
   }
 
-  create(command: CreateAgentCommand): Agent {
-    this.ensureWorkspace(command.workspaceId);
-    this.ensureAccess(command.workspaceId, command.principal);
+  async create(command: CreateAgentCommand): Promise<Agent> {
+    await this.ensureWorkspace(command.workspaceId);
+    const revision = await this.authorisation.require({ ...command.actor, workspaceId: command.workspaceId, action: "agent:create" });
     if (!command.name.trim()) throw new InvalidAgentError("Agent name is required");
     const name = command.name.trim();
-    if (this.repository.findByName(command.workspaceId, name)) {
-      throw new DuplicateAgentError(`Agent "${name}" already exists`);
-    }
-    return this.repository.create({
+    const agent: Agent = {
       id: this.ids.next("agent"),
       workspaceId: command.workspaceId,
       name,
       archetype: command.archetype,
       status: "draft"
+    };
+    const audit = this.audit.createEvent({
+      organisationId: command.actor.organisationId, workspaceId: command.workspaceId, actorId: command.actor.principalId,
+      action: "agent:create", resourceType: "agent", resourceId: agent.id, outcome: "success", requestId: command.actor.requestId
     });
+    const result = await this.transactions.createAgent(agent, audit, revision);
+    if (result === "conflict") throw new DuplicateAgentError(`Agent "${name}" already exists`);
+    if (result !== "created") throw new AgentConflictError("Agent creation failed because workspace access or state changed");
+    return agent;
   }
 
-  health(): { status: "ok" } {
-    return { status: "ok" };
-  }
-
-  private ensureWorkspace(workspaceId: string): void {
-    if (!this.repository.workspaceExists(workspaceId)) {
+  private async ensureWorkspace(workspaceId: string): Promise<void> {
+    if (!await this.workspaces.findById(workspaceId)) {
       throw new WorkspaceNotFoundError(`Workspace "${workspaceId}" was not found`);
     }
-  }
-
-  private ensureAccess(workspaceId: string, principal: DemoPrincipal): void {
-    const allowed =
-      workspaceId === "workspace-platform" ||
-      (workspaceId === "workspace-restricted" && principal === "owner");
-    if (!allowed) throw new WorkspaceAccessDeniedError("The demo principal cannot access this workspace");
   }
 }

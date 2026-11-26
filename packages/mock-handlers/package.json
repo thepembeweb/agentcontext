@@ -9,14 +9,16 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@agentcontext/adapters-mock": "workspace:*",
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",
+    "@agentcontext/demo-runtime": "workspace:*",
+    "@agentcontext/ports": "workspace:*",
+    "@agentcontext/transport": "workspace:*",
     "msw": "2.11.3"
   },
   "devDependencies": {

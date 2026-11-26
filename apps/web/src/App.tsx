@@ -1,106 +1,280 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
+import { AgentArchetype } from "@agentcontext/contracts";
+import {
+  AuditPanel, GovernanceOverview, MembersPanel, OverviewPanel, PermissionsPanel, ResourceAccessPanel, UsersPanel, WorkspacesPanel
+} from "./governance";
+import { ErrorMessage } from "./ui";
+import "./styles.css";
 
-interface AppProps {
-  runtimeMode: "mock" | "simulated";
+interface AppProps { runtimeMode: "mock" | "simulated" }
+type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
+let nextRealmId = 0;
+function createRealm() {
+  return {
+    id: ++nextRealmId,
+    client: new AgentContextApiClient(),
+    queries: new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 1000 }, mutations: { retry: false } }
+    })
+  };
 }
 
-const workspaceId = "workspace-platform";
+const navigation = [
+  { heading: "Platform", items: ["Overview"] },
+  { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations"] },
+  { heading: "Agents", items: ["Agents", "Agent Catalog", "My Agents", "Executions", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
+  { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Policies", "Approvals", "Evaluations", "Audit logs", "Usage"] },
+  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
+];
+const implemented = new Set(["Overview", "Knowledge", "Agents", "Governance", "Users", "Workspaces", "Memberships",
+  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation"]);
 
 export default function App({ runtimeMode }: AppProps) {
-  const [active, setActive] = useState<"knowledge" | "agents" | "governance">("agents");
-  const [name, setName] = useState("");
-  const [archetype, setArchetype] = useState<"investigator" | "knowledge" | "interview" | "scout" | "workflow">("investigator");
-  const [principal, setPrincipal] = useState<"owner" | "editor" | "viewer">("owner");
-  const client = new AgentContextApiClient({ principal });
-  const queryClient = useQueryClient();
-  const agents = useQuery({
-    queryKey: ["agents", workspaceId, principal],
-    queryFn: () => client.listAgents(workspaceId)
+  const [realm, setRealm] = useState(createRealm);
+  const currentRealm = useRef(realm);
+  function replaceRealm(expected: typeof realm) {
+    if (currentRealm.current !== expected) return;
+    expected.client.dispose();
+    void expected.queries.cancelQueries();
+    expected.queries.clear();
+    const next = createRealm();
+    currentRealm.current = next;
+    setRealm(next);
+  }
+  realm.client.onSessionInvalidated = () => replaceRealm(realm);
+  return <QueryClientProvider client={realm.queries}>
+    <SessionApp key={realm.id}
+      runtimeMode={runtimeMode} client={realm.client} replaceRealm={() => replaceRealm(realm)} />
+  </QueryClientProvider>;
+}
+
+function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
+  const [active, setActive] = useState("Agents");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const user = useQuery({ queryKey: ["user"], queryFn: () => client.currentUser(), retry: false });
+  const login = useMutation({
+    mutationFn: () => client.login(email, password),
+    onSuccess: () => replaceRealm()
   });
-  const create = useMutation({
-    mutationFn: (input: { name: string; archetype: typeof archetype }) => client.createAgent(workspaceId, input),
-    onSuccess: async () => {
-      setName("");
-      await queryClient.invalidateQueries({ queryKey: ["agents", workspaceId, principal] });
-    }
+  const changePassword = useMutation({
+    mutationFn: () => client.changePassword(password, newPassword),
+    onSuccess: () => replaceRealm()
+  });
+  const logout = useMutation({
+    mutationFn: () => client.logout(),
+    onSuccess: () => replaceRealm()
   });
   const reset = useMutation({
     mutationFn: () => client.reset(),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["agents", workspaceId, principal] });
-    }
+    onSuccess: () => replaceRealm()
   });
+  const loadScenario = useMutation({
+    mutationFn: (id: string) => client.loadDemoScenario(id),
+    onSuccess: () => replaceRealm()
+  });
+  const workspaces = useQuery({
+    queryKey: ["workspaces", user.data?.id], queryFn: () => client.listWorkspaces(),
+    enabled: !!user.data && !user.data.mustChangePassword
+  });
+  const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === workspaceId)
+    ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
+  const signOut = () => logout.mutate();
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    create.mutate({ name, archetype });
+  if (user.isLoading) return <main className="auth-page">
+    <p>Loading session...</p><span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
+  </main>;
+  const sessionExpired = user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED";
+  if (!user.data || sessionExpired || user.data.mustChangePassword) {
+    const needsChange = !!user.data && !sessionExpired;
+    return <main className="auth-page">
+      <section className="auth-card" data-testid="app-ready">
+        <div className="brand"><span className="brand-mark">A</span><strong>AgentContext</strong></div>
+        <p className="eyebrow">PLATFORM ACCESS</p>
+        <h1>{needsChange ? "Change your temporary password" : "Welcome back"}</h1>
+        <p>{needsChange ? "Set a new password before accessing your workspace." : "Sign in to your organisation."}</p>
+        <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
+        {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
+        {!needsChange ? <form className="stack" onSubmit={(event) => { event.preventDefault(); login.mutate(); }}>
+          <label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+          <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+          <button type="submit" disabled={login.isPending}>Sign in</button>
+          <ErrorMessage error={login.error} />
+          {user.error && !(user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED") &&
+            <ErrorMessage error={user.error} />}
+        </form> : <form className="stack" onSubmit={(event) => { event.preventDefault(); changePassword.mutate(); }}>
+          <label>Current password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+          <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required /></label>
+          <button type="submit" disabled={changePassword.isPending}>Change password</button>
+          <button type="button" className="secondary" onClick={signOut}>Sign out</button>
+          <ErrorMessage error={changePassword.error || logout.error} />
+        </form>}
+      </section>
+    </main>;
   }
 
-  const errorMessage = create.error instanceof AgentContextApiError
-    ? `${create.error.details.code}: ${create.error.details.message}`
-    : create.error?.message;
-
-  return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "0 auto", padding: 24 }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h1>AgentContext</h1>
-        <span data-testid="runtime-mode">{runtimeMode} mode</span>
-      </header>
-      <nav style={{ display: "flex", gap: 12 }}>
-        <button onClick={() => setActive("knowledge")}>Knowledge</button>
-        <button onClick={() => setActive("agents")}>Agents</button>
-        <button onClick={() => setActive("governance")}>Governance</button>
+  const currentUser = user.data;
+  const workspace = selectedWorkspace;
+  const panels = {
+    client, workspace
+  };
+  return <div className="app-shell" data-testid="app-ready">
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-mark">A</span><strong>AgentContext</strong></div>
+      <p className="sidebar-caption">WORKSPACE PLATFORM</p>
+      <nav aria-label="Main navigation">
+        {navigation.map((group) => <div className="nav-group" key={group.heading}>
+          <p>{group.heading}</p>
+          {group.items.map((item) => <button key={item} type="button" className={`nav-item ${active === item ? "selected" : ""}`}
+            aria-current={active === item ? "page" : undefined} onClick={() => setActive(item)}>
+            <span>{item}</span>{!implemented.has(item) && <span className="planned-label">Planned</span>}
+          </button>)}
+        </div>)}
       </nav>
+    </aside>
+    <div className="app-main">
+      <header className="topbar">
+        <div><p className="topbar-label">Organisation</p><strong>{currentUser.organisationId}</strong></div>
+        <div className="topbar-actions">
+          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => setWorkspaceId(event.target.value)}>
+            {!workspace && <option value="">No accessible workspace</option>}
+            {workspaces.data?.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.access.canAccessResources ? " (admin only)" : ""}</option>)}
+          </select></label>
+          <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
+          <details className="profile-menu"><summary>{currentUser.displayName}</summary>
+            <div className="profile-popover"><p>Signed in as {currentUser.displayName}</p><p>{currentUser.email}</p>
+              <button type="button" className="quiet" onClick={() => setActive("Profile")}>Profile</button>
+              <button type="button" className="quiet" onClick={signOut}>Sign out</button></div>
+          </details>
+        </div>
+      </header>
+      <main className="content" id="main-content">
+        <p className="breadcrumbs">AgentContext <span>/</span> {active}</p>
+        {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
+        <ErrorMessage error={logout.error || workspaces.error || reset.error || loadScenario.error} />
+        {workspaces.isLoading && <p>Loading workspaces...</p>}
+        {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
+          workspace={workspace} user={currentUser} navigate={setActive} />}
+        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage its settings and membership. Collections, sources and search are planned.</p></section>}
+        {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} />}
+        {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
+        {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
+          onSelect={setWorkspaceId} canCreate={currentUser.organisationRole === "organisation-owner"} />}
+        {active === "Memberships" && <MembersPanel key={workspace?.id} {...panels} />}
+        {active === "Users" && <UsersPanel key={workspace?.id} {...panels} currentUser={currentUser} />}
+        {active === "Roles and permissions" && <PermissionsPanel key={workspace?.id} {...panels} />}
+        {active === "Resource access" && <ResourceAccessPanel key={workspace?.id} {...panels} />}
+        {active === "Audit logs" && <AuditPanel key={workspace?.id} client={client} workspace={workspace} user={currentUser} />}
+        {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
+        {active === "Organisation" && <section><h2>Organisation</h2><p>Organisation ID: {currentUser.organisationId}</p><p>Your role: {currentUser.organisationRole}</p></section>}
+        {active === "Demo environment" && <DemoPanel runtimeMode={runtimeMode} owner={currentUser.organisationRole === "organisation-owner"}
+          client={client} busy={reset.isPending || loadScenario.isPending} reset={() => reset.mutate()} load={(id) => loadScenario.mutate(id)} signOut={signOut} />}
+        {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}
+      </main>
+    </div>
+  </div>;
+}
 
-      {active !== "agents" ? (
-        <section>
-          <h2>{active[0]?.toUpperCase()}{active.slice(1)}</h2>
-          <p>Future milestone — clearly not implemented in Milestone 0.</p>
-        </section>
-      ) : (
-        <section>
-          <h2>Agents</h2>
-          <div style={{ display: "flex", gap: 12, marginBottom: 16 }}>
-            <label>
-              Demo principal
-              <select value={principal} onChange={(event) => setPrincipal(event.target.value as typeof principal)}>
-                <option value="owner">Owner</option>
-                <option value="editor">Editor</option>
-                <option value="viewer">Viewer</option>
-              </select>
-            </label>
-            <button type="button" onClick={() => reset.mutate()}>Reset demo</button>
-          </div>
-          <form onSubmit={submit} style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-            <input
-              aria-label="Agent name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Agent name"
-            />
-            <select aria-label="Agent archetype" value={archetype} onChange={(event) => setArchetype(event.target.value as typeof archetype)}>
-              <option value="investigator">investigator</option>
-              <option value="knowledge">knowledge</option>
-              <option value="interview">interview</option>
-              <option value="scout">scout</option>
-              <option value="workflow">workflow</option>
-            </select>
-            <button type="submit" disabled={create.isPending}>Create agent</button>
-          </form>
-          {errorMessage && <p role="alert">{errorMessage}</p>}
-          {agents.isLoading && <p>Loading agents...</p>}
-          {agents.isError && <p role="alert">{agents.error instanceof AgentContextApiError ? agents.error.details.message : "Could not load agents"}</p>}
-          {agents.data && (
-            <ul>
-              {agents.data.map((agent) => (
-                <li key={agent.id}>{agent.name} — {agent.archetype} — {agent.status}</li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-    </main>
-  );
+function DemoPanel({ runtimeMode, owner, busy, reset, load, signOut, client }: {
+  client: AgentContextApiClient;
+  runtimeMode: AppProps["runtimeMode"]; owner: boolean; busy: boolean;
+  reset: () => void; load: (id: string) => void; signOut: () => void;
+}) {
+  const [selected, setSelected] = useState("");
+  const scenarios = useQuery({ queryKey: ["demo-scenarios"], queryFn: () => client.listDemoScenarios(), enabled: owner });
+  const users = useQuery({ queryKey: ["users"], queryFn: () => client.listUsers(), enabled: owner });
+  const selectedId = selected || scenarios.data?.current || "";
+  const selectedScenario = scenarios.data?.scenarios.find((scenario) => scenario.id === selectedId);
+  return <section><h2>Demo environment</h2><p>Runtime: {runtimeMode}. Seeded data is synthetic and resettable.</p>
+    <p>Switch users by signing out and signing in with their credentials.</p>
+    <button className="secondary" type="button" onClick={signOut}>Sign out to switch user</button>
+    {!owner ? <p>Only organisation owners can inspect and change demo scenarios.</p> : <>
+      <ErrorMessage error={scenarios.error || users.error} />
+      {(scenarios.isLoading || users.isLoading) && <p>Loading demo state...</p>}
+      {scenarios.data && <div className="card stack">
+        <p>Current scenario: <strong>{scenarios.data.scenarios.find((item) => item.id === scenarios.data.current)?.name}</strong></p>
+        <label>Scenario<select value={selectedId} onChange={(event) => setSelected(event.target.value)}>
+          {scenarios.data.scenarios.map((scenario) => <option value={scenario.id} key={scenario.id}>{scenario.name}</option>)}
+        </select></label>
+        {selectedScenario && <p>{selectedScenario.description}</p>}
+        <p>Loading or resetting restores demo fixtures and signs out all users. Persistent identities and ownership audit events are retained.</p>
+        <div className="actions">
+          <button type="button" disabled={busy || !selectedScenario}
+            onClick={() => { if (window.confirm(`Load ${selectedScenario?.name}, restore demo fixtures and sign out all users?`)) load(selectedId); }}>Load scenario</button>
+          <button type="button" className="secondary" disabled={busy}
+            onClick={() => { if (window.confirm("Reset demo state and sign out all users?")) reset(); }}>Reset demo</button>
+        </div>
+      </div>}
+      {users.data && <div className="card"><h3>Available accounts</h3>
+        <p>Demo fixture credentials are documented in the README. A configured bootstrap owner uses their own credentials.</p>
+        <ul className="clean-list">{users.data.map((account) => <li key={account.id}>
+          <strong>{account.displayName}</strong><span>{account.email} · {account.status}</span>
+        </li>)}</ul>
+      </div>}
+    </>}
+  </section>;
+}
+
+function AgentsPanel({ client, workspace }: { client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {
+  const [name, setName] = useState("");
+  const [archetype, setArchetype] = useState<(typeof AgentArchetype.options)[number]>("investigator");
+  const queryClient = useQueryClient();
+  const agents = useQuery({
+    queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id),
+    enabled: !!workspace && workspace.type === "agent" && workspace.access.canAccessResources
+  });
+  const create = useMutation({
+    mutationFn: () => client.createAgent(workspace!.id, { name, archetype }),
+    onSuccess: async () => { setName(""); await queryClient.invalidateQueries({ queryKey: ["agents"] }); }
+  });
+  function submit(event: FormEvent) { event.preventDefault(); create.mutate(); }
+  return <section><div className="page-heading"><div><p className="eyebrow">AGENT WORKSPACE</p><h2>Agents</h2><p>Profiles in {workspace?.name ?? "your selected workspace"}.</p></div></div>
+    {workspace?.type === "agent" && workspace.access.canAccessResources ? <>
+      {workspace.access.permissions.includes("agent:create") && <form className="inline-form card" onSubmit={submit}>
+        <label>Agent name<input aria-label="Agent name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Agent name" /></label>
+        <label>Agent archetype<select aria-label="Agent archetype" value={archetype} onChange={(event) => setArchetype(AgentArchetype.parse(event.target.value))}>
+          {AgentArchetype.options.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <button type="submit" disabled={create.isPending}>Create agent</button>
+      </form>}
+      <ErrorMessage error={create.error || agents.error} />
+      {agents.isLoading && <p>Loading agents...</p>}
+      {agents.data && <div className="table-wrap"><table><thead><tr><th>Name</th><th>Archetype</th><th>Status</th></tr></thead>
+        <tbody>{agents.data.map((agent) => <tr key={agent.id}><td>{agent.name}</td><td>{agent.archetype}</td><td>{agent.status}</td></tr>)}</tbody></table></div>}
+    </> : <p>{workspace && !workspace.access.canAccessResources
+      ? "Administrative access only. Join this workspace to access resources." : "Select an agent workspace."}</p>}
+  </section>;
+}
+
+function ProfilePanel({ user, client, replaceRealm }: { user: User; client: AgentContextApiClient; replaceRealm: () => void }) {
+  const [displayName, setDisplayName] = useState(user.displayName);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const queryClient = useQueryClient();
+  const profile = useMutation({
+    mutationFn: () => client.updateUser(user.id, { displayName }),
+    onSuccess: (updated) => queryClient.setQueryData(["user"], updated)
+  });
+  const password = useMutation({
+    mutationFn: () => client.changePassword(currentPassword, newPassword),
+    onSuccess: () => replaceRealm()
+  });
+  return <section><h2>Profile</h2><p>{user.email} · {user.organisationRole}</p>
+    <div className="panel-grid">
+      <form className="card stack" onSubmit={(event) => { event.preventDefault(); profile.mutate(); }}>
+        <h3>Display name</h3><label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={100} /></label>
+        <button disabled={profile.isPending}>Save profile</button><ErrorMessage error={profile.error} />
+        {profile.isSuccess && <p role="status">Profile updated.</p>}
+      </form>
+      <form className="card stack" onSubmit={(event) => { event.preventDefault(); password.mutate(); }}>
+        <h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+        <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required /></label>
+        <button disabled={password.isPending}>Change password</button><ErrorMessage error={password.error} />
+        {password.isSuccess && <p role="status">Password changed.</p>}
+      </form>
+    </div>
+  </section>;
 }

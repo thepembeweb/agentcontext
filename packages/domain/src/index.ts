@@ -1,5 +1,6 @@
 export const AgentArchetypes = ["investigator", "knowledge", "interview", "scout", "workflow"] as const;
 export const AgentStatuses = ["draft", "active", "disabled"] as const;
+export const DemoPrincipals = ["owner", "editor", "viewer"] as const;
 
 export type AgentArchetype = (typeof AgentArchetypes)[number];
 export type AgentStatus = (typeof AgentStatuses)[number];
@@ -12,4 +13,5 @@ export interface Agent {
   status: AgentStatus;
 }
 
-export type DemoPrincipal = "owner" | "editor" | "viewer";
+export type DemoPrincipal = (typeof DemoPrincipals)[number];
+export * from "./identity";

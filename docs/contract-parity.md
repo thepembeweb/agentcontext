@@ -1,16 +1,54 @@
-# Milestone 0 API Contract Parity
+# API contract parity
 
-Generated contract source: `packages/contracts/src/index.ts`
-OpenAPI source: `packages/contracts/src/openapi.ts`
-Generated artifact: `packages/contracts/openapi.json`
+The canonical operation inventory and status schemas are in
+`packages/contracts/src/index.ts`; generated OpenAPI is
+`packages/contracts/openapi.json`. The shared HTTP scenarios in
+`apps/api/src/server.test.ts` run against MSW and Fastify and validate each
+response against the schema registered for its actual status.
 
-| Operation | Contract status | Browser MSW | Fastify simulated | Notes |
-|---|---|---|---|---|
-| GET /api/v1/health | Implemented | 200 schema validated | 200 schema validated | Mock and simulated mode labels differ intentionally |
-| GET /api/v1/workspaces/:id/agents | Implemented | 200/403/404 typed | 200/403/404 typed | Shared deterministic seed |
-| POST /api/v1/workspaces/:id/agents | Implemented | 201/400/403/404/409 typed | 201/400/403/404/409 typed | Shared Zod input and Agent DTO |
-| POST /api/v1/demo/reset | Demo-only implemented | 204 | 204 | Reset is outside the target production inventory |
+| Operations | Successful statuses exercised in both modes |
+|---|---|
+| Health | 200 |
+| Login, current user, change password | 200 |
+| Logout | 204 |
+| List and retrieve agents | 200 |
+| Create agent | 201 |
+| Reset demo | 204 |
+| List demo scenarios | 200 |
+| Load demo scenario | 204 |
+| List, retrieve, update and archive workspaces | 200 |
+| Create workspace | 201 |
+| List members | 200 |
+| Add member | 201 |
+| Update and remove member | 204 |
+| List, retrieve and update organisation users | 200 |
+| Revoke user sessions | 204 |
+| Reset user credentials | 200 |
+| Retrieve role permissions and resource grants | 200 |
+| Create and remove resource grants | 201, 204 |
+| Evaluate resource access | 200 |
+| Governance overview and audit-event list/detail | 200 |
 
-## Error parity
+The contract coverage assertion fails if a declared operation lacks a shared
+suite entry. The suite also exercises authentication and CSRF failures, denied
+access, missing resources, conflicts, malformed JSON, body limits and media
+types. Shared tests cover session expiry, unauthorized membership changes,
+cookie protections, and credential and session-secret redaction. Secure-cookie
+formatting is tested separately; the local simulated server runs over HTTP.
+Playwright exercises workspace creation, existing-user membership, editor and
+viewer permissions, workspace switching, resource denial and audit inspection
+in both modes. Scenario
+listing and loading require an organisation owner. Loading and resetting
+restore ephemeral state, invalidate sessions and retain persistent identities
+and ownership audit events. User management and organisation-wide audit queries require an
+active organisation owner. Workspace owners may list and retrieve audit events
+only with an authorised workspace scope; detail queries also enforce that scope.
+Workspace listings include membership, administration, resource eligibility and
+effective workspace-level permissions; resource decisions remain separate.
+Resource grant management requires an active
+workspace owner membership, including for organisation owners.
 
-The `BAD_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, and `CONFLICT` envelopes use the shared Zod `ApiError` schema. Both transports map the same service exceptions to the same status families.
+Both transports return typed errors and prevent caching API responses. The body
+limit is 1 MiB. Browser mock cookies and state are only a simulation; the
+simulated backend uses HTTP-only session cookies and a local identity file.
+Browser mock ownership persistence lasts only until the page is reloaded.
