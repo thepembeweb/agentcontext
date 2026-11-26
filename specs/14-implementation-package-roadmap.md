@@ -1,0 +1,95 @@
+# Focused implementation package roadmap (M3–M7)
+
+Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 55 packages (14/10/11/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
+
+## M3 — Agent Framework
+
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M3.1 Agent composition contracts | M2 acceptance | Versioned profiles, archetypes, skills, tools and knowledge scopes | Pinned versions and invalid references tested |
+| M3.2 Model Gateway | M3.1 | Structured model calls, scripted adapter, usage, budgets, retry/cancellation | Deterministic tool calls and bounded failures |
+| M3.3 Execution lifecycle | M3.1 | Execution repository, queue, worker and legal transitions | Duplicate delivery and cancellation tested |
+| M3.4 Checkpoints and leases | M3.3 | LangGraph-compatible checkpoint port, leases and fencing | Worker replacement resumes; stale commits rejected |
+| M3.5 Tool invocation ledger | M3.4 | Stable invocation IDs, argument hashes, intent/outcome and replay | Completed results reused; unknown outcomes classified |
+| M3.6 LangGraph runtime | M3.2–M3.5 | Actual graph, routing, context and bounded loops; gateway port | Real graph recovery and scripted tool calls |
+| M3.7 Tool Gateway | M3.1,M3.5 | Registry, schema validation, permission and connector resolver, redaction | Denied calls never reach adapter; writes disabled until M4 |
+| M3.8 Simulated AWS connector | M3.7 | Managed onboarding, Independent configuration, shares and capability probes | Wrong scope and revoked shares denied; no credentials |
+| M3.9 Lambda tool library | M3.8 | Synthetic inventory, configuration, metrics and logs | Deterministic scoped tool results |
+| M3.10 Lambda Insights Agent | M3.6,M3.9 | Investigation, authorised knowledge, evidence and chart output | Actual graph returns cited findings |
+| M3.11 Knowledge Assistant | M3.6,M3.7 | Authorised retrieval, clarification, abstention and citations | Restricted evidence excluded |
+| M3.12 Agent Workspace management | M3.1,M3.7,M3.8 | Catalog, profiles, skills, tools, bindings and configuration UI | Role-scoped management journeys |
+| M3.13 Agent execution experience | M3.6,M3.10,M3.11 | Chat, ordered streaming/replay, history, cancellation and basic traces | Reconnect and revocation tests; mock labelled replay if needed |
+| M3.14 Integration and acceptance | M3.1–M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
+
+## M4 — Governance
+
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M4.1 Tool permission policies | M3 acceptance | Per-user/tool allow, deny, approval-required | Deny precedence and resource scope tested |
+| M4.2 Human approval domain | M4.1 | Approver eligibility, expiry, argument hash, invocation binding and audit | Single-use approval and changed arguments tested |
+| M4.3 Approval interruption and resumption | M4.2 | LangGraph interrupt, checkpoint resume, denial/expiry | Resume reauthorises; denial has no effect |
+| M4.4 Safe write execution | M4.3 | Simulated Jira writes, idempotency and reconciliation | Crash windows and unknown outcome handling tested |
+| M4.5 Guardrails and execution limits | M4.1 | Input limits, output redaction, injection resistance and budgets | Adversarial inputs and budget exhaustion tested |
+| M4.6 Connector governance | M4.1 | Delegation, provider restrictions, scheduled consent and revocation | Creator-only default; expired/revoked grants denied |
+| M4.7 Tracing and audit | M4.3,M4.4 | Correlated model/tool/approval/checkpoint events | Redacted trace and audit with scoped access |
+| M4.8 Agent evaluation engine | M4.7 | Versioned datasets, trajectory/policy/task assertions, judge port | Regression detected; scripted scores labelled; metric access scoped |
+| M4.9 Governance and evaluation UI | M4.1–M4.8 | Policy editor, approval inbox, trace explorer and evaluation comparisons | Authorised end-to-end journeys |
+| M4.10 Security and acceptance | M4.1–M4.9 | Replay, bypass, evaluation isolation and parity | Approval graph resumes safely; denial no side effect |
+
+## M5 — Integrated Product
+
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M5.1 Trigger framework | M4 acceptance | Scheduled, one-time, webhook, identities and deduplication | Virtual clock, authenticated webhook simulation and reauthorisation |
+| M5.2 Scout archetype | M5.1 | Monitoring windows, anomaly state and deduplication | Repeated anomaly does not duplicate notification |
+| M5.3 Lambda Scout | M5.2 | Anomalies, daily/weekly reports and Insights handoff | Virtual clock triggers scoped investigation |
+| M5.4 Artifact framework | M4 acceptance | Immutable versions, provenance, ACL and storage port | Restricted artifact access denied |
+| M5.5 Reports and charts | M5.4 | Structured reports, charts, history and export | Safe rendering and versioned exports |
+| M5.6 Agent template library | M4 acceptance | Versioned templates, inputs and predefined tools | Invalid configuration rejected |
+| M5.7 No-code Agent Builder | M5.6 | Guided template configuration and test execution | Nontechnical user creates valid scoped agent |
+| M5.8 AI-assisted skill authoring | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
+| M5.9 Connector management extensions | M4 acceptance | Optional Resource Groups and controlled mode migration | Groups never grant; failed migration safe |
+| M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |
+| M5.11 Integrated showcase | M5.1–M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
+
+## M6 — Live Infrastructure
+
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M6.1 MongoDB repository foundation | M5 acceptance | Schemas, indexes, transactions, migrations and conformance | Memory/Mongo contract parity |
+| M6.2 Durable IAM | M6.1 | Accounts, credentials, sessions, memberships, policies and bootstrap migration | Owner safeguards and restart durability |
+| M6.3 Durable Knowledge Workspace | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
+| M6.4 Durable execution state | M6.1,M6.2 | Checkpoints, ledger, leases, approvals and recovery | Restart and stale-worker tests |
+| M6.5 SQS and execution workers | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Duplicate delivery and crash recovery |
+| M6.6 OpenAI Model Gateway adapter | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
+| M6.7 Production retrieval | M6.3 | Embeddings, Atlas Search/Vector Search, hybrid and index activation | Permission filtering and replacement failure continuity |
+| M6.8 Live AWS connector | M6.2,M6.11 secret foundation | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
+| M6.9 Live GitHub connector | M6.2,M6.11 secret foundation | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
+| M6.10 Live Atlassian connectors | M6.2,M6.11 secret foundation | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
+| M6.11 Secrets, triggers and artifacts | M6.2,M6.4,M6.5 for triggers | Secrets Manager foundation first; rotation, EventBridge and S3 | No secrets in outputs; scoped scheduling and artifacts |
+| M6.12 Live integration acceptance | M6.1–M6.11 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
+
+## M7 — Production Readiness
+
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M7.1 CDK infrastructure | M6 acceptance | Networking, ECS, Lambda, queues, storage and config | Reviewed synth and controlled deployment |
+| M7.2 Physical execution isolation | M7.1 | Separate workload identities and restricted action egress | Orchestrator cannot read connector secrets |
+| M7.3 CI/CD and environments | M7.1 | Staging/production gates, deployment and rollback | Rollback rehearsed; no unapproved cloud changes |
+| M7.4 Observability | M7.1,M7.2 | OpenTelemetry, CloudWatch, correlation and alerts | Stuck jobs, unknown outcomes and lease loss observable |
+| M7.5 Independent workload scaling | M7.4 | Queue scaling, backpressure, quotas and provider limits | Load tests demonstrate bounded resource pressure |
+| M7.6 Backup and disaster recovery | M7.1 | Backup, restore, artifacts and recovery objectives | Restore exercise meets agreed objectives |
+| M7.7 Security hardening | M7.2,M7.3 | Threat model, TLS, secrets, scanning, retention and remediation | Security review and negative tests |
+| M7.8 Production acceptance | M7.1–M7.7 | Load/failure injection, runbooks and release decision | Explicit release approval; no production certification assumed |
+
+## Sequencing and subassignments
+M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. M6.11 secret foundation precedes M6.8–10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
+
+## Package assignment protocol
+Each assignment identifies baseline SHA, target branch, predecessor acceptance, relevant specs/ADRs, exact scope and exclusions, contracts, implementation, security invariants, focused tests, acceptance criteria and completion evidence. Read persistent engineering instructions. No speculative scaffolding. Keep contracts canonical; shared application rules, browser-safe mock, actual simulated graph, no live credentials before M6. Run affected tests and full milestone gates; document exact commands/results and limitations. Independent review of pinned commit before integration. Stop at package boundary. Use milestone integration branch and short-lived package branches or reviewed sequential commits; parallelise only stable non-conflicting contracts. Do not merge without approval.
+
+## Allocation
+Copilot default for routine contracts, services, UI, adapters and tests; Codex preferentially for checkpoints, leases, ledger, graph, tool gateway, approvals, reconciliation and database concurrency. Allocation flexible; handoff includes commit, tests, remaining findings. Independent reviewer must not approve its own implementation. No guarantee of reduced usage.
+
+## Scope and gates
+M3–M5 infrastructure-free. M6 real adapters and controlled integration; M7 operational validation. Preserve existing backlog: additional agents/Scouts, FinOps, Pinger, Security, full GraphRAG, programmatic sandbox, advanced artifact sharing/slides, self-hosted inference and behavior library. M5 Resource Groups optional, never access grants. Follow specs 01–09, 11–13 and accepted ADRs; no new functional scope implied by decomposition. Detailed individual prompts generated just in time against accepted baseline, not pre-generated here.
