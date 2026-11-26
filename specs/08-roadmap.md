@@ -20,3 +20,6 @@ M3 simulated shared connector and Lambda tools; M4 policy/audit; M5 Scout reuse;
 
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
+
+## Runtime infrastructure delivery
+M3 simulated execution planes, queue/checkpoints/leases/ledger; M4 approval and write recovery; M5 scheduled reuse; M6 durable adapters and restricted action workers; M7 scaling, failure injection and operational validation. M2 scope unchanged. See [runtime infrastructure RFC](13-agent-runtime-execution-infrastructure.md).
