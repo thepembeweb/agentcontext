@@ -1,19 +1,51 @@
-# Milestone 0.1 API contract parity
+# API contract parity
 
-The canonical operation inventory and schemas are in
+The canonical operation inventory and status schemas are in
 `packages/contracts/src/index.ts`; generated OpenAPI is
-`packages/contracts/openapi.json`. The same HTTP scenarios in
-`apps/api/src/server.test.ts` run against MSW and Fastify and validate the
-complete response against the schema registered for its actual status.
+`packages/contracts/openapi.json`. The shared HTTP scenarios in
+`apps/api/src/server.test.ts` run against MSW and Fastify and validate each
+response against the schema registered for its actual status.
 
-| Operation | Declared statuses | Both transports exercised |
-|---|---|---|
-| `health` GET `/api/v1/health` | 200, 400, 500 | 200, 500 |
-| `listAgents` GET `/api/v1/workspaces/:id/agents` | 200, 400, 401, 403, 404, 500 | 200, 401, 403, 404 |
-| `createAgent` POST `/api/v1/workspaces/:id/agents` | 201, 400, 401, 403, 404, 409, 500 | 201, 400, 401, 403, 404, 409 |
-| `resetDemo` POST `/api/v1/demo/reset` | 204, 400, 401, 403, 500 | 204, 400, 401, 403 |
+| Operations | Successful statuses exercised in both modes |
+|---|---|
+| Health | 200 |
+| Login, current user, change password | 200 |
+| Logout | 204 |
+| List and retrieve agents | 200 |
+| Create agent | 201 |
+| Reset demo | 204 |
+| List demo scenarios | 200 |
+| Load demo scenario | 204 |
+| List, retrieve, update and archive workspaces | 200 |
+| Create workspace | 201 |
+| List members | 200 |
+| Add member | 201 |
+| Update and remove member | 204 |
+| List, retrieve and update organisation users | 200 |
+| Revoke user sessions | 204 |
+| Reset user credentials | 200 |
+| Retrieve role permissions and resource grants | 200 |
+| Create and remove resource grants | 201, 204 |
+| Evaluate resource access | 200 |
+| Governance overview and audit-event list/detail | 200 |
 
-The contract coverage assertion fails if a new operation lacks a shared-suite
-entry. Internal failures use typed 500 responses, and malformed JSON produces a
-typed 400 in both transports. Health intentionally identifies the actual mode.
-Real-mode transports and production adapters remain unimplemented.
+The contract coverage assertion fails if a declared operation lacks a shared
+suite entry. The suite also exercises authentication and CSRF failures, denied
+access, missing resources, conflicts, malformed JSON, body limits and media
+types. Shared tests cover session expiry, unauthorized membership changes,
+cookie protections, and credential and session-secret redaction. Secure-cookie
+formatting is tested separately; the local simulated server runs over HTTP.
+Playwright exercises workspace creation, existing-user membership, editor and
+viewer permissions, workspace switching, resource denial and audit inspection
+in both modes. This is coverage of the current inventory, not completion of
+Milestone 1: hosted CI, delivery and independent review remain outstanding. Scenario
+listing and loading require an organisation owner. Loading and resetting
+restore ephemeral state, invalidate sessions and retain persistent identities
+and ownership audit events. User management and organisation-wide audit queries require an
+active organisation owner. Resource grant management requires an active
+workspace owner membership, including for organisation owners.
+
+Both transports return typed errors and prevent caching API responses. The body
+limit is 1 MiB. Browser mock cookies and state are only a simulation; the
+simulated backend uses HTTP-only session cookies and a local identity file.
+Browser mock ownership persistence lasts only until the page is reloaded.

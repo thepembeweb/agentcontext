@@ -1,0 +1,184 @@
+import { z } from "zod";
+import {
+  GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
+  Permissions, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
+} from "@agentcontext/domain";
+
+const id = z.string().min(1).max(128);
+const timestamp = z.string().datetime();
+const name = z.string().trim().min(1).max(100);
+
+export const OrganisationDto = z.object({
+  id,
+  name,
+  slug: z.string().min(1).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  status: z.enum(OrganisationStatuses),
+  createdAt: timestamp,
+  updatedAt: timestamp
+}).strict();
+
+export const UserDto = z.object({
+  id,
+  organisationId: id,
+  organisationRole: z.enum(OrganisationRoles),
+  email: z.string().email().max(254),
+  displayName: name,
+  status: z.enum(UserStatuses),
+  mustChangePassword: z.boolean(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  lastLoginAt: timestamp.nullable()
+}).strict();
+
+export const SessionDto = z.object({
+  id,
+  userId: id,
+  createdAt: timestamp,
+  expiresAt: timestamp,
+  lastActivityAt: timestamp,
+  revokedAt: timestamp.nullable()
+}).strict();
+
+export const WorkspaceDto = z.object({
+  id,
+  organisationId: id,
+  name,
+  description: z.string().max(1000),
+  type: z.enum(WorkspaceTypes),
+  status: z.enum(WorkspaceStatuses),
+  createdBy: id,
+  createdAt: timestamp,
+  updatedAt: timestamp
+}).strict();
+
+export const WorkspaceMembershipDto = z.object({
+  id,
+  workspaceId: id,
+  userId: id,
+  role: z.enum(WorkspaceRoles),
+  status: z.enum(MembershipStatuses),
+  createdBy: id,
+  createdAt: timestamp,
+  updatedAt: timestamp
+}).strict();
+
+export const ResourceGrantDto = z.object({
+  id,
+  workspaceId: id,
+  resourceType: z.enum(ResourceTypes),
+  resourceId: id,
+  subjectType: z.enum(GrantSubjects),
+  subjectId: id,
+  actions: z.array(z.enum(GrantablePermissions)).min(1),
+  effect: z.enum(GrantEffects),
+  createdBy: id,
+  createdAt: timestamp,
+  expiresAt: timestamp.nullable()
+}).strict().superRefine((grant, ctx) => {
+  if (grant.actions.some((action) => !ResourcePermissionMap[grant.resourceType].includes(action)) ||
+      new Set(grant.actions).size !== grant.actions.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["actions"], message: "Invalid actions for resource type" });
+  }
+  if (grant.subjectType === "workspace-role" && !WorkspaceRoles.some((role) => role === grant.subjectId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["subjectId"], message: "Invalid workspace role" });
+  }
+});
+
+export const AuditEventDto = z.object({
+  id,
+  organisationId: id,
+  workspaceId: id.nullable(),
+  actorId: id.nullable(),
+  action: z.string().min(1).max(128),
+  resourceType: z.string().min(1).max(128),
+  resourceId: id.nullable(),
+  outcome: z.enum(["success", "failure", "denied"]),
+  requestId: id,
+  timestamp,
+  metadata: z.record(z.union([z.string(), z.number().finite(), z.boolean(), z.null()]))
+}).strict();
+
+export const LoginInput = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(1).max(128)
+}).strict();
+
+export const ChangePasswordInput = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(12).max(128)
+}).strict().refine((input) => input.currentPassword !== input.newPassword, {
+  path: ["newPassword"], message: "New password must differ from the current password"
+});
+
+export const AuthSessionResponse = z.object({
+  data: z.object({ user: UserDto, csrfToken: z.string().min(1).max(512), expiresAt: timestamp }).strict()
+}).strict();
+
+export const CurrentUserResponse = z.object({ data: UserDto }).strict();
+
+export const CreateWorkspaceInput = z.object({
+  name,
+  description: z.string().max(1000),
+  type: z.enum(WorkspaceTypes)
+}).strict();
+
+export const UpdateWorkspaceInput = z.object({
+  name,
+  description: z.string().max(1000)
+}).strict();
+
+export const WorkspaceResponse = z.object({ data: WorkspaceDto }).strict();
+export const WorkspacesResponse = z.object({ data: z.array(WorkspaceDto) }).strict();
+
+export const AddMemberInput = z.object({
+  email: z.string().trim().email().max(254),
+  role: z.enum(WorkspaceRoles)
+}).strict();
+
+export const UpdateMemberInput = z.object({ role: z.enum(WorkspaceRoles) }).strict();
+export const MemberDto = z.object({ membership: WorkspaceMembershipDto, user: UserDto }).strict();
+export const MembersResponse = z.object({ data: z.array(MemberDto) }).strict();
+export const AddMemberResponse = z.object({
+  data: MemberDto.extend({ temporaryPassword: z.string().min(12).max(128).optional() }).strict()
+}).strict();
+
+export const UsersResponse = z.object({ data: z.array(UserDto) }).strict();
+export const UpdateUserInput = z.object({
+  displayName: name.optional(),
+  status: z.enum(["active", "suspended", "disabled"]).optional(),
+  organisationRole: z.enum(OrganisationRoles).optional()
+}).strict().refine((value) => Object.keys(value).length > 0, "At least one field is required");
+export const ResetCredentialResponse = z.object({ data: z.object({ temporaryPassword: z.string().min(12).max(128) }).strict() }).strict();
+export const CreateGrantInput = z.object({
+  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: z.enum(GrantSubjects), subjectId: id,
+  actions: z.array(z.enum(GrantablePermissions)).min(1), effect: z.enum(GrantEffects), expiresAt: timestamp.nullable()
+}).strict();
+export const GrantResponse = z.object({ data: ResourceGrantDto }).strict();
+export const GrantsResponse = z.object({ data: z.array(ResourceGrantDto) }).strict();
+export const EvaluatePermissionInput = z.object({
+  userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: z.enum(GrantablePermissions)
+}).strict();
+export const DecisionResponse = z.object({
+  data: z.object({ allowed: z.boolean(), reasonCode: z.string(), policyVersion: z.string() }).strict()
+}).strict();
+export const PermissionsResponse = z.object({
+  data: z.object({
+    owner: z.array(z.enum(Permissions)), editor: z.array(z.enum(Permissions)), viewer: z.array(z.enum(Permissions))
+  }).strict()
+}).strict();
+export const AuditQuery = z.object({
+  offset: z.coerce.number().int().min(0).max(1000000).default(0),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  workspaceId: id.optional(), action: z.string().min(1).max(128).optional()
+}).strict();
+export const AuditEventsResponse = z.object({
+  data: z.object({ items: z.array(AuditEventDto), total: z.number().int().nonnegative() }).strict()
+}).strict();
+export const AuditEventResponse = z.object({ data: AuditEventDto }).strict();
+export const GovernanceOverviewResponse = z.object({
+  data: z.object({
+    activeUsers: z.number().int().nonnegative(), workspaceCount: z.number().int().nonnegative(),
+    membershipCount: z.number().int().nonnegative(), grantCount: z.number().int().nonnegative(),
+    permissionDenials: z.number().int().nonnegative()
+  }).strict()
+}).strict();

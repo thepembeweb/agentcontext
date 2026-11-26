@@ -12,6 +12,7 @@ const allowedDependencies = {
     "@agentcontext/agent-framework",
     "@agentcontext/application",
     "@agentcontext/contracts",
+    "@agentcontext/demo-runtime",
     "@agentcontext/domain",
     "@agentcontext/ports",
     "@agentcontext/transport"
@@ -32,12 +33,20 @@ const allowedDependencies = {
     "@agentcontext/ports"
   ],
   "@agentcontext/contracts": ["@agentcontext/domain"],
+  "@agentcontext/demo-runtime": [
+    "@agentcontext/adapters-mock",
+    "@agentcontext/application",
+    "@agentcontext/contracts",
+    "@agentcontext/domain",
+    "@agentcontext/ports"
+  ],
   "@agentcontext/domain": [],
   "@agentcontext/mock-handlers": [
     "@agentcontext/adapters-mock",
     "@agentcontext/application",
     "@agentcontext/contracts",
     "@agentcontext/domain",
+    "@agentcontext/demo-runtime",
     "@agentcontext/ports",
     "@agentcontext/transport"
   ],

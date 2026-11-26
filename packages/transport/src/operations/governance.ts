@@ -1,0 +1,103 @@
+import { apiContract } from "@agentcontext/contracts";
+import type { AuthenticationService, GovernanceService, ResourceGrantService, UserService } from "@agentcontext/application";
+import type { Handler } from "../index";
+import { actor, invalid, parseBody } from "../validation";
+
+export function governanceOperations(deps: {
+  authentication: () => Promise<AuthenticationService>;
+  users: () => Promise<UserService>;
+  governance: () => Promise<GovernanceService>;
+  grants: () => Promise<ResourceGrantService>;
+}) {
+  return {
+    listUsers: async (request) => ({ status: 200, body: { data: await (await deps.users()).list(await actor(request, await deps.authentication(), false)) } }),
+    getUser: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      const params = apiContract.getUser.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return { status: 200, body: { data: await (await deps.users()).get(user, params.data.id) } };
+    },
+    updateUser: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.updateUser.pathParams.safeParse(request.params);
+      const body = apiContract.updateUser.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return { status: 200, body: { data: await (await deps.users()).update(user, params.data.id, {
+        ...(body.data.displayName !== undefined ? { displayName: body.data.displayName } : {}),
+        ...(body.data.status !== undefined ? { status: body.data.status } : {}),
+        ...(body.data.organisationRole !== undefined ? { organisationRole: body.data.organisationRole } : {})
+      }) } };
+    },
+    revokeUserSessions: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.revokeUserSessions.pathParams.safeParse(request.params);
+      if (!params.success || !apiContract.revokeUserSessions.body.safeParse(parseBody(request.body)).success) return invalid();
+      await (await deps.users()).revokeSessions(user, params.data.id);
+      return { status: 204, body: null };
+    },
+    resetUserCredentials: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.resetUserCredentials.pathParams.safeParse(request.params);
+      if (!params.success || !apiContract.resetUserCredentials.body.safeParse(parseBody(request.body)).success) return invalid();
+      const temporaryPassword = await (await deps.users()).resetCredentials(user, params.data.id);
+      return { status: 200, body: { data: { temporaryPassword } } };
+    },
+    getPermissions: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      const params = apiContract.getPermissions.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).permissions(user, params.data.id) } };
+    },
+    listResourceGrants: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      const params = apiContract.listResourceGrants.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return { status: 200, body: { data: await (await deps.grants()).list(user, params.data.id) } };
+    },
+    createResourceGrant: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.createResourceGrant.pathParams.safeParse(request.params);
+      const body = apiContract.createResourceGrant.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return { status: 201, body: { data: await (await deps.grants()).add(user, params.data.id, body.data) } };
+    },
+    deleteResourceGrant: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.deleteResourceGrant.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      await (await deps.grants()).remove(user, params.data.id, params.data.grantId);
+      return { status: 204, body: null };
+    },
+    evaluatePermission: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = apiContract.evaluatePermission.pathParams.safeParse(request.params);
+      const body = apiContract.evaluatePermission.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      const { userId, resourceType, resourceId, action } = body.data;
+      return { status: 200, body: { data: await (await deps.grants()).evaluate(user, params.data.id, userId, resourceType, resourceId, action) } };
+    },
+    governanceOverview: async (request) => ({
+      status: 200, body: { data: await (await deps.governance()).overview(await actor(request, await deps.authentication(), false)) }
+    }),
+    listAuditEvents: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      const query = apiContract.listAuditEvents.query.safeParse(request.query);
+      if (!query.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).events(user, {
+        offset: query.data.offset, limit: query.data.limit,
+        ...(query.data.workspaceId !== undefined ? { workspaceId: query.data.workspaceId } : {}),
+        ...(query.data.action !== undefined ? { action: query.data.action } : {})
+      }) } };
+    },
+    getAuditEvent: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      const params = apiContract.getAuditEvent.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).event(user, params.data.id) } };
+    }
+  } satisfies Record<
+    "listUsers" | "getUser" | "updateUser" | "revokeUserSessions" | "resetUserCredentials" |
+    "getPermissions" | "listResourceGrants" | "createResourceGrant" | "deleteResourceGrant" | "evaluatePermission" |
+    "governanceOverview" | "listAuditEvents" | "getAuditEvent", Handler
+  >;
+}

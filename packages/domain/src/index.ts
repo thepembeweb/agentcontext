@@ -14,3 +14,4 @@ export interface Agent {
 }
 
 export type DemoPrincipal = (typeof DemoPrincipals)[number];
+export * from "./identity";

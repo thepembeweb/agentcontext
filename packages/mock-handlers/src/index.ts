@@ -1,11 +1,9 @@
 import { http, HttpResponse } from "msw";
 import { apiContract } from "@agentcontext/contracts";
-import { AgentService } from "@agentcontext/application";
+import { BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
 import {
-  DemoAuthorization, DemoScenarioController, InMemoryAgentRepository,
-  InMemoryWorkspaceRepository, DeterministicClock, SequentialIdGenerator
-} from "@agentcontext/adapters-mock";
-import { executeOperation, type Operation, type TransportRequest, type TransportResponse } from "@agentcontext/transport";
+  executeOperation, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
+} from "@agentcontext/transport";
 import type { Clock } from "@agentcontext/ports";
 
 export function createContractHandler(
@@ -21,7 +19,7 @@ export function createContractHandler(
     case "DELETE": method = http.delete; break;
     default: throw new Error(`Unsupported HTTP method: ${route.method}`);
   }
-  return method(`*${route.path}`, async ({ request, params }) => {
+  return method(`*${route.path}`, async ({ request, params, cookies }) => {
     const query: Record<string, string | string[]> = {};
     for (const [key, value] of new URL(request.url).searchParams) {
       const previous = query[key];
@@ -30,32 +28,70 @@ export function createContractHandler(
     const result = await execute({
       params: Object.fromEntries(Object.entries(params).filter(([key]) => route.path.includes(`:${key}`))),
       query,
-      principal: request.headers.get("x-demo-principal"),
+      contentType: request.headers.get("content-type"),
+      sessionToken: cookies[sessionCookieName] ?? null,
+      csrfToken: request.headers.get("x-csrf-token"),
+      clientKey: "browser-demo",
+      trustedOrigin: (!request.headers.get("origin") || request.headers.get("origin") === new URL(request.url).origin) &&
+        request.headers.get("sec-fetch-site") !== "cross-site",
       body: request.body === null ? undefined : await request.text(),
       requestId: crypto.randomUUID()
     });
+    const headers = new Headers();
+    headers.set("cache-control", "no-store");
+    for (const cookie of responseCookies(result.cookies, new URL(request.url).protocol === "https:", false)) {
+      headers.append("set-cookie", cookie);
+    }
+    if (result.status !== 204) headers.set("content-type", "application/json");
     return result.status === 204
-      ? new HttpResponse(null, { status: 204 })
+      ? new HttpResponse(null, { status: 204, headers })
       : new HttpResponse(JSON.stringify(result.body), {
         status: result.status,
-        headers: { "content-type": "application/json" }
+        headers
       });
   });
 }
 
-export function createMockHandlers(clock: Clock = new DeterministicClock()) {
-  const repository = new InMemoryAgentRepository();
-  const ids = new SequentialIdGenerator();
-  const scenario = new DemoScenarioController(repository, ids);
+const demoHasher = new BrowserDemoPasswordHasher();
+const demoTokens = new BrowserDemoTokenProvider();
+
+export function createMockHandlers(clock: Clock = new SystemClock()) {
+  let runtime: ReturnType<typeof createDemoRuntime> | undefined;
+  const getRuntime = () => {
+    runtime ??= createDemoRuntime({ clock, hasher: demoHasher, tokens: demoTokens });
+    return runtime;
+  };
   const deps = {
-    service: new AgentService(repository, new InMemoryWorkspaceRepository(), new DemoAuthorization(), ids),
+    service: async () => (await getRuntime()).state.agentService,
     clock,
     mode: "mock" as const,
-    reset: () => scenario.reset()
+    reset: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      await current.reset();
+    },
+    listDemoScenarios: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      return { current: current.scenario, scenarios: demoScenarios };
+    },
+    loadDemoScenario: async (actor: { principalId: string; organisationId: string; requestId: string }, id: DemoScenarioIdType) => {
+      const current = await getRuntime();
+      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+      await current.load(id);
+    },
+    authentication: async () => (await getRuntime()).state.authentication,
+    workspaces: async () => (await getRuntime()).state.workspaces,
+    users: async () => (await getRuntime()).state.users,
+    governance: async () => (await getRuntime()).state.governance,
+    grants: async () => (await getRuntime()).state.resourceGrants
   };
   return (Object.keys(apiContract) as Operation[]).map((operation) => {
     const route = apiContract[operation];
-    return createContractHandler(route, (request) => executeOperation(operation, request, deps));
+    return createContractHandler(route, async (request) => {
+      const current = await getRuntime();
+      return current.run(() => executeOperation(operation, request, deps));
+    });
   });
 }
 

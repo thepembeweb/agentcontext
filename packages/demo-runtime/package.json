@@ -1,0 +1,26 @@
+{
+  "name": "@agentcontext/demo-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentcontext/adapters-mock": "workspace:*",
+    "@agentcontext/application": "workspace:*",
+    "@agentcontext/contracts": "workspace:*",
+    "@agentcontext/domain": "workspace:*",
+    "@agentcontext/ports": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

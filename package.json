@@ -10,6 +10,7 @@
     "dev": "pnpm dev:mock",
     "dev:mock": "pnpm --filter @agentcontext/web dev",
     "dev:simulated": "concurrently -k -n api,web -c blue,green \"pnpm --filter @agentcontext/api dev\" \"pnpm --filter @agentcontext/web dev --mode simulated\"",
+    "auth:bootstrap": "pnpm --filter @agentcontext/api auth:bootstrap",
     "build": "turbo run build",
     "lint": "turbo run lint && eslint . --max-warnings=0",
     "typecheck": "turbo run typecheck",

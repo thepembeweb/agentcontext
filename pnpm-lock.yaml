@@ -50,6 +50,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@agentcontext/demo-runtime':
+        specifier: workspace:*
+        version: link:../../packages/demo-runtime
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -62,6 +65,9 @@ importers:
       fastify:
         specifier: 5.6.1
         version: 5.6.1
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
     devDependencies:
       '@agentcontext/mock-handlers':
         specifier: workspace:*
@@ -217,6 +223,31 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
 
+  packages/demo-runtime:
+    dependencies:
+      '@agentcontext/adapters-mock':
+        specifier: workspace:*
+        version: link:../adapters-mock
+      '@agentcontext/application':
+        specifier: workspace:*
+        version: link:../application
+      '@agentcontext/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agentcontext/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@agentcontext/ports':
+        specifier: workspace:*
+        version: link:../ports
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
+
   packages/domain:
     devDependencies:
       typescript:
@@ -237,6 +268,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@agentcontext/demo-runtime':
+        specifier: workspace:*
+        version: link:../demo-runtime
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain

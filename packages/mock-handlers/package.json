@@ -16,6 +16,7 @@
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",
+    "@agentcontext/demo-runtime": "workspace:*",
     "@agentcontext/ports": "workspace:*",
     "@agentcontext/transport": "workspace:*",
     "msw": "2.11.3"

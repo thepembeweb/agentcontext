@@ -1,19 +1,31 @@
-import { apiContract } from "@agentcontext/contracts";
-import type { Clock } from "@agentcontext/ports";
-import type { Handler } from "../index";
-import { invalid, parseBody, principal, RequestError } from "../validation";
+import { apiContract, DemoScenarioId, WorkspaceParams } from "@agentcontext/contracts";
+import { PlatformNotFoundError } from "@agentcontext/application";
+import type { Handler, TransportDependencies } from "../index";
+import { actor, invalid, parseBody } from "../validation";
 
-export function systemOperations(clock: Clock, mode: "mock" | "simulated", reset: () => Promise<void>) {
+export function systemOperations(deps: TransportDependencies) {
   return {
     health: async () => ({
-      status: 200, body: { status: "ok", mode, timestamp: clock.now().toISOString() }
+      status: 200, body: { status: "ok", mode: deps.mode, timestamp: deps.clock.now().toISOString() }
     }),
     resetDemo: async (request) => {
-      const user = principal(request);
-      if (user !== "owner") throw new RequestError(403, "FORBIDDEN", "Only the demo owner can reset the scenario");
+      const user = await actor(request, await deps.authentication(), true);
       if (!apiContract.resetDemo.body.safeParse(parseBody(request.body)).success) return invalid();
-      await reset();
-      return { status: 204, body: null };
+      await deps.reset(user);
+      return { status: 204, body: null, cookies: { clear: true } };
+    },
+    listDemoScenarios: async (request) => {
+      const user = await actor(request, await deps.authentication(), false);
+      return { status: 200, body: { data: await deps.listDemoScenarios(user) } };
+    },
+    loadDemoScenario: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const params = WorkspaceParams.safeParse(request.params);
+      if (!params.success || !apiContract.loadDemoScenario.body.safeParse(parseBody(request.body)).success) return invalid();
+      const id = DemoScenarioId.safeParse(params.data.id);
+      if (!id.success) throw new PlatformNotFoundError("Demo scenario not found");
+      await deps.loadDemoScenario(user, id.data);
+      return { status: 204, body: null, cookies: { clear: true } };
     }
-  } satisfies Record<"health" | "resetDemo", Handler>;
+  } satisfies Record<"health" | "resetDemo" | "listDemoScenarios" | "loadDemoScenario", Handler>;
 }

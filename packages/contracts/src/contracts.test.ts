@@ -30,6 +30,8 @@ describe("Milestone 0 contracts", () => {
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.get).toBeDefined();
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.post).toBeDefined();
     expect(generatedDocument.paths["/api/v1/demo/reset"]?.post).toBeDefined();
+    expect(generatedDocument.paths["/api/v1/demo/scenarios"]?.get).toBeDefined();
+    expect(generatedDocument.paths["/api/v1/demo/scenarios/{id}/load"]?.post).toBeDefined();
   });
 
 });

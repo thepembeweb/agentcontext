@@ -1,6 +1,13 @@
 import type { Agent, DemoPrincipal } from "@agentcontext/domain";
 import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepository } from "@agentcontext/ports";
 
+export * from "./sessions";
+export * from "./accounts";
+export * from "./audit";
+export * from "./identity-store";
+export * from "./login-throttle";
+export * from "./platform-store";
+
 export const SeededAgents: readonly Agent[] = [
   {
     id: "agent-lambda-investigator",
@@ -82,10 +89,15 @@ export class DeterministicClock implements Clock {
 
 export class SequentialIdGenerator implements IdGenerator {
   private sequence = 0;
+  constructor(private readonly reserved: ReadonlySet<string> = new Set()) {}
 
   next(prefix: string): string {
-    this.sequence += 1;
-    return `${prefix}-${String(this.sequence).padStart(4, "0")}`;
+    let id: string;
+    do {
+      this.sequence += 1;
+      id = `${prefix}-${String(this.sequence).padStart(4, "0")}`;
+    } while (this.reserved.has(id));
+    return id;
   }
 
   reset(): void {

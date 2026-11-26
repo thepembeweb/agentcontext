@@ -1,8 +1,9 @@
-import { DemoPrincipalSchema, type ApiErrorType } from "@agentcontext/contracts";
+import type { ApiErrorType } from "@agentcontext/contracts";
+import type { AuthenticationService, RequestActor } from "@agentcontext/application";
 import type { TransportRequest } from "./index";
 
 export class RequestError extends Error {
-  constructor(public readonly status: 400 | 401 | 403, public readonly code: ApiErrorType["code"], message: string) {
+  constructor(public readonly status: 400 | 401 | 403 | 413 | 415, public readonly code: ApiErrorType["code"], message: string) {
     super(message);
   }
 }
@@ -17,10 +18,16 @@ export function parseBody(body: string | undefined): unknown {
   }
 }
 
-export function principal(request: TransportRequest) {
-  const parsed = DemoPrincipalSchema.safeParse(request.principal);
-  if (!parsed.success) throw new RequestError(401, "UNAUTHORIZED", "A valid demo principal is required");
-  return parsed.data;
+export function requireOrigin(request: TransportRequest): void {
+  if (!request.trustedOrigin) throw new RequestError(403, "FORBIDDEN", "Untrusted request origin");
+}
+
+export async function actor(request: TransportRequest, authentication: AuthenticationService, mutation: boolean): Promise<RequestActor> {
+  if (mutation) requireOrigin(request);
+  const user = mutation
+    ? await authentication.authenticateMutation(request.sessionToken ?? "", request.csrfToken ?? "")
+    : await authentication.authenticate(request.sessionToken ?? "");
+  return { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId };
 }
 
 export function invalid(): never {
