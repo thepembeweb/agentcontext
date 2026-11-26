@@ -12,3 +12,6 @@ Same graph compiled in both server modes; scripted model emits real tool calls; 
 
 ## AWS connector integration
 AWS agents and Scouts reuse organisation-owned connectors via explicit workspace shares. Resolve credentials only inside authorised tool execution; simulated adapters in M3, live STS/SDK in M6. See [AWS connector V1](11-aws-connector-v1.md).
+
+## Workspace connector access modes
+Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
