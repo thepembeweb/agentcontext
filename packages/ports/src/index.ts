@@ -1,6 +1,7 @@
 import type {
   Agent, AuditEvent, Connector, ConnectorInstallation, ConnectorResource, ConnectorWorkspaceShare, DemoPrincipal, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
-  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord, PublicationPolicy, Publication, PublicationReview, KnowledgeChunk
+  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord, PublicationPolicy, Publication, PublicationReview, KnowledgeChunk,
+  EvaluationDataset, EvaluationRun
 } from "@agentcontext/domain";
 
 export interface AgentReader {
@@ -29,6 +30,21 @@ export interface PublicationDirectory {
 
 export interface RetrievalDirectory {
   listChunks(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
+}
+
+export interface EvaluationDirectory {
+  listDatasets(workspaceId: string): Promise<readonly EvaluationDataset[]>;
+  findDataset(workspaceId: string, datasetId: string): Promise<EvaluationDataset | null>;
+  listRuns(workspaceId: string): Promise<readonly EvaluationRun[]>;
+}
+
+export interface EvaluationTransactions {
+  /** Atomically insert the dataset with audit under a current unexpired proof. */
+  createEvaluationDataset(dataset: EvaluationDataset, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  /** Compare the dataset snapshot used by the run, then insert the completed run and audit atomically. */
+  recordEvaluationRun(run: EvaluationRun, dataset: EvaluationDataset, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
 }
 
 export interface PublicationCommit {

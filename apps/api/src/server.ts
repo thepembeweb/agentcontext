@@ -60,6 +60,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     ingestion: async () => (await runtime).state.ingestion,
     refinery: async () => (await runtime).state.refinery,
     retrieval: async () => (await runtime).state.retrieval,
+    evaluation: async () => (await runtime).state.evaluation,
     runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
       const current = await runtime;
       return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));

@@ -24,10 +24,14 @@ does not roll back earlier imports. Revision comparison displays the current
 editor content alongside the selected saved revision. The Markdown preview supports GitHub-flavoured
 tables and formatting, drops raw HTML, rejects unsafe link schemes and displays
 image alt text without fetching remote images. Published revisions are indexed
-into deterministic simulated Markdown chunks in both demo runtimes. Lexical search
+into deterministic simulated Markdown chunks in both demo runtimes. Search
 filters before and after document access, cites the exact published revision and
-chunk, and excludes draft, superseded and archived publications. Search is
-deterministic and does not use an embedding provider or live vector database.
+chunk, and excludes draft, superseded and archived publications. Lexical scoring
+uses term matching; vector and hybrid strategies use a deterministic local
+hashed bag-of-words embedding with cosine similarity, computed at query time,
+and hybrid ranks by the mean of both scores. No embedding provider, live vector
+database or reranking model is used, and simulated scores are never presented as
+live relevance.
 Demo knowledge state
 is in-memory and reset discards drafts.
 ## Quick Notes slice status
@@ -116,6 +120,21 @@ draft again before submission. A session can be cancelled without deleting its
 record or draft.
 Sessions and their drafts inherit access to the originating ingestion job and
 its current and original source scopes; no independent session grants exist.
+## Evaluation slice status
+Both demo runtimes support immutable workspace evaluation datasets and
+synchronous deterministic lexical evaluation runs over published documents.
+Datasets and runs require workspace permission management access because each
+case retrieves as its configured principal; runs return only retrieval metrics
+(precision, recall, hit rate, MRR and nDCG over returned results), never
+retrieved content, and use a non-auditing preview path so no denial events are
+attributed to case principals. Failure categories flag missing or unexpected
+evidence and unexpected cited revisions. Case principals must belong to the
+organisation; principals without workspace resource access yield zero results.
+Runs are fenced against concurrent dataset, grant and policy changes, and all
+records are in-memory demo state discarded on reset. All three retrieval
+strategies can be evaluated; vector and hybrid use the simulated deterministic
+embedding. Model-based relevance judgements, reranking and dataset versioning
+beyond the initial version remain unimplemented.
 ## Demo concurrency boundary
 Agent, collection, document, note, source preview, synchronization and snapshot
 requests are serialized within each workspace and

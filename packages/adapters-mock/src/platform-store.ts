@@ -2,11 +2,12 @@ import {
   ConnectorAccessModes, managedSourceResource, OrganisationRoles, PublicationPolicies, ResourcePermissionMap, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type Agent, type AuditEvent, type Connector, type ConnectorInstallation, type ConnectorResource, type ConnectorWorkspaceShare, type DocumentRevision, type IngestionJob, type IngestionOutput, type KnowledgeCollection, type KnowledgeDocument, type KnowledgeSource, type QuickNote, type SourceSnapshot, type Organisation, type ResourceGrant, type User, type Workspace,
   type WorkspaceMembership, type WorkspaceRole, type RefineryRecord, type PublicationPolicy, type Publication, type PublicationReview,
-  type KnowledgeChunk
+  type KnowledgeChunk, type EvaluationDataset, type EvaluationRun
 } from "@agentcontext/domain";
 import type {
   AccessRevision, AccountRecord, AgentReader, AgentTransactions, MembershipRepository, OrganisationRepository, PlatformTransactions, PlatformWriteResult,
-  AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory
+  AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory,
+  EvaluationDirectory, EvaluationTransactions
 } from "@agentcontext/ports";
 import { InMemoryIdentityStore } from "./identity-store";
 import { validateAccount } from "./accounts";
@@ -49,7 +50,7 @@ async function createChunks(document: KnowledgeDocument, revision: DocumentRevis
   return chunks;
 }
 
-export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions {
+export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState }) {
     super();
     this.state.durable = durable ?? null;
@@ -134,6 +135,86 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       .map((chunk) => ({ ...chunk, headingPath: [...chunk.headingPath],
         metadata: { ...chunk.metadata }, provenance: chunk.provenance.map((entry) => ({ ...entry })) }))
   };
+
+  readonly evaluation: EvaluationDirectory = {
+    listDatasets: async (workspaceId) => [...this.state.evaluationDatasets.values()]
+      .filter((dataset) => dataset.workspaceId === workspaceId).map((dataset) => structuredClone(dataset)),
+    findDataset: async (workspaceId, datasetId) => {
+      const dataset = this.state.evaluationDatasets.get(datasetId);
+      return dataset?.workspaceId === workspaceId ? structuredClone(dataset) : null;
+    },
+    listRuns: async (workspaceId) => [...this.state.evaluationRuns.values()]
+      .filter((run) => run.workspaceId === workspaceId).map((run) => structuredClone(run))
+  };
+
+  async createEvaluationDataset(dataset: EvaluationDataset, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ dataset, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(data.dataset.workspaceId);
+      if (!workspace) return "not_found";
+      if (workspace.status !== "active") return "archived";
+      if (workspace.type !== "knowledge") return "conflict";
+      const name = data.dataset.name;
+      if (!data.dataset.id || data.dataset.id.length > 128 || data.dataset.version !== 1 ||
+          !name || name !== name.trim() || name.length > 200 || data.dataset.description.length > 1000 ||
+          data.dataset.cases.length === 0 || data.dataset.cases.length > 1000 ||
+          new Set(data.dataset.cases.map((item) => item.id)).size !== data.dataset.cases.length ||
+          data.dataset.cases.some((item) => !item.id || !item.query.trim() || !item.principalId) ||
+          !data.dataset.createdBy || !Number.isFinite(Date.parse(data.dataset.createdAt))) {
+        throw new Error("Invalid evaluation dataset");
+      }
+      if (this.state.evaluationDatasets.has(data.dataset.id) ||
+          [...this.state.evaluationDatasets.values()].some((item) =>
+            item.workspaceId === workspace.id && item.name.toLowerCase() === name.toLowerCase())) return "conflict";
+      this.validateAudit(data.audit, workspace);
+      if (data.audit.action !== "evaluation:dataset:create" || data.audit.resourceType !== "evaluation-dataset" ||
+          data.audit.resourceId !== data.dataset.id || data.audit.outcome !== "success") {
+        throw new Error("Invalid evaluation dataset audit");
+      }
+      this.state.evaluationDatasets.set(data.dataset.id, data.dataset);
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      return "created";
+    });
+  }
+
+  async recordEvaluationRun(run: EvaluationRun, dataset: EvaluationDataset, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ run, dataset, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(data.run.workspaceId);
+      if (!workspace) return "not_found";
+      if (workspace.status !== "active") return "archived";
+      if (workspace.type !== "knowledge" ||
+          JSON.stringify(this.state.evaluationDatasets.get(data.dataset.id)) !== JSON.stringify(data.dataset) ||
+          this.state.evaluationRuns.has(data.run.id)) return "conflict";
+      const metrics = data.run.results.flatMap((result) => Object.values(result.metrics))
+        .concat(data.run.aggregateMetrics ? Object.values(data.run.aggregateMetrics) : []);
+      if (!data.run.id || data.run.id.length > 128 || data.run.datasetId !== data.dataset.id ||
+          data.run.datasetVersion !== data.dataset.version || data.run.status !== "completed" ||
+          data.run.workspaceId !== data.dataset.workspaceId ||
+          JSON.stringify(data.run.results.map((result) => result.caseId)) !==
+            JSON.stringify(data.dataset.cases.map((item) => item.id)) ||
+          metrics.some((value) => value !== null && (!Number.isFinite(value) || value < 0 || value > 1)) ||
+          (data.run.results.length > 0) !== (data.run.aggregateMetrics !== null) ||
+          !Number.isFinite(Date.parse(data.run.createdAt)) || data.run.completedAt === null ||
+          !Number.isFinite(Date.parse(data.run.completedAt)) ||
+          Date.parse(data.run.completedAt) < Date.parse(data.run.createdAt)) {
+        throw new Error("Invalid evaluation run");
+      }
+      this.validateAudit(data.audit, workspace);
+      if (data.audit.action !== "evaluation:run" || data.audit.resourceType !== "evaluation-run" ||
+          data.audit.resourceId !== data.run.id || data.audit.outcome !== "success" ||
+          data.audit.metadata.datasetId !== data.dataset.id || data.audit.metadata.datasetVersion !== data.dataset.version) {
+        throw new Error("Invalid evaluation run audit");
+      }
+      this.state.evaluationRuns.set(data.run.id, data.run);
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      return "created";
+    });
+  }
 
   readonly sources: SourceDirectory = {
     findConnector: async (workspaceId, id) => {

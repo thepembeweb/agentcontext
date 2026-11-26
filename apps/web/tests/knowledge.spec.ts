@@ -25,6 +25,15 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   await page.getByLabel("Query").fill("publication");
   await page.getByRole("button", { name: "Search", exact: true }).last().click();
   await expect(page.getByText(/Revision .* · chunk chunk-/)).toBeVisible();
+  await page.getByRole("button", { name: "Knowledge Evaluations", exact: true }).click();
+  await page.getByLabel("Dataset name").fill("Browser evaluation");
+  await page.getByLabel("Query", { exact: true }).fill("publication");
+  await page.getByRole("button", { name: "Add case" }).click();
+  await page.getByRole("button", { name: "Create dataset" }).click();
+  await page.getByRole("combobox", { name: "Dataset", exact: true }).selectOption({ label: "Browser evaluation (v1)" });
+  await page.getByRole("combobox", { name: "Strategy", exact: true }).selectOption("hybrid");
+  await page.getByRole("button", { name: "Run evaluation" }).click();
+  await expect(page.getByText(/Precision .+ Recall /).first()).toBeVisible();
   await page.getByRole("button", { name: "Collections", exact: true }).click();
 });
 

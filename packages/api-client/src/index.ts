@@ -16,6 +16,8 @@ import {
   IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse,
   RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryConversionInput, RefineryResponse, RefineriesResponse,
   PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
+  EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
+  EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
 } from "@agentcontext/contracts";
 
@@ -166,6 +168,26 @@ export class AgentContextApiClient {
     const response = await this.client.searchKnowledge({ params: { id }, body: input });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return RetrievalResponse.parse(response.body).data;
+  }
+  async listEvaluationDatasets(id: string) {
+    const response = await this.client.listEvaluationDatasets({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationDatasetsResponse.parse(response.body).data;
+  }
+  async createEvaluationDataset(id: string, input: z.infer<typeof EvaluationDatasetInput>) {
+    const response = await this.client.createEvaluationDataset({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationDatasetResponse.parse(response.body).data;
+  }
+  async listEvaluationRuns(id: string) {
+    const response = await this.client.listEvaluationRuns({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationRunsResponse.parse(response.body).data;
+  }
+  async runEvaluation(id: string, input: z.infer<typeof EvaluationRunInput>) {
+    const response = await this.client.runEvaluation({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationRunResponse.parse(response.body).data;
   }
   async submitPublicationReview(id: string, documentId: string, expectedRevisionId: string) {
     const response = await this.client.submitPublicationReview({ params: { id, documentId }, body: { expectedRevisionId } });

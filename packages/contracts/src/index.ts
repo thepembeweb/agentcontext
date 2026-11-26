@@ -22,7 +22,9 @@ import {
   RefineryDraftInput, RefineryVersionInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse,
   RefineryConversionInput,
   PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, SubmitPublicationReviewInput,
-  PublicationReviewVersionInput, PublicationChangeRequestInput, RetrievalInput, RetrievalResponse
+  PublicationReviewVersionInput, PublicationChangeRequestInput, RetrievalInput, RetrievalResponse,
+  EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
+  EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse
 } from "./knowledge-resources";
 
 export * from "./identity";
@@ -101,6 +103,24 @@ const publicationContract = c.router({
     method: "POST", path: "/api/v1/workspaces/:id/search", pathParams: WorkspaceParams,
     body: RetrievalInput, responses: { 200: RetrievalResponse, ...knowledgeErrors },
     summary: "Retrieve published knowledge with citations"
+  },
+  listEvaluationDatasets: {
+    method: "GET", path: "/api/v1/workspaces/:id/evaluations/datasets", pathParams: WorkspaceParams,
+    responses: { 200: EvaluationDatasetsResponse, ...knowledgeErrors }, summary: "List evaluation datasets"
+  },
+  createEvaluationDataset: {
+    method: "POST", path: "/api/v1/workspaces/:id/evaluations/datasets", pathParams: WorkspaceParams,
+    body: EvaluationDatasetInput, responses: { 201: EvaluationDatasetResponse, ...knowledgeErrors },
+    summary: "Create an immutable evaluation dataset"
+  },
+  listEvaluationRuns: {
+    method: "GET", path: "/api/v1/workspaces/:id/evaluations/runs", pathParams: WorkspaceParams,
+    responses: { 200: EvaluationRunsResponse, ...knowledgeErrors }, summary: "List evaluation runs"
+  },
+  runEvaluation: {
+    method: "POST", path: "/api/v1/workspaces/:id/evaluations/runs", pathParams: WorkspaceParams,
+    body: EvaluationRunInput, responses: { 201: EvaluationRunResponse, ...knowledgeErrors },
+    summary: "Run a deterministic retrieval evaluation"
   },
   listPublicationReviews: {
     method: "GET", path: "/api/v1/workspaces/:id/publication-reviews", pathParams: WorkspaceParams,

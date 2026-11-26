@@ -306,3 +306,16 @@ export const EvaluationRunDto = z.object({
   results: z.array(z.object({ caseId: id, metrics: RetrievalMetricsDto, failureCategory: shortText.nullable() }).strict()).max(1000),
   aggregateMetrics: RetrievalMetricsDto.nullable(), createdAt: timestamp, completedAt: timestamp.nullable()
 }).strict() satisfies z.ZodType<EvaluationRun>;
+
+export const EvaluationCaseInput = EvaluationCaseDto.omit({ id: true }).strict();
+export const EvaluationDatasetInput = z.object({
+  name: title, description: shortText, cases: z.array(EvaluationCaseInput).min(1).max(100)
+}).strict();
+export const EvaluationRunInput = z.object({
+  datasetId: id, strategy: z.enum(RetrievalStrategies).default("lexical"),
+  topK: z.number().int().min(1).max(100).default(10)
+}).strict();
+export const EvaluationDatasetResponse = z.object({ data: EvaluationDatasetDto }).strict();
+export const EvaluationDatasetsResponse = z.object({ data: z.array(EvaluationDatasetDto) }).strict();
+export const EvaluationRunResponse = z.object({ data: EvaluationRunDto }).strict();
+export const EvaluationRunsResponse = z.object({ data: z.array(EvaluationRunDto) }).strict();

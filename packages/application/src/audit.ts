@@ -18,7 +18,8 @@ export type AuditAction =
   | "connector:create" | "connector:update" | "connector:disable" | "connector:test" | "connector:share:update"
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
-  | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel";
+  | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
+  | "evaluation:dataset:create" | "evaluation:run";
 
 export interface AuditInput {
   organisationId: string;
@@ -26,7 +27,8 @@ export interface AuditInput {
   actorId: string | null;
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
-    | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication";
+    | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
+    | "evaluation-dataset" | "evaluation-run";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
@@ -40,6 +42,7 @@ export interface AuditInput {
     connectorShareStatus?: "active" | "revoked"; connectorShareRevision?: number; connectorShareResourceCount?: number;
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
+    datasetId?: string; datasetVersion?: number;
   };
 }
 
@@ -136,6 +139,14 @@ export class AuditService {
         if (!UserStatuses.some((status) => status === value)) throw new Error("Invalid audit user status");
         metadata[key] = value;
       }
+    }
+    if (input.metadata?.datasetId !== undefined) {
+      if (!input.metadata.datasetId || input.metadata.datasetId.length > 128) throw new Error("Invalid evaluation audit dataset");
+      metadata.datasetId = input.metadata.datasetId;
+    }
+    if (input.metadata?.datasetVersion !== undefined) {
+      if (!Number.isSafeInteger(input.metadata.datasetVersion) || input.metadata.datasetVersion < 1) throw new Error("Invalid evaluation audit version");
+      metadata.datasetVersion = input.metadata.datasetVersion;
     }
     return {
       id: this.ids.next("audit"),

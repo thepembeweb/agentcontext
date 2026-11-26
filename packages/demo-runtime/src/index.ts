@@ -2,7 +2,7 @@ import {
   InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
+  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, EvaluationService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
   AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
@@ -181,6 +181,8 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
   const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
   const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge });
+  const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
+    accounts: identity.accounts, workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit
@@ -189,7 +191,7 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
-  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
+  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
 }
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;

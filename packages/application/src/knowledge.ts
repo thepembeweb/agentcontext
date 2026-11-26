@@ -142,6 +142,15 @@ export class KnowledgeService {
 
   async listDocuments(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeDocument[]> {
     await this.scope(actor, workspaceId);
+    return this.accessibleDocuments(actor, workspaceId);
+  }
+
+  /** Non-auditing read-access preview; a denied principal yields an empty list. */
+  async previewAccessibleDocuments(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeDocument[]> {
+    return this.accessibleDocuments(actor, workspaceId);
+  }
+
+  private async accessibleDocuments(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeDocument[]> {
     const items = await this.deps.reader.listDocuments(workspaceId);
     const collections = await this.deps.reader.listCollections(workspaceId);
     const notes = await this.deps.reader.listQuickNotes(workspaceId);

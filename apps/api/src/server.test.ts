@@ -187,6 +187,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
         "publishReview", "listDocumentPublications", "archivePublication", "searchKnowledge",
+        "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
@@ -367,6 +368,16 @@ for (const mode of ["mock", "simulated"] as const) {
         expect.objectContaining({ documentId, revisionId: doc.data.currentDraftRevisionId,
           citation: expect.objectContaining({ chunkId: expect.stringMatching(/^chunk-/) }) })
       ]));
+      type ScoredResult = { documentId: string; lexicalScore: number | null; vectorScore: number | null; fusionScore: number | null };
+      const vectorSearch = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "vector", topK: 10 }) }) as { data: ScoredResult[] };
+      expect(vectorSearch.data[0]).toMatchObject({ documentId, lexicalScore: null, fusionScore: null });
+      expect(vectorSearch.data[0]!.vectorScore).toBeGreaterThan(0);
+      const hybridSearch = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "hybrid", topK: 10 }) }) as { data: ScoredResult[] };
+      expect(hybridSearch.data[0]!.lexicalScore).toBeGreaterThan(0);
+      expect(hybridSearch.data[0]!.vectorScore).toBeGreaterThan(0);
+      expect(hybridSearch.data[0]!.fusionScore).toBeGreaterThan(0);
       await check("searchKnowledge", 200, { ...sam, ...ctx,
         body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) });
       const firstHistory = await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId }) as
@@ -424,6 +435,67 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(audit.data.items.map((item) => item.action)).toEqual(expect.arrayContaining([
         "publication:approval:invalidate", "publication:approve", "publication:publish", "publication:archive"
       ]));
+    });
+
+    it("evaluates retrieval quality per principal without auditing synthetic denials", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const doc = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Evaluation target", slug: "evaluation-target", description: "",
+        tags: [], markdown: "# Evaluation target\n\nCheckout retries emit duplicate events.", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const review = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: doc.data.id,
+        body: JSON.stringify({ expectedRevisionId: doc.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: review.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: review.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      const label = { documentId: doc.data.id, chunkId: null, relevance: 3 };
+      const datasetInput = { name: "Retrieval quality", description: "Synthetic relevance labels", cases: [
+        { query: "duplicate events", principalId: "user-maya", relevanceLabels: [label],
+          expectedCitationRevisionIds: [doc.data.currentDraftRevisionId], expectedEvidenceAvailability: "sufficient" },
+        { query: "duplicate events", principalId: "user-olivia", relevanceLabels: [label],
+          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "insufficient" },
+        { query: "duplicate events", principalId: "user-maya", relevanceLabels: [],
+          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "insufficient" }
+      ] };
+      await check("createEvaluationDataset", 403, { ...sam, ...ctx, body: JSON.stringify(datasetInput) });
+      await check("listEvaluationDatasets", 403, { ...sam, ...ctx });
+      await check("listEvaluationRuns", 403, { ...sam, ...ctx });
+      await check("createEvaluationDataset", 400, { ...maya, ...ctx, body: JSON.stringify({
+        ...datasetInput, cases: [{ ...datasetInput.cases[0], principalId: "user-unknown" }]
+      }) });
+      const dataset = await check("createEvaluationDataset", 201, { ...maya, ...ctx,
+        body: JSON.stringify(datasetInput) }) as { data: { id: string; version: number } };
+      await check("createEvaluationDataset", 409, { ...maya, ...ctx, body: JSON.stringify(datasetInput) });
+      await check("runEvaluation", 404, { ...maya, ...ctx,
+        body: JSON.stringify({ datasetId: "missing-dataset", strategy: "lexical", topK: 10 }) });
+      const run = await check("runEvaluation", 201, { ...maya, ...ctx, body: JSON.stringify({
+        datasetId: dataset.data.id, strategy: "lexical", topK: 10
+      }) }) as { data: unknown };
+      expect(run.data).toMatchObject({
+        status: "completed", datasetId: dataset.data.id, datasetVersion: 1,
+        results: [
+          { metrics: { precisionAtK: 1, recallAtK: 1, hitRateAtK: 1, reciprocalRank: 1, ndcgAtK: 1 }, failureCategory: null },
+          { metrics: { precisionAtK: 0, recallAtK: 0, hitRateAtK: 0, reciprocalRank: 0, ndcgAtK: 0 }, failureCategory: null },
+          { metrics: { precisionAtK: null, recallAtK: null, hitRateAtK: null, reciprocalRank: null, ndcgAtK: null },
+            failureCategory: "unexpected-evidence" }
+        ],
+        aggregateMetrics: { precisionAtK: 0.5, recallAtK: 0.5, hitRateAtK: 0.5, reciprocalRank: 0.5, ndcgAtK: 0.5 }
+      });
+      expect((await check("listEvaluationDatasets", 200, { ...maya, ...ctx }) as { data: { id: string }[] }).data
+        .map((item) => item.id)).toContain(dataset.data.id);
+      expect((await check("listEvaluationRuns", 200, { ...maya, ...ctx }) as { data: unknown[] }).data).toHaveLength(1);
+      const audit = await check("listAuditEvents", 200, { ...maya, query: `?workspaceId=${ctx.id}&limit=100` }) as
+        { data: { items: { action: string; actorId: string | null }[] } };
+      expect(audit.data.items.map((item) => item.action)).toEqual(expect.arrayContaining([
+        "evaluation:dataset:create", "evaluation:run"
+      ]));
+      expect(audit.data.items.some((item) => item.action === "permission:deny" && item.actorId === "user-olivia")).toBe(false);
     });
 
     it("fences publication approvals against policy, membership and grant expiry races", async () => {

@@ -1,17 +1,25 @@
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
-import {
-  AuditPanel, GovernanceOverview, MembersPanel, OrganisationPanel, OverviewPanel, PermissionsPanel, ResourceAccessPanel, UsersPanel, WorkspacesPanel
-} from "./governance";
 import { ErrorMessage } from "./ui";
-import { CollectionsPanel } from "./knowledge";
-import { QuickNotesPanel } from "./quick-notes";
-import { SourceManagementPanel } from "./source-management";
-import { RefineryPanel } from "./refinery";
-import { SearchPanel } from "./search";
 import "./styles.css";
+
+const AuditPanel = lazy(() => import("./governance").then((module) => ({ default: module.AuditPanel })));
+const GovernanceOverview = lazy(() => import("./governance").then((module) => ({ default: module.GovernanceOverview })));
+const MembersPanel = lazy(() => import("./governance").then((module) => ({ default: module.MembersPanel })));
+const OrganisationPanel = lazy(() => import("./governance").then((module) => ({ default: module.OrganisationPanel })));
+const OverviewPanel = lazy(() => import("./governance").then((module) => ({ default: module.OverviewPanel })));
+const PermissionsPanel = lazy(() => import("./governance").then((module) => ({ default: module.PermissionsPanel })));
+const ResourceAccessPanel = lazy(() => import("./governance").then((module) => ({ default: module.ResourceAccessPanel })));
+const UsersPanel = lazy(() => import("./governance").then((module) => ({ default: module.UsersPanel })));
+const WorkspacesPanel = lazy(() => import("./governance").then((module) => ({ default: module.WorkspacesPanel })));
+const CollectionsPanel = lazy(() => import("./knowledge").then((module) => ({ default: module.CollectionsPanel })));
+const QuickNotesPanel = lazy(() => import("./quick-notes").then((module) => ({ default: module.QuickNotesPanel })));
+const SourceManagementPanel = lazy(() => import("./source-management").then((module) => ({ default: module.SourceManagementPanel })));
+const RefineryPanel = lazy(() => import("./refinery").then((module) => ({ default: module.RefineryPanel })));
+const SearchPanel = lazy(() => import("./search").then((module) => ({ default: module.SearchPanel })));
+const EvaluationsPanel = lazy(() => import("./evaluations").then((module) => ({ default: module.EvaluationsPanel })));
 
 interface AppProps { runtimeMode: "mock" | "simulated" }
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
@@ -34,7 +42,8 @@ const navigation = [
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
-  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search"]);
+  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
+  "Knowledge Evaluations"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -162,6 +171,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
         <ErrorMessage error={logout.error || workspaces.error || reset.error || loadScenario.error} />
         {workspaces.isLoading && <p>Loading workspaces...</p>}
+        <Suspense fallback={<p>Loading workspace panel...</p>}>
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
           workspace={workspace} user={currentUser} navigate={setActive} />}
         {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage Markdown drafts, Quick Notes, simulated sources and published search.</p></section>}
@@ -170,6 +180,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Knowledge Sources" && <SourceManagementPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
+        {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
@@ -184,6 +195,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Demo environment" && <DemoPanel runtimeMode={runtimeMode} owner={currentUser.organisationRole === "organisation-owner"}
           client={client} busy={reset.isPending || loadScenario.isPending} reset={() => reset.mutate()} load={(id) => loadScenario.mutate(id)} signOut={signOut} />}
         {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}
+        </Suspense>
       </main>
     </div>
   </div>;

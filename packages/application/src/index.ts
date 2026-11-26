@@ -18,6 +18,7 @@ export * from "./refinery-workflow";
 export * from "./refinery";
 export * from "./publication";
 export * from "./retrieval";
+export * from "./evaluation";
 
 export class WorkspaceNotFoundError extends Error {}
 export class DuplicateAgentError extends Error {}
