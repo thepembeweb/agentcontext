@@ -12,3 +12,6 @@ Owner grants editor access; viewer denied restricted document/tool; approval int
 
 ## Organisation-owned AWS connectors
 Organisation owners configure connectors and workspace shares; resource use requires active membership, share, connector-use permission and tool policy. AWS IAM bounds upstream access. Shared role does not inherit individual AWS IAM permissions. See [AWS connector V1](11-aws-connector-v1.md).
+
+## Workspace connector access modes
+Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
