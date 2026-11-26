@@ -19,6 +19,8 @@ interface RequestOptions {
   sourceId?: string;
   jobId?: string;
   sessionId?: string;
+  reviewId?: string;
+  publicationId?: string;
   query?: string;
   principal?: string;
   body?: string;
@@ -75,13 +77,14 @@ describe("MSW contract handler factory", () => {
 function url(operation: Operation, id = "workspace-platform", agentId = "agent-lambda-investigator",
   memberId = "membership-workspace-platform-daniel", grantId = "grant-taylor-deny", query = "",
   collectionId = "collection-checkout", documentId = "document-checkout-architecture", noteId = "note-checkout-retries",
-  connectorId = "connector", sourceId = "source", jobId = "job", sessionId = "refinement") {
+  connectorId = "connector", sourceId = "source", jobId = "job", sessionId = "refinement", reviewId = "review", publicationId = "publication") {
   return apiContract[operation].path.replace(":id", encodeURIComponent(id)).replace(":agentId", encodeURIComponent(agentId))
     .replace(":memberId", encodeURIComponent(memberId)).replace(":grantId", encodeURIComponent(grantId))
     .replace(":collectionId", encodeURIComponent(collectionId)).replace(":documentId", encodeURIComponent(documentId))
     .replace(":noteId", encodeURIComponent(noteId)).replace(":connectorId", encodeURIComponent(connectorId))
     .replace(":sourceId", encodeURIComponent(sourceId)).replace(":jobId", encodeURIComponent(jobId))
-    .replace(":sessionId", encodeURIComponent(sessionId)) + query;
+    .replace(":sessionId", encodeURIComponent(sessionId)).replace(":reviewId", encodeURIComponent(reviewId))
+    .replace(":publicationId", encodeURIComponent(publicationId)) + query;
 }
 
 for (const mode of ["mock", "simulated"] as const) {
@@ -101,7 +104,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId)}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId)}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -123,7 +126,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -180,6 +183,11 @@ for (const mode of ["mock", "simulated"] as const) {
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
         "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
+        "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
+        "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
+        "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
+        "publishReview", "listDocumentPublications", "archivePublication", "searchKnowledge",
+        "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
         "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
@@ -187,7 +195,8 @@ for (const mode of ["mock", "simulated"] as const) {
         "listSources", "getSource", "createSource", "updateSource", "previewSource", "syncSource", "listSourceSnapshots",
         "listIngestionJobs", "getIngestionJob", "getIngestionOutput", "runIngestionJob", "retryIngestionJob", "cancelIngestionJob",
         "listRefinementSessions", "createRefinementSession", "getRefinementSession", "answerRefinementQuestion",
-        "assessRefinementEvidence", "generateRefinementDraft", "editRefinementDraft", "reviewRefinementDraft", "cancelRefinementSession"
+        "assessRefinementEvidence", "generateRefinementDraft", "editRefinementDraft", "reviewRefinementDraft",
+        "convertRefinementSession", "cancelRefinementSession"
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
       expect(await check("health", 200)).toMatchObject({ status: "ok", mode });
@@ -308,6 +317,353 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("archiveDocument", 200, { ...doc, body: JSON.stringify({ expectedRevisionId: restored.data.currentDraftRevisionId }) });
       await check("archiveCollection", 200, { ...scoped, body: "{}" });
       await check("getDocument", 404, { ...doc, id: "workspace-engineering" });
+    });
+
+    it("reviews and publishes immutable revisions with policy and reviewer revalidation", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const admin = await login("olivia@example.test");
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const doc = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Publication test", slug: "publication-test",
+        description: "", tags: [], markdown: "# First", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const documentId = doc.data.id;
+      const submitted = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+        body: JSON.stringify({ expectedRevisionId: doc.data.currentDraftRevisionId }) }) as
+        { data: { id: string; version: number } };
+      const review = { ...ctx, reviewId: submitted.data.id };
+      await check("approvePublicationReview", 403, { ...sam, ...review, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("approvePublicationReview", 200, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("updateOrganisationPublicationPolicy", 200, { ...admin, body: JSON.stringify({
+        requireIndependentReview: true, expectedRequireIndependentReview: false
+      }) });
+      await check("approvePublicationReview", 409, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 3 }) });
+      await check("listPublicationReviews", 403, { ...admin, ...ctx });
+      await check("updateOrganisationPublicationPolicy", 200, { ...admin, body: JSON.stringify({
+        requireIndependentReview: false, expectedRequireIndependentReview: true
+      }) });
+      const queue = await check("listPublicationReviews", 200, { ...maya, ...ctx }) as {
+        data: { id: string; version: number; status: string; approvals: { invalidatedAt: string | null }[] }[]
+      };
+      expect(queue.data).toContainEqual(expect.objectContaining({ id: review.reviewId, status: "awaiting-review", version: 3,
+        approvals: [expect.objectContaining({ invalidatedAt: expect.any(String) })] }));
+      await check("publishReview", 409, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 2 }) });
+      const grantInput = { resourceType: "knowledge-document", resourceId: documentId, subjectType: "user", subjectId: "user-sam",
+        actions: ["knowledge:publish"], effect: "allow", expiresAt: null };
+      const grant = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify(grantInput) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...sam, ...review, body: JSON.stringify({ expectedVersion: 3 }) });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: grant.data.id });
+      await check("publishReview", 409, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 4 }) });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify(grantInput) });
+      await check("publishReview", 200, { ...maya, ...review, body: JSON.stringify({ expectedVersion: 4 }) });
+      const firstSearch = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string; revisionId: string; citation: { chunkId: string } }[] };
+      expect(firstSearch.data).toEqual(expect.arrayContaining([
+        expect.objectContaining({ documentId, revisionId: doc.data.currentDraftRevisionId,
+          citation: expect.objectContaining({ chunkId: expect.stringMatching(/^chunk-/) }) })
+      ]));
+      await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) });
+      const firstHistory = await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId }) as
+        { data: { id: string; revisionId: string; status: string }[] };
+      expect(firstHistory.data).toMatchObject([{ revisionId: doc.data.currentDraftRevisionId, status: "published" }]);
+      const edited = await check("saveDocument", 200, { ...maya, ...ctx, documentId, body: JSON.stringify({
+        title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Second",
+        changeSummary: "Edited", expectedRevisionId: doc.data.currentDraftRevisionId
+      }) }) as { data: { currentDraftRevisionId: string } };
+      const second = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+        body: JSON.stringify({ expectedRevisionId: edited.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      const secondReview = { ...ctx, reviewId: second.data.id };
+      await check("requestPublicationChanges", 200, { ...sam, ...secondReview,
+        body: JSON.stringify({ expectedVersion: 1, message: "Please revise" }) });
+      await check("approvePublicationReview", 409, { ...sam, ...secondReview, body: JSON.stringify({ expectedVersion: 2 }) });
+      const third = await check("saveDocument", 200, { ...maya, ...ctx, documentId, body: JSON.stringify({
+        title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Revised",
+        changeSummary: "Revised", expectedRevisionId: edited.data.currentDraftRevisionId
+      }) }) as { data: { currentDraftRevisionId: string } };
+      const thirdSubmitted = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+        body: JSON.stringify({ expectedRevisionId: third.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      const thirdReview = { ...ctx, reviewId: thirdSubmitted.data.id };
+      await check("approvePublicationReview", 200, { ...maya, ...thirdReview, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...thirdReview, body: JSON.stringify({ expectedVersion: 2 }) });
+      const history = await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId }) as
+        { data: { id: string; revisionId: string; status: string }[] };
+      expect(history.data.map((item) => item.status)).toEqual(["superseded", "published"]);
+      await check("archivePublication", 204, { ...maya, ...ctx, documentId, publicationId: history.data[1]!.id, body: "{}" });
+      expect(await check("getDocument", 200, { ...maya, ...ctx, documentId })).toMatchObject({ data: { publishedRevisionId: null } });
+      const fourth = await check("saveDocument", 200, { ...maya, ...ctx, documentId, body: JSON.stringify({
+        title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Fourth",
+        changeSummary: "Edited", expectedRevisionId: third.data.currentDraftRevisionId
+      }) }) as { data: { currentDraftRevisionId: string } };
+      const fourthReview = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+        body: JSON.stringify({ expectedRevisionId: fourth.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: fourthReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      const fifth = await check("saveDocument", 200, { ...maya, ...ctx, documentId, body: JSON.stringify({
+        title: "Publication test", slug: "publication-test", description: "", tags: [], markdown: "# Fifth",
+        changeSummary: "Edited", expectedRevisionId: fourth.data.currentDraftRevisionId
+      }) }) as { data: { currentDraftRevisionId: string } };
+      await check("publishReview", 409, { ...maya, ...ctx, reviewId: fourthReview.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      const fifthReview = await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+        body: JSON.stringify({ expectedRevisionId: fifth.data.currentDraftRevisionId }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: fifthReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("updateWorkspacePublicationPolicy", 200, { ...maya, ...ctx, body: JSON.stringify({
+        policy: "require-independent-reviewer", expectedPolicy: "allow-owner-self-approval"
+      }) });
+      await check("publishReview", 409, { ...maya, ...ctx, reviewId: fifthReview.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      const audit = await check("listAuditEvents", 200, { ...admin, query: `?workspaceId=${ctx.id}&limit=100` }) as
+        { data: { items: { action: string }[] } };
+      expect(audit.data.items.map((item) => item.action)).toEqual(expect.arrayContaining([
+        "publication:approval:invalidate", "publication:approve", "publication:publish", "publication:archive"
+      ]));
+    });
+
+    it("fences publication approvals against policy, membership and grant expiry races", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+
+      const document = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Race document", slug: "race-document",
+        description: "", tags: [], markdown: "# Race", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const review = await check("submitPublicationReview", 201, { ...maya, ...ctx,
+        documentId: document.data.id,
+        body: JSON.stringify({ expectedRevisionId: document.data.currentDraftRevisionId })
+      }) as { data: { id: string } };
+      const target = { ...ctx, reviewId: review.data.id };
+
+      await check("approvePublicationReview", 200, { ...maya, ...target,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("updateWorkspacePublicationPolicy", 200, { ...maya, ...ctx, body: JSON.stringify({
+        policy: "require-independent-reviewer", expectedPolicy: "allow-owner-self-approval"
+      }) });
+      const invalidated = await check("listPublicationReviews", 200, { ...maya, ...ctx }) as
+        { data: { id: string; status: string; version: number; approvals: { invalidatedAt: string | null }[] }[] };
+      expect(invalidated.data).toContainEqual(expect.objectContaining({
+        id: review.data.id, status: "awaiting-review",
+        approvals: [expect.objectContaining({ invalidatedAt: expect.any(String) })]
+      }));
+      await check("publishReview", 409, { ...maya, ...target,
+        body: JSON.stringify({ expectedVersion: 3 }) });
+
+      await check("updateWorkspacePublicationPolicy", 200, { ...maya, ...ctx, body: JSON.stringify({
+        policy: "allow-owner-self-approval", expectedPolicy: "require-independent-reviewer"
+      }) });
+      await check("publishReview", 409, { ...maya, ...target,
+        body: JSON.stringify({ expectedVersion: 3 }) });
+
+      const expiringGrant = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: document.data.id,
+        subjectType: "user", subjectId: "user-sam", actions: ["knowledge:publish"],
+        effect: "allow", expiresAt: "2026-11-25T19:54:02.589Z"
+      }) }) as { data: { id: string } };
+      await check("approvePublicationReview", 200, { ...sam, ...target,
+        body: JSON.stringify({ expectedVersion: 3 }) });
+      timestamp = "2026-11-25T19:54:02.589Z";
+      await check("publishReview", 409, { ...maya, ...target,
+        body: JSON.stringify({ expectedVersion: 4 }) });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: expiringGrant.data.id });
+      timestamp = "2026-11-25T19:53:57.589Z";
+
+      const membershipGrant = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: document.data.id,
+        subjectType: "user", subjectId: "user-sam", actions: ["knowledge:publish"],
+        effect: "allow", expiresAt: null
+      }) }) as { data: { id: string } };
+      const membershipDocument = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Membership race", slug: "membership-race",
+        description: "", tags: [], markdown: "# Membership", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const membershipReview = await check("submitPublicationReview", 201, { ...maya, ...ctx,
+        documentId: membershipDocument.data.id,
+        body: JSON.stringify({ expectedRevisionId: membershipDocument.data.currentDraftRevisionId })
+      }) as { data: { id: string } };
+      const membershipTarget = { ...ctx, reviewId: membershipReview.data.id };
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: membershipDocument.data.id,
+        subjectType: "user", subjectId: "user-sam", actions: ["knowledge:publish"],
+        effect: "allow", expiresAt: null
+      }) });
+      await check("approvePublicationReview", 200, { ...sam, ...membershipTarget,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      const members = await check("listMembers", 200, { ...maya, ...ctx }) as
+        { data: { membership: { id: string; userId: string } }[] };
+      const samMembership = members.data.find((member) => member.membership.userId === "user-sam");
+      expect(samMembership).toBeDefined();
+      await check("removeMember", 204, { ...maya, ...ctx, memberId: samMembership!.membership.id });
+      await check("publishReview", 409, { ...maya, ...target,
+        body: JSON.stringify({ expectedVersion: 4 }) });
+      await check("publishReview", 409, { ...maya, ...membershipTarget,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: membershipGrant.data.id });
+    });
+
+    it("configures publication policies without coupling them to connector mode", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const admin = await login("olivia@example.test");
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      expect(await check("getWorkspace", 200, { ...maya, ...ctx })).toMatchObject({
+        data: { publicationPolicy: "allow-owner-self-approval" }
+      });
+      expect(await check("getWorkspace", 200, { ...maya, id: "workspace-engineering" })).toMatchObject({
+        data: { publicationPolicy: "require-independent-reviewer" }
+      });
+      const update = { policy: "require-independent-reviewer", expectedPolicy: "allow-owner-self-approval" };
+      await check("getOrganisationPublicationPolicy", 403, maya);
+      await check("updateOrganisationPublicationPolicy", 403, { ...maya, body: JSON.stringify({
+        requireIndependentReview: true, expectedRequireIndependentReview: false
+      }) });
+      await check("updateWorkspacePublicationPolicy", 403, { ...sam, ...ctx, body: JSON.stringify(update) });
+      await check("updateWorkspacePublicationPolicy", 403, { ...admin, ...ctx, body: JSON.stringify(update) });
+      expect(await check("updateWorkspacePublicationPolicy", 200, { ...maya, ...ctx, body: JSON.stringify(update) }))
+        .toMatchObject({ data: { configured: update.policy, effective: update.policy } });
+      await check("updateWorkspacePublicationPolicy", 409, { ...maya, ...ctx, body: JSON.stringify(update) });
+      await check("updateWorkspacePublicationPolicy", 200, { ...maya, ...ctx, body: JSON.stringify({
+        policy: "allow-owner-self-approval", expectedPolicy: "require-independent-reviewer"
+      }) });
+      await check("updateOrganisationPublicationPolicy", 200, { ...admin, body: JSON.stringify({
+        requireIndependentReview: true, expectedRequireIndependentReview: false
+      }) });
+      await check("updateOrganisationPublicationPolicy", 409, { ...admin, body: JSON.stringify({
+        requireIndependentReview: true, expectedRequireIndependentReview: false
+      }) });
+      const workspaces = await check("listWorkspaces", 200, maya) as {
+        data: { id: string; publicationPolicy: string; access: { effectivePublicationPolicy: string } }[]
+      };
+      expect(workspaces.data.find((item) => item.id === ctx.id)).toMatchObject({
+        publicationPolicy: "allow-owner-self-approval", access: { effectivePublicationPolicy: "require-independent-reviewer" }
+      });
+      const events = await check("listAuditEvents", 200, { ...admin, query: `?workspaceId=${ctx.id}` }) as {
+        data: { items: { action: string }[] }
+      };
+      expect(events.data.items.map((event) => event.action)).toContain("workspace:publication-policy:update");
+      await check("updateOrganisationPublicationPolicy", 200, { ...admin, body: JSON.stringify({
+        requireIndependentReview: false, expectedRequireIndependentReview: true
+      }) });
+    });
+
+    it("enforces connector access modes through the shared contract", async () => {
+      const olivia = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
+      }));
+      const created = await check("createWorkspace", 201, { ...olivia, body: JSON.stringify({
+        name: "Mode test", description: "", type: "knowledge"
+      }) }) as { data: { id: string; connectorAccessMode: string; publicationPolicy: string } };
+      expect(created.data.connectorAccessMode).toBe("managed");
+      expect(created.data.publicationPolicy).toBe("require-independent-reviewer");
+      const ctx = { ...olivia, id: created.data.id };
+      const connector = { provider: "github", name: "Local", configuration: { accountLabel: "" } };
+      await check("createConnector", 409, { ...ctx, body: JSON.stringify(connector) });
+      await check("updateWorkspace", 200, { ...ctx, body: JSON.stringify({
+        name: "Mode test", description: "", connectorAccessMode: "independent"
+      }) });
+      await check("createConnector", 201, { ...ctx, body: JSON.stringify(connector) });
+      await check("updateWorkspace", 409, { ...ctx, body: JSON.stringify({
+        name: "Mode test", description: "", connectorAccessMode: "managed"
+      }) });
+      expect(await check("getWorkspace", 200, ctx)).toMatchObject({
+        data: { connectorAccessMode: "independent", publicationPolicy: "require-independent-reviewer" }
+      });
+      const agent = await check("createWorkspace", 201, { ...olivia, body: JSON.stringify({
+        name: "Independent agent", description: "", type: "agent", connectorAccessMode: "independent"
+      }) });
+      expect(agent).toMatchObject({ data: { connectorAccessMode: "independent", type: "agent" } });
+      const sam = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "sam@example.test", password: demoPassword })
+      }));
+      await check("updateWorkspace", 403, { ...sam, id: "workspace-checkout", body: JSON.stringify({
+        name: "Checkout Knowledge", description: "", connectorAccessMode: "managed"
+      }) });
+    });
+
+    it("enforces organisation connector policy for existing sources in both transports", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const admin = await login("olivia@example.test");
+      const maya = await login("maya@example.test");
+      const ctx = { ...maya, id: "workspace-checkout" };
+      await check("getOrganisationConnectorPolicy", 403, maya);
+      const connector = await check("createConnector", 201, { ...ctx, body: JSON.stringify({
+        name: "Synthetic policy test", provider: "github", configuration: { accountLabel: "demo" }
+      }) }) as { data: { id: string } };
+      const source = await check("createSource", 201, { ...ctx, body: JSON.stringify({
+        name: "Git", type: "git", connectorId: connector.data.id,
+        configuration: { repository: "demo/repo", branch: "main", directory: "", filePaths: [], extensions: [] }
+      }) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      const sync = await check("syncSource", 200, { ...sourceCtx, body: "{}" }) as { data: { job: { id: string } } };
+      await check("runIngestionJob", 200, { ...ctx, jobId: sync.data.job.id, body: "{}" });
+      const managed = await check("createWorkspace", 201, { ...admin, body: JSON.stringify({
+        name: "Managed policy test", description: "", type: "knowledge"
+      }) }) as { data: { id: string } };
+      await check("updateOrganisationConnectorPolicy", 403, { ...maya, body: JSON.stringify({
+        allowIndependentConnectors: false, expectedAllowIndependentConnectors: true
+      }) });
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: false, expectedAllowIndependentConnectors: true
+      }) });
+      expect(await check("listConnectors", 200, ctx)).toMatchObject({ data: [{ id: connector.data.id, status: "policy-blocked" }] });
+      expect(await check("listSources", 200, ctx)).toEqual({ data: [] });
+      await check("getSource", 403, sourceCtx);
+      await check("syncSource", 403, { ...sourceCtx, body: "{}" });
+      await check("listSourceSnapshots", 403, sourceCtx);
+      await check("testConnector", 403, { ...ctx, connectorId: connector.data.id, body: "{}" });
+      await check("getIngestionOutput", 403, { ...ctx, jobId: sync.data.job.id });
+      await check("createConnector", 403, { ...ctx, body: JSON.stringify({
+        name: "Blocked", provider: "github", configuration: { accountLabel: "" }
+      }) });
+      await check("createWorkspace", 403, { ...admin, body: JSON.stringify({
+        name: "Blocked", description: "", type: "agent", connectorAccessMode: "independent"
+      }) });
+      await check("updateWorkspace", 403, { ...admin, id: managed.data.id, body: JSON.stringify({
+        name: "Managed policy test", description: "", connectorAccessMode: "independent"
+      }) });
+      await check("getQuickNote", 200, ctx);
+      await check("updateOrganisationConnectorPolicy", 409, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: true, expectedAllowIndependentConnectors: true
+      }) });
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: true, expectedAllowIndependentConnectors: false
+      }) });
+      await check("getIngestionOutput", 200, { ...ctx, jobId: sync.data.job.id });
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: false, expectedAllowIndependentConnectors: true
+      }) });
+      const denial = await check("createResourceGrant", 201, { ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: connector.data.id, subjectType: "user", subjectId: "user-maya",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } };
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: true, expectedAllowIndependentConnectors: false
+      }) });
+      await check("getIngestionOutput", 403, { ...ctx, jobId: sync.data.job.id });
+      await check("deleteResourceGrant", 204, { ...ctx, grantId: denial.data.id });
+      await check("getIngestionOutput", 200, { ...ctx, jobId: sync.data.job.id });
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: false, expectedAllowIndependentConnectors: true
+      }) });
+      await check("disableConnector", 200, { ...ctx, connectorId: connector.data.id, body: "{}" });
+      await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        allowIndependentConnectors: true, expectedAllowIndependentConnectors: false
+      }) });
+      await check("getIngestionOutput", 403, { ...ctx, jobId: sync.data.job.id });
     });
 
     it("manages simulated connectors and scoped source selections", async () => {
@@ -543,8 +899,62 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("generateRefinementDraft", 409, { ...maya, ...ref, body: JSON.stringify({ expectedVersion: edited.version }) });
       expect((await check("getRefinementSession", 200, { ...maya, ...ref }) as { data: Refinery }).data.draftMarkdown)
         .toBe("# Human edited draft");
-      expect((await check("reviewRefinementDraft", 200, { ...maya, ...ref,
-        body: JSON.stringify({ expectedVersion: edited.version }) }) as { data: Refinery }).data.session.status).toBe("in-review");
+      const reviewed = (await check("reviewRefinementDraft", 200, { ...maya, ...ref,
+        body: JSON.stringify({ expectedVersion: edited.version }) }) as { data: Refinery }).data;
+      expect(reviewed.session.status).toBe("in-review");
+      const converted = await check("convertRefinementSession", 201, { ...maya, ...ref, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Converted Architecture", slug: "converted-architecture",
+        description: "", tags: [], changeSummary: "Converted from Refinery", expectedVersion: reviewed.version
+      }) }) as { data: { id: string; refinerySource: { sourceId: string; sessionId: string } | null;
+        currentDraftRevisionId: string } };
+      expect(converted.data.refinerySource).toEqual({ sourceId: source.data.id, sessionId: created.session.id });
+      const convertedDocument = { ...ctx, documentId: converted.data.id };
+      await check("getDocument", 200, { ...maya, ...convertedDocument });
+      const sourceDenial = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-source", resourceId: source.data.id, subjectType: "user", subjectId: "user-sam",
+        actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } };
+      await check("getDocument", 403, { ...sam, ...convertedDocument });
+      await check("listDocuments", 200, { ...sam, ...ctx });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: sourceDenial.data.id });
+      const convertedRevisions = await check("listDocumentRevisions", 200, { ...maya, ...convertedDocument }) as
+        { data: { id: string; provenance: { type: string; referenceId: string }[] }[] };
+      expect(convertedRevisions.data[0]?.id).toBe(converted.data.currentDraftRevisionId);
+      expect(convertedRevisions.data[0]?.provenance.length).toBeGreaterThan(0);
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: converted.data.id, subjectType: "user",
+        subjectId: "user-sam", actions: ["knowledge:read", "knowledge:publish"], effect: "allow", expiresAt: null
+      }) });
+      const convertedSourceDeny = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-source", resourceId: source.data.id, subjectType: "user",
+        subjectId: "user-sam", actions: ["knowledge:read", "knowledge:publish"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } };
+      await check("getDocument", 403, { ...sam, ...convertedDocument });
+      await check("listDocuments", 200, { ...sam, ...ctx });
+      await check("listDocumentPublications", 403, { ...sam, ...convertedDocument });
+      expect((await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "Human edited draft", strategy: "lexical", topK: 10 }) }) as
+        { data: unknown[] }).data).toEqual([]);
+      const convertedReview = await check("submitPublicationReview", 201, { ...maya, ...convertedDocument,
+        body: JSON.stringify({ expectedRevisionId: converted.data.currentDraftRevisionId }) }) as
+        { data: { id: string; version: number } };
+      await check("approvePublicationReview", 403, { ...sam, ...ctx, reviewId: convertedReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: convertedReview.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: convertedReview.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      await check("listDocumentPublications", 403, { ...sam, ...convertedDocument });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: convertedSourceDeny.data.id });
+      await check("getDocument", 200, { ...sam, ...convertedDocument });
+      await check("listDocumentPublications", 200, { ...sam, ...convertedDocument });
+      expect((await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "Human edited", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string }[] }).data.map((item) => item.documentId)).toContain(converted.data.id);
+      await check("convertRefinementSession", 409, { ...maya, ...ref, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Duplicate", slug: "duplicate",
+        description: "", tags: [], changeSummary: "Duplicate", expectedVersion: edited.version
+      }) });
       const runbook = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
         ingestionJobId: sync.data.job.id, title: "Operations", objective: "operational runbook"
       }) }) as { data: Refinery }).data;
@@ -638,6 +1048,46 @@ for (const mode of ["mock", "simulated"] as const) {
       const draft = (await check("generateRefinementDraft", 200, { ...target,
         body: JSON.stringify({ expectedVersion: reopened.version }) }) as { data: Ref }).data;
       expect(draft.draftMarkdown).toContain("Potential conflict");
+    });
+
+    it("shares only selected organisation resources with managed workspaces", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const admin = await login("olivia@example.test");
+      const maya = await login("maya@example.test");
+      const input = { provider: "github", name: "Shared Git", configuration: { accountLabel: "Synthetic" } };
+      await check("createOrganisationConnector", 403, { ...maya, body: JSON.stringify(input) });
+      const created = (await check("createOrganisationConnector", 201, { ...admin, body: JSON.stringify(input) }) as {
+        data: { id: string; resources: { id: string; providerResourceId: string }[] }
+      }).data;
+      expect(created.resources).toHaveLength(2);
+      expect((await check("listOrganisationConnectors", 200, admin) as { data: unknown[] }).data).toHaveLength(1);
+      const context = { id: "workspace-engineering", connectorId: created.id };
+      expect((await check("listConnectors", 200, { ...maya, ...context }) as { data: unknown[] }).data).toEqual([]);
+      await check("saveOrganisationConnectorShare", 200, { ...admin, connectorId: created.id, body: JSON.stringify({
+        workspaceId: context.id, resourceIds: [created.resources[0]!.id], status: "active", expectedRevision: null
+      }) });
+      const connectors = (await check("listConnectors", 200, { ...maya, ...context }) as {
+        data: { resources: { id: string }[] }[]
+      }).data;
+      expect(connectors[0]?.resources.map((item) => item.id)).toEqual([created.resources[0]!.id]);
+      await check("listConnectors", 403, { ...admin, ...context });
+      await check("createSource", 404, { ...maya, ...context, body: JSON.stringify({
+        name: "Forbidden", type: "git", connectorId: created.id,
+        configuration: { repository: created.resources[1]!.providerResourceId, branch: "main", directory: "", filePaths: [], extensions: [] }
+      }) });
+      const source = (await check("createSource", 201, { ...maya, ...context, body: JSON.stringify({
+        name: "Shared", type: "git", connectorId: created.id,
+        configuration: { repository: created.resources[0]!.providerResourceId, branch: "main", directory: "", filePaths: [], extensions: [] }
+      }) }) as { data: { id: string } }).data;
+      await check("syncSource", 200, { ...maya, ...context, sourceId: source.id, body: "{}" });
+      await check("saveOrganisationConnectorShare", 200, { ...admin, connectorId: created.id, body: JSON.stringify({
+        workspaceId: context.id, resourceIds: [created.resources[0]!.id], status: "revoked", expectedRevision: 1
+      }) });
+      expect((await check("listSources", 200, { ...maya, ...context }) as { data: unknown[] }).data).toEqual([]);
+      await check("getSource", 404, { ...maya, ...context, sourceId: source.id });
+      await check("saveOrganisationConnectorShare", 409, { ...admin, connectorId: created.id, body: JSON.stringify({
+        workspaceId: context.id, resourceIds: [created.resources[0]!.id], status: "active", expectedRevision: 1
+      }) });
     });
 
     it("filters failed jobs by their original connector after the source changes", async () => {
@@ -796,6 +1246,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const doc = { ...ctx, documentId: draft.data.id };
       await check("getDocument", 200, { ...sam, ...doc });
       await check("listDocumentRevisions", 200, { ...sam, ...doc });
+      const submitted = await check("submitPublicationReview", 201, { ...maya, ...doc,
+        body: JSON.stringify({ expectedRevisionId: draft.data.currentDraftRevisionId }) }) as { data: { id: string } };
       const addGrant = async (resourceType: "quick-note" | "knowledge-document", resourceId: string,
         action: "knowledge:read" | "knowledge:delete", effect: "allow" | "deny") =>
         check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
@@ -815,6 +1267,13 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("archiveQuickNote", 403, { ...sam, ...note, body: JSON.stringify({ expectedVersion: 1 }) });
       await check("getDocument", 403, { ...sam, ...doc });
       await check("listDocumentRevisions", 403, { ...sam, ...doc });
+      await check("listDocumentPublications", 403, { ...sam, ...doc });
+      expect((await check("listPublicationReviews", 200, { ...sam, ...ctx }) as { data: { id: string }[] }).data
+        .some((review) => review.id === submitted.data.id)).toBe(false);
+      await check("approvePublicationReview", 403, { ...sam, ...ctx, reviewId: submitted.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 403, { ...sam, ...ctx, reviewId: submitted.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
       await check("saveDocument", 403, { ...sam, ...doc, body: JSON.stringify({
         title: "Blocked", slug: "restricted-note", description: "", tags: [], markdown: "No",
         changeSummary: "", expectedRevisionId: draft.data.currentDraftRevisionId
@@ -828,8 +1287,20 @@ for (const mode of ["mock", "simulated"] as const) {
       const events = await check("listAuditEvents", 200, { ...maya,
         query: "?workspaceId=workspace-checkout&action=permission%3Adeny" }) as { data: { items: { outcome: string }[] } };
       expect(events.data.items.some((event) => event.outcome === "denied")).toBe(true);
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: submitted.data.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: submitted.data.id,
+        body: JSON.stringify({ expectedVersion: 2 }) });
+      await check("listDocumentPublications", 403, { ...sam, ...doc });
+      expect((await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "Check retry timing", strategy: "lexical", topK: 10 }) }) as
+        { data: unknown[] }).data).toEqual([]);
       await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: denied.data.id });
       await check("getDocument", 200, { ...sam, ...doc });
+      await check("listDocumentPublications", 200, { ...sam, ...doc });
+      expect((await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "Check retry timing", strategy: "lexical", topK: 10 }) }) as
+        { data: { documentId: string }[] }).data.map((item) => item.documentId)).toContain(draft.data.id);
     });
 
     it("filters collection denies from document lists and rejects direct access", async () => {
@@ -1075,7 +1546,7 @@ for (const mode of ["mock", "simulated"] as const) {
       }));
       expect(await check("listWorkspaces", 200, admin)).toMatchObject({
         data: expect.arrayContaining([expect.objectContaining({
-          id: "workspace-platform", access: { membershipRole: null, canAdminister: true, canAccessResources: false, permissions: expect.any(Array) }
+          id: "workspace-platform", access: expect.objectContaining({ membershipRole: null, canAdminister: true, canAccessResources: false, permissions: expect.any(Array) })
         })])
       });
       expect(await check("listWorkspaces", 200, daniel)).toMatchObject({

@@ -17,6 +17,7 @@ export const KnowledgeDocumentDto = z.object({
   description: z.string().max(1000), tags, status: z.enum(KnowledgeDocumentStatuses),
   currentDraftRevisionId: id.nullable(), publishedRevisionId: id.nullable(),
   sourceNote: z.object({ id, version: z.number().int().positive() }).strict().nullable(),
+  refinerySource: z.object({ sourceId: id, sessionId: id }).strict().nullable().default(null),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp, archivedAt: timestamp.nullable()
 }).strict();
 

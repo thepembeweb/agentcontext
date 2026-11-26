@@ -3,13 +3,14 @@ import { useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
 import {
-  AuditPanel, GovernanceOverview, MembersPanel, OverviewPanel, PermissionsPanel, ResourceAccessPanel, UsersPanel, WorkspacesPanel
+  AuditPanel, GovernanceOverview, MembersPanel, OrganisationPanel, OverviewPanel, PermissionsPanel, ResourceAccessPanel, UsersPanel, WorkspacesPanel
 } from "./governance";
 import { ErrorMessage } from "./ui";
 import { CollectionsPanel } from "./knowledge";
 import { QuickNotesPanel } from "./quick-notes";
 import { SourceManagementPanel } from "./source-management";
 import { RefineryPanel } from "./refinery";
+import { SearchPanel } from "./search";
 import "./styles.css";
 
 interface AppProps { runtimeMode: "mock" | "simulated" }
@@ -33,7 +34,7 @@ const navigation = [
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
-  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation"]);
+  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -163,11 +164,12 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
           workspace={workspace} user={currentUser} navigate={setActive} />}
-        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage Markdown drafts, Quick Notes and simulated sources. Synchronization and search are planned.</p></section>}
+        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage Markdown drafts, Quick Notes, simulated sources and published search.</p></section>}
         {active === "Collections" && <CollectionsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Sources" && <SourceManagementPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
+        {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
@@ -178,7 +180,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Resource access" && <ResourceAccessPanel key={workspace?.id} {...panels} />}
         {active === "Audit logs" && <AuditPanel key={workspace?.id} client={client} workspace={workspace} user={currentUser} />}
         {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
-        {active === "Organisation" && <section><h2>Organisation</h2><p>Organisation ID: {currentUser.organisationId}</p><p>Your role: {currentUser.organisationRole}</p></section>}
+        {active === "Organisation" && <OrganisationPanel client={client} user={currentUser} />}
         {active === "Demo environment" && <DemoPanel runtimeMode={runtimeMode} owner={currentUser.organisationRole === "organisation-owner"}
           client={client} busy={reset.isPending || loadScenario.isPending} reset={() => reset.mutate()} load={(id) => loadScenario.mutate(id)} signOut={signOut} />}
         {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}

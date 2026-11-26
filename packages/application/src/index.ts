@@ -16,6 +16,8 @@ export * from "./sources";
 export * from "./ingestion";
 export * from "./refinery-workflow";
 export * from "./refinery";
+export * from "./publication";
+export * from "./retrieval";
 
 export class WorkspaceNotFoundError extends Error {}
 export class DuplicateAgentError extends Error {}

@@ -9,7 +9,7 @@ const timestamp = "2026-01-01T00:00:00.000Z";
 
 export const demoOrganisation: Organisation = {
   id: demoOrganisationId, name: "Northstar Engineering", slug: "northstar-engineering",
-  status: "active", createdAt: timestamp, updatedAt: timestamp
+  status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp
 };
 
 function user(id: string, displayName: string, options: { owner?: boolean; invited?: boolean; suspended?: boolean } = {}): User {
@@ -33,16 +33,17 @@ export const demoUsers: readonly User[] = [
   user("suspended", "Suspended User", { suspended: true })
 ];
 
-function workspace(id: string, name: string, type: WorkspaceType, owner: string): Workspace {
+function workspace(id: string, name: string, type: WorkspaceType, owner: string, connectorAccessMode: Workspace["connectorAccessMode"] = "managed"): Workspace {
   return {
-    id, organisationId: demoOrganisationId, name, description: "", type, status: "active",
+    id, organisationId: demoOrganisationId, name, description: "", type, connectorAccessMode,
+    publicationPolicy: connectorAccessMode === "managed" ? "require-independent-reviewer" : "allow-owner-self-approval", status: "active",
     createdBy: `user-${owner}`, createdAt: timestamp, updatedAt: timestamp
   };
 }
 
 export const demoWorkspaces: readonly Workspace[] = [
   workspace("workspace-platform", "Platform Engineering Agents", "agent", "daniel"),
-  workspace("workspace-checkout", "Checkout Knowledge", "knowledge", "maya"),
+  workspace("workspace-checkout", "Checkout Knowledge", "knowledge", "maya", "independent"),
   workspace("workspace-cloud", "Cloud Operations Agents", "agent", "daniel"),
   workspace("workspace-engineering", "Engineering Knowledge", "knowledge", "maya"),
   workspace("workspace-restricted", "Restricted Security Agents", "agent", "daniel")
@@ -88,7 +89,7 @@ export const demoKnowledgeDrafts: readonly { document: KnowledgeDocument; revisi
     id: "document-checkout-architecture", organisationId: demoOrganisationId, workspaceId: "workspace-checkout",
     collectionId: "collection-checkout", title: "Checkout Architecture", slug: "checkout-architecture",
     description: "An incomplete synthetic architecture draft.", tags: ["checkout"], status: "draft",
-    currentDraftRevisionId: "revision-checkout-1", publishedRevisionId: null, sourceNote: null,
+    currentDraftRevisionId: "revision-checkout-1", publishedRevisionId: null, sourceNote: null, refinerySource: null,
     createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp, archivedAt: null
   },
   revision: {

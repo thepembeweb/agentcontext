@@ -7,6 +7,19 @@ Add connectorAccessMode: "managed" | "independent" to canonical workspace domain
 
 Managed: organisation-owned integrations explicitly shared with workspace, scoped by external resources, capabilities and regions. Independent: workspace-owned connectors using provider-supported credentials, for specialised agents, single/multiple repositories and quick testing. Organisation policy may prohibit independent mode or restrict providers, credential types, writes, scheduled use and credential lifetime. Workspace owner manages local connectors within policy; organisation owner manages shared connections and shares. No implicit resource access for organisation administrators.
 
+## Approved M2 organisation restriction
+The organisation policy contains `allowIndependentConnectors`, defaulting to true
+for existing and new organisations. Only organisation owners may change it.
+When false, new Independent workspaces, mode changes to Independent and use or
+creation of workspace-owned external connectors are prohibited. Existing
+workspaces, connectors, bindings, documents and execution history are preserved.
+Affected connectors display `policy-blocked`; connector-derived content and
+operations fail closed, while internal workspace features remain available.
+Revalidate in-flight operations, invalidate credential and protected query caches,
+and do not restart jobs automatically when the restriction is lifted. Policy
+changes and direct denials are audited. Advanced provider, credential-lifetime
+and delegation policies remain deferred.
+
 ## Provider authentication
 | Provider | Managed | Independent |
 |---|---|---|
@@ -36,6 +49,41 @@ M4: granular policy, delegation, audit and revocation.
 M5: optional Resource Groups, cross-connector showcase, controlled migration UI.
 M6: live provider adapters, secret storage, Atlassian feasibility gate and integration tests.
 M7: production security, operational validation.
+
+## Current implementation
+Both workspace types expose a mode in the shared contract. New workspaces default
+to Managed and authorised creators can select Independent. Workspace settings
+allow audited mode changes; the in-memory transaction rejects changes while any
+workspace-owned connector exists, and rejects local connector creation in Managed
+mode. Checkout Knowledge is an explicitly Independent synthetic fixture; the
+other seeded workspaces are Managed. State is ephemeral and there is no durable
+legacy workspace migration implementation. The organisation restriction is
+implemented for existing workspace-owned connectors in both demo runtimes.
+The policy and change audit persist with organisation identity, while connector,
+installation, share and workspace state remains ephemeral. Existing identity
+files without a policy default to allowing Independent connectors.
+
+Organisation owners can create simulated GitHub, Jira and Confluence
+connectors, each with a synthetic installation and stable synthetic repository,
+project or space identifiers. They can explicitly share selected resources
+with Managed workspaces using the read capability, update shares with optimistic
+revision checks and revoke them. Workspace members see only shared resources
+for connectors they are authorised to read; organisation administration does
+not confer workspace resource access. Managed source selection uses the shared
+repository, project or space identifier. Managed Jira JQL and individual
+Confluence page/URL selections are rejected because their scope cannot be
+verified against the synthetic catalog. Connector and share changes are audited.
+
+Shared source resolution checks workspace mode, membership, connector grants,
+share status, selected resource and read capability. Share changes advance the
+access revision and fence in-flight ingestion and refinement. Current source
+bindings, original ingestion bindings and snapshot resource IDs are checked
+separately, so changing a source cannot bypass a revoked historical scope.
+Restoring an explicit share restores access without restarting jobs. The
+initiating browser clears source and Refinery caches; other sessions poll.
+No live upstream permissions, credentials, secret storage, region scopes, agent
+bindings or provider calls are implemented. The simulated resource catalog is
+fixed and is not an entitlement claim about any real installation.
 
 ## Acceptance
 - Managed workspace cannot use local credentials; independent cannot use shared connector; no cross-workspace or cross-organisation leakage.

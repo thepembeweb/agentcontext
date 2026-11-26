@@ -1,5 +1,5 @@
-import type { Claim, Evidence, IngestionJob, RefinementSession, RefineryAssessment, RefineryRecord } from "@agentcontext/domain";
-import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, RefineryDirectory, RefineryTransactions } from "@agentcontext/ports";
+import type { Claim, DocumentProvenance, DocumentRevision, Evidence, IngestionJob, KnowledgeDocument, RefinementSession, RefineryAssessment, RefineryRecord } from "@agentcontext/domain";
+import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeReader, RefineryDirectory, RefineryTransactions } from "@agentcontext/ports";
 import type { AuditAction, AuditService } from "./audit";
 import type { IngestionService } from "./ingestion";
 import { initialRefineryPrompt, nextRefineryPrompt, questionEvidenceTarget, type RefineryPrompt } from "./refinery-workflow";
@@ -13,6 +13,12 @@ type AssessmentInput = { targetId: string; rationale: string; evidenceIds: strin
   | { target: "claim"; status: Claim["verificationStatus"] }
   | { target: "gap" | "contradiction"; status: "open" | "resolved" }
 );
+type ConversionInput = { collectionId: string; title: string; slug: string; description: string; tags: string[]; changeSummary: string; expectedVersion: number };
+
+async function contentHash(markdown: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(markdown));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export interface RefineryExecution {
   execute(): Promise<RefineryRecord>;
@@ -21,7 +27,7 @@ export interface RefineryExecution {
 
 export class RefineryService {
   constructor(private readonly deps: {
-    reader: RefineryDirectory; transactions: RefineryTransactions; ingestion: IngestionService;
+    reader: RefineryDirectory; knowledge: KnowledgeReader; transactions: RefineryTransactions; ingestion: IngestionService;
     authorisation: AuthorisationService; clock: Clock; ids: IdGenerator; audit: AuditService; workflow: Workflow;
   }) {}
 
@@ -231,6 +237,63 @@ export class RefineryService {
     return this.persist(actor, previous, { ...previous, version: previous.version + 1,
       session: { ...previous.session, status: "in-review", currentStage: "reviewDraft", updatedAt: this.deps.clock.now().toISOString() } },
     "refinery:review");
+  }
+
+  async convert(actor: RequestActor, workspaceId: string, id: string, input: ConversionInput): Promise<KnowledgeDocument> {
+    const previous = await this.get(actor, workspaceId, id);
+    this.version(previous, input.expectedVersion);
+    if (previous.session.status !== "in-review" || previous.draftMarkdown === null ||
+        previous.session.currentStage !== "reviewDraft") throw new PlatformConflictError("A reviewed draft is required");
+    if (!input.title.trim() || input.title.length > 200 || !input.slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.slug) ||
+        input.description.length > 1000 || input.tags.length > 50 || input.changeSummary.length > 1000 ||
+        input.tags.some((tag) => !tag.trim() || tag !== tag.trim() || tag.length > 50)) {
+      throw new PlatformInvalidInputError("Invalid document conversion");
+    }
+    const collection = await this.deps.knowledge.findCollection(workspaceId, input.collectionId);
+    if (!collection || collection.status !== "active") throw new PlatformNotFoundError("Collection not found");
+    const job = await this.deps.ingestion.get(actor, workspaceId, previous.ingestionJobId);
+    await this.deps.ingestion.output(actor, workspaceId, job.id);
+    const sourceAccess = await this.deps.ingestion.access(actor, workspaceId, job, true);
+    const createProof = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:create" });
+    const collectionProof = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:update",
+      resource: { id: collection.id, workspaceId, type: "knowledge-collection" } });
+    const sourceProof = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:read",
+      resource: { id: job.sourceId, workspaceId, type: "knowledge-source" } });
+    const provenance = new Map<string, DocumentProvenance>();
+    for (const evidence of previous.evidence) {
+      if (evidence.type === "source" && evidence.sourceSnapshotId) {
+        provenance.set(`source:${evidence.sourceSnapshotId}`, { type: "source", referenceId: evidence.sourceSnapshotId });
+      } else if (evidence.type === "interview" && evidence.interviewAnswerId) {
+        provenance.set(`interview:${evidence.interviewAnswerId}`, { type: "interview", referenceId: evidence.interviewAnswerId });
+      }
+    }
+    const provenanceEntries = [...provenance.values()].slice(0, 1000);
+    const now = this.deps.clock.now().toISOString();
+    const documentId = this.deps.ids.next("document");
+    const revisionId = this.deps.ids.next("revision");
+    const document: KnowledgeDocument = { id: documentId, organisationId: actor.organisationId, workspaceId,
+      collectionId: collection.id, title: input.title.trim(), slug: input.slug, description: input.description,
+      tags: [...input.tags], status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null,
+      sourceNote: null, refinerySource: { sourceId: job.sourceId, sessionId: id },
+      createdBy: actor.principalId, createdAt: now, updatedAt: now, archivedAt: null };
+    const revision: DocumentRevision = { id: revisionId, documentId: documentId, workspaceId, revisionNumber: 1,
+      parentRevisionId: null, markdown: previous.draftMarkdown, contentHash: await contentHash(previous.draftMarkdown),
+      changeSummary: input.changeSummary, provenance: provenanceEntries, createdBy: actor.principalId, createdAt: now };
+    const proof = this.combine(sourceAccess.proof, this.combine(createProof, this.combine(collectionProof, sourceProof)));
+    const updated: RefineryRecord = { ...previous, version: previous.version + 1,
+      session: { ...previous.session, status: "completed", currentStage: "completed", draftRevisionId: revisionId, updatedAt: now } };
+    const audit = [
+      this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+        action: "refinery:convert", resourceType: "refinement-session", resourceId: id, outcome: "success", requestId: actor.requestId,
+        metadata: { revisionId } }),
+      this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+        action: "knowledge-document:create", resourceType: "knowledge-document", resourceId: documentId, outcome: "success", requestId: actor.requestId }),
+      this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+        action: "knowledge-revision:create", resourceType: "knowledge-revision", resourceId: revisionId, outcome: "success", requestId: actor.requestId })
+    ];
+    const result = await this.deps.transactions.convertRefinery(previous, updated, document, revision, audit, proof, this.deps.clock);
+    if (result !== "created") throw new PlatformConflictError("Refinery session, source or collection changed");
+    return document;
   }
 
   async cancel(actor: RequestActor, workspaceId: string, id: string, expectedVersion: number): Promise<RefineryRecord> {

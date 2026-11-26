@@ -5,6 +5,23 @@ import { actor, invalid, parseBody } from "../validation";
 
 export function sourceOperations(service: () => Promise<SourceService>, authentication: () => Promise<AuthenticationService>) {
   return {
+    listOrganisationConnectors: async (request) => {
+      const user = await actor(request, await authentication(), false);
+      return { status: 200, body: { data: await (await service()).listOrganisationConnectors(user) } };
+    },
+    createOrganisationConnector: async (request) => {
+      const user = await actor(request, await authentication(), true);
+      const body = apiContract.createOrganisationConnector.body.safeParse(parseBody(request.body));
+      if (!body.success) return invalid();
+      return { status: 201, body: { data: await (await service()).createOrganisationConnector(user, body.data) } };
+    },
+    saveOrganisationConnectorShare: async (request) => {
+      const user = await actor(request, await authentication(), true);
+      const params = apiContract.saveOrganisationConnectorShare.pathParams.safeParse(request.params);
+      const body = apiContract.saveOrganisationConnectorShare.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return { status: 200, body: { data: await (await service()).saveOrganisationShare(user, params.data.connectorId, body.data) } };
+    },
     listConnectors: async (request) => {
       const user = await actor(request, await authentication(), false);
       const params = apiContract.listConnectors.pathParams.safeParse(request.params);
@@ -82,6 +99,7 @@ export function sourceOperations(service: () => Promise<SourceService>, authenti
       if (!params.success) return invalid();
       return { status: 200, body: { data: await (await service()).listSnapshots(user, params.data.id, params.data.sourceId) } };
     }
-  } satisfies Record<"listConnectors" | "createConnector" | "updateConnector" | "disableConnector" | "testConnector" |
+  } satisfies Record<"listOrganisationConnectors" | "createOrganisationConnector" | "saveOrganisationConnectorShare" |
+    "listConnectors" | "createConnector" | "updateConnector" | "disableConnector" | "testConnector" |
     "listSources" | "getSource" | "createSource" | "updateSource" | "previewSource" | "syncSource" | "listSourceSnapshots", Handler>;
 }

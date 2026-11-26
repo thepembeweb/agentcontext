@@ -77,7 +77,11 @@ export function SourceManagementPanel({ client, workspace, userId }: {
     {(connectors.isLoading || sources.isLoading || collections.isLoading || notes.isLoading) && <p>Loading sources...</p>}
     {connectors.data && sources.data && collections.data && notes.data && currentWorkspace.data && <>
       <ConnectorManagement client={client} workspaceId={id} userId={userId} connectors={connectors.data}
-        sources={sources.data} canCreate={permissions.includes("connector:update")} refresh={refresh} />
+        sources={sources.data} canCreate={currentWorkspace.data.connectorAccessMode === "independent" &&
+          currentWorkspace.data.access.independentConnectorsAllowed && permissions.includes("connector:update")} refresh={refresh} />
+      {currentWorkspace.data.connectorAccessMode === "independent" && !currentWorkspace.data.access.independentConnectorsAllowed &&
+        <p role="status">Independent connectors are blocked by organisation policy.</p>}
+      {currentWorkspace.data.connectorAccessMode === "managed" && <p>Managed workspaces use resources explicitly shared by the organisation.</p>}
       <h3>Sources</h3>
       {sources.data.length === 0 && <p>No sources configured.</p>}
       <ul>{sources.data.map((source) => <li key={source.id}>
@@ -166,7 +170,7 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
     <p>Accessible associated sources: {sources.map((source) => source.name).join(", ") || "none"}</p>
     <button className="secondary" onClick={() => test.mutate()} disabled={test.isPending}>Test simulated connection</button>
     {test.data && <p role="status">{test.data.message}</p>}
-    {connector.status === "active" && permission.visible && <form className="stack" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
+    {connector.ownership.type === "workspace" && connector.status === "active" && permission.visible && <form className="stack" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
       <fieldset disabled={!permission.allowed}>
       <label>Edit connector name<input required value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></label>
       <label>Edit account label<input value={accountLabel} maxLength={200} onChange={(event) => setAccountLabel(event.target.value)} /></label>
@@ -204,14 +208,16 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const [extensions, setExtensions] = useState(source?.type === "git" ? source.configuration.extensions.join(", ") : "");
   const [previewSelection, setPreviewSelection] = useState("");
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
+  const selectedConnector = connectors.find((item) => item.id === connectorId);
+  const managed = selectedConnector?.ownership.type === "organisation";
   const list = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
   const input = (): SourceInput => {
     if (type === "collection") return { name, type, connectorId: null, configuration: { collectionId } };
     if (type === "quick-notes") return { name, type, connectorId: null, configuration: { noteIds } };
-    if (type === "confluence") return { name, type, connectorId, configuration: { pageUrl: pageUrl || null, space: space || null,
-      pageId: pageId || null, includeChildren: children } };
-    if (type === "jira") return { name, type, connectorId, configuration: { project, issue: issue || null,
-      jql: jql || null, issueType: issueType || null } };
+    if (type === "confluence") return { name, type, connectorId, configuration: { pageUrl: managed ? null : pageUrl || null, space: space || null,
+      pageId: managed ? null : pageId || null, includeChildren: children } };
+    if (type === "jira") return { name, type, connectorId, configuration: { project, issue: managed ? null : issue || null,
+      jql: managed ? null : jql || null, issueType: issueType || null } };
     return { name, type, connectorId, configuration: { repository, branch, directory, filePaths: list(files), extensions: list(extensions) } };
   };
   const save = useMutation({
@@ -251,15 +257,23 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
     {(type === "confluence" || type === "jira" || type === "git") && <label>Connector<select required value={connectorId}
       onChange={(event) => setConnectorId(event.target.value)}><option value="">Select connector</option>
       {options.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
-    {type === "confluence" && <><label>Page URL<input type="url" value={pageUrl} onChange={(event) => setPageUrl(event.target.value)} /></label>
+    {managed && (type === "confluence" || type === "jira" || type === "git") &&
+      <label>Shared resource<select required value={type === "confluence" ? space : type === "jira" ? project : repository}
+        onChange={(event) => {
+          if (type === "confluence") setSpace(event.target.value);
+          else if (type === "jira") setProject(event.target.value);
+          else setRepository(event.target.value);
+        }}><option value="">Select shared resource</option>{selectedConnector.resources.map((resource) =>
+          <option key={resource.id} value={resource.providerResourceId}>{resource.name}</option>)}</select></label>}
+    {type === "confluence" && <>{!managed && <><label>Page URL<input type="url" value={pageUrl} onChange={(event) => setPageUrl(event.target.value)} /></label>
       <label>Space<input value={space} onChange={(event) => setSpace(event.target.value)} /></label>
-      <label>Page ID<input value={pageId} onChange={(event) => setPageId(event.target.value)} /></label>
+      <label>Page ID<input value={pageId} onChange={(event) => setPageId(event.target.value)} /></label></>}
       <label><input type="checkbox" checked={children} onChange={(event) => setChildren(event.target.checked)} />Include child pages</label></>}
-    {type === "jira" && <><label>Project<input required value={project} onChange={(event) => setProject(event.target.value)} /></label>
+    {type === "jira" && <>{!managed && <><label>Project<input required value={project} onChange={(event) => setProject(event.target.value)} /></label>
       <label>Issue<input value={issue} onChange={(event) => setIssue(event.target.value)} /></label>
-      <label>JQL<input value={jql} onChange={(event) => setJql(event.target.value)} /></label>
+      <label>JQL<input value={jql} onChange={(event) => setJql(event.target.value)} /></label></>}
       <label>Issue type<input value={issueType} onChange={(event) => setIssueType(event.target.value)} /></label></>}
-    {type === "git" && <><label>Repository<input required value={repository} onChange={(event) => setRepository(event.target.value)} /></label>
+    {type === "git" && <>{!managed && <label>Repository<input required value={repository} onChange={(event) => setRepository(event.target.value)} /></label>}
       <label>Branch<input required value={branch} onChange={(event) => setBranch(event.target.value)} /></label>
       <label>Directory<input value={directory} onChange={(event) => setDirectory(event.target.value)} /></label>
       <label>File paths, comma-separated<input value={files} onChange={(event) => setFiles(event.target.value)} /></label>

@@ -32,6 +32,101 @@ async function login(app: Server, email: string, credential = password) {
 }
 
 describe("file-backed organisation identities", () => {
+  it("persists publication restriction and audit across restart", async () => {
+    const { directory, path } = await setup();
+    let app: Server | undefined;
+    try {
+      app = buildServer(undefined, { identityPath: path });
+      await app.ready();
+      const owner = await login(app, "olivia@example.test");
+      expect((await app.inject({ method: "PATCH", url: "/api/v1/organisation/publication-policy", headers: owner,
+        payload: { requireIndependentReview: true, expectedRequireIndependentReview: false } })).statusCode).toBe(200);
+      await app.close();
+      app = buildServer(undefined, { identityPath: path });
+      await app.ready();
+      const restored = await login(app, "olivia@example.test");
+      expect((await app.inject({ method: "GET", url: "/api/v1/organisation/publication-policy", headers: restored })).json())
+        .toEqual({ data: { requireIndependentReview: true } });
+      expect((await app.inject({ method: "GET", url: "/api/v1/audit/events?limit=100", headers: restored })).body)
+        .toContain("organisation:publication-policy:update");
+    } finally {
+      if (app) await app.close();
+      await unlink(path);
+      await rmdir(directory);
+    }
+  }, 20000);
+
+  it("defaults missing publication restriction and rejects malformed persisted policy", async () => {
+    const { directory, path } = await setup();
+    try {
+      const store = await openIdentityStore(path);
+      await store.save(await store.load());
+      await store.close();
+      const saved = JSON.parse(await readFile(path, "utf8")) as { organisation: { publicationPolicy?: unknown } };
+      delete saved.organisation.publicationPolicy;
+      await writeFile(path, JSON.stringify(saved), "utf8");
+      const legacy = await openIdentityStore(path);
+      expect((await legacy.load()).organisation.publicationPolicy).toEqual({ requireIndependentReview: false });
+      await legacy.close();
+      saved.organisation.publicationPolicy = { requireIndependentReview: "false" };
+      await writeFile(path, JSON.stringify(saved), "utf8");
+      await expect(openIdentityStore(path)).rejects.toThrow("invalid persistent identity state");
+    } finally {
+      await unlink(path);
+      await rmdir(directory);
+    }
+  }, 20000);
+
+  it("persists connector policy and its audit across restart", async () => {
+    const { directory, path } = await setup();
+    let app: Server | undefined;
+    try {
+      app = buildServer(undefined, { identityPath: path });
+      await app.ready();
+      const owner = await login(app, "olivia@example.test");
+      expect((await app.inject({ method: "PATCH", url: "/api/v1/organisation/connector-policy", headers: owner,
+        payload: { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true } })).statusCode).toBe(200);
+      await app.close();
+      app = buildServer(undefined, { identityPath: path });
+      await app.ready();
+      const restored = await login(app, "olivia@example.test");
+      expect((await app.inject({ method: "GET", url: "/api/v1/organisation/connector-policy", headers: restored })).json())
+        .toEqual({ data: { allowIndependentConnectors: false } });
+      const audit = await app.inject({ method: "GET", url: "/api/v1/audit/events?limit=100", headers: restored });
+      expect(audit.body).toContain("organisation:connector-policy:update");
+      expect(audit.body).toContain("previousAllowIndependentConnectors");
+    } finally {
+      if (app) await app.close();
+      await unlink(path);
+      await rmdir(directory);
+    }
+  }, 20000);
+
+  it("defaults old organisation snapshots without accepting malformed connector policies", async () => {
+    const { directory, path } = await setup();
+    try {
+      const store = await openIdentityStore(path);
+      const snapshot = await store.load();
+      await store.save(snapshot);
+      await store.close();
+      const saved = JSON.parse(await readFile(path, "utf8")) as { organisation: { connectorPolicy?: unknown } };
+      delete saved.organisation.connectorPolicy;
+      await writeFile(path, JSON.stringify(saved), "utf8");
+      const legacy = await openIdentityStore(path);
+      expect((await legacy.load()).organisation.connectorPolicy).toEqual({ allowIndependentConnectors: true });
+      const invalidWrite: Awaited<ReturnType<typeof legacy.load>> = JSON.parse(JSON.stringify(saved));
+      await expect(legacy.save(invalidWrite)).rejects.toThrow();
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(saved);
+      await legacy.close();
+      saved.organisation.connectorPolicy = { allowIndependentConnectors: "false" };
+      await writeFile(path, JSON.stringify(saved), "utf8");
+      await expect(openIdentityStore(path)).rejects.toThrow("invalid persistent identity state");
+    } finally {
+      await unlink(path);
+      await rmdir(directory);
+    }
+  }, 20000);
+
   it("persists ownership, credentials and audit across reset and server restarts", async () => {
     const { directory, path } = await setup();
     let app: Server | undefined;

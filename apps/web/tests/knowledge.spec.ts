@@ -1,6 +1,33 @@
 import { expect, test } from "@playwright/test";
 import { waitForAppReady } from "./readiness";
 
+test("submits, approves, publishes and archives a document revision", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await waitForAppReady(page, testInfo.project.name);
+  await page.getByLabel("Email").fill("maya@example.test");
+  await page.getByLabel("Password", { exact: true }).fill("Synthetic-demo-password-2026!");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Collections", exact: true }).click();
+  await page.getByLabel("Collection name").fill("Publication browser collection");
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("heading", { name: "Documents in Publication browser collection" })).toBeVisible();
+  await page.getByLabel("Document title").fill("Publication browser document");
+  await page.getByLabel("Document slug").fill("publication-browser-document");
+  await page.getByRole("button", { name: "Create document" }).click();
+  await page.getByRole("button", { name: "Submit current revision for review" }).click();
+  await expect(page.getByRole("button", { name: "Approve revision" })).toBeEnabled();
+  await page.getByRole("button", { name: "Approve revision" }).click();
+  await expect(page.getByRole("button", { name: "Publish revision" })).toBeEnabled();
+  await page.getByRole("button", { name: "Publish revision" }).click();
+  await expect(page.getByRole("button", { name: "Archive publication" })).toBeEnabled();
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByLabel("Query").fill("publication");
+  await page.getByRole("button", { name: "Search", exact: true }).last().click();
+  await expect(page.getByText(/Revision .* · chunk chunk-/)).toBeVisible();
+  await page.getByRole("button", { name: "Collections", exact: true }).click();
+});
+
 test("manages simulated connectors and source access", async ({ page }, testInfo) => {
   await page.goto("/");
   await waitForAppReady(page, testInfo.project.name);

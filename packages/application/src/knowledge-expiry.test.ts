@@ -23,14 +23,14 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     id, organisationId: "org", workspaceId: "workspace", actorId: "user", action: "demo:seed", resourceType: "workspace",
     resourceId: id, outcome: "success", requestId: id, timestamp, metadata: {}
   });
-  await store.seedOrganisation({ id: "org", name: "Org", slug: "org", status: "active", createdAt: timestamp, updatedAt: timestamp });
+  await store.seedOrganisation({ id: "org", name: "Org", slug: "org", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp });
   await store.accounts.create({
     user: { id: "user", organisationId: "org", organisationRole: "organisation-member", email: "user@example.test",
       displayName: "User", status: "active", mustChangePassword: false, createdAt: timestamp, updatedAt: timestamp, lastLoginAt: null },
     credential: { userId: "user", passwordHash: "synthetic", passwordChangedAt: timestamp, credentialVersion: 1 }
   });
   await store.createWorkspace({
-    id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "knowledge", status: "active",
+    id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "knowledge", connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active",
     createdBy: "user", createdAt: timestamp, updatedAt: timestamp
   }, {
     id: "member", workspaceId: "workspace", userId: "user", role: "owner", status: "active",
@@ -50,7 +50,7 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     name: "Collection", description: "", tags: [], status: "active", createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   const document: KnowledgeDocument = { id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection",
     title: "Document", slug: "document", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision",
-    publishedRevisionId: null, sourceNote: null, archivedAt: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
+    publishedRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   await store.seedCollection(collection);
   await store.seedDraftDocument(document, { id: "revision", documentId: "document", workspaceId: "workspace",
     revisionNumber: 1, parentRevisionId: null, markdown: "draft",
@@ -59,7 +59,7 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
   for (const grant of grants) expect(await store.addGrant(grant, event(`audit-${grant.id}`), null)).toBe("created");
   const audit = new AuditService(store.audit, clock, new SequentialIdGenerator());
   const authorisation = new PolicyAuthorisationService({ accounts: store.accounts, organisations: store.organisations,
-    workspaces: store.workspaces, memberships: store.memberships, grants: store.grants, access: store.access, clock, audit });
+    workspaces: store.workspaces, memberships: store.memberships, grants: store.grants, sources: store.sources, access: store.access, clock, audit });
   let markStarted!: () => void;
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
   let promotionGate: Promise<void> | undefined;

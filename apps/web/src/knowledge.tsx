@@ -86,7 +86,10 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   const id = workspace?.id ?? "";
   const enabled = !!workspace && workspace.type === "knowledge" && workspace.access.canAccessResources;
   const collections = useQuery({ queryKey: ["knowledge", id, "collections"], queryFn: () => client.listCollections(id), enabled });
-  const documents = useQuery({ queryKey: ["knowledge", id, "documents"], queryFn: () => client.listDocuments(id), enabled });
+  const documents = useQuery({ queryKey: ["knowledge", id, "documents"], queryFn: () => client.listDocuments(id),
+    enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
+  const reviews = useQuery({ queryKey: ["knowledge", id, "publication-reviews"], queryFn: () => client.listPublicationReviews(id),
+    enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
   const [collectionId, setCollectionId] = useState("");
   const [documentId, setDocumentId] = useState("");
   const [name, setName] = useState("");
@@ -107,7 +110,7 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
     enabled: enabled && !!selected && canReadAudit
   });
   const permissions = useKnowledgePermissions(client, id, userId, selected?.id, selectedDocument?.id, enabled);
-  const lostAccess = [permissions.error, collections.error, documents.error, activity.error].some(isAccessLoss);
+  const lostAccess = [permissions.error, collections.error, documents.error, activity.error, reviews.error].some(isAccessLoss);
   useEffect(() => { if (lostAccess) onAccessLoss(); }, [lostAccess, onAccessLoss]);
   const canCreate = permissions.allowed("create");
   const canUpdateCollection = permissions.allowed("collectionUpdate");
@@ -169,9 +172,18 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   if (collections.error || documents.error) return <section><h2>Collections</h2>
     <ErrorMessage error={collections.error || documents.error} /></section>;
   return <section><h2>Collections and documents</h2>
-    <p>Drafts are private to authorised workspace members and are not published or searchable.</p>
+    <p>Drafts are private to authorised workspace members. Publications are not searchable.</p>
     {(collections.isLoading || documents.isLoading) && <p>Loading knowledge...</p>}
     <ErrorMessage error={permissions.error} />
+    <div className="card"><h3>Review queue</h3>
+      <ErrorMessage error={reviews.error} />
+      {reviews.data?.filter((review) => ["awaiting-review", "approved", "changes-requested"].includes(review.status)).map((review) => {
+        const doc = documents.data?.find((item) => item.id === review.documentId);
+        return doc && <p key={review.id}><button type="button" className="quiet" onClick={() => {
+          setCollectionId(doc.collectionId); setDocumentId(doc.id);
+        }}>{doc.title} — {review.status} — revision {review.revisionId}</button></p>;
+      })}
+    </div>
     <div className="card"><h3>Collections</h3>
       {collections.data?.length === 0 && <p>No collections yet.</p>}
       <ul>{collections.data?.map((collection) => <li key={collection.id}>
@@ -225,12 +237,16 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
       document={selectedDocument} canUpdate={canUpdateDocument && selected?.status === "active"} canDelete={canDeleteDocument && selected?.status === "active"}
       knownUpdate={knownDocumentUpdate && selected?.status === "active"} knownDelete={knownDocumentDelete && selected?.status === "active"}
       requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
+    {selectedDocument && <PublicationPanel key={`${id}-${selectedDocument.id}-publication`} client={client} workspaceId={id}
+      document={selectedDocument} reviews={reviews.data?.filter((review) => review.documentId === selectedDocument.id) ?? []}
+      canUpdate={canUpdateDocument} canPublish={permissions.allowed("documentPublish")}
+      requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
   </section>;
 }
 
 function parseTags(tags: string): string[] { return tags.split(",").map((tag) => tag.trim()).filter(Boolean); }
 
-type Capability = "create" | "createDocument" | "collectionUpdate" | "collectionDelete" | "documentUpdate" | "documentDelete";
+type Capability = "create" | "createDocument" | "collectionUpdate" | "collectionDelete" | "documentUpdate" | "documentDelete" | "documentPublish";
 
 function useKnowledgePermissions(client: AgentContextApiClient, workspaceId: string, userId: string,
   collectionId: string | undefined, documentId: string | undefined, enabled: boolean) {
@@ -241,9 +257,9 @@ function useKnowledgePermissions(client: AgentContextApiClient, workspaceId: str
     queryFn: async () => {
       const start = performance.now();
       const evaluate = (resourceType: "knowledge-collection" | "knowledge-document", resourceId: string,
-        action: "knowledge:update" | "knowledge:delete") =>
+        action: "knowledge:update" | "knowledge:delete" | "knowledge:publish") =>
         client.evaluatePermission(workspaceId, { userId, resourceType, resourceId, action });
-      const [workspaces, collectionUpdate, collectionDelete, documentUpdate, documentDelete] = await Promise.all([
+      const [workspaces, collectionUpdate, collectionDelete, documentUpdate, documentDelete, documentPublish] = await Promise.all([
         client.listWorkspaces().then((items) => {
           const current = items.find((item) => item.id === workspaceId);
           if (!current || current.type !== "knowledge" || !current.access.canAccessResources) {
@@ -254,15 +270,16 @@ function useKnowledgePermissions(client: AgentContextApiClient, workspaceId: str
         collectionId ? evaluate("knowledge-collection", collectionId, "knowledge:update") : null,
         collectionId ? evaluate("knowledge-collection", collectionId, "knowledge:delete") : null,
         documentId ? evaluate("knowledge-document", documentId, "knowledge:update") : null,
-        documentId ? evaluate("knowledge-document", documentId, "knowledge:delete") : null
+        documentId ? evaluate("knowledge-document", documentId, "knowledge:delete") : null,
+        documentId ? evaluate("knowledge-document", documentId, "knowledge:publish") : null
       ]);
-      const decisions = [collectionUpdate, collectionDelete, documentUpdate, documentDelete].filter((value) => value !== null);
+      const decisions = [collectionUpdate, collectionDelete, documentUpdate, documentDelete, documentPublish].filter((value) => value !== null);
       const duration = Math.min(1500, ...decisions.map((value) => value.validForMs ?? 0));
       const canCreate = workspaces.find((item) => item.id === workspaceId)?.access.permissions.includes("knowledge:create") ?? false;
       const access: Record<Capability, boolean> = {
         create: canCreate, createDocument: canCreate && !!collectionUpdate?.allowed,
         collectionUpdate: !!collectionUpdate?.allowed, collectionDelete: !!collectionDelete?.allowed,
-        documentUpdate: !!documentUpdate?.allowed, documentDelete: !!documentDelete?.allowed
+        documentUpdate: !!documentUpdate?.allowed, documentDelete: !!documentDelete?.allowed, documentPublish: !!documentPublish?.allowed
       };
       return { access, deadline: start + duration };
     }
@@ -290,6 +307,58 @@ function useKnowledgePermissions(client: AgentContextApiClient, workspaceId: str
       }
     }
   };
+}
+
+function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, canPublish, requirePermission, onAccessLoss }: {
+  client: AgentContextApiClient; workspaceId: string; document: Document;
+  reviews: Awaited<ReturnType<AgentContextApiClient["listPublicationReviews"]>>;
+  canUpdate: boolean; canPublish: boolean; requirePermission: (capability: Capability) => Promise<void>; onAccessLoss: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [message, setMessage] = useState("");
+  const history = useQuery({ queryKey: ["knowledge", workspaceId, "publications", document.id],
+    queryFn: () => client.listDocumentPublications(workspaceId, document.id) });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId] });
+  const operation = useMutation({
+    mutationFn: async (action: { type: "submit" } | { type: "approve" | "publish" | "changes"; id: string; version: number } |
+      { type: "archive"; id: string }) => {
+      await requirePermission(action.type === "submit" ? "documentUpdate" : "documentPublish");
+      if (action.type === "submit") return client.submitPublicationReview(workspaceId, document.id, document.currentDraftRevisionId ?? "");
+      if (action.type === "approve") return client.approvePublicationReview(workspaceId, action.id, action.version);
+      if (action.type === "publish") return client.publishReview(workspaceId, action.id, action.version);
+      if (action.type === "changes") return client.requestPublicationChanges(workspaceId, action.id, action.version, message);
+      return client.archivePublication(workspaceId, document.id, action.id);
+    },
+    onSuccess: async () => { setMessage(""); await refresh(); }
+  });
+  const lostAccess = isAccessLoss(history.error) || isAccessLoss(operation.error);
+  useEffect(() => { if (lostAccess) onAccessLoss(); }, [lostAccess, onAccessLoss]);
+  if (lostAccess) return <div className="card"><p role="alert">Knowledge access changed. Clearing protected content.</p></div>;
+  const current = reviews.find((review) => review.revisionId === document.currentDraftRevisionId);
+  return <div className="card"><h3>Review and publication</h3>
+    <ErrorMessage error={history.error || operation.error} />
+    {document.status !== "archived" && !current && document.currentDraftRevisionId !== document.publishedRevisionId &&
+      <button type="button" disabled={!canUpdate || operation.isPending} onClick={() => operation.mutate({ type: "submit" })}>Submit current revision for review</button>}
+    {reviews.map((review) => <div key={review.id}>
+      <p>Revision {review.revisionId} · {review.status} · author {review.authorId}</p>
+      {review.changeRequest && <p>Changes requested by {review.changeRequest.requestedBy}: {review.changeRequest.message}</p>}
+      {review.approvals.map((approval) => <p key={approval.id}>Approval by {approval.reviewerId} · {approval.policy}
+        {approval.invalidatedAt ? " · invalidated" : ""}</p>)}
+      {review.status === "awaiting-review" && <>
+        <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
+          operation.mutate({ type: "approve", id: review.id, version: review.version })}>Approve revision</button>
+        <label>Requested changes<input maxLength={1000} value={message} onChange={(event) => setMessage(event.target.value)} /></label>
+        <button type="button" disabled={!canPublish || !message.trim() || operation.isPending} onClick={() =>
+          operation.mutate({ type: "changes", id: review.id, version: review.version })}>Request changes</button>
+      </>}
+      {review.status === "approved" && <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
+        operation.mutate({ type: "publish", id: review.id, version: review.version })}>Publish revision</button>}
+    </div>)}
+    <h4>Publication history</h4>
+    {history.data?.map((item) => <p key={item.id}>Revision {item.revisionId} · {item.status} · published by {item.publishedBy}
+      {item.status === "published" && <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
+        operation.mutate({ type: "archive", id: item.id })}>Archive publication</button>}</p>)}
+  </div>;
 }
 
 function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, knownUpdate, knownDelete, requirePermission, onAccessLoss }: {
@@ -370,7 +439,7 @@ function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, k
       <h4>Version history</h4>
       <label>Compare with revision<select value={comparison} onChange={(event) => setComparison(event.target.value)}>
         <option value="">Select revision</option>
-        {revisions.data?.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.revisionNumber} — {revision.changeSummary}</option>)}
+        {revisions.data?.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.revisionNumber} ({revision.id}) — {revision.changeSummary}</option>)}
       </select></label>
       {historical && <div><div className="markdown-split">
         <div><h4>Current editor content</h4><MarkdownPreview markdown={markdown} /></div>

@@ -10,6 +10,24 @@ export function governanceOperations(deps: {
   grants: () => Promise<ResourceGrantService>;
 }) {
   return {
+    getOrganisationPublicationPolicy: async (request) => ({
+      status: 200, body: { data: await (await deps.governance()).publicationPolicy(await actor(request, await deps.authentication(), false)) }
+    }),
+    updateOrganisationPublicationPolicy: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const body = apiContract.updateOrganisationPublicationPolicy.body.safeParse(parseBody(request.body));
+      if (!body.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).updatePublicationPolicy(user, body.data) } };
+    },
+    getOrganisationConnectorPolicy: async (request) => ({
+      status: 200, body: { data: await (await deps.governance()).connectorPolicy(await actor(request, await deps.authentication(), false)) }
+    }),
+    updateOrganisationConnectorPolicy: async (request) => {
+      const user = await actor(request, await deps.authentication(), true);
+      const body = apiContract.updateOrganisationConnectorPolicy.body.safeParse(parseBody(request.body));
+      if (!body.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).updateConnectorPolicy(user, body.data) } };
+    },
     listUsers: async (request) => ({ status: 200, body: { data: await (await deps.users()).list(await actor(request, await deps.authentication(), false)) } }),
     getUser: async (request) => {
       const user = await actor(request, await deps.authentication(), false);
@@ -101,6 +119,7 @@ export function governanceOperations(deps: {
   } satisfies Record<
     "listUsers" | "getUser" | "updateUser" | "revokeUserSessions" | "resetUserCredentials" |
     "getPermissions" | "listResourceGrants" | "createResourceGrant" | "deleteResourceGrant" | "evaluatePermission" |
-    "governanceOverview" | "listAuditEvents" | "getAuditEvent", Handler
+    "governanceOverview" | "listAuditEvents" | "getAuditEvent" | "getOrganisationConnectorPolicy" | "updateOrganisationConnectorPolicy" |
+    "getOrganisationPublicationPolicy" | "updateOrganisationPublicationPolicy", Handler
   >;
 }

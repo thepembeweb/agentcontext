@@ -61,9 +61,14 @@ export function RefineryPanel({ client, workspace }: { client: AgentContextApiCl
 function RefineryEditor({ client, workspaceId, record, canWrite, canVerify, refresh }: {
   client: AgentContextApiClient; workspaceId: string; record: Record; canWrite: boolean; canVerify: boolean; refresh: () => Promise<void>;
 }) {
+  const queryClient = useQueryClient();
   const [answer, setAnswer] = useState("");
   const [markdown, setMarkdown] = useState(record.draftMarkdown ?? "");
   const [loadedVersion, setLoadedVersion] = useState(record.version);
+  const [collectionId, setCollectionId] = useState("");
+  const [convertedSlug, setConvertedSlug] = useState("");
+  const collections = useQuery({ queryKey: ["knowledge", workspaceId, "collections"],
+    queryFn: () => client.listCollections(workspaceId), enabled: !!workspaceId });
   const question = record.session.questions.at(-1);
   const editable = record.session.status === "active" || record.session.status === "awaiting-answer";
   const mutation = useMutation({
@@ -93,6 +98,17 @@ function RefineryEditor({ client, workspaceId, record, canWrite, canVerify, refr
     onSuccess: async (result) => {
       setLoadedVersion((version) => version === record.version ? result.version : version);
       await refresh();
+    }
+  });
+  const convert = useMutation({
+    mutationFn: () => client.convertRefinementSession(workspaceId, record.session.id, {
+      collectionId, title: record.session.title, slug: convertedSlug,
+      description: "", tags: [], changeSummary: "Converted from completed Refinery review",
+      expectedVersion: record.version
+    }),
+    onSuccess: async () => {
+      await refresh();
+      await queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId] });
     }
   });
   const assessmentControl = (target: "claim" | "gap" | "contradiction", targetId: string, initialStatus: string) => canWrite &&
@@ -160,6 +176,20 @@ function RefineryEditor({ client, workspaceId, record, canWrite, canVerify, refr
         <button disabled={mutation.isPending || markdown !== record.draftMarkdown || record.session.currentStage !== "draft"}
           onClick={() => mutation.mutate("review")}>Submit for review</button>
       </>}
+    </div>}
+    {record.session.status === "in-review" && record.draftMarkdown !== null && canWrite && <div className="stack">
+      <h4>Convert to knowledge document</h4>
+      <label>Target collection<select value={collectionId} required onChange={(event) => setCollectionId(event.target.value)}>
+        <option value="">Select collection</option>
+        {collections.data?.filter((collection) => collection.status === "active").map((collection) =>
+          <option key={collection.id} value={collection.id}>{collection.name}</option>)}
+      </select></label>
+      <label>Document slug<input pattern="[a-z0-9]+(-[a-z0-9]+)*" required maxLength={200}
+        value={convertedSlug} onChange={(event) => setConvertedSlug(event.target.value)} /></label>
+      <button disabled={convert.isPending || !collectionId || !convertedSlug} onClick={() => convert.mutate()}>
+        Create document from reviewed draft
+      </button>
+      <ErrorMessage error={convert.error} />
     </div>}
     {canWrite && editable && <button disabled={mutation.isPending || (record.draftMarkdown !== null && markdown !== record.draftMarkdown)}
       onClick={() => mutation.mutate("cancel")}>Cancel refinement session</button>}

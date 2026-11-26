@@ -6,10 +6,11 @@ import {
 } from "@agentcontext/domain";
 import type {
   Claim, EvaluationCase, EvaluationDataset, EvaluationRun, Evidence, IngestionJob, KnowledgeChunk,
-  IngestionOutput, KnowledgeCitation, KnowledgeSource, PublicConnector, Publication, QuickNote, RefinementSession, RefineryRecord,
+  ConnectorResource, ConnectorWorkspaceShare, IngestionOutput, KnowledgeCitation, KnowledgeSource, PublicConnector, Publication, PublicationReview, QuickNote, RefinementSession, RefineryRecord,
   RetrievalMetrics, RetrievalResult, SourceSelection, SourceSnapshot
 } from "@agentcontext/domain";
 import { DocumentRevisionDto } from "./knowledge";
+import { PublicationPolicyDto } from "./identity";
 
 const id = z.string().min(1).max(128);
 const timestamp = z.string().datetime();
@@ -23,6 +24,20 @@ const metadata = z.record(z.string().min(1).max(128), z.string().max(1000));
 const provenance = DocumentRevisionDto.shape.provenance;
 const headingPath = z.array(z.string().max(200)).max(50);
 const metric = z.number().finite().min(0).max(1).nullable();
+
+export const PublicationReviewDto: z.ZodType<PublicationReview> = z.object({
+  id, workspaceId: id, documentId: id, revisionId: id, authorId: id, submittedBy: id, submittedAt: timestamp,
+  status: z.enum(["awaiting-review", "changes-requested", "approved", "published", "superseded", "archived"]),
+  changeRequest: z.object({ requestedBy: id, requestedAt: timestamp, message: z.string().trim().min(1).max(1000) }).strict().nullable(),
+  approvals: z.array(z.object({ id, reviewerId: id, authorId: id, revisionId: id, policy: PublicationPolicyDto,
+    selfApproval: z.boolean(), approvedAt: timestamp, invalidatedAt: timestamp.nullable() }).strict()).max(1000),
+  version: z.number().int().positive().safe()
+}).strict();
+export const SubmitPublicationReviewInput = z.object({ expectedRevisionId: id }).strict();
+export const PublicationReviewVersionInput = z.object({ expectedVersion: z.number().int().positive().safe() }).strict();
+export const PublicationChangeRequestInput = PublicationReviewVersionInput.extend({ message: z.string().trim().min(1).max(1000) }).strict();
+export const PublicationReviewResponse = z.object({ data: PublicationReviewDto }).strict();
+export const PublicationReviewsResponse = z.object({ data: z.array(PublicationReviewDto) }).strict();
 
 export const QuickNoteDto = z.object({
   id, workspaceId: id, title, content, tags, createdBy: id, createdAt: timestamp, updatedAt: timestamp,
@@ -89,13 +104,38 @@ export const KnowledgeSourceInput = z.discriminatedUnion("type", [
 export const KnowledgeSourceResponse = z.object({ data: KnowledgeSourceDto }).strict();
 export const KnowledgeSourcesResponse = z.object({ data: z.array(KnowledgeSourceDto) }).strict();
 
+export const ConnectorResourceDto = z.object({
+  id, connectorId: id, installationId: id, providerResourceId: id, name: title,
+  kind: z.enum(["repository", "project", "space"]), capabilities: z.array(z.literal("read")).min(1).max(1)
+}).strict() satisfies z.ZodType<ConnectorResource>;
+export const ConnectorWorkspaceShareDto = z.object({
+  id, organisationId: id, connectorId: id, workspaceId: id, resourceIds: z.array(id).min(1).max(100),
+  capabilities: z.array(z.literal("read")).min(1).max(1), status: z.enum(["active", "revoked"]), revision: z.number().int().positive().safe()
+}).strict() satisfies z.ZodType<ConnectorWorkspaceShare>;
+const connectorOwnership = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("workspace"), organisationId: id, workspaceId: id }).strict(),
+  z.object({ type: z.literal("organisation"), organisationId: id }).strict()
+]);
 export const ConnectorDto = z.object({
   id, workspaceId: id, provider: z.enum(ConnectorProviders), name: title,
-  configuration: z.object({ accountLabel: z.string().max(200) }).strict(), status: z.enum(ConnectorStatuses),
+  configuration: z.object({ accountLabel: z.string().max(200) }).strict(), status: z.enum([...ConnectorStatuses, "policy-blocked"]),
+  ownership: connectorOwnership, resources: z.array(ConnectorResourceDto),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp
 }).strict() satisfies z.ZodType<PublicConnector>;
 export const ConnectorCreateInput = ConnectorDto.pick({ provider: true, name: true, configuration: true }).strict();
 export const ConnectorUpdateInput = ConnectorDto.pick({ name: true, configuration: true }).strict();
+export const OrganisationConnectorDto = ConnectorDto.omit({ workspaceId: true, ownership: true, status: true }).extend({
+  ownership: z.object({ type: z.literal("organisation"), organisationId: id }).strict(),
+  status: z.enum(ConnectorStatuses),
+  installation: z.object({ id, connectorId: id, providerInstallationId: id }).strict(), shares: z.array(ConnectorWorkspaceShareDto)
+}).strict();
+export const OrganisationConnectorResponse = z.object({ data: OrganisationConnectorDto }).strict();
+export const OrganisationConnectorsResponse = z.object({ data: z.array(OrganisationConnectorDto) }).strict();
+export const ConnectorShareInput = z.object({
+  workspaceId: id, resourceIds: z.array(id).min(1).max(100), status: z.enum(["active", "revoked"]),
+  expectedRevision: z.number().int().positive().safe().nullable()
+}).strict();
+export const ConnectorShareResponse = z.object({ data: ConnectorWorkspaceShareDto }).strict();
 export const ConnectorResponse = z.object({ data: ConnectorDto }).strict();
 export const ConnectorsResponse = z.object({ data: z.array(ConnectorDto) }).strict();
 export const ConnectorTestResponse = z.object({ data: z.object({
@@ -194,6 +234,11 @@ export const RefineryAssessmentInput = z.discriminatedUnion("target", [
 ]);
 export const RefineryDraftInput = z.object({ markdown: content, expectedVersion: z.number().int().positive() }).strict();
 export const RefineryVersionInput = z.object({ expectedVersion: z.number().int().positive() }).strict();
+export const RefineryConversionInput = z.object({
+  collectionId: id, title, slug: z.string().min(1).max(200).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  description: z.string().max(1000), tags, changeSummary: z.string().max(1000),
+  expectedVersion: z.number().int().positive()
+}).strict();
 export const RefineryResponse = z.object({ data: RefineryRecordDto }).strict();
 export const RefineriesResponse = z.object({ data: z.array(RefineryRecordDto) }).strict();
 
@@ -201,6 +246,7 @@ export const PublicationDto = z.object({
   id, workspaceId: id, documentId: id, revisionId: id, approvedBy: id, publishedBy: id,
   publishedAt: timestamp, status: z.enum(PublicationStatuses)
 }).strict() satisfies z.ZodType<Publication>;
+export const PublicationsResponse = z.object({ data: z.array(PublicationDto) }).strict();
 
 export const KnowledgeChunkDto = z.object({
   id, workspaceId: id, collectionId: id, documentId: id, revisionId: id, publicationId: id,
@@ -225,6 +271,15 @@ export const RetrievalResultDto = z.object({
     }
   }
 }) satisfies z.ZodType<RetrievalResult>;
+
+export const RetrievalInput = z.object({
+  query: z.string().trim().min(1).max(10000),
+  strategy: z.enum(RetrievalStrategies).default("lexical"),
+  topK: z.number().int().min(1).max(100).default(10)
+}).strict();
+export const RetrievalResponse = z.object({
+  data: z.array(RetrievalResultDto)
+}).strict();
 
 export const EvaluationCaseDto = z.object({
   id, query: z.string().trim().min(1).max(10000),

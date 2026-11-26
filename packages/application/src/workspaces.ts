@@ -1,7 +1,7 @@
-import { Permissions, WorkspaceRoles, WorkspaceTypes, type Permission, type User, type Workspace, type WorkspaceMembership, type WorkspaceRole, type WorkspaceType } from "@agentcontext/domain";
+import { ConnectorAccessModes, Permissions, PublicationPolicies, WorkspaceRoles, WorkspaceTypes, type ConnectorAccessMode, type Permission, type PublicationPolicy, type User, type Workspace, type WorkspaceMembership, type WorkspaceRole, type WorkspaceType } from "@agentcontext/domain";
 import type {
-  AccountRecord, AccountRepository, AuthorisationService, Clock, IdGenerator, MembershipRepository,
-  PasswordHasher, PlatformTransactions, PlatformWriteResult, SessionTokenProvider, WorkspaceDirectory
+  AccessRevision, AccountRecord, AccountRepository, AuthorisationService, Clock, IdGenerator, MembershipRepository,
+  OrganisationRepository, PasswordHasher, PlatformTransactions, PlatformWriteResult, SessionTokenProvider, WorkspaceDirectory
 } from "@agentcontext/ports";
 import type { AuditInput, AuditService } from "./audit";
 
@@ -20,6 +20,8 @@ export class WorkspaceService {
     accounts: AccountRepository;
     workspaces: WorkspaceDirectory;
     memberships: MembershipRepository;
+    organisations: OrganisationRepository;
+    access: AccessRevision;
     transactions: PlatformTransactions;
     authorisation: AuthorisationService;
     hasher: PasswordHasher;
@@ -30,9 +32,12 @@ export class WorkspaceService {
   }) {}
 
   async list(actor: RequestActor): Promise<readonly (Workspace & { access: {
-    membershipRole: WorkspaceRole | null; canAdminister: boolean; canAccessResources: boolean; permissions: Permission[];
+    membershipRole: WorkspaceRole | null; canAdminister: boolean; canAccessResources: boolean; independentConnectorsAllowed: boolean; effectivePublicationPolicy: PublicationPolicy; permissions: Permission[];
   } })[]> {
+    const revision = await this.deps.access.current();
     const workspaces = await this.deps.workspaces.listByOrganisation(actor.organisationId);
+    const organisation = await this.deps.organisations.findById(actor.organisationId);
+    if (!organisation) throw new PlatformNotFoundError("Organisation not found");
     const result = await Promise.all(workspaces.map(async (workspace) => {
       const membership = await this.deps.memberships.findByWorkspaceAndUser(workspace.id, actor.principalId);
       const decisions = await Promise.all(Permissions.map((action) =>
@@ -42,9 +47,11 @@ export class WorkspaceService {
       const membershipRole = membership?.status === "active" ? membership.role : null;
       return { ...workspace, access: {
         membershipRole, canAdminister: permissions.includes("membership:read") || permissions.includes("workspace:update"),
-        canAccessResources: membershipRole !== null, permissions
+        canAccessResources: membershipRole !== null, independentConnectorsAllowed: organisation.connectorPolicy.allowIndependentConnectors,
+        effectivePublicationPolicy: organisation.publicationPolicy.requireIndependentReview ? "require-independent-reviewer" as const : workspace.publicationPolicy, permissions
       } };
     }));
+    if (revision !== await this.deps.access.current()) throw new PlatformConflictError("Access changed; retry");
     return result.filter((workspace) => workspace !== null);
   }
 
@@ -54,14 +61,19 @@ export class WorkspaceService {
     return workspace;
   }
 
-  async create(actor: RequestActor, input: { name: string; description: string; type: WorkspaceType }): Promise<Workspace> {
-    const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:workspace:create" });
+  async create(actor: RequestActor, input: { name: string; description: string; type: WorkspaceType; connectorAccessMode?: ConnectorAccessMode | undefined }): Promise<Workspace> {
+    const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:workspace:create",
+      selectIndependentMode: input.connectorAccessMode === "independent" });
     this.validateName(input.name, input.description);
     if (!WorkspaceTypes.some((type) => type === input.type)) throw new PlatformInvalidInputError("Invalid workspace type");
+    const connectorAccessMode = input.connectorAccessMode ?? "managed";
+    if (!ConnectorAccessModes.some((mode) => mode === connectorAccessMode)) throw new PlatformInvalidInputError("Invalid connector access mode");
     const timestamp = this.deps.clock.now().toISOString();
     const workspace: Workspace = {
       id: this.deps.ids.next("workspace"), organisationId: actor.organisationId, name: input.name.trim(),
-      description: input.description, type: input.type, status: "active", createdBy: actor.principalId,
+      description: input.description, type: input.type, connectorAccessMode,
+      publicationPolicy: connectorAccessMode === "managed" ? "require-independent-reviewer" : "allow-owner-self-approval",
+      status: "active", createdBy: actor.principalId,
       createdAt: timestamp, updatedAt: timestamp
     };
     const membership: WorkspaceMembership = {
@@ -69,20 +81,25 @@ export class WorkspaceService {
       status: "active", createdBy: actor.principalId, createdAt: timestamp, updatedAt: timestamp
     };
     const audit = [
-      this.event(actor, workspace.id, "workspace:create", "workspace", workspace.id, { workspaceType: workspace.type }),
+      this.event(actor, workspace.id, "workspace:create", "workspace", workspace.id, { workspaceType: workspace.type, connectorAccessMode }),
       this.event(actor, workspace.id, "membership:add", "membership", membership.id, { role: membership.role })
     ];
     this.checkWrite(await this.deps.transactions.createWorkspace(workspace, membership, audit, revision), "created");
     return workspace;
   }
 
-  async update(actor: RequestActor, workspaceId: string, input: { name: string; description: string }): Promise<Workspace> {
+  async update(actor: RequestActor, workspaceId: string, input: { name: string; description: string; connectorAccessMode?: ConnectorAccessMode | undefined }): Promise<Workspace> {
     const previous = await this.workspace(workspaceId);
-    const revision = await this.deps.authorisation.require({ ...actor, workspaceId, action: "workspace:update" });
+    const revision = await this.deps.authorisation.require({ ...actor, workspaceId, action: "workspace:update",
+      selectIndependentMode: previous.connectorAccessMode !== "independent" && input.connectorAccessMode === "independent" });
     this.validateName(input.name, input.description);
-    const updated = { ...previous, name: input.name.trim(), description: input.description, updatedAt: this.deps.clock.now().toISOString() };
+    const connectorAccessMode = input.connectorAccessMode ?? previous.connectorAccessMode;
+    if (!ConnectorAccessModes.some((mode) => mode === connectorAccessMode)) throw new PlatformInvalidInputError("Invalid connector access mode");
+    const updated = { ...previous, name: input.name.trim(), description: input.description, connectorAccessMode, updatedAt: this.deps.clock.now().toISOString() };
     this.checkWrite(await this.deps.transactions.updateWorkspace(updated, previous,
-      this.event(actor, workspaceId, "workspace:update", "workspace", workspaceId), revision), "updated");
+      this.event(actor, workspaceId, "workspace:update", "workspace", workspaceId,
+        connectorAccessMode !== previous.connectorAccessMode
+          ? { previousConnectorAccessMode: previous.connectorAccessMode, connectorAccessMode } : undefined), revision), "updated");
     return updated;
   }
 
@@ -93,6 +110,21 @@ export class WorkspaceService {
     this.checkWrite(await this.deps.transactions.updateWorkspace(updated, previous,
       this.event(actor, workspaceId, "workspace:archive", "workspace", workspaceId), revision), "updated");
     return updated;
+  }
+
+  async updatePublicationPolicy(actor: RequestActor, workspaceId: string,
+    input: { policy: PublicationPolicy; expectedPolicy: PublicationPolicy }): Promise<{ configured: PublicationPolicy; effective: PublicationPolicy }> {
+    const revision = await this.deps.authorisation.require({ ...actor, workspaceId, action: "workspace:publication-policy:manage" });
+    const workspace = await this.workspace(workspaceId);
+    if (workspace.type !== "knowledge") throw new PlatformNotFoundError("Knowledge workspace not found");
+    if (!PublicationPolicies.some((policy) => policy === input.policy)) throw new PlatformInvalidInputError("Invalid publication policy");
+    const organisation = await this.deps.organisations.findById(workspace.organisationId);
+    if (!organisation) throw new PlatformNotFoundError("Organisation not found");
+    this.checkWrite(await this.deps.transactions.updateWorkspacePublicationPolicy(workspaceId, input.expectedPolicy, input.policy,
+      this.event(actor, workspaceId, "workspace:publication-policy:update", "workspace", workspaceId,
+        { previousPublicationPolicy: input.expectedPolicy, publicationPolicy: input.policy }), revision), "updated");
+    return { configured: input.policy, effective: organisation.publicationPolicy.requireIndependentReview
+      ? "require-independent-reviewer" : input.policy };
   }
 
   async listMembers(actor: RequestActor, workspaceId: string): Promise<readonly { membership: WorkspaceMembership; user: User }[]> {

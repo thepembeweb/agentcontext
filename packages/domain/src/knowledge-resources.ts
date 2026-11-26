@@ -1,4 +1,5 @@
 import type { DocumentProvenance } from "./knowledge";
+import type { PublicationPolicy } from "./identity";
 
 export const QuickNoteStatuses = ["active", "archived"] as const;
 export const KnowledgeSourceTypes = ["collection", "quick-notes", "confluence", "jira", "git"] as const;
@@ -36,6 +37,18 @@ export type SourceSelection =
   | { type: "jira"; connectorId: string; configuration: { project: string; issue: string | null; jql: string | null; issueType: string | null } }
   | { type: "git"; connectorId: string; configuration: { repository: string; branch: string; directory: string; filePaths: string[]; extensions: string[] } };
 
+export function managedSourceResource(selection: SourceSelection): { kind: ConnectorResource["kind"]; providerResourceId: string } | null {
+  if (selection.type === "git") return { kind: "repository", providerResourceId: selection.configuration.repository };
+  if (selection.type === "jira" && !selection.configuration.issue && !selection.configuration.jql) {
+    return { kind: "project", providerResourceId: selection.configuration.project };
+  }
+  if (selection.type === "confluence" && selection.configuration.space &&
+      !selection.configuration.pageUrl && !selection.configuration.pageId) {
+    return { kind: "space", providerResourceId: selection.configuration.space };
+  }
+  return null;
+}
+
 export type KnowledgeSource = SourceSelection & {
   id: string;
   workspaceId: string;
@@ -49,9 +62,8 @@ export type KnowledgeSource = SourceSelection & {
 };
 
 // Connector credentials and references remain server-side; only the public view is a DTO.
-export interface Connector {
+interface ConnectorFields {
   id: string;
-  workspaceId: string;
   provider: (typeof ConnectorProviders)[number];
   name: string;
   configuration: { accountLabel: string };
@@ -61,7 +73,41 @@ export interface Connector {
   createdAt: string;
   updatedAt: string;
 }
-export type PublicConnector = Omit<Connector, "credentialReference">;
+
+export type Connector = ConnectorFields & (
+  | { ownership: { type: "workspace"; organisationId: string; workspaceId: string }; workspaceId: string }
+  | { ownership: { type: "organisation"; organisationId: string }; workspaceId: null }
+);
+export interface ConnectorInstallation {
+  id: string;
+  connectorId: string;
+  providerInstallationId: string;
+}
+export interface ConnectorResource {
+  id: string;
+  connectorId: string;
+  installationId: string;
+  providerResourceId: string;
+  name: string;
+  kind: "repository" | "project" | "space";
+  capabilities: ("read")[];
+}
+export interface ConnectorWorkspaceShare {
+  id: string;
+  organisationId: string;
+  connectorId: string;
+  workspaceId: string;
+  resourceIds: string[];
+  capabilities: ("read")[];
+  status: "active" | "revoked";
+  revision: number;
+}
+export type PublicConnector = Omit<ConnectorFields, "credentialReference" | "status"> & {
+  workspaceId: string;
+  ownership: Connector["ownership"];
+  resources: ConnectorResource[];
+  status: Connector["status"] | "policy-blocked";
+};
 
 export interface SourceSnapshot {
   id: string;
@@ -196,6 +242,31 @@ export interface Publication {
   publishedBy: string;
   publishedAt: string;
   status: (typeof PublicationStatuses)[number];
+}
+
+export interface PublicationApproval {
+  id: string;
+  reviewerId: string;
+  authorId: string;
+  revisionId: string;
+  policy: PublicationPolicy;
+  selfApproval: boolean;
+  approvedAt: string;
+  invalidatedAt: string | null;
+}
+
+export interface PublicationReview {
+  id: string;
+  workspaceId: string;
+  documentId: string;
+  revisionId: string;
+  authorId: string;
+  submittedBy: string;
+  submittedAt: string;
+  status: "awaiting-review" | "changes-requested" | "approved" | "published" | "superseded" | "archived";
+  changeRequest: { requestedBy: string; requestedAt: string; message: string } | null;
+  approvals: PublicationApproval[];
+  version: number;
 }
 
 export interface KnowledgeChunk {

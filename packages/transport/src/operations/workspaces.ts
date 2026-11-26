@@ -5,6 +5,13 @@ import { actor, invalid, parseBody } from "../validation";
 
 export function workspaceOperations(service: () => Promise<WorkspaceService>, authentication: () => Promise<AuthenticationService>) {
   return {
+    updateWorkspacePublicationPolicy: async (request) => {
+      const user = await actor(request, await authentication(), true);
+      const params = apiContract.updateWorkspacePublicationPolicy.pathParams.safeParse(request.params);
+      const body = apiContract.updateWorkspacePublicationPolicy.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return { status: 200, body: { data: await (await service()).updatePublicationPolicy(user, params.data.id, body.data) } };
+    },
     listWorkspaces: async (request) => ({
       status: 200, body: { data: await (await service()).list(await actor(request, await authentication(), false)) }
     }),
@@ -63,6 +70,6 @@ export function workspaceOperations(service: () => Promise<WorkspaceService>, au
     }
   } satisfies Record<
     "listWorkspaces" | "createWorkspace" | "getWorkspace" | "updateWorkspace" | "archiveWorkspace" |
-    "listMembers" | "addMember" | "updateMember" | "removeMember", Handler
+    "listMembers" | "addMember" | "updateMember" | "removeMember" | "updateWorkspacePublicationPolicy", Handler
   >;
 }

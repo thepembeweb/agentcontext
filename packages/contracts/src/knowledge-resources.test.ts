@@ -25,6 +25,7 @@ describe("remaining knowledge resource DTOs", () => {
       [QuickNoteDto, { ...common, ...authored, title: "Investigate retries", content: "Unverified", tags: [], status: "active", version: 1 }],
       [KnowledgeSourceDto, source],
       [ConnectorDto, { ...common, ...authored, provider: "confluence", name: "Simulated",
+        ownership: { type: "workspace", organisationId: "org", workspaceId: "workspace" }, resources: [],
         configuration: { accountLabel: "Demo" }, status: "active" }],
       [SourceSnapshotDto, { ...common, sourceId: "source", externalResourceId: "page", sourceLocator: "synthetic:page",
         externalRevision: "1", title: "Checkout", content: "Example", contentHash: "a".repeat(64),
@@ -89,7 +90,9 @@ describe("remaining knowledge resource DTOs", () => {
 
   it("rejects connector secret fields, including credential references", () => {
     const connector = { ...common, ...authored, provider: "github", name: "Simulated",
+      ownership: { type: "workspace", organisationId: "org", workspaceId: "workspace" }, resources: [],
       configuration: { accountLabel: "Demo" }, status: "active" };
+    expect(ConnectorDto.safeParse(connector).success).toBe(true);
     expect(ConnectorDto.safeParse({ ...connector, credentialReference: "secret-reference" }).success).toBe(false);
     expect(ConnectorDto.safeParse({ ...connector, configuration: { accountLabel: "Demo", token: "secret" } }).success).toBe(false);
   });

@@ -55,9 +55,11 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     governance: async () => (await runtime).state.governance,
     grants: async () => (await runtime).state.resourceGrants,
     knowledge: async () => (await runtime).state.knowledge,
+    publication: async () => (await runtime).state.publication,
     sources: async () => (await runtime).state.sources,
     ingestion: async () => (await runtime).state.ingestion,
     refinery: async () => (await runtime).state.refinery,
+    retrieval: async () => (await runtime).state.retrieval,
     runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
       const current = await runtime;
       return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));

@@ -62,6 +62,13 @@ export function refineryOperations(service: () => Promise<RefineryService>, auth
       if (!params.success || !body.success) return invalid();
       return { status: 200, body: { data: await (await service()).review(user, params.data.id, params.data.sessionId, body.data.expectedVersion) } };
     },
+    convertRefinementSession: async (request) => {
+      const user = await actor(request, await authentication(), true);
+      const params = apiContract.convertRefinementSession.pathParams.safeParse(request.params);
+      const body = apiContract.convertRefinementSession.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return { status: 201, body: { data: await (await service()).convert(user, params.data.id, params.data.sessionId, body.data) } };
+    },
     cancelRefinementSession: async (request) => {
       const user = await actor(request, await authentication(), true);
       const params = apiContract.cancelRefinementSession.pathParams.safeParse(request.params);
@@ -71,5 +78,5 @@ export function refineryOperations(service: () => Promise<RefineryService>, auth
     }
   } satisfies Record<"listRefinementSessions" | "createRefinementSession" | "getRefinementSession" |
     "answerRefinementQuestion" | "assessRefinementEvidence" | "generateRefinementDraft" | "editRefinementDraft" |
-    "reviewRefinementDraft" | "cancelRefinementSession", Handler>;
+    "reviewRefinementDraft" | "convertRefinementSession" | "cancelRefinementSession", Handler>;
 }

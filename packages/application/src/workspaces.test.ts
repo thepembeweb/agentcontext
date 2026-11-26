@@ -8,7 +8,7 @@ import { PlatformConflictError, WorkspaceService } from "./workspaces";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const organisation: Organisation = {
-  id: "org", name: "Organisation", slug: "organisation", status: "active", createdAt: timestamp, updatedAt: timestamp
+  id: "org", name: "Organisation", slug: "organisation", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp
 };
 const account = (id: string, owner = false): AccountRecord => ({
   user: {
@@ -19,7 +19,7 @@ const account = (id: string, owner = false): AccountRecord => ({
   credential: { userId: id, passwordHash: "synthetic-hash", passwordChangedAt: timestamp, credentialVersion: 1 }
 });
 const workspace: Workspace = {
-  id: "seed-workspace", organisationId: "org", name: "Seed", description: "", type: "agent", status: "active",
+  id: "seed-workspace", organisationId: "org", name: "Seed", description: "", type: "agent", connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active",
   createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
 };
 const membership: WorkspaceMembership = {
@@ -43,7 +43,7 @@ async function setup(hasherOverride?: PasswordHasher) {
   const audit = new AuditService(store.audit, clock, ids);
   const authorisation = new PolicyAuthorisationService({
     accounts: store.accounts, organisations: store.organisations, workspaces: store.workspaces,
-    memberships: store.memberships, grants: store.grants, access: store.access, clock, audit
+    memberships: store.memberships, grants: store.grants, sources: store.sources, access: store.access, clock, audit
   });
   const hasher: PasswordHasher = hasherOverride ?? {
     hash: async (value) => `synthetic-hash:${value}`,
@@ -57,7 +57,7 @@ async function setup(hasherOverride?: PasswordHasher) {
   return {
     store,
     service: new WorkspaceService({
-      accounts: store.accounts, workspaces: store.workspaces, memberships: store.memberships, transactions: store,
+      accounts: store.accounts, workspaces: store.workspaces, memberships: store.memberships, organisations: store.organisations, access: store.access, transactions: store,
       authorisation, hasher, tokens, clock, ids, audit
     })
   };
@@ -68,6 +68,7 @@ describe("workspace service", () => {
     const { store, service } = await setup();
     const created = await service.create(actor, { name: " Platform ", description: "Agents", type: "agent" });
     expect(created.name).toBe("Platform");
+    expect(created.connectorAccessMode).toBe("managed");
     expect(await store.memberships.findByWorkspaceAndUser(created.id, actor.principalId)).toMatchObject({ role: "owner", status: "active" });
     expect(await service.list(actor)).toHaveLength(2);
     expect(await service.list(actor)).toContainEqual(expect.objectContaining({
@@ -79,6 +80,21 @@ describe("workspace service", () => {
     expect(await service.list({ ...actor, principalId: "existing" })).toEqual([]);
     expect((await store.audit.listByOrganisation("org")).filter((entry) => entry.workspaceId === created.id).map((entry) => entry.action))
       .toEqual(["workspace:create", "membership:add"]);
+  });
+
+  it("supports explicit independent mode and audits authorised changes", async () => {
+    const { store, service } = await setup();
+    const created = await service.create(actor, { name: "Independent", description: "", type: "knowledge", connectorAccessMode: "independent" });
+    expect(created.connectorAccessMode).toBe("independent");
+    const changed = await service.update(actor, created.id, { name: created.name, description: "", connectorAccessMode: "managed" });
+    expect(changed.connectorAccessMode).toBe("managed");
+    expect(await store.audit.listByOrganisation("org")).toContainEqual(expect.objectContaining({
+      action: "workspace:update", resourceId: created.id,
+      metadata: { previousConnectorAccessMode: "independent", connectorAccessMode: "managed" }
+    }));
+    await expect(service.update({ ...actor, principalId: "existing" }, created.id, {
+      name: created.name, description: "", connectorAccessMode: "independent"
+    })).rejects.toBeInstanceOf(AuthorisationDeniedError);
   });
 
   it("audits organisation-owner self-membership and keeps existing credentials unchanged", async () => {

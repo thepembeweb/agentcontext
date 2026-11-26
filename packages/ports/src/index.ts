@@ -1,6 +1,6 @@
 import type {
-  Agent, AuditEvent, Connector, DemoPrincipal, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
-  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord
+  Agent, AuditEvent, Connector, ConnectorInstallation, ConnectorResource, ConnectorWorkspaceShare, DemoPrincipal, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
+  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord, PublicationPolicy, Publication, PublicationReview, KnowledgeChunk
 } from "@agentcontext/domain";
 
 export interface AgentReader {
@@ -18,6 +18,33 @@ export interface KnowledgeReader extends KnowledgeDirectory {
   listDocuments(workspaceId: string): Promise<readonly KnowledgeDocument[]>;
   listRevisions(workspaceId: string, documentId: string): Promise<readonly DocumentRevision[]>;
   listQuickNotes(workspaceId: string): Promise<readonly QuickNote[]>;
+}
+
+export interface PublicationDirectory {
+  listReviews(workspaceId: string): Promise<readonly PublicationReview[]>;
+  findReview(workspaceId: string, reviewId: string): Promise<PublicationReview | null>;
+  listPublications(workspaceId: string, documentId: string): Promise<readonly Publication[]>;
+  listAllPublications(workspaceId: string): Promise<readonly Publication[]>;
+}
+
+export interface RetrievalDirectory {
+  listChunks(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
+}
+
+export interface PublicationCommit {
+  previousDocument: KnowledgeDocument;
+  updatedDocument: KnowledgeDocument;
+  previousReview: PublicationReview | null;
+  updatedReview: PublicationReview;
+  publication: Publication | null;
+  audit: AuditEvent;
+  proof: AuthorisationWriteProof;
+}
+
+export interface PublicationTransactions {
+  commitReview(commit: PublicationCommit, clock: Clock): Promise<PlatformWriteResult>;
+  archivePublication(previous: Publication, document: KnowledgeDocument, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
 }
 
 export interface KnowledgeTransactions {
@@ -43,6 +70,12 @@ export interface KnowledgeTransactions {
 export interface SourceDirectory {
   findConnector(workspaceId: string, id: string): Promise<Connector | null>;
   listConnectors(workspaceId: string): Promise<readonly Connector[]>;
+  listOrganisationConnectors(organisationId: string): Promise<readonly Connector[]>;
+  findConnectorInstallation(connectorId: string): Promise<ConnectorInstallation | null>;
+  listConnectorResources(connectorId: string): Promise<readonly ConnectorResource[]>;
+  listConnectorShares(connectorId: string): Promise<readonly ConnectorWorkspaceShare[]>;
+  listSharedResources(workspaceId: string, connectorId: string): Promise<readonly ConnectorResource[]>;
+  requiresActiveConnectorForDerivedContent(workspaceId: string, id: string): Promise<boolean>;
   findSource(workspaceId: string, id: string): Promise<KnowledgeSource | null>;
   listSources(workspaceId: string): Promise<readonly KnowledgeSource[]>;
   listSnapshots(workspaceId: string, sourceId: string): Promise<readonly SourceSnapshot[]>;
@@ -64,6 +97,10 @@ export interface SourceSyncCommit {
 export interface SourceTransactions {
   createConnector(connector: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
   updateConnector(previous: Connector, updated: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  createOrganisationConnector(connector: Connector, installation: ConnectorInstallation, resources: readonly ConnectorResource[], audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  saveConnectorShare(previous: ConnectorWorkspaceShare | null, updated: ConnectorWorkspaceShare, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
   createSource(source: KnowledgeSource, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
   updateSource(previous: KnowledgeSource, updated: KnowledgeSource, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
   commitSourceSync(commit: SourceSyncCommit, clock: Clock): Promise<PlatformWriteResult>;
@@ -91,6 +128,9 @@ export interface RefineryTransactions {
   saveRefinery(previous: RefineryRecord | null, updated: RefineryRecord, job: IngestionJob,
     source: KnowledgeSource, snapshots: readonly SourceSnapshot[], audit: AuditEvent,
     proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  convertRefinery(previous: RefineryRecord, updated: RefineryRecord, document: KnowledgeDocument,
+    revision: DocumentRevision, audit: readonly AuditEvent[], proof: AuthorisationWriteProof,
+    clock: Clock): Promise<PlatformWriteResult>;
 }
 
 export interface AgentRepository extends AgentReader {
@@ -121,7 +161,15 @@ export interface AuthorisationRequest {
   /** For a knowledge document, its collection resolved from trusted storage. */
   parentResource?: { id: string; workspaceId: string; type: "knowledge-collection" };
   /** Source note resolved from trusted document storage; its read permission is mandatory. */
-  sourceResource?: { id: string; workspaceId: string; type: "quick-note" };
+  sourceResource?: { id: string; workspaceId: string; type: "quick-note" | "knowledge-source" };
+  /** Internal, trusted indication that this operation uses a workspace-owned connector. */
+  independentConnectorUse?: boolean;
+  /** Require the trusted connector backing historical content to remain active. */
+  connectorMustBeActive?: boolean;
+  /** Trusted shared-resource ID resolved from a source or immutable snapshot. */
+  connectorResourceId?: string;
+  /** Internal, trusted indication that this operation selects Independent mode. */
+  selectIndependentMode?: boolean;
   requestId: string;
 }
 
@@ -142,6 +190,9 @@ export interface ResourceScope {
   resource: NonNullable<AuthorisationRequest["resource"]>;
   parentResource?: NonNullable<AuthorisationRequest["parentResource"]>;
   sourceResource?: NonNullable<AuthorisationRequest["sourceResource"]>;
+  independentConnectorUse?: boolean;
+  connectorMustBeActive?: boolean;
+  connectorResourceId?: string;
 }
 
 export interface AuthorisationService {
@@ -260,8 +311,11 @@ export type PlatformWriteResult = "created" | "updated" | "not_found" | "conflic
 export interface PlatformTransactions {
   /** Null revision is reserved for trusted scenario seeding. Normal writes must pass an authorisation revision. */
   createWorkspace(workspace: Workspace, owner: WorkspaceMembership, audit: readonly AuditEvent[], revision: number | null): Promise<PlatformWriteResult>;
-  /** Update or archive only if the stored workspace still matches the supplied snapshot. */
+  /** Compare the stored workspace snapshot and reject connector mode changes with incompatible bindings atomically. */
   updateWorkspace(workspace: Workspace, previous: Workspace, audit: AuditEvent, revision: number | null): Promise<PlatformWriteResult>;
+  updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
+  updateOrganisationPublicationPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
+  updateWorkspacePublicationPolicy(workspaceId: string, previous: PublicationPolicy, next: PublicationPolicy, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
   addMember(membership: WorkspaceMembership, account: AccountRecord | null, audit: readonly AuditEvent[], revision: number | null): Promise<PlatformWriteResult>;
   changeMemberRole(workspaceId: string, membershipId: string, role: WorkspaceRole, now: Date, audit: AuditEvent, revision: number | null): Promise<PlatformWriteResult>;
   removeMember(workspaceId: string, membershipId: string, now: Date, audit: AuditEvent, revision: number | null): Promise<PlatformWriteResult>;

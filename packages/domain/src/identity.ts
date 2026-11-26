@@ -2,6 +2,8 @@ export const OrganisationStatuses = ["active", "suspended"] as const;
 export const OrganisationRoles = ["organisation-owner", "organisation-member"] as const;
 export const UserStatuses = ["invited", "active", "suspended", "disabled"] as const;
 export const WorkspaceTypes = ["knowledge", "agent"] as const;
+export const ConnectorAccessModes = ["managed", "independent"] as const;
+export const PublicationPolicies = ["require-independent-reviewer", "allow-owner-self-approval"] as const;
 export const WorkspaceStatuses = ["active", "archived"] as const;
 export const WorkspaceRoles = ["owner", "editor", "viewer"] as const;
 export const MembershipStatuses = ["active", "removed"] as const;
@@ -14,7 +16,11 @@ export const GrantEffects = ["allow", "deny"] as const;
 export const Permissions = [
   "organisation:workspace:list", "organisation:workspace:create", "organisation:audit:read",
   "organisation:user:read", "organisation:user:manage", "organisation:user:self:update",
+  "organisation:connector-policy:manage",
+  "organisation:publication-policy:manage",
+  "organisation:connector:manage",
   "workspace:read", "workspace:update", "workspace:archive",
+  "workspace:publication-policy:manage",
   "membership:read", "membership:invite", "membership:update", "membership:remove",
   "agent:read", "agent:create", "agent:update", "agent:delete", "agent:execute",
   "knowledge:read", "knowledge:create", "knowledge:update", "knowledge:publish", "knowledge:delete",
@@ -31,6 +37,8 @@ export type OrganisationStatus = (typeof OrganisationStatuses)[number];
 export type OrganisationRole = (typeof OrganisationRoles)[number];
 export type UserStatus = (typeof UserStatuses)[number];
 export type WorkspaceType = (typeof WorkspaceTypes)[number];
+export type ConnectorAccessMode = (typeof ConnectorAccessModes)[number];
+export type PublicationPolicy = (typeof PublicationPolicies)[number];
 export type WorkspaceStatus = (typeof WorkspaceStatuses)[number];
 export type WorkspaceRole = (typeof WorkspaceRoles)[number];
 export type MembershipStatus = (typeof MembershipStatuses)[number];
@@ -59,6 +67,8 @@ export interface Organisation {
   name: string;
   slug: string;
   status: OrganisationStatus;
+  connectorPolicy: { allowIndependentConnectors: boolean };
+  publicationPolicy: { requireIndependentReview: boolean };
   createdAt: string;
   updatedAt: string;
 }
@@ -101,6 +111,8 @@ export interface Workspace {
   name: string;
   description: string;
   type: WorkspaceType;
+  connectorAccessMode: ConnectorAccessMode;
+  publicationPolicy: PublicationPolicy;
   status: WorkspaceStatus;
   createdBy: string;
   createdAt: string;

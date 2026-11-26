@@ -184,6 +184,7 @@ export class KnowledgeService {
       title: input.title.trim(), slug: input.slug, description: input.description, tags: [...input.tags],
       status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null,
       sourceNote: source ? { id: source.note.id, version: source.note.version } : null,
+      refinerySource: null,
       createdBy: actor.principalId, createdAt: now, updatedAt: now, archivedAt: null
     };
     const revision: DocumentRevision = {
@@ -300,7 +301,8 @@ export class KnowledgeService {
   private documentScope(item: KnowledgeDocument): ResourceScope {
     return { resource: { id: item.id, workspaceId: item.workspaceId, type: "knowledge-document" },
       parentResource: { id: item.collectionId, workspaceId: item.workspaceId, type: "knowledge-collection" },
-      ...(item.sourceNote ? { sourceResource: { id: item.sourceNote.id, workspaceId: item.workspaceId, type: "quick-note" as const } } : {})
+      ...(item.sourceNote ? { sourceResource: { id: item.sourceNote.id, workspaceId: item.workspaceId, type: "quick-note" as const } } :
+        item.refinerySource ? { sourceResource: { id: item.refinerySource.sourceId, workspaceId: item.workspaceId, type: "knowledge-source" as const } } : {})
     };
   }
 

@@ -1,18 +1,37 @@
 import { z } from "zod";
 import {
-  GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
-  Permissions, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
+  ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
+  Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
 const id = z.string().min(1).max(128);
 const timestamp = z.string().datetime();
 const name = z.string().trim().min(1).max(100);
 
+export const OrganisationConnectorPolicyDto = z.object({ allowIndependentConnectors: z.boolean() }).strict();
+export const OrganisationConnectorPolicyResponse = z.object({ data: OrganisationConnectorPolicyDto }).strict();
+export const UpdateOrganisationConnectorPolicyInput = OrganisationConnectorPolicyDto.extend({
+  expectedAllowIndependentConnectors: z.boolean()
+}).strict();
+export const OrganisationPublicationPolicyDto = z.object({ requireIndependentReview: z.boolean() }).strict();
+export const OrganisationPublicationPolicyResponse = z.object({ data: OrganisationPublicationPolicyDto }).strict();
+export const UpdateOrganisationPublicationPolicyInput = OrganisationPublicationPolicyDto.extend({
+  expectedRequireIndependentReview: z.boolean()
+}).strict();
+export const PublicationPolicyDto = z.enum(PublicationPolicies);
+export const UpdateWorkspacePublicationPolicyInput = z.object({
+  policy: PublicationPolicyDto, expectedPolicy: PublicationPolicyDto
+}).strict();
+export const WorkspacePublicationPolicyResponse = z.object({ data: z.object({
+  configured: PublicationPolicyDto, effective: PublicationPolicyDto
+}).strict() }).strict();
 export const OrganisationDto = z.object({
   id,
   name,
   slug: z.string().min(1).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: z.enum(OrganisationStatuses),
+  connectorPolicy: OrganisationConnectorPolicyDto,
+  publicationPolicy: OrganisationPublicationPolicyDto,
   createdAt: timestamp,
   updatedAt: timestamp
 }).strict();
@@ -45,6 +64,8 @@ export const WorkspaceDto = z.object({
   name,
   description: z.string().max(1000),
   type: z.enum(WorkspaceTypes),
+  connectorAccessMode: z.enum(ConnectorAccessModes),
+  publicationPolicy: PublicationPolicyDto,
   status: z.enum(WorkspaceStatuses),
   createdBy: id,
   createdAt: timestamp,
@@ -119,12 +140,14 @@ export const CurrentUserResponse = z.object({ data: UserDto }).strict();
 export const CreateWorkspaceInput = z.object({
   name,
   description: z.string().max(1000),
-  type: z.enum(WorkspaceTypes)
+  type: z.enum(WorkspaceTypes),
+  connectorAccessMode: z.enum(ConnectorAccessModes).optional()
 }).strict();
 
 export const UpdateWorkspaceInput = z.object({
   name,
-  description: z.string().max(1000)
+  description: z.string().max(1000),
+  connectorAccessMode: z.enum(ConnectorAccessModes).optional()
 }).strict();
 
 export const WorkspaceResponse = z.object({ data: WorkspaceDto }).strict();
@@ -132,6 +155,8 @@ export const WorkspaceAccessDto = z.object({
   membershipRole: z.enum(WorkspaceRoles).nullable(),
   canAdminister: z.boolean(),
   canAccessResources: z.boolean(),
+  independentConnectorsAllowed: z.boolean(),
+  effectivePublicationPolicy: PublicationPolicyDto,
   permissions: z.array(z.enum(Permissions))
 }).strict();
 export const WorkspaceListItemDto = WorkspaceDto.extend({ access: WorkspaceAccessDto }).strict();

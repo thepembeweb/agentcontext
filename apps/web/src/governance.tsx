@@ -1,18 +1,143 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
-import { CreateGrantInput, CreateWorkspaceInput, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
+import { CreateGrantInput, CreateWorkspaceInput, PublicationPolicyDto, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
 import { Dialog, ErrorMessage, TemporaryPassword } from "./ui";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
 type Role = Parameters<AgentContextApiClient["addMember"]>[1]["role"];
 type WorkspaceType = Parameters<AgentContextApiClient["createWorkspace"]>[0]["type"];
+type ConnectorAccessMode = Workspace["connectorAccessMode"];
 type GrantAction = Parameters<AgentContextApiClient["evaluatePermission"]>[1]["action"];
 
 interface PanelProps {
   client: AgentContextApiClient;
   workspace: Workspace | undefined;
+}
+
+export function OrganisationPanel({ client, user }: { client: AgentContextApiClient; user: User }) {
+  const queryClient = useQueryClient();
+  const owner = user.organisationRole === "organisation-owner";
+  const policy = useQuery({ queryKey: ["organisation", "connector-policy"], queryFn: () => client.getOrganisationConnectorPolicy(),
+    enabled: owner, refetchInterval: 1000, refetchIntervalInBackground: true });
+  const publicationPolicy = useQuery({ queryKey: ["organisation", "publication-policy"],
+    queryFn: () => client.getOrganisationPublicationPolicy(), enabled: owner, refetchInterval: 1000, refetchIntervalInBackground: true });
+  const updatePublicationPolicy = useMutation({
+    mutationFn: (previous: boolean) => client.updateOrganisationPublicationPolicy(!previous, previous),
+    onSuccess: async () => { await queryClient.invalidateQueries(); }
+  });
+  const update = useMutation({
+    mutationFn: (previous: boolean) => client.updateOrganisationConnectorPolicy(!previous, previous),
+    onSuccess: async () => {
+      await Promise.all(["sources", "refinery"].map((key) => queryClient.cancelQueries({ queryKey: [key] })));
+      for (const key of ["sources", "refinery"]) queryClient.removeQueries({ queryKey: [key] });
+      await queryClient.invalidateQueries();
+    }
+  });
+  return <section><h2>Organisation</h2><p>Organisation ID: {user.organisationId}</p><p>Your role: {user.organisationRole}</p>
+    {owner && <div className="card"><h3>Independent connector policy</h3>
+      <p>Blocking Independent connectors preserves existing configuration but prevents external source use and access to derived content.</p>
+      {policy.isLoading && <p>Loading connector policy...</p>}
+      {policy.data && <>
+        <p>Independent connectors: {policy.data.allowIndependentConnectors ? "allowed" : "blocked"}</p>
+        <button type="button" disabled={update.isPending || policy.isFetching}
+          onClick={() => update.mutate(policy.data.allowIndependentConnectors)}>
+          {policy.data.allowIndependentConnectors ? "Block independent connectors" : "Allow independent connectors"}
+        </button>
+      </>}
+      <ErrorMessage error={policy.error || update.error} />
+    </div>}
+    {owner && <div className="card"><h3>Publication review policy</h3>
+      <p>This restriction overrides workspace settings when enabled.</p>
+      {publicationPolicy.isLoading && <p>Loading publication policy...</p>}
+      {publicationPolicy.data && <>
+        <p>Independent review: {publicationPolicy.data.requireIndependentReview ? "required" : "workspace choice"}</p>
+        <button type="button" disabled={updatePublicationPolicy.isPending || publicationPolicy.isFetching}
+          onClick={() => updatePublicationPolicy.mutate(publicationPolicy.data.requireIndependentReview)}>
+          {publicationPolicy.data.requireIndependentReview ? "Allow workspace choice" : "Require independent review"}
+        </button>
+      </>}
+      <ErrorMessage error={publicationPolicy.error || updatePublicationPolicy.error} />
+    </div>}
+    {owner && <OrganisationConnectors client={client} />}
+  </section>;
+}
+
+function OrganisationConnectors({ client }: { client: AgentContextApiClient }) {
+  const queryClient = useQueryClient();
+  const connectors = useQuery({ queryKey: ["organisation", "connectors"], queryFn: () => client.listOrganisationConnectors(),
+    refetchInterval: 1000, refetchIntervalInBackground: true });
+  const workspaces = useQuery({ queryKey: ["organisation", "share-workspaces"], queryFn: () => client.listWorkspaces(),
+    refetchInterval: 1000, refetchIntervalInBackground: true });
+  const [name, setName] = useState("");
+  const [accountLabel, setAccountLabel] = useState("");
+  const [provider, setProvider] = useState<"github" | "jira" | "confluence">("github");
+  const create = useMutation({
+    mutationFn: () => client.createOrganisationConnector({ name, provider, configuration: { accountLabel } }),
+    onSuccess: async () => { setName(""); setAccountLabel(""); await queryClient.invalidateQueries({ queryKey: ["organisation", "connectors"] }); }
+  });
+  return <section className="card"><h3>Organisation connectors</h3>
+    <p>These connections and their resources are synthetic. Sharing does not grant organisation administrators workspace resource access.</p>
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
+      <label>Organisation connector name<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label>Organisation connector provider<select value={provider} onChange={(event) => {
+        const value = event.target.value;
+        if (value === "github" || value === "jira" || value === "confluence") setProvider(value);
+      }}><option value="github">GitHub</option><option value="jira">Jira</option><option value="confluence">Confluence</option></select></label>
+      <label>Organisation account label<input maxLength={200} value={accountLabel} onChange={(event) => setAccountLabel(event.target.value)} /></label>
+      <button disabled={create.isPending}>Create organisation connector</button><ErrorMessage error={create.error} />
+    </form>
+    <ErrorMessage error={connectors.error || workspaces.error} />
+    {connectors.data?.map((connector) => <OrganisationConnectorCard key={connector.id} client={client} connector={connector}
+      workspaces={(workspaces.data ?? []).filter((workspace) => workspace.connectorAccessMode === "managed" && workspace.status === "active")} />)}
+  </section>;
+}
+
+function OrganisationConnectorCard({ client, connector, workspaces }: {
+  client: AgentContextApiClient; connector: Awaited<ReturnType<AgentContextApiClient["listOrganisationConnectors"]>>[number]; workspaces: Workspace[];
+}) {
+  const queryClient = useQueryClient();
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [resourceIds, setResourceIds] = useState<string[]>([]);
+  const [expectedRevision, setExpectedRevision] = useState<number | null>(null);
+  const current = connector.shares.find((item) => item.workspaceId === workspaceId);
+  const save = useMutation({
+    mutationFn: ({ status, resources }: { status: "active" | "revoked"; resources: string[] }) => client.saveOrganisationConnectorShare(connector.id, {
+      workspaceId, resourceIds: resources, status, expectedRevision
+    }),
+    onSuccess: async (saved) => {
+      setExpectedRevision(saved.revision);
+      setResourceIds(saved.resourceIds);
+      await Promise.all(["sources", "refinery"].map((key) => queryClient.cancelQueries({ queryKey: [key] })));
+      for (const key of ["sources", "refinery"]) queryClient.removeQueries({ queryKey: [key] });
+      await queryClient.invalidateQueries({ queryKey: ["organisation", "connectors"] });
+    }
+  });
+  return <article className="card"><h4>{connector.name} ({connector.provider})</h4>
+    <label>Share workspace<select disabled={save.isPending} value={workspaceId} onChange={(event) => {
+      const selected = event.target.value;
+      setWorkspaceId(selected);
+      const share = connector.shares.find((item) => item.workspaceId === selected);
+      setResourceIds(share?.resourceIds ?? []);
+      setExpectedRevision(share?.revision ?? null);
+    }}><option value="">Select workspace</option>{workspaces.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    {workspaceId && <><fieldset><legend>Shared read resources</legend>{connector.resources.map((resource) =>
+      <label key={resource.id}><input type="checkbox" checked={resourceIds.includes(resource.id)} onChange={(event) => {
+        const checked = event.target.checked;
+        setResourceIds((selected) => checked ? [...selected, resource.id] : selected.filter((id) => id !== resource.id));
+      }} />{resource.name}</label>)}</fieldset>
+      <p>Share status: {current?.status ?? "not shared"}</p>
+      {(current?.revision ?? null) !== expectedRevision && <p role="alert">Share changed. Reload it before saving.</p>}
+      <button className="secondary" disabled={save.isPending} onClick={() => {
+        setResourceIds(current?.resourceIds ?? []); setExpectedRevision(current?.revision ?? null); save.reset();
+      }}>Reload share</button>
+      <button disabled={!resourceIds.length || save.isPending} onClick={() => save.mutate({ status: "active", resources: resourceIds })}>Save connector share</button>
+      {current?.status === "active" && <button className="secondary" disabled={save.isPending}
+        onClick={() => save.mutate({ status: "revoked", resources: current.resourceIds })}>Revoke connector share</button>}
+    </>}
+    <ErrorMessage error={save.error} />
+  </article>;
 }
 
 function useRefresh() {
@@ -113,9 +238,10 @@ export function WorkspacesPanel({ client, workspaces, workspace, onSelect, canCr
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [type, setType] = useState<WorkspaceType>("agent");
+  const [connectorAccessMode, setConnectorAccessMode] = useState<ConnectorAccessMode>("managed");
   const create = useMutation({
-    mutationFn: () => client.createWorkspace({ name, description, type }),
-    onSuccess: async (created) => { setCreating(false); setName(""); setDescription(""); onSelect(created.id); await refresh(); }
+    mutationFn: () => client.createWorkspace({ name, description, type, connectorAccessMode }),
+    onSuccess: async (created) => { setCreating(false); setName(""); setDescription(""); setConnectorAccessMode("managed"); onSelect(created.id); await refresh(); }
   });
   return <section><div className="page-heading"><div><h2>Workspaces</h2><p>Manage workspace metadata and access.</p></div>
     {canCreate && <button onClick={() => setCreating(true)}>Create workspace</button>}</div>
@@ -130,6 +256,10 @@ export function WorkspacesPanel({ client, workspaces, workspace, onSelect, canCr
         <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
         <label>Workspace type<select value={type} onChange={(event) => setType(CreateWorkspaceInput.shape.type.parse(event.target.value))}>
           <option value="agent">Agent</option><option value="knowledge">Knowledge</option></select></label>
+        <label>Connector access mode<select value={connectorAccessMode}
+          onChange={(event) => setConnectorAccessMode(CreateWorkspaceInput.shape.connectorAccessMode.unwrap().parse(event.target.value))}>
+          <option value="managed">Managed</option><option value="independent">Independent</option></select></label>
+        <p>Managed uses organisation-shared connectors. Independent uses workspace-owned simulated connectors.</p>
         <ErrorMessage error={create.error} /><button disabled={create.isPending}>Create workspace</button>
       </form>
     </Dialog>}
@@ -140,19 +270,48 @@ function WorkspaceSettings({ client, workspace }: { client: AgentContextApiClien
   const refresh = useRefresh();
   const [name, setName] = useState(workspace.name);
   const [description, setDescription] = useState(workspace.description);
-  const update = useMutation({ mutationFn: () => client.updateWorkspace(workspace.id, { name, description }), onSuccess: refresh });
+  const [requestedMode, setRequestedMode] = useState<ConnectorAccessMode | null>(null);
+  const [publicationPolicy, setPublicationPolicy] = useState(workspace.publicationPolicy);
+  const [loadedPolicy, setLoadedPolicy] = useState(workspace.publicationPolicy);
+  const update = useMutation({
+    mutationFn: () => client.updateWorkspace(workspace.id, {
+      name, description, ...(requestedMode === null ? {} : { connectorAccessMode: requestedMode })
+    }),
+    onSuccess: async () => { await refresh(); setRequestedMode(null); }
+  });
   const archive = useMutation({ mutationFn: () => client.archiveWorkspace(workspace.id), onSuccess: refresh });
+  const updatePublication = useMutation({
+    mutationFn: () => client.updateWorkspacePublicationPolicy(workspace.id, { policy: publicationPolicy, expectedPolicy: loadedPolicy }),
+    onSuccess: async (result) => { setLoadedPolicy(result.configured); await refresh(); }
+  });
   const canUpdate = workspace.access.permissions.includes("workspace:update");
   const canArchive = workspace.access.permissions.includes("workspace:archive");
   return <section className="card"><h3>Workspace settings: {workspace.name}</h3>
     <form className="stack" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
       <label>Name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} disabled={!canUpdate} /></label>
       <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} disabled={!canUpdate} /></label>
+      <label>Connector access mode<select value={requestedMode ?? workspace.connectorAccessMode} disabled={!canUpdate}
+        onChange={(event) => setRequestedMode(CreateWorkspaceInput.shape.connectorAccessMode.unwrap().parse(event.target.value))}>
+        <option value="managed">Managed</option><option value="independent">Independent</option></select></label>
+      <p>Mode changes are blocked while local connectors or managed shares exist.</p>
       <div className="actions">{canUpdate && <button disabled={workspace.status === "archived" || update.isPending}>Save workspace</button>}
         {canArchive && <button type="button" className="secondary" disabled={workspace.status === "archived" || archive.isPending}
           onClick={() => { if (window.confirm(`Archive ${workspace.name}?`)) archive.mutate(); }}>Archive workspace</button>}</div>
       <ErrorMessage error={update.error || archive.error} />
     </form>
+    {workspace.type === "knowledge" && <form className="stack" onSubmit={(event) => { event.preventDefault(); updatePublication.mutate(); }}>
+      <h4>Publication review policy</h4>
+      <p>Effective policy: {workspace.access.effectivePublicationPolicy}.</p>
+      <label>Configured publication policy<select value={publicationPolicy}
+        disabled={!workspace.access.permissions.includes("workspace:publication-policy:manage")}
+        onChange={(event) => setPublicationPolicy(PublicationPolicyDto.parse(event.target.value))}>
+        <option value="require-independent-reviewer">Require independent reviewer</option>
+        <option value="allow-owner-self-approval">Allow owner self-approval</option>
+      </select></label>
+      {workspace.access.permissions.includes("workspace:publication-policy:manage") &&
+        <button disabled={workspace.status === "archived" || updatePublication.isPending}>Save publication policy</button>}
+      <ErrorMessage error={updatePublication.error} />
+    </form>}
   </section>;
 }
 

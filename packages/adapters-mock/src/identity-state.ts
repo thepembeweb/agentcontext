@@ -1,5 +1,5 @@
 import type {
-  Agent, AuditEvent, Connector, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, ResourceGrant, Session, Workspace, WorkspaceMembership, RefineryRecord
+  Agent, AuditEvent, Connector, ConnectorInstallation, ConnectorResource, ConnectorWorkspaceShare, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, ResourceGrant, Session, Workspace, WorkspaceMembership, RefineryRecord, Publication, PublicationReview, KnowledgeChunk
 } from "@agentcontext/domain";
 import type { AccountRecord, DurableIdentityRepository, DurableIdentityState } from "@agentcontext/ports";
 
@@ -19,8 +19,15 @@ export class IdentityState {
   readonly collections = new Map<string, KnowledgeCollection>();
   readonly documents = new Map<string, KnowledgeDocument>();
   readonly revisions = new Map<string, DocumentRevision>();
+  readonly publicationReviews = new Map<string, PublicationReview>();
+  readonly publications = new Map<string, Publication>();
+  readonly chunks = new Map<string, KnowledgeChunk>();
   readonly quickNotes = new Map<string, QuickNote>();
   readonly connectors = new Map<string, Connector>();
+  readonly connectorInstallations = new Map<string, ConnectorInstallation>();
+  readonly connectorResources = new Map<string, ConnectorResource>();
+  readonly connectorShares = new Map<string, ConnectorWorkspaceShare>();
+  readonly policyRestrictedConnectors = new Set<string>();
   readonly sources = new Map<string, KnowledgeSource>();
   readonly sourceSnapshots = new Map<string, SourceSnapshot>();
   readonly ingestionJobs = new Map<string, IngestionJob>();

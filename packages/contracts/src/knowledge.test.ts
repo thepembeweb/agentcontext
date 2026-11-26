@@ -8,7 +8,7 @@ const collection = {
 };
 const document = {
   id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection", title: "Architecture",
-  slug: "architecture", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision", sourceNote: null,
+  slug: "architecture", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision", sourceNote: null, refinerySource: null,
   publishedRevisionId: null, archivedAt: null, createdBy: "owner", createdAt: time, updatedAt: time
 };
 const revision = {

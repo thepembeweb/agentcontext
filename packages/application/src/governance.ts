@@ -1,13 +1,63 @@
 import type { AuditEvent, WorkspaceRole, Permission } from "@agentcontext/domain";
-import type { AccountRepository, AuditEventRepository, AuthorisationService, MembershipRepository, ResourceGrantRepository, WorkspaceDirectory } from "@agentcontext/ports";
+import type { AccountRepository, AuditEventRepository, AuthorisationService, MembershipRepository, OrganisationRepository, PlatformTransactions, ResourceGrantRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import { rolePermissions } from "./permission-policy";
-import { PlatformNotFoundError, type RequestActor } from "./workspaces";
+import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+import type { AuditService } from "./audit";
 
 export class GovernanceService {
   constructor(private readonly deps: {
     authorisation: AuthorisationService; accounts: AccountRepository; workspaces: WorkspaceDirectory;
     memberships: MembershipRepository; grants: ResourceGrantRepository; audit: AuditEventRepository;
+    organisations: OrganisationRepository; transactions: PlatformTransactions; auditService: AuditService;
   }) {}
+
+  async connectorPolicy(actor: RequestActor) {
+    await this.deps.authorisation.require({ ...actor, action: "organisation:connector-policy:manage" });
+    const organisation = await this.deps.organisations.findById(actor.organisationId);
+    if (!organisation) throw new PlatformNotFoundError("Organisation not found");
+    return { ...organisation.connectorPolicy };
+  }
+
+  async publicationPolicy(actor: RequestActor) {
+    await this.deps.authorisation.require({ ...actor, action: "organisation:publication-policy:manage" });
+    const organisation = await this.deps.organisations.findById(actor.organisationId);
+    if (!organisation) throw new PlatformNotFoundError("Organisation not found");
+    return { ...organisation.publicationPolicy };
+  }
+
+  async updatePublicationPolicy(actor: RequestActor, input: { requireIndependentReview: boolean; expectedRequireIndependentReview: boolean }) {
+    const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:publication-policy:manage" });
+    const event = this.deps.auditService.createEvent({
+      organisationId: actor.organisationId, workspaceId: null, actorId: actor.principalId,
+      action: "organisation:publication-policy:update", resourceType: "organisation", resourceId: actor.organisationId,
+      outcome: "success", requestId: actor.requestId, metadata: {
+        previousRequireIndependentReview: input.expectedRequireIndependentReview,
+        requireIndependentReview: input.requireIndependentReview
+      }
+    });
+    const result = await this.deps.transactions.updateOrganisationPublicationPolicy(actor.organisationId, input.expectedRequireIndependentReview,
+      input.requireIndependentReview, event, revision);
+    if (result === "not_found") throw new PlatformNotFoundError("Organisation not found");
+    if (result !== "updated") throw new PlatformConflictError("Publication policy or access changed; retry");
+    return { requireIndependentReview: input.requireIndependentReview };
+  }
+
+  async updateConnectorPolicy(actor: RequestActor, input: { allowIndependentConnectors: boolean; expectedAllowIndependentConnectors: boolean }) {
+    const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:connector-policy:manage" });
+    const event = this.deps.auditService.createEvent({
+      organisationId: actor.organisationId, workspaceId: null, actorId: actor.principalId,
+      action: "organisation:connector-policy:update", resourceType: "organisation", resourceId: actor.organisationId,
+      outcome: "success", requestId: actor.requestId, metadata: {
+        previousAllowIndependentConnectors: input.expectedAllowIndependentConnectors,
+        allowIndependentConnectors: input.allowIndependentConnectors
+      }
+    });
+    const result = await this.deps.transactions.updateConnectorPolicy(actor.organisationId, input.expectedAllowIndependentConnectors,
+      input.allowIndependentConnectors, event, revision);
+    if (result === "not_found") throw new PlatformNotFoundError("Organisation not found");
+    if (result !== "updated") throw new PlatformConflictError("Connector policy or access changed; retry");
+    return { allowIndependentConnectors: input.allowIndependentConnectors };
+  }
 
   async permissions(actor: RequestActor, workspaceId: string): Promise<Readonly<Record<WorkspaceRole, readonly Permission[]>>> {
     if (!await this.deps.workspaces.findById(workspaceId)) throw new PlatformNotFoundError("Workspace not found");

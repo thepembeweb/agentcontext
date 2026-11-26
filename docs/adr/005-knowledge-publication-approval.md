@@ -1,7 +1,8 @@
 # Knowledge publication approval policy
 
 ## Status
-Approved direction; implementation pending.
+Approved direction. Policy configuration and the document review and publication
+lifecycle are implemented in both demo modes.
 
 ## Decision
 Knowledge publication uses a knowledge-specific approval lifecycle, not the
@@ -55,3 +56,9 @@ Some single-owner workspaces require another authorised reviewer before they can
 publish. Effective policy must be checked again after access or policy changes;
 an earlier successful approval alone is insufficient. The organisation
 restriction is deliberately narrow and does not implement the M4 policy engine.
+
+The organisation restriction and its audit are persisted with identity state.
+Workspace configuration and publication records are ephemeral like other
+workspace data. Setting a policy does not itself create, approve or publish a
+revision. Refinery drafts are not yet converted into documents, and publication
+does not make revisions searchable.

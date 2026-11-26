@@ -1,34 +1,43 @@
 import {
-  OrganisationRoles, Permissions, UserStatuses, WorkspaceRoles, WorkspaceTypes,
-  type AuditEvent, type OrganisationRole, type Permission, type UserStatus, type WorkspaceRole, type WorkspaceType
+  ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
+  type AuditEvent, type ConnectorAccessMode, type OrganisationRole, type Permission, type PublicationPolicy, type UserStatus, type WorkspaceRole, type WorkspaceType
 } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/ports";
 
 export type AuditAction =
   | "login" | "logout" | "user:provision" | "user:update" | "password:change" | "password:reset" | "session:revoke"
-  | "workspace:create" | "workspace:update" | "workspace:archive"
+  | "workspace:create" | "workspace:update" | "workspace:archive" | "organisation:connector-policy:update"
+  | "organisation:publication-policy:update" | "workspace:publication-policy:update"
+  | "publication:submit" | "publication:changes-requested" | "publication:approve" | "publication:approval:invalidate"
+  | "publication:publish" | "publication:archive"
   | "membership:add" | "membership:update" | "membership:remove"
   | "resource-grant:add" | "resource-grant:remove" | "permission:deny" | "agent:create"
   | "knowledge-collection:create" | "knowledge-collection:update" | "knowledge-collection:archive"
   | "knowledge-document:create" | "knowledge-document:archive" | "knowledge-revision:create"
   | "quick-note:create" | "quick-note:update" | "quick-note:archive" | "quick-note:promote"
-  | "connector:create" | "connector:update" | "connector:disable" | "connector:test"
+  | "connector:create" | "connector:update" | "connector:disable" | "connector:test" | "connector:share:update"
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
-  | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:cancel";
+  | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel";
 
 export interface AuditInput {
   organisationId: string;
   workspaceId: string | null;
   actorId: string | null;
   action: AuditAction;
-  resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission"
-    | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session";
+  resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
+    | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
   metadata?: {
     role?: WorkspaceRole; workspaceType?: WorkspaceType; permission?: Permission; reasonCode?: string;
+    previousConnectorAccessMode?: ConnectorAccessMode; connectorAccessMode?: ConnectorAccessMode;
+    previousAllowIndependentConnectors?: boolean; allowIndependentConnectors?: boolean;
+    previousRequireIndependentReview?: boolean; requireIndependentReview?: boolean;
+    previousPublicationPolicy?: PublicationPolicy; publicationPolicy?: PublicationPolicy;
+    reviewerId?: string; authorId?: string; revisionId?: string; reviewPolicy?: PublicationPolicy; selfApproval?: boolean;
+    connectorShareStatus?: "active" | "revoked"; connectorShareRevision?: number; connectorShareResourceCount?: number;
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
   };
@@ -52,9 +61,63 @@ export class AuditService {
       if (!WorkspaceTypes.some((type) => type === input.metadata?.workspaceType)) throw new Error("Invalid audit workspace type");
       metadata.workspaceType = input.metadata.workspaceType;
     }
+    for (const key of ["previousConnectorAccessMode", "connectorAccessMode"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!ConnectorAccessModes.some((mode) => mode === value)) throw new Error("Invalid audit connector access mode");
+        metadata[key] = value;
+      }
+      for (const key of ["previousRequireIndependentReview", "requireIndependentReview"] as const) {
+        const value = input.metadata?.[key];
+        if (value !== undefined) {
+          if (typeof value !== "boolean") throw new Error("Invalid audit publication restriction");
+          metadata[key] = value;
+        }
+      }
+      for (const key of ["previousPublicationPolicy", "publicationPolicy"] as const) {
+        const value = input.metadata?.[key];
+        if (value !== undefined) {
+          if (!PublicationPolicies.some((policy) => policy === value)) throw new Error("Invalid audit publication policy");
+          metadata[key] = value;
+        }
+        if (input.metadata?.reviewPolicy !== undefined) {
+          if (!PublicationPolicies.some((policy) => policy === input.metadata?.reviewPolicy)) throw new Error("Invalid review policy");
+          metadata.reviewPolicy = input.metadata.reviewPolicy;
+        }
+        for (const key of ["reviewerId", "authorId", "revisionId"] as const) {
+          const value = input.metadata?.[key];
+          if (value !== undefined) {
+            if (!value || value.length > 128) throw new Error("Invalid publication audit identifier");
+            metadata[key] = value;
+          }
+        }
+        if (input.metadata?.selfApproval !== undefined) {
+          if (typeof input.metadata.selfApproval !== "boolean") throw new Error("Invalid publication audit flag");
+          metadata.selfApproval = input.metadata.selfApproval;
+        }
+      }
+      for (const key of ["previousAllowIndependentConnectors", "allowIndependentConnectors"] as const) {
+        const value = input.metadata?.[key];
+        if (value !== undefined) {
+          if (typeof value !== "boolean") throw new Error("Invalid audit connector policy");
+          metadata[key] = value;
+        }
+      }
+    }
     if (input.metadata?.permission !== undefined) {
       if (!Permissions.some((permission) => permission === input.metadata?.permission)) throw new Error("Invalid audit permission");
       metadata.permission = input.metadata.permission;
+    }
+    if (input.metadata?.connectorShareStatus !== undefined) {
+      if (input.metadata.connectorShareStatus !== "active" && input.metadata.connectorShareStatus !== "revoked") throw new Error("Invalid share status");
+      metadata.connectorShareStatus = input.metadata.connectorShareStatus;
+    }
+    for (const key of ["connectorShareRevision", "connectorShareResourceCount"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid share metadata");
+        metadata[key] = value;
+      }
     }
     if (input.metadata?.reasonCode !== undefined) {
       if (!/^[A-Z_]{1,64}$/.test(input.metadata.reasonCode)) throw new Error("Invalid audit reason code");

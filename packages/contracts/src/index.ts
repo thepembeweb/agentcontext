@@ -6,7 +6,8 @@ import {
   AuditEventResponse, AuditEventsResponse, AuditQuery, CreateGrantInput, CurrentUserResponse, DecisionResponse,
   EvaluatePermissionInput, GovernanceOverviewResponse, GrantResponse, GrantsResponse, LoginInput, MembersResponse,
   PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput, UpdateWorkspaceInput,
-  UsersResponse, WorkspaceResponse, WorkspacesResponse
+  UsersResponse, WorkspaceResponse, WorkspacesResponse, OrganisationConnectorPolicyResponse, UpdateOrganisationConnectorPolicyInput,
+  OrganisationPublicationPolicyResponse, UpdateOrganisationPublicationPolicyInput, UpdateWorkspacePublicationPolicyInput, WorkspacePublicationPolicyResponse
 } from "./identity";
 import {
   ArchiveDocumentInput, CollectionInput, CollectionResponse, CollectionsResponse, CreateDocumentInput,
@@ -15,9 +16,13 @@ import {
 import {
   ArchiveQuickNoteInput, PromoteQuickNoteInput, QuickNoteInput, QuickNoteResponse, QuickNotesResponse, UpdateQuickNoteInput,
   ConnectorCreateInput, ConnectorUpdateInput, ConnectorResponse, ConnectorsResponse, ConnectorTestResponse,
+  OrganisationConnectorResponse, OrganisationConnectorsResponse, ConnectorShareInput, ConnectorShareResponse,
   KnowledgeSourceInput, KnowledgeSourceResponse, KnowledgeSourcesResponse, SourcePreviewResponse, SourceSnapshotsResponse, SourceSyncResponse,
   IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse, RefineryCreateInput, RefineryAnswerInput,
-  RefineryDraftInput, RefineryVersionInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse
+  RefineryDraftInput, RefineryVersionInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse,
+  RefineryConversionInput,
+  PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, SubmitPublicationReviewInput,
+  PublicationReviewVersionInput, PublicationChangeRequestInput, RetrievalInput, RetrievalResponse
 } from "./knowledge-resources";
 
 export * from "./identity";
@@ -78,6 +83,8 @@ export const ConnectorParams = WorkspaceParams.extend({ connectorId: z.string().
 export const SourceParams = WorkspaceParams.extend({ sourceId: z.string().min(1).max(128) }).strict();
 export const IngestionJobParams = WorkspaceParams.extend({ jobId: z.string().min(1).max(128) }).strict();
 export const RefineryParams = WorkspaceParams.extend({ sessionId: z.string().min(1).max(128) }).strict();
+export const PublicationReviewParams = WorkspaceParams.extend({ reviewId: z.string().min(1).max(128) }).strict();
+export const PublicationParams = DocumentParams.extend({ publicationId: z.string().min(1).max(128) }).strict();
 
 export type Agent = z.infer<typeof AgentDto>;
 export type CreateAgentInputType = z.infer<typeof CreateAgentInput>;
@@ -89,7 +96,83 @@ const knowledgeErrors = {
   400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError
 };
 
-export const apiContract = c.router({
+const publicationContract = c.router({
+  searchKnowledge: {
+    method: "POST", path: "/api/v1/workspaces/:id/search", pathParams: WorkspaceParams,
+    body: RetrievalInput, responses: { 200: RetrievalResponse, ...knowledgeErrors },
+    summary: "Retrieve published knowledge with citations"
+  },
+  listPublicationReviews: {
+    method: "GET", path: "/api/v1/workspaces/:id/publication-reviews", pathParams: WorkspaceParams,
+    responses: { 200: PublicationReviewsResponse, ...knowledgeErrors }, summary: "List accessible publication reviews"
+  },
+  submitPublicationReview: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/review", pathParams: DocumentParams, body: SubmitPublicationReviewInput,
+    responses: { 201: PublicationReviewResponse, ...knowledgeErrors }, summary: "Submit an immutable document revision for review"
+  },
+  requestPublicationChanges: {
+    method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/request-changes",
+    pathParams: PublicationReviewParams, body: PublicationChangeRequestInput,
+    responses: { 200: PublicationReviewResponse, ...knowledgeErrors }, summary: "Request changes to a revision"
+  },
+  approvePublicationReview: {
+    method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/approve",
+    pathParams: PublicationReviewParams, body: PublicationReviewVersionInput,
+    responses: { 200: PublicationReviewResponse, ...knowledgeErrors }, summary: "Approve a specific revision"
+  },
+  publishReview: {
+    method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/publish",
+    pathParams: PublicationReviewParams, body: PublicationReviewVersionInput,
+    responses: { 200: PublicationReviewResponse, ...knowledgeErrors }, summary: "Publish an approved revision"
+  },
+  listDocumentPublications: {
+    method: "GET", path: "/api/v1/workspaces/:id/documents/:documentId/publications", pathParams: DocumentParams,
+    responses: { 200: PublicationsResponse, ...knowledgeErrors }, summary: "List authorised publication history"
+  },
+  archivePublication: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/publications/:publicationId/archive",
+    pathParams: PublicationParams, body: ResetInput,
+    responses: { 204: z.null(), ...knowledgeErrors }, summary: "Archive an active publication"
+  }
+});
+
+const policyContract = c.router({
+  getOrganisationPublicationPolicy: {
+    method: "GET", path: "/api/v1/organisation/publication-policy",
+    responses: { 200: OrganisationPublicationPolicyResponse, ...knowledgeErrors }, summary: "Get organisation publication policy"
+  },
+  updateOrganisationPublicationPolicy: {
+    method: "PATCH", path: "/api/v1/organisation/publication-policy", body: UpdateOrganisationPublicationPolicyInput,
+    responses: { 200: OrganisationPublicationPolicyResponse, ...knowledgeErrors }, summary: "Update organisation publication policy"
+  },
+  updateWorkspacePublicationPolicy: {
+    method: "PUT", path: "/api/v1/workspaces/:id/publication-policy", pathParams: WorkspaceParams, body: UpdateWorkspacePublicationPolicyInput,
+    responses: { 200: WorkspacePublicationPolicyResponse, ...knowledgeErrors }, summary: "Update workspace publication policy"
+  },
+});
+
+const existingContract = c.router({
+  getOrganisationConnectorPolicy: {
+    method: "GET", path: "/api/v1/organisation/connector-policy",
+    responses: { 200: OrganisationConnectorPolicyResponse, ...knowledgeErrors }, summary: "Get organisation connector policy"
+  },
+  updateOrganisationConnectorPolicy: {
+    method: "PATCH", path: "/api/v1/organisation/connector-policy", body: UpdateOrganisationConnectorPolicyInput,
+    responses: { 200: OrganisationConnectorPolicyResponse, ...knowledgeErrors }, summary: "Update organisation connector policy"
+  },
+  listOrganisationConnectors: {
+    method: "GET", path: "/api/v1/organisation/connectors",
+    responses: { 200: OrganisationConnectorsResponse, ...knowledgeErrors }, summary: "List simulated organisation connectors"
+  },
+  createOrganisationConnector: {
+    method: "POST", path: "/api/v1/organisation/connectors", body: ConnectorCreateInput,
+    responses: { 201: OrganisationConnectorResponse, ...knowledgeErrors }, summary: "Create a simulated organisation connector"
+  },
+  saveOrganisationConnectorShare: {
+    method: "PUT", path: "/api/v1/organisation/connectors/:connectorId/share",
+    pathParams: z.object({ connectorId: z.string().min(1).max(128) }).strict(), body: ConnectorShareInput,
+    responses: { 200: ConnectorShareResponse, ...knowledgeErrors }, summary: "Set a scoped connector share"
+  },
   listConnectors: {
     method: "GET", path: "/api/v1/workspaces/:id/connectors", pathParams: WorkspaceParams,
     responses: { 200: ConnectorsResponse, ...knowledgeErrors }, summary: "List accessible simulated connectors"
@@ -194,6 +277,11 @@ export const apiContract = c.router({
   reviewRefinementDraft: {
     method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/complete", pathParams: RefineryParams, body: RefineryVersionInput,
     responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Submit a refinement draft for review"
+  },
+  convertRefinementSession: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/convert",
+    pathParams: RefineryParams, body: RefineryConversionInput,
+    responses: { 201: DocumentResponse, ...knowledgeErrors }, summary: "Convert a reviewed refinery draft to an immutable document draft"
   },
   cancelRefinementSession: {
     method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/cancel", pathParams: RefineryParams,
@@ -487,3 +575,9 @@ export const apiContract = c.router({
     summary: "Load a demo scenario and revoke sessions"
   }
 });
+
+export const apiContract: typeof publicationContract & typeof policyContract & typeof existingContract = {
+  ...publicationContract,
+  ...policyContract,
+  ...existingContract
+};

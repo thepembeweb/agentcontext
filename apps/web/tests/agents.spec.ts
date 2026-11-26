@@ -48,6 +48,121 @@ test("rejects invalid input with a typed error", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("Invalid request");
 });
 
+test("selects and changes workspace connector modes", async ({ page }) => {
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  const create = page.getByRole("dialog", { name: "Create workspace" });
+  await create.getByLabel("Workspace name").fill("Mode browser workspace");
+  await create.getByLabel("Workspace type").selectOption("knowledge");
+  await expect(create.getByLabel("Connector access mode")).toHaveValue("managed");
+  await create.getByLabel("Connector access mode").selectOption("independent");
+  await create.getByRole("button", { name: "Create workspace", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Workspace settings: Mode browser workspace" })).toBeVisible();
+  await expect(page.getByLabel("Connector access mode")).toHaveValue("independent");
+  await page.getByLabel("Connector access mode").selectOption("managed");
+  await page.getByRole("button", { name: "Save workspace" }).click();
+  const workspaceId = await page.getByRole("combobox", { name: "Workspace", exact: true }).inputValue();
+  await expect.poll(() => page.evaluate(async (id) => {
+    const response = await fetch(`/api/v1/workspaces/${encodeURIComponent(id)}`);
+    if (!response.ok) throw new Error(`Workspace request failed: ${response.status}`);
+    return (await response.json() as { data: { connectorAccessMode: string } }).data.connectorAccessMode;
+  }, workspaceId)).toBe("managed");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await expect(page.getByText("Managed workspaces use resources explicitly shared by the organisation.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create connector" })).toHaveCount(0);
+});
+
+test("shares a simulated organisation connector with a managed workspace", async ({ page }) => {
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Organisation", exact: true }).click();
+  await page.getByLabel("Organisation connector name").fill("Browser shared Git");
+  await page.getByRole("button", { name: "Create organisation connector" }).click();
+  const card = page.locator("article").filter({ has: page.getByRole("heading", { name: "Browser shared Git (github)" }) });
+  await expect(card).toBeVisible();
+  await card.getByLabel("Share workspace").selectOption("workspace-engineering");
+  await card.getByLabel("Checkout repository").check();
+  await card.getByRole("button", { name: "Save connector share" }).click();
+  await expect(card.getByText("Share status: active")).toBeVisible();
+  await signOut(page);
+  await signIn(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-engineering");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Browser shared Git (github, active)" })).toBeVisible();
+  await page.getByLabel("Source type").selectOption("git");
+  await page.getByLabel("Source name").fill("Shared browser source");
+  await page.getByRole("combobox", { name: "Connector", exact: true }).selectOption({ label: "Browser shared Git" });
+  await page.getByLabel("Shared resource").selectOption({ label: "Checkout repository" });
+  await expect(page.getByLabel("Shared resource").locator("option")).toHaveCount(2);
+  await page.getByRole("button", { name: "Create source" }).click();
+  await expect(page.getByRole("heading", { name: "Edit source: Shared browser source" })).toBeVisible();
+  await page.getByRole("button", { name: "Synchronize saved source" }).click();
+  await expect(page.getByText("Snapshots created; ingestion job queued.")).toBeVisible();
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Organisation", exact: true }).click();
+  const restoredCard = page.locator("article").filter({ has: page.getByRole("heading", { name: "Browser shared Git (github)" }) });
+  await restoredCard.getByLabel("Share workspace").selectOption("workspace-engineering");
+  await restoredCard.getByRole("button", { name: "Revoke connector share" }).click();
+  await expect(restoredCard.getByText("Share status: revoked")).toBeVisible();
+  await signOut(page);
+  await signIn(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-engineering");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await expect(page.getByText("No sources configured.")).toBeVisible();
+  await expect(page.getByText("Shared browser source")).toHaveCount(0);
+});
+
+test("allows an organisation owner to restrict and restore independent connectors", async ({ page }) => {
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Organisation", exact: true }).click();
+  await expect(page.getByText("Independent connectors: allowed")).toBeVisible();
+  try {
+    await page.getByRole("button", { name: "Block independent connectors" }).click();
+    await expect(page.getByText("Independent connectors: blocked")).toBeVisible();
+    await page.getByRole("button", { name: "Allow independent connectors" }).click();
+    await expect(page.getByText("Independent connectors: allowed")).toBeVisible();
+  } finally {
+    const allow = page.getByRole("button", { name: "Allow independent connectors" });
+    if (await allow.isVisible()) {
+      await allow.click();
+      await expect(page.getByText("Independent connectors: allowed")).toBeVisible();
+    }
+  }
+});
+
+test("configures publication policy", async ({ page }) => {
+  await signOut(page);
+  await signIn(page, "olivia");
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  const create = page.getByRole("dialog", { name: "Create workspace" });
+  await create.getByLabel("Workspace name").fill("Publication policy workspace");
+  await create.getByLabel("Workspace type").selectOption("knowledge");
+  await create.getByRole("button", { name: "Create workspace", exact: true }).click();
+  await expect(page.getByLabel("Configured publication policy")).toHaveValue("require-independent-reviewer");
+  await page.getByLabel("Configured publication policy").selectOption("allow-owner-self-approval");
+  await page.getByRole("button", { name: "Save publication policy" }).click();
+  await expect(page.getByText("Effective policy: allow-owner-self-approval.")).toBeVisible();
+  await page.getByRole("button", { name: "Organisation", exact: true }).click();
+  try {
+    await page.getByRole("button", { name: "Require independent review" }).click();
+    await expect(page.getByText("Independent review: required")).toBeVisible();
+    await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+    await expect(page.getByText("Effective policy: require-independent-reviewer.")).toBeVisible();
+  } finally {
+    await page.getByRole("button", { name: "Organisation", exact: true }).click();
+    const allow = page.getByRole("button", { name: "Allow workspace choice" });
+    if (await allow.isVisible()) {
+      await allow.click();
+      await expect(page.getByText("Independent review: workspace choice")).toBeVisible();
+    }
+  }
+});
+
 test("creates a workspace, invites a new user and requires password replacement", async ({ page }) => {
   await signOut(page);
   await signIn(page, "olivia");

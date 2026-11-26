@@ -1,11 +1,12 @@
 import {
-  OrganisationRoles, ResourcePermissionMap, UserStatuses, WorkspaceRoles, WorkspaceTypes,
-  type Agent, type AuditEvent, type Connector, type DocumentRevision, type IngestionJob, type IngestionOutput, type KnowledgeCollection, type KnowledgeDocument, type KnowledgeSource, type QuickNote, type SourceSnapshot, type Organisation, type ResourceGrant, type User, type Workspace,
-  type WorkspaceMembership, type WorkspaceRole, type RefineryRecord
+  ConnectorAccessModes, managedSourceResource, OrganisationRoles, PublicationPolicies, ResourcePermissionMap, UserStatuses, WorkspaceRoles, WorkspaceTypes,
+  type Agent, type AuditEvent, type Connector, type ConnectorInstallation, type ConnectorResource, type ConnectorWorkspaceShare, type DocumentRevision, type IngestionJob, type IngestionOutput, type KnowledgeCollection, type KnowledgeDocument, type KnowledgeSource, type QuickNote, type SourceSnapshot, type Organisation, type ResourceGrant, type User, type Workspace,
+  type WorkspaceMembership, type WorkspaceRole, type RefineryRecord, type PublicationPolicy, type Publication, type PublicationReview,
+  type KnowledgeChunk
 } from "@agentcontext/domain";
 import type {
   AccessRevision, AccountRecord, AgentReader, AgentTransactions, MembershipRepository, OrganisationRepository, PlatformTransactions, PlatformWriteResult,
-  AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions
+  AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory
 } from "@agentcontext/ports";
 import { InMemoryIdentityStore } from "./identity-store";
 import { validateAccount } from "./accounts";
@@ -21,7 +22,34 @@ async function validateRevisionHash(revision: DocumentRevision): Promise<void> {
   if (hash !== revision.contentHash) throw new Error("Knowledge revision content hash does not match");
 }
 
-export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions {
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function createChunks(document: KnowledgeDocument, revision: DocumentRevision, publication: Publication): Promise<KnowledgeChunk[]> {
+  const blocks = revision.markdown.split(/\n{2,}/u).map((text) => text.trim()).filter(Boolean).slice(0, 1000);
+  if (blocks.length === 0) blocks.push(document.title);
+  const chunks: KnowledgeChunk[] = [];
+  let headingPath: string[] = [];
+  for (let index = 0; index < blocks.length; index++) {
+    const block = blocks[index]!;
+    const heading = block.match(/^#{1,6}\s+(.+)$/mu);
+    if (heading) {
+      headingPath = [heading[1]!.trim()];
+    }
+    const content = block.slice(0, 500000);
+    chunks.push({ id: `chunk-${publication.id}-${index + 1}`, workspaceId: document.workspaceId,
+      collectionId: document.collectionId, documentId: document.id, revisionId: revision.id,
+      publicationId: publication.id, content, headingPath: [...headingPath], ordinal: index,
+      contentHash: await sha256(content), metadata: { title: document.title, publicationId: publication.id },
+      provenance: revision.provenance.map((entry) => ({ ...entry })),
+      embeddingReference: null, indexVersion: "simulated-v1" });
+  }
+  return chunks;
+}
+
+export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions {
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState }) {
     super();
     this.state.durable = durable ?? null;
@@ -30,7 +58,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   readonly organisations: OrganisationRepository = {
     findById: async (id) => {
       const item = this.state.organisations.get(id);
-      return item ? { ...item } : null;
+      return item ? structuredClone(item) : null;
     }
   };
 
@@ -86,13 +114,58 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       .map((item) => ({ ...item, provenance: item.provenance.map((entry) => ({ ...entry })) }))
   };
 
+  readonly publication: PublicationDirectory = {
+    listReviews: async (workspaceId) => [...this.state.publicationReviews.values()]
+      .filter((review) => review.workspaceId === workspaceId).map((review) => structuredClone(review)),
+    findReview: async (workspaceId, id) => {
+      const review = this.state.publicationReviews.get(id);
+      return review?.workspaceId === workspaceId ? structuredClone(review) : null;
+    },
+    listPublications: async (workspaceId, documentId) => [...this.state.publications.values()]
+      .filter((publication) => publication.workspaceId === workspaceId && publication.documentId === documentId)
+      .map((publication) => ({ ...publication })),
+    listAllPublications: async (workspaceId) => [...this.state.publications.values()]
+      .filter((publication) => publication.workspaceId === workspaceId).map((publication) => ({ ...publication }))
+  };
+
+  readonly retrieval: RetrievalDirectory = {
+    listChunks: async (workspaceId) => [...this.state.chunks.values()]
+      .filter((chunk) => chunk.workspaceId === workspaceId)
+      .map((chunk) => ({ ...chunk, headingPath: [...chunk.headingPath],
+        metadata: { ...chunk.metadata }, provenance: chunk.provenance.map((entry) => ({ ...entry })) }))
+  };
+
   readonly sources: SourceDirectory = {
     findConnector: async (workspaceId, id) => {
       const item = this.state.connectors.get(id);
-      return item?.workspaceId === workspaceId ? structuredClone(item) : null;
+      return item && this.connectorVisible(workspaceId, item) ? structuredClone(item) : null;
     },
     listConnectors: async (workspaceId) => [...this.state.connectors.values()]
-      .filter((item) => item.workspaceId === workspaceId).map((item) => structuredClone(item)),
+      .filter((item) => this.connectorVisible(workspaceId, item)).map((item) => structuredClone(item)),
+    listOrganisationConnectors: async (organisationId) => [...this.state.connectors.values()]
+      .filter((item) => item.ownership.type === "organisation" && item.ownership.organisationId === organisationId)
+      .map((item) => structuredClone(item)),
+    findConnectorInstallation: async (connectorId) => {
+      const item = [...this.state.connectorInstallations.values()].find((installation) => installation.connectorId === connectorId);
+      return item ? structuredClone(item) : null;
+    },
+    listConnectorResources: async (connectorId) => [...this.state.connectorResources.values()]
+      .filter((item) => item.connectorId === connectorId).map((item) => structuredClone(item)),
+    listConnectorShares: async (connectorId) => [...this.state.connectorShares.values()]
+      .filter((item) => item.connectorId === connectorId).map((item) => structuredClone(item)),
+    listSharedResources: async (workspaceId, connectorId) => {
+      const connector = this.state.connectors.get(connectorId);
+      if (!connector || !this.connectorVisible(workspaceId, connector) || connector.ownership.type !== "organisation") return [];
+      const share = [...this.state.connectorShares.values()].find((item) =>
+        item.connectorId === connectorId && item.workspaceId === workspaceId && item.status === "active");
+      if (!share || !share.capabilities.includes("read")) return [];
+      return [...this.state.connectorResources.values()].filter((item) =>
+        item.connectorId === connectorId && share.resourceIds.includes(item.id) && item.capabilities.includes("read"))
+        .map((item) => structuredClone(item));
+    },
+    requiresActiveConnectorForDerivedContent: async (workspaceId, id) =>
+      this.state.connectors.get(id)?.ownership.type === "organisation" ||
+        (this.state.connectors.get(id)?.workspaceId === workspaceId && this.state.policyRestrictedConnectors.has(id)),
     findSource: async (workspaceId, id) => {
       const item = this.state.sources.get(id);
       return item?.workspaceId === workspaceId ? structuredClone(item) : null;
@@ -102,6 +175,18 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     listSnapshots: async (workspaceId, sourceId) => [...this.state.sourceSnapshots.values()]
       .filter((item) => item.workspaceId === workspaceId && item.sourceId === sourceId).map((item) => structuredClone(item))
   };
+
+  private connectorVisible(workspaceId: string, connector: Connector): boolean {
+    const workspace = this.state.workspaces.get(workspaceId);
+    if (!workspace || workspace.organisationId !== connector.ownership.organisationId) return false;
+    if (connector.ownership.type === "workspace") {
+      return workspace.connectorAccessMode === "independent" && connector.workspaceId === workspaceId &&
+        connector.ownership.workspaceId === workspaceId;
+    }
+    return workspace.connectorAccessMode === "managed" && [...this.state.connectorShares.values()].some((share) =>
+      share.organisationId === workspace.organisationId && share.workspaceId === workspaceId &&
+      share.connectorId === connector.id && share.status === "active");
+  }
 
   readonly ingestion: IngestionDirectory = {
     listJobs: async (workspaceId) => [...this.state.ingestionJobs.values()]
@@ -160,6 +245,52 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
+  async convertRefinery(previous: RefineryRecord, updated: RefineryRecord, document: KnowledgeDocument,
+    revision: DocumentRevision, audit: readonly AuditEvent[], proof: AuthorisationWriteProof,
+    clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ previous, updated, document, revision, audit, proof });
+    await validateRevisionHash(data.revision);
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(data.document.workspaceId);
+      const storedRefinery = this.state.refineries.get(data.previous.session.id);
+      const collection = this.state.collections.get(data.document.collectionId);
+      const ingestionJob = this.state.ingestionJobs.get(data.previous.ingestionJobId);
+      if (!workspace || !storedRefinery || !collection) return "not_found";
+      if (workspace.status !== "active" || collection.status !== "active" ||
+          collection.workspaceId !== workspace.id || this.state.documents.has(data.document.id)) return "conflict";
+      if (JSON.stringify(storedRefinery) !== JSON.stringify(data.previous) ||
+          data.previous.session.status !== "in-review" || data.previous.draftMarkdown === null ||
+          data.previous.session.currentStage !== "reviewDraft" ||
+          data.updated.session.status !== "completed" || data.updated.session.currentStage !== "completed" ||
+          data.updated.session.draftRevisionId !== data.revision.id ||
+          data.updated.version !== data.previous.version + 1 ||
+          data.document.status !== "draft" || data.document.currentDraftRevisionId !== data.revision.id ||
+          data.document.refinerySource?.sourceId !== this.state.ingestionJobs.get(data.previous.ingestionJobId)?.sourceId ||
+          data.document.refinerySource?.sessionId !== data.previous.session.id ||
+          data.revision.documentId !== data.document.id || data.revision.revisionNumber !== 1 ||
+          data.revision.parentRevisionId !== null || data.revision.markdown !== data.previous.draftMarkdown ||
+          !ingestionJob || ingestionJob.status !== "completed" ||
+          data.revision.provenance.some((entry) => entry.type === "source" &&
+            (!ingestionJob.snapshotIds.includes(entry.referenceId) ||
+              this.state.sourceSnapshots.get(entry.referenceId)?.workspaceId !== workspace.id)) ||
+          !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(data.document.slug) ||
+          [...this.state.documents.values()].some((item) =>
+            item.collectionId === data.document.collectionId && item.slug === data.document.slug)) return "conflict";
+      for (const event of data.audit) this.validateAudit(event, workspace);
+      if (data.audit.length !== 3 || data.audit[0]?.action !== "refinery:convert" ||
+          data.audit[1]?.action !== "knowledge-document:create" ||
+          data.audit[2]?.action !== "knowledge-revision:create" ||
+          data.audit.some((event) => event.resourceId === null)) throw new Error("Invalid refinery conversion audit");
+      this.state.documents.set(data.document.id, data.document);
+      this.state.revisions.set(data.revision.id, data.revision);
+      this.state.refineries.set(data.updated.session.id, data.updated);
+      for (const event of data.audit) this.state.auditEvents.set(event.id, event);
+      this.state.accessRevision += 1;
+      return "created";
+    });
+  }
+
   async updateJob(previous: IngestionJob, updated: IngestionJob, source: KnowledgeSource, snapshots: readonly SourceSnapshot[],
     output: IngestionOutput | null, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
     const data = structuredClone({ previous, updated, source, snapshots, output, audit, proof });
@@ -213,6 +344,73 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
   async updateConnector(previous: Connector, updated: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
     return this.writeSourceRecord(this.state.connectors, previous, updated, audit, proof, clock);
+  }
+  async createOrganisationConnector(connector: Connector, installation: ConnectorInstallation, resources: readonly ConnectorResource[], audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ connector, installation, resources, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      if (data.connector.ownership.type !== "organisation" || data.connector.workspaceId !== null ||
+          !this.state.organisations.has(data.connector.ownership.organisationId)) return "not_found";
+      if (this.state.connectors.has(data.connector.id)) return "conflict";
+      if (!data.audit.id || this.state.auditEvents.has(data.audit.id) ||
+          data.audit.organisationId !== data.connector.ownership.organisationId || data.audit.workspaceId !== null ||
+          data.audit.action !== "connector:create" || data.audit.resourceType !== "connector" ||
+          data.audit.resourceId !== data.connector.id || data.audit.outcome !== "success" ||
+          !data.connector.id || !data.connector.createdBy || !data.connector.name || data.connector.name !== data.connector.name.trim() ||
+          data.connector.name.length > 200 || data.connector.configuration.accountLabel.length > 200 ||
+          !["github", "jira", "confluence"].includes(data.connector.provider) || data.connector.status !== "active" ||
+          !Number.isFinite(Date.parse(data.connector.createdAt)) || !Number.isFinite(Date.parse(data.connector.updatedAt)) ||
+          data.connector.credentialReference !== null || !data.installation.id ||
+          data.installation.connectorId !== data.connector.id || !data.installation.providerInstallationId ||
+          this.state.connectorInstallations.has(data.installation.id) || !data.resources.length ||
+          new Set(data.resources.map((item) => item.id)).size !== data.resources.length ||
+          new Set(data.resources.map((item) => item.providerResourceId)).size !== data.resources.length ||
+          data.resources.some((item) => item.connectorId !== data.connector.id || item.installationId !== data.installation.id ||
+            !item.id || !item.name || !item.providerResourceId || item.providerResourceId.length > 128 ||
+            item.kind !== (data.connector.provider === "github" ? "repository" : data.connector.provider === "jira" ? "project" : "space") ||
+            item.capabilities.length !== 1 || item.capabilities[0] !== "read" || this.state.connectorResources.has(item.id))) {
+        throw new Error("Invalid organisation connector");
+      }
+      this.state.connectors.set(data.connector.id, data.connector);
+      this.state.connectorInstallations.set(data.installation.id, data.installation);
+      for (const resource of data.resources) this.state.connectorResources.set(resource.id, resource);
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      this.state.accessRevision += 1;
+      return "created";
+    });
+  }
+  async saveConnectorShare(previous: ConnectorWorkspaceShare | null, updated: ConnectorWorkspaceShare, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ previous, updated, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const { updated: share } = data;
+      const connector = this.state.connectors.get(share.connectorId);
+      const workspace = this.state.workspaces.get(share.workspaceId);
+      if (!connector || connector.ownership.type !== "organisation" || !workspace ||
+          workspace.organisationId !== share.organisationId || connector.ownership.organisationId !== share.organisationId) return "not_found";
+      if (workspace.status !== "active" || workspace.connectorAccessMode !== "managed" || connector.status !== "active") return "conflict";
+      const stored = [...this.state.connectorShares.values()].find((item) =>
+        item.connectorId === share.connectorId && item.workspaceId === share.workspaceId) ?? null;
+      if (JSON.stringify(stored) !== JSON.stringify(data.previous) ||
+          (stored && (share.id !== stored.id || share.revision !== stored.revision + 1)) ||
+          (!stored && (share.revision !== 1 || this.state.connectorShares.has(share.id)))) return "conflict";
+      if (!share.resourceIds.length || share.resourceIds.length > 100 || !Number.isSafeInteger(share.revision) ||
+          new Set(share.resourceIds).size !== share.resourceIds.length ||
+          share.resourceIds.some((id) => this.state.connectorResources.get(id)?.connectorId !== connector.id) ||
+          share.capabilities.length !== 1 || share.capabilities[0] !== "read" ||
+          (share.status !== "active" && share.status !== "revoked")) throw new Error("Invalid connector share");
+      this.validateAudit(data.audit, workspace);
+      if (data.audit.action !== "connector:share:update" || data.audit.resourceType !== "connector" ||
+          data.audit.resourceId !== connector.id || data.audit.outcome !== "success" ||
+          data.audit.metadata.connectorShareStatus !== share.status || data.audit.metadata.connectorShareRevision !== share.revision ||
+          data.audit.metadata.connectorShareResourceCount !== share.resourceIds.length) throw new Error("Invalid connector share audit");
+      this.state.connectorShares.set(share.id, share);
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      this.state.accessRevision += 1;
+      return stored ? "updated" : "created";
+    });
   }
   async createSource(source: KnowledgeSource, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
     return this.writeSourceRecord(this.state.sources, null, source, audit, proof, clock);
@@ -274,6 +472,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     const auth = { ...proof };
     return this.state.write(() => {
       if (!this.matchesRevision(auth.revision)) return "stale_authorisation";
+      if (!next.workspaceId) throw new Error("Source record requires a workspace");
       const workspace = this.state.workspaces.get(next.workspaceId);
       if (!workspace) return "not_found";
       if (workspace.status !== "active") return "archived";
@@ -288,6 +487,12 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (!next.id || !next.createdBy || !next.name || next.name !== next.name.trim() || next.name.length > 200 ||
           !Number.isFinite(Date.parse(next.createdAt)) || !Number.isFinite(Date.parse(next.updatedAt))) throw new Error("Invalid source record");
       if ("provider" in next) {
+        if (workspace.connectorAccessMode !== "independent") return "conflict";
+        if (next.ownership.type !== "workspace" || next.ownership.workspaceId !== next.workspaceId ||
+            next.ownership.organisationId !== workspace.organisationId) return "conflict";
+        const organisation = this.state.organisations.get(workspace.organisationId);
+        if (!organisation) return "not_found";
+        if (!before && !organisation.connectorPolicy.allowIndependentConnectors) return "conflict";
         if (next.credentialReference !== null || !["confluence", "jira", "github"].includes(next.provider) ||
             !["active", "disabled"].includes(next.status) || next.configuration.accountLabel.length > 200 ||
             (before && (!("provider" in before) || before.provider !== next.provider ||
@@ -303,14 +508,26 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
         } else {
           const connector = this.state.connectors.get(next.connectorId);
           const provider = next.type === "git" ? "github" : next.type;
-          if (!connector || connector.workspaceId !== next.workspaceId) return "not_found";
+          if (!connector || !this.connectorVisible(workspace.id, connector)) return "not_found";
           if (connector.provider !== provider || connector.status !== "active") return "conflict";
+          if (connector.ownership.type === "organisation") {
+            const selection = managedSourceResource(next);
+            const share = [...this.state.connectorShares.values()].find((item) =>
+              item.connectorId === connector.id && item.workspaceId === workspace.id && item.status === "active");
+            if (!selection || !share || !share.capabilities.includes("read") ||
+                !share.resourceIds.some((id) => {
+                  const resource = this.state.connectorResources.get(id);
+                  return resource?.connectorId === connector.id && resource.kind === selection.kind &&
+                    resource.providerResourceId === selection.providerResourceId && resource.capabilities.includes("read");
+                })) return "conflict";
+          }
         }
       }
       this.validateAudit(event, workspace);
       if (!this.matchesKnowledgeProof(auth, clock)) return "stale_authorisation";
       records.set(next.id, next);
       this.state.auditEvents.set(event.id, event);
+      if (before && "provider" in next) this.state.accessRevision += 1;
       return before ? "updated" : "created";
     });
   }
@@ -510,6 +727,12 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (this.state.revisions.has(draft.id) || [...this.state.documents.values()].some((item) =>
         item.id !== document.id && item.collectionId === document.collectionId && item.slug === document.slug)) return "conflict";
       if (!this.matchesKnowledgeProof(auth, clock)) return "stale_authorisation";
+      for (const review of this.state.publicationReviews.values()) {
+        if (review.documentId === stored.id && review.workspaceId === stored.workspaceId &&
+            ["awaiting-review", "changes-requested", "approved"].includes(review.status)) {
+          this.state.publicationReviews.set(review.id, { ...review, status: "superseded", version: review.version + 1 });
+        }
+      }
       this.state.documents.set(document.id, document);
       this.state.revisions.set(draft.id, draft);
       for (const event of events) this.state.auditEvents.set(event.id, event);
@@ -539,8 +762,153 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       }
       this.validateAudit(event, workspace);
       if (!this.matchesKnowledgeProof(auth, clock)) return "stale_authorisation";
+      for (const publication of this.state.publications.values()) {
+        if (publication.documentId === stored.id && publication.workspaceId === stored.workspaceId && publication.status === "published") {
+          this.state.publications.set(publication.id, { ...publication, status: "archived" });
+        }
+      }
+      for (const review of this.state.publicationReviews.values()) {
+        if (review.documentId === stored.id && review.workspaceId === stored.workspaceId &&
+            ["awaiting-review", "changes-requested", "approved"].includes(review.status)) {
+          this.state.publicationReviews.set(review.id, { ...review, status: "archived", version: review.version + 1 });
+        }
+      }
       this.state.documents.set(next.id, next);
       this.state.auditEvents.set(event.id, event);
+      return "updated";
+    });
+  }
+
+  async commitReview(input: PublicationCommit, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone(input);
+    const chunks = input.publication
+      ? await createChunks(input.updatedDocument, this.state.revisions.get(input.updatedReview.revisionId)
+        ?? { id: input.updatedReview.revisionId, documentId: input.updatedDocument.id, workspaceId: input.updatedDocument.workspaceId,
+          revisionNumber: 1, parentRevisionId: null, markdown: "", contentHash: "", changeSummary: "", provenance: [],
+          createdBy: input.updatedReview.authorId, createdAt: input.updatedReview.submittedAt }, input.publication)
+      : [];
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const { previousDocument: before, updatedDocument: document, previousReview: previous, updatedReview: review, audit, publication } = data;
+      const workspace = this.state.workspaces.get(before.workspaceId);
+      const stored = this.state.documents.get(before.id);
+      if (!workspace || !stored || stored.workspaceId !== workspace.id) return "not_found";
+      const collection = this.state.collections.get(stored.collectionId);
+      if (!collection || collection.workspaceId !== workspace.id) return "not_found";
+      if (workspace.status !== "active" || collection.status !== "active" || stored.status === "archived") return "archived";
+      if (JSON.stringify(stored) !== JSON.stringify(before)) return "conflict";
+      const revision = this.state.revisions.get(review.revisionId);
+      if (!revision || revision.workspaceId !== workspace.id || revision.documentId !== stored.id ||
+          stored.currentDraftRevisionId !== revision.id || revision.createdBy !== review.authorId) return "conflict";
+      if (review.workspaceId !== workspace.id || review.documentId !== stored.id || !review.id ||
+          JSON.stringify({ ...document, status: stored.status, publishedRevisionId: stored.publishedRevisionId, updatedAt: stored.updatedAt }) !== JSON.stringify(stored) ||
+          !Number.isFinite(Date.parse(document.updatedAt))) throw new Error("Invalid publication document transition");
+      this.validateAudit(audit, workspace);
+      if (audit.resourceType !== "publication-review" || audit.resourceId !== review.id || audit.outcome !== "success") {
+        throw new Error("Invalid publication review audit");
+      }
+      if (audit.metadata.revisionId !== review.revisionId || !Number.isFinite(Date.parse(review.submittedAt))) {
+        throw new Error("Invalid publication review metadata");
+      }
+      if (!previous) {
+        if (audit.action !== "publication:submit" || review.status !== "awaiting-review" || review.version !== 1 ||
+            review.submittedBy !== audit.actorId || review.changeRequest !== null || review.approvals.length !== 0 ||
+            stored.publishedRevisionId === review.revisionId || document.status !== "in-review" ||
+            document.publishedRevisionId !== stored.publishedRevisionId || publication !== null ||
+            this.state.publicationReviews.has(review.id) || [...this.state.publicationReviews.values()].some((item) =>
+              item.documentId === stored.id && item.revisionId === review.revisionId)) return "conflict";
+      } else {
+        if (JSON.stringify(this.state.publicationReviews.get(previous.id)) !== JSON.stringify(previous) ||
+            review.id !== previous.id || review.version !== previous.version + 1 ||
+            JSON.stringify({ ...review, status: previous.status, version: previous.version, changeRequest: previous.changeRequest,
+              approvals: previous.approvals }) !== JSON.stringify(previous)) return "conflict";
+        if (audit.action === "publication:changes-requested") {
+          if (previous.status !== "awaiting-review" || review.status !== "changes-requested" || !review.changeRequest ||
+              review.changeRequest.requestedBy !== audit.actorId || !review.changeRequest.message.trim() ||
+              review.changeRequest.message.length > 1000 || JSON.stringify(review.approvals) !== JSON.stringify(previous.approvals) ||
+              document.status !== "draft" || document.publishedRevisionId !== stored.publishedRevisionId || publication !== null) {
+            throw new Error("Invalid change request");
+          }
+        } else if (audit.action === "publication:approve") {
+          const approval = review.approvals.at(-1);
+          const organisation = this.state.organisations.get(workspace.organisationId);
+          const member = approval && [...this.state.memberships.values()].find((item) =>
+            item.workspaceId === workspace.id && item.userId === approval.reviewerId && item.status === "active");
+          const effective = organisation?.publicationPolicy.requireIndependentReview ? "require-independent-reviewer" : workspace.publicationPolicy;
+          if (previous.status !== "awaiting-review" || review.status !== "approved" || !approval || !organisation ||
+              review.approvals.length !== previous.approvals.length + 1 ||
+              JSON.stringify(review.approvals.slice(0, -1)) !== JSON.stringify(previous.approvals) ||
+              approval.reviewerId !== audit.actorId || approval.authorId !== revision.createdBy ||
+              approval.revisionId !== revision.id || approval.policy !== effective ||
+              approval.selfApproval !== (approval.reviewerId === revision.createdBy) ||
+              (approval.selfApproval && (effective !== "allow-owner-self-approval" || member?.role !== "owner")) ||
+              approval.invalidatedAt !== null || !approval.id || !Number.isFinite(Date.parse(approval.approvedAt)) ||
+              audit.metadata.reviewerId !== approval.reviewerId || audit.metadata.authorId !== approval.authorId ||
+              audit.metadata.reviewPolicy !== approval.policy || audit.metadata.selfApproval !== approval.selfApproval || publication !== null ||
+              document.status !== "in-review" || document.publishedRevisionId !== stored.publishedRevisionId) {
+            throw new Error("Invalid publication approval");
+          }
+        } else if (audit.action === "publication:publish") {
+          const approval = previous.approvals.at(-1);
+          const organisation = this.state.organisations.get(workspace.organisationId);
+          const member = approval && [...this.state.memberships.values()].find((item) =>
+            item.workspaceId === workspace.id && item.userId === approval.reviewerId && item.status === "active");
+          if (previous.status !== "approved" || review.status !== "published" || !approval || approval.invalidatedAt ||
+              !organisation || (approval.selfApproval && (organisation.publicationPolicy.requireIndependentReview ||
+                workspace.publicationPolicy !== "allow-owner-self-approval" || member?.role !== "owner")) ||
+              JSON.stringify(review.approvals) !== JSON.stringify(previous.approvals) || !publication ||
+              publication.workspaceId !== workspace.id || publication.documentId !== stored.id || publication.revisionId !== revision.id ||
+              publication.approvedBy !== approval.reviewerId || publication.publishedBy !== audit.actorId ||
+              publication.status !== "published" || !publication.id || !Number.isFinite(Date.parse(publication.publishedAt)) ||
+              audit.metadata.reviewerId !== approval.reviewerId || audit.metadata.authorId !== approval.authorId ||
+              audit.metadata.reviewPolicy !== approval.policy || audit.metadata.selfApproval !== approval.selfApproval ||
+              this.state.publications.has(publication.id) ||
+              document.status !== "published" || document.publishedRevisionId !== revision.id) {
+            throw new Error("Invalid publication");
+          }
+        } else throw new Error("Invalid publication review action");
+      }
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      if (publication) {
+        for (const existing of this.state.publications.values()) {
+          if (existing.documentId === stored.id && existing.workspaceId === workspace.id && existing.status === "published") {
+            this.state.publications.set(existing.id, { ...existing, status: "superseded" });
+          }
+        }
+        this.state.publications.set(publication.id, publication);
+        for (const chunk of chunks) this.state.chunks.set(chunk.id, chunk);
+      }
+      this.state.documents.set(document.id, document);
+      this.state.publicationReviews.set(review.id, review);
+      this.state.auditEvents.set(audit.id, audit);
+      this.state.accessRevision += 1;
+      return previous ? "updated" : "created";
+    });
+  }
+
+  async archivePublication(previous: Publication, document: KnowledgeDocument, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ previous, document, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(data.previous.workspaceId);
+      const stored = this.state.documents.get(data.document.id);
+      if (!workspace || !stored || stored.workspaceId !== workspace.id) return "not_found";
+      const collection = this.state.collections.get(stored.collectionId);
+      if (!collection || collection.status !== "active" || workspace.status !== "active" || stored.status === "archived") return "archived";
+      if (JSON.stringify(stored) !== JSON.stringify(data.document) ||
+          JSON.stringify(this.state.publications.get(data.previous.id)) !== JSON.stringify(data.previous) ||
+          data.previous.documentId !== stored.id || data.previous.workspaceId !== stored.workspaceId ||
+          data.previous.status !== "published" || stored.publishedRevisionId !== data.previous.revisionId) return "conflict";
+      this.validateAudit(data.audit, workspace);
+      if (data.audit.action !== "publication:archive" || data.audit.resourceType !== "publication" ||
+          data.audit.resourceId !== data.previous.id || data.audit.outcome !== "success" ||
+          data.audit.metadata.revisionId !== data.previous.revisionId) throw new Error("Invalid publication archive audit");
+      this.state.publications.set(data.previous.id, { ...data.previous, status: "archived" });
+      this.state.documents.set(stored.id, { ...stored, publishedRevisionId: null,
+        status: stored.status === "published" ? "draft" : stored.status, updatedAt: data.audit.timestamp });
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      this.state.accessRevision += 1;
       return "updated";
     });
   }
@@ -572,7 +940,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return this.state.write(() => {
     if (this.state.organisations.has(organisation.id) ||
         [...this.state.organisations.values()].some((item) => item.slug === organisation.slug)) return false;
-    this.state.organisations.set(organisation.id, { ...organisation });
+    this.state.organisations.set(organisation.id, structuredClone(organisation));
     this.state.accessRevision += 1;
     return true;
     });
@@ -586,6 +954,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     const user = this.state.accounts.get(owner.userId)?.user;
     if (!organisation || organisation.status !== "active" || !user || user.organisationId !== organisation.id ||
         user.status !== "active" || user.mustChangePassword) return "not_found";
+    if (revision !== null && workspace.connectorAccessMode === "independent" &&
+        !organisation.connectorPolicy.allowIndependentConnectors) return "conflict";
     if (owner.workspaceId !== workspace.id || owner.userId !== workspace.createdBy ||
         owner.role !== "owner" || owner.status !== "active" || workspace.status !== "active") {
       throw new Error("Invalid initial workspace owner");
@@ -611,9 +981,17 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     if (stored.status !== "active") return "archived";
     if (Object.keys(stored).some((key) => stored[key as keyof Workspace] !== previous[key as keyof Workspace])) return "conflict";
     if (workspace.organisationId !== stored.organisationId || workspace.type !== stored.type ||
+        workspace.publicationPolicy !== stored.publicationPolicy ||
         workspace.createdBy !== stored.createdBy || workspace.createdAt !== stored.createdAt) {
       throw new Error("Workspace identity cannot be changed");
     }
+    if (workspace.connectorAccessMode !== stored.connectorAccessMode &&
+        ([...this.state.connectors.values()].some((connector) => connector.workspaceId === workspace.id) ||
+         [...this.state.connectorShares.values()].some((share) => share.workspaceId === workspace.id))) return "conflict";
+    const organisation = this.state.organisations.get(stored.organisationId);
+    if (!organisation) return "not_found";
+    if (workspace.connectorAccessMode !== stored.connectorAccessMode && workspace.connectorAccessMode === "independent" &&
+        !organisation.connectorPolicy.allowIndependentConnectors) return "conflict";
     this.validateAudit(audit, workspace);
     if ([...this.state.workspaces.values()].some((item) =>
       item.id !== workspace.id && item.organisationId === workspace.organisationId &&
@@ -622,6 +1000,106 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     this.state.auditEvents.set(audit.id, copyEvent(audit));
     this.state.accessRevision += 1;
     return "updated";
+    });
+  }
+
+  async updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean,
+    audit: AuditEvent, revision: number): Promise<PlatformWriteResult> {
+    return this.state.write(async () => {
+      if (!this.matchesRevision(revision)) return "stale_authorisation";
+      const organisation = this.state.organisations.get(organisationId);
+      if (!organisation) return "not_found";
+      if (organisation.connectorPolicy.allowIndependentConnectors !== previous) return "conflict";
+      if (typeof next !== "boolean" || !audit.id || this.state.auditEvents.has(audit.id) ||
+          audit.organisationId !== organisationId || audit.workspaceId !== null ||
+          audit.action !== "organisation:connector-policy:update" || audit.resourceType !== "organisation" ||
+          audit.resourceId !== organisationId || audit.outcome !== "success" ||
+          audit.metadata.previousAllowIndependentConnectors !== previous || audit.metadata.allowIndependentConnectors !== next) {
+        throw new Error("Invalid organisation connector policy update");
+      }
+      const updated = { ...organisation, connectorPolicy: { allowIndependentConnectors: next }, updatedAt: audit.timestamp };
+      const durable = this.state.durable;
+      let event = copyEvent(audit);
+      if (durable) {
+        if (durable.snapshot.organisation.id !== organisationId ||
+            durable.snapshot.organisation.connectorPolicy.allowIndependentConnectors !== previous) return "conflict";
+        event = { ...event, id: `owner-audit-${durable.snapshot.ownershipAudit.length + 1}` };
+        const snapshot = { ...durable.snapshot, organisation: structuredClone(updated),
+          ownershipAudit: [...durable.snapshot.ownershipAudit, event] };
+        await durable.repository.save(snapshot);
+        durable.snapshot = snapshot;
+      }
+      this.state.organisations.set(organisationId, updated);
+      if (!next) {
+        for (const connector of this.state.connectors.values()) {
+          if (connector.workspaceId && this.state.workspaces.get(connector.workspaceId)?.organisationId === organisationId) {
+            this.state.policyRestrictedConnectors.add(connector.id);
+          }
+        }
+      }
+      this.state.auditEvents.set(event.id, event);
+      this.state.accessRevision += 1;
+      return "updated";
+    });
+  }
+
+  async updateOrganisationPublicationPolicy(organisationId: string, previous: boolean, next: boolean,
+    audit: AuditEvent, revision: number): Promise<PlatformWriteResult> {
+    return this.state.write(async () => {
+      if (!this.matchesRevision(revision)) return "stale_authorisation";
+      const organisation = this.state.organisations.get(organisationId);
+      if (!organisation) return "not_found";
+      if (organisation.publicationPolicy.requireIndependentReview !== previous) return "conflict";
+      if (typeof next !== "boolean" || !audit.id || this.state.auditEvents.has(audit.id) ||
+          audit.organisationId !== organisationId || audit.workspaceId !== null ||
+          audit.action !== "organisation:publication-policy:update" || audit.resourceType !== "organisation" ||
+          audit.resourceId !== organisationId || audit.outcome !== "success" ||
+          audit.metadata.previousRequireIndependentReview !== previous || audit.metadata.requireIndependentReview !== next) {
+        throw new Error("Invalid organisation publication policy update");
+      }
+      const updated = { ...organisation, publicationPolicy: { requireIndependentReview: next }, updatedAt: audit.timestamp };
+      const invalidations = next ? this.preparePublicationInvalidations(
+        [...this.state.workspaces.values()].filter((item) => item.organisationId === organisationId).map((item) => item.id), audit) : [];
+      const durable = this.state.durable;
+      let event = copyEvent(audit);
+      if (durable) {
+        if (durable.snapshot.organisation.id !== organisationId ||
+            durable.snapshot.organisation.publicationPolicy.requireIndependentReview !== previous) return "conflict";
+        event = { ...event, id: `owner-audit-${durable.snapshot.ownershipAudit.length + 1}` };
+        const snapshot = { ...durable.snapshot, organisation: structuredClone(updated),
+          ownershipAudit: [...durable.snapshot.ownershipAudit, event] };
+        await durable.repository.save(snapshot);
+        durable.snapshot = snapshot;
+      }
+      this.state.organisations.set(organisationId, updated);
+      this.applyPublicationInvalidations(invalidations);
+      this.state.auditEvents.set(event.id, event);
+      this.state.accessRevision += 1;
+      return "updated";
+    });
+  }
+
+  async updateWorkspacePublicationPolicy(workspaceId: string, previous: PublicationPolicy, next: PublicationPolicy,
+    audit: AuditEvent, revision: number): Promise<PlatformWriteResult> {
+    return this.state.write(() => {
+      if (!this.matchesRevision(revision)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(workspaceId);
+      if (!workspace || workspace.type !== "knowledge") return "not_found";
+      if (workspace.status !== "active") return "archived";
+      if (workspace.publicationPolicy !== previous) return "conflict";
+      if (!PublicationPolicies.some((policy) => policy === next)) throw new Error("Invalid publication policy");
+      this.validateAudit(audit, workspace);
+      if (audit.action !== "workspace:publication-policy:update" || audit.resourceType !== "workspace" ||
+          audit.resourceId !== workspace.id || audit.outcome !== "success" ||
+          audit.metadata.previousPublicationPolicy !== previous || audit.metadata.publicationPolicy !== next) {
+        throw new Error("Invalid workspace publication policy audit");
+      }
+      const invalidations = next === "require-independent-reviewer" ? this.preparePublicationInvalidations([workspace.id], audit) : [];
+      this.state.workspaces.set(workspace.id, { ...workspace, publicationPolicy: next, updatedAt: audit.timestamp });
+      this.applyPublicationInvalidations(invalidations);
+      this.state.auditEvents.set(audit.id, copyEvent(audit));
+      this.state.accessRevision += 1;
+      return "updated";
     });
   }
 
@@ -888,10 +1366,40 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return true;
   }
 
+  private preparePublicationInvalidations(workspaceIds: readonly string[], cause: AuditEvent): { review: PublicationReview; audit: AuditEvent }[] {
+    const result: { review: PublicationReview; audit: AuditEvent }[] = [];
+    for (const review of this.state.publicationReviews.values()) {
+      if (!workspaceIds.includes(review.workspaceId) || review.status !== "approved") continue;
+      const approval = review.approvals.at(-1);
+      if (!approval || !approval.selfApproval || approval.invalidatedAt !== null) continue;
+      const id = `invalidate-${approval.id}`;
+      if (id.length > 128 || this.state.auditEvents.has(id)) throw new Error("Invalid publication invalidation audit");
+      result.push({
+        review: { ...review, status: "awaiting-review", version: review.version + 1,
+          approvals: review.approvals.map((item) => item.id === approval.id ? { ...item, invalidatedAt: cause.timestamp } : item) },
+        audit: { id, organisationId: cause.organisationId, workspaceId: review.workspaceId, actorId: cause.actorId,
+          action: "publication:approval:invalidate", resourceType: "publication-review", resourceId: review.id,
+          outcome: "success", requestId: cause.requestId, timestamp: cause.timestamp,
+          metadata: { reviewerId: approval.reviewerId, authorId: approval.authorId, revisionId: approval.revisionId,
+            reviewPolicy: approval.policy, selfApproval: approval.selfApproval } }
+      });
+    }
+    return result;
+  }
+
+  private applyPublicationInvalidations(items: { review: PublicationReview; audit: AuditEvent }[]): void {
+    for (const item of items) {
+      this.state.publicationReviews.set(item.review.id, item.review);
+      this.state.auditEvents.set(item.audit.id, item.audit);
+    }
+  }
+
   private validateWorkspace(workspace: Workspace): void {
     if (!workspace.id || !workspace.organisationId || !workspace.createdBy || !workspace.name ||
         workspace.name !== workspace.name.trim() || workspace.name.length > 100 || workspace.description.length > 1000 ||
         !WorkspaceTypes.some((type) => type === workspace.type) ||
+        !ConnectorAccessModes.some((mode) => mode === workspace.connectorAccessMode) ||
+        !PublicationPolicies.some((policy) => policy === workspace.publicationPolicy) ||
         (workspace.status !== "active" && workspace.status !== "archived") ||
         !Number.isFinite(Date.parse(workspace.createdAt)) || !Number.isFinite(Date.parse(workspace.updatedAt))) {
       throw new Error("Invalid workspace");

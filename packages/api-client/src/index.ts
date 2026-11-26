@@ -4,15 +4,18 @@ import {
   apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,
   AuditEventsResponse, AuthSessionResponse, CreateGrantInput, CreateWorkspaceInput, CurrentUserResponse,
   DecisionResponse, DemoScenariosResponse, EvaluatePermissionInput, GovernanceOverviewResponse, GrantResponse, GrantsResponse, HealthResponse,
-  MembersResponse, PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput,
-  UpdateWorkspaceInput, UsersResponse, WorkspaceResponse, WorkspacesResponse,
+  MembersResponse, PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput, OrganisationConnectorPolicyResponse,
+  UpdateWorkspaceInput, UsersResponse, WorkspaceResponse, WorkspacesResponse, OrganisationPublicationPolicyResponse,
+  UpdateWorkspacePublicationPolicyInput, WorkspacePublicationPolicyResponse,
   ArchiveDocumentInput, CollectionInput, CollectionResponse, CollectionsResponse, CreateDocumentInput, DocumentResponse,
   DocumentsResponse, RestoreDocumentInput, RevisionsResponse, SaveDocumentInput,
   ArchiveQuickNoteInput, PromoteQuickNoteInput, QuickNoteInput, QuickNoteResponse, QuickNotesResponse, UpdateQuickNoteInput,
   ConnectorCreateInput, ConnectorUpdateInput, ConnectorResponse, ConnectorsResponse, ConnectorTestResponse,
+  OrganisationConnectorResponse, OrganisationConnectorsResponse, ConnectorShareInput, ConnectorShareResponse,
   KnowledgeSourceInput, KnowledgeSourceResponse, KnowledgeSourcesResponse, SourcePreviewResponse, SourceSnapshotsResponse, SourceSyncResponse,
   IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse,
-  RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse,
+  RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryConversionInput, RefineryResponse, RefineriesResponse,
+  PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
 } from "@agentcontext/contracts";
 
@@ -84,6 +87,36 @@ export class AgentContextApiClient {
     return AuthSessionResponse.parse(response.body).data;
   }
 
+  async getOrganisationConnectorPolicy() {
+    const response = await this.client.getOrganisationConnectorPolicy();
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationConnectorPolicyResponse.parse(response.body).data;
+  }
+
+  async getOrganisationPublicationPolicy() {
+    const response = await this.client.getOrganisationPublicationPolicy();
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationPublicationPolicyResponse.parse(response.body).data;
+  }
+
+  async updateOrganisationPublicationPolicy(requireIndependentReview: boolean, expectedRequireIndependentReview: boolean) {
+    const response = await this.client.updateOrganisationPublicationPolicy({ body: { requireIndependentReview, expectedRequireIndependentReview } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationPublicationPolicyResponse.parse(response.body).data;
+  }
+
+  async updateWorkspacePublicationPolicy(id: string, input: z.infer<typeof UpdateWorkspacePublicationPolicyInput>) {
+    const response = await this.client.updateWorkspacePublicationPolicy({ params: { id }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return WorkspacePublicationPolicyResponse.parse(response.body).data;
+  }
+
+  async updateOrganisationConnectorPolicy(allowIndependentConnectors: boolean, expectedAllowIndependentConnectors: boolean) {
+    const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationConnectorPolicyResponse.parse(response.body).data;
+  }
+
   async currentUser() {
     const response = await this.client.currentUser();
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
@@ -119,10 +152,65 @@ export class AgentContextApiClient {
     return CollectionsResponse.parse(response.body).data;
   }
 
+  async listPublicationReviews(id: string) {
+    const response = await this.client.listPublicationReviews({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewsResponse.parse(response.body).data;
+  }
+  async listDocumentPublications(id: string, documentId: string) {
+    const response = await this.client.listDocumentPublications({ params: { id, documentId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationsResponse.parse(response.body).data;
+  }
+  async searchKnowledge(id: string, input: z.infer<typeof RetrievalInput>) {
+    const response = await this.client.searchKnowledge({ params: { id }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RetrievalResponse.parse(response.body).data;
+  }
+  async submitPublicationReview(id: string, documentId: string, expectedRevisionId: string) {
+    const response = await this.client.submitPublicationReview({ params: { id, documentId }, body: { expectedRevisionId } });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
+  async requestPublicationChanges(id: string, reviewId: string, expectedVersion: number, message: string) {
+    const response = await this.client.requestPublicationChanges({ params: { id, reviewId }, body: { expectedVersion, message } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
+  async approvePublicationReview(id: string, reviewId: string, expectedVersion: number) {
+    const response = await this.client.approvePublicationReview({ params: { id, reviewId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
+  async publishReview(id: string, reviewId: string, expectedVersion: number) {
+    const response = await this.client.publishReview({ params: { id, reviewId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
+  async archivePublication(id: string, documentId: string, publicationId: string) {
+    const response = await this.client.archivePublication({ params: { id, documentId, publicationId }, body: {} });
+    if (response.status !== 204) throw new AgentContextApiError(ApiError.parse(response.body));
+  }
+
   async listConnectors(id: string) {
     const response = await this.client.listConnectors({ params: { id } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorsResponse.parse(response.body).data;
+  }
+  async listOrganisationConnectors() {
+    const response = await this.client.listOrganisationConnectors();
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationConnectorsResponse.parse(response.body).data;
+  }
+  async createOrganisationConnector(input: z.infer<typeof ConnectorCreateInput>) {
+    const response = await this.client.createOrganisationConnector({ body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return OrganisationConnectorResponse.parse(response.body).data;
+  }
+  async saveOrganisationConnectorShare(connectorId: string, input: z.infer<typeof ConnectorShareInput>) {
+    const response = await this.client.saveOrganisationConnectorShare({ params: { connectorId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorShareResponse.parse(response.body).data;
   }
   async createConnector(id: string, input: z.infer<typeof ConnectorCreateInput>) {
     const response = await this.client.createConnector({ params: { id }, body: input });
@@ -223,6 +311,11 @@ export class AgentContextApiClient {
     const response = await this.client.reviewRefinementDraft({ params: { id, sessionId }, body: { expectedVersion } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return RefineryResponse.parse(response.body).data;
+  }
+  async convertRefinementSession(id: string, sessionId: string, input: z.infer<typeof RefineryConversionInput>) {
+    const response = await this.client.convertRefinementSession({ params: { id, sessionId }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
   }
   async cancelRefinementSession(id: string, sessionId: string, expectedVersion: number) {
     const response = await this.client.cancelRefinementSession({ params: { id, sessionId }, body: { expectedVersion } });

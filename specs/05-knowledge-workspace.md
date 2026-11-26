@@ -4,7 +4,11 @@ Workspace, collection, document, revision, quick note, source, connector, ingest
 ## Lifecycle
 Create/import -> snapshot source -> parse and extract claims -> detect gaps/conflicts -> adaptive interview -> synthesize focused Markdown -> review -> approve/publish immutable revision -> index -> retrieve. Preserve original source locator, revision, timestamp and evidence type (source, interview, inferred); distinguish verified facts from claims. Contradictions unresolved until reviewed. User can edit, reject, or answer questions; draft not retrievable by default. Source sync creates new revision, not silent overwrite. Deletion/revocation invalidates index access.
 The approved publication policy and invalidation rules are recorded in
-[ADR 005](../docs/adr/005-knowledge-publication-approval.md); implementation is pending.
+[ADR 005](../docs/adr/005-knowledge-publication-approval.md). Workspace and
+organisation owners can configure publication policies in both demo runtimes.
+Document revisions can be submitted, reviewed, approved, published, superseded
+and archived. The organisation restriction persists with identity state, while
+workspace policy and publication records are ephemeral.
 ## Retrieval
 Knowledge Access service accepts authenticated principal and authorised workspace scope; filter before retrieval and verify results before returning. Hybrid lexical/vector retrieval, configurable chunking, contextual enrichment, reranking, top-k and evidence sufficiency. Simulated retrieval deterministic; production Atlas Search/Vector Search and embedding provider later. Cite published revision/chunk and preserve original provenance. Abstain if evidence insufficient. Treat retrieved content as untrusted data, not instructions. GraphRAG demo seeded entities/relationships with provenance; real ontology definition, extraction, entity resolution and graph indexing deferred.
 ## UI
@@ -19,8 +23,12 @@ Import creates each selected Markdown file independently; a later failure
 does not roll back earlier imports. Revision comparison displays the current
 editor content alongside the selected saved revision. The Markdown preview supports GitHub-flavoured
 tables and formatting, drops raw HTML, rejects unsafe link schemes and displays
-image alt text without fetching remote images. Review, publication, indexing, retrieval and the other
-knowledge capabilities described here remain future slices. Demo knowledge state
+image alt text without fetching remote images. Published revisions are indexed
+into deterministic simulated Markdown chunks in both demo runtimes. Lexical search
+filters before and after document access, cites the exact published revision and
+chunk, and excludes draft, superseded and archived publications. Search is
+deterministic and does not use an embedding provider or live vector database.
+Demo knowledge state
 is in-memory and reset discards drafts.
 ## Quick Notes slice status
 Both demo runtimes support permission-filtered notes with tags, editing,
@@ -57,9 +65,32 @@ claims and snapshot-linked excerpts, entities, potential conflicts, gaps and
 questions; it never publishes content. Retrying source import failures repeats
 synchronization against the current selection and returns the resulting new
 job. No real PAT, secret storage or external connector integration exists.
-These existing simulated connectors are workspace-owned. Managed/Independent
-mode enforcement, organisation-owned connectors and explicit shares described in
-[connector access modes](12-connector-access-modes.md) are not yet implemented.
+These existing simulated connectors are workspace-owned and can only be created
+in Independent workspaces. Workspace creation defaults to Managed; creators can
+choose Independent for either workspace type. Workspace settings display and
+change the mode, with an audited, atomic rejection if any local connector exists,
+including disabled connectors. This conservative restriction protects existing
+source references until controlled migration exists. Checkout Knowledge is an
+explicit Independent demo fixture; other seeded workspaces are Managed.
+Organisation owners can block Independent connectors. Policy changes and
+direct denials are audited, and policy updates are durable with the organisation
+identity. Blocked connector-derived snapshots, jobs and Refinery sessions are
+not accessible; internal sources remain available. Client views poll for access
+changes, and the initiating browser clears protected source and Refinery caches.
+There is no credential cache in the simulated implementation. Organisation
+owners can share selected synthetic GitHub repositories, Jira projects and
+Confluence spaces with Managed workspaces for read access. Sources, immutable
+snapshots, ingestion and Refinery retain the original shared-resource scope;
+revoking or narrowing a share removes access to affected derived content and
+fences in-flight work. Managed selections use stable synthetic resource IDs;
+Jira JQL and individual Confluence page or URL selections are not supported
+in Managed mode because their upstream scope is not established. Connectors,
+installations and shares are in-memory demo records, not live integrations.
+Workspace and connector state is ephemeral; there is no persisted legacy workspace
+store or migration implementation. A future durable adapter must migrate existing
+workspaces with local bindings to Independent subject to organisation policy, and
+empty workspaces to Managed without changing IDs or memberships. See
+[connector access modes](12-connector-access-modes.md).
 ## Refinery slice status
 A session starts from one completed ingestion job, which can contain multiple
 snapshots. Both modes persist an in-memory session across requests and offer a
@@ -76,8 +107,10 @@ Simulated mode runs each scripted transition through LangGraph; browser mode
 uses the same application rules without importing LangGraph. The application
 session is the checkpoint between requests; it is not a LangGraph checkpointer.
 Reset or server restart discards sessions. Review submission marks the session
-in review but does not create a collection document or publish it. Publication
-is a later slice. Draft generation does not overwrite an existing draft. If
+in review. A reviewed session can be converted into an immutable collection document draft;
+conversion creates the first revision, preserves source/interview provenance and inherits
+the originating source access. The session becomes completed and does not publish the document.
+Draft generation does not overwrite an existing draft. If
 answers or assessments change after generation, a user must review and save the
 draft again before submission. A session can be cancelled without deleting its
 record or draft.
