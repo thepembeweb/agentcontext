@@ -23,3 +23,6 @@ Managed (default) uses explicitly shared organisation connectors; Independent us
 
 ## Runtime infrastructure delivery
 M3 simulated execution planes, queue/checkpoints/leases/ledger; M4 approval and write recovery; M5 scheduled reuse; M6 durable adapters and restricted action workers; M7 scaling, failure injection and operational validation. M2 scope unchanged. See [runtime infrastructure RFC](13-agent-runtime-execution-infrastructure.md).
+
+## Focused implementation packages
+M3–M7 are delivered through the 55 focused assignments in [package roadmap](14-implementation-package-roadmap.md). Package acceptance precedes dependent work; milestone exit gates remain mandatory. M2 unchanged.
