@@ -41,3 +41,6 @@ Organisation-owned shared AWS connector, one account/read-only profile and multi
 
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
+
+## Execution planes
+Reasoning, Orchestration, Action and State are logical runtime boundaries with cross-cutting Governance. Modular simulation first; separate live trust boundaries and scaling as justified. See [runtime infrastructure RFC](13-agent-runtime-execution-infrastructure.md).
