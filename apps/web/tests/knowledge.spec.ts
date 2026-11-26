@@ -72,10 +72,12 @@ test("reports and recovers a partial simulated Git import", async ({ page }, tes
   await expect(page.getByRole("alert").first()).toContainText("Synthetic file unavailable: missing.md");
   await page.getByRole("button", { name: "Create source" }).click();
   await page.getByRole("button", { name: "Synchronize saved source" }).click();
-  await expect(page.getByRole("alert").first()).toContainText("Synthetic file unavailable: missing.md");
+  await expect(page.locator("article").filter({ has: page.getByRole("alert") }).getByRole("alert"))
+    .toContainText("Synthetic file unavailable: missing.md");
   await page.getByLabel("File paths, comma-separated").fill("README.md");
+  await page.getByLabel("Source name").fill("Recovered Git source");
   await page.getByRole("button", { name: "Update source" }).click();
-  await expect(page.getByRole("button", { name: "Update source" })).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Edit source: Recovered Git source" })).toBeVisible();
   await page.getByRole("button", { name: "Synchronize saved source" }).click();
   await expect(page.getByText("Source recovered; ingestion job queued.")).toBeVisible();
 });
