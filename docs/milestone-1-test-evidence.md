@@ -83,3 +83,10 @@ commit and run on the
 [pull request checks](https://github.com/thepembeweb/agentcontext/pull/2/checks);
 the exact final SHA and run are also provided in the handoff. A commit cannot
 embed its own resulting SHA in its tracked contents.
+
+The subsequent Windows push run
+[timed out](https://github.com/thepembeweb/agentcontext/actions/runs/45777937970)
+in the malformed-JSON HTTP test. The test and nearby scenarios now reuse
+authenticated sessions instead of repeatedly hashing passwords; their assertions
+and timeout remain unchanged. The updated HTTP suite passed locally: 45 tests
+across mock and simulated modes. The timeout's precise cause is unconfirmed.

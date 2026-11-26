@@ -469,42 +469,65 @@ for (const mode of ["mock", "simulated"] as const) {
     });
 
     it("distinguishes read, create and reset permissions", async () => {
-      await check("listAgents", 200, { principal: "viewer" });
-      await check("listAgents", 403, { principal: "viewer", id: "workspace-restricted" });
-      await check("createAgent", 403, { principal: "viewer", body: JSON.stringify({ name: "Denied", archetype: "workflow" }) });
-      await check("createAgent", 201, { principal: "editor", body: JSON.stringify({ name: "Editor", archetype: "workflow" }) });
-      await check("resetDemo", 403, { principal: "editor", body: "{}" });
-      expect((await check("listAgents", 200, { principal: owner }) as { data: unknown[] }).data).toHaveLength(3);
-      expect((await check("listAgents", 200, { principal: owner, id: "workspace-restricted" }) as { data: unknown[] }).data).toHaveLength(1);
+      const login = async (name: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: `${name}@example.test`, password: demoPassword })
+      }));
+      const viewer = await login("jordan");
+      const editor = await login("alex");
+      const workspaceOwner = await login("daniel");
+      await check("listAgents", 200, viewer);
+      await check("listAgents", 403, { ...viewer, id: "workspace-restricted" });
+      await check("createAgent", 403, { ...viewer, body: JSON.stringify({ name: "Denied", archetype: "workflow" }) });
+      await check("createAgent", 201, { ...editor, body: JSON.stringify({ name: "Editor", archetype: "workflow" }) });
+      await check("resetDemo", 403, { ...editor, body: "{}" });
+      expect((await check("listAgents", 200, workspaceOwner) as { data: unknown[] }).data).toHaveLength(3);
+      expect((await check("listAgents", 200, { ...workspaceOwner, id: "workspace-restricted" }) as { data: unknown[] }).data).toHaveLength(1);
     });
 
     it("returns missing workspace and duplicate errors", async () => {
-      await check("listAgents", 404, { principal: owner, id: "missing" });
-      await check("createAgent", 404, { principal: owner, id: "missing", body: JSON.stringify({ name: "Test", archetype: "workflow" }) });
-      await check("createAgent", 409, { principal: owner, body: JSON.stringify({ name: "lambda investigator", archetype: "workflow" }) });
+      const credentials = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
+      }));
+      await check("listAgents", 404, { ...credentials, id: "missing" });
+      await check("createAgent", 404, { ...credentials, id: "missing", body: JSON.stringify({ name: "Test", archetype: "workflow" }) });
+      await check("createAgent", 409, { ...credentials, body: JSON.stringify({ name: "lambda investigator", archetype: "workflow" }) });
     });
 
     it("rejects invalid and malformed JSON consistently", async () => {
+      const agentOwner = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
+      }));
+      const organisationOwner = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
+      }));
       for (const operation of ["createAgent", "resetDemo"] as const) {
-        expect(ApiError.parse(await check(operation, 400, { principal: owner, body: "{" })).message).toBe("Request body must be valid JSON");
-        expect(ApiError.parse(await check(operation, 400, { principal: owner, body: "" })).message).toBe("Request body must be valid JSON");
-        await check(operation, 400, { principal: owner, body: "null" });
-        await check(operation, 400, { principal: owner, body: "[]" });
+        const credentials = operation === "createAgent" ? agentOwner : organisationOwner;
+        expect(ApiError.parse(await check(operation, 400, { ...credentials, body: "{" })).message).toBe("Request body must be valid JSON");
+        expect(ApiError.parse(await check(operation, 400, { ...credentials, body: "" })).message).toBe("Request body must be valid JSON");
+        await check(operation, 400, { ...credentials, body: "null" });
+        await check(operation, 400, { ...credentials, body: "[]" });
       }
-      await check("createAgent", 400, { principal: owner, body: JSON.stringify({ name: "", archetype: "workflow" }) });
-      await check("resetDemo", 400, { principal: owner, body: JSON.stringify({ extra: true }) });
+      await check("createAgent", 400, { ...agentOwner, body: JSON.stringify({ name: "", archetype: "workflow" }) });
+      await check("resetDemo", 400, { ...organisationOwner, body: JSON.stringify({ extra: true }) });
     });
 
     it("distinguishes unsupported media types and oversized requests", async () => {
+      const agentOwner = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
+      }));
+      const organisationOwner = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
+      }));
       for (const operation of ["createAgent", "resetDemo"] as const) {
+        const credentials = operation === "createAgent" ? agentOwner : organisationOwner;
         expect(ApiError.parse(await check(operation, 415, {
-          principal: owner, body: "{}", contentType: "application/xml"
+          ...credentials, body: "{}", contentType: "application/xml"
         })).code).toBe("UNSUPPORTED_MEDIA_TYPE");
         expect(ApiError.parse(await check(operation, 413, {
-          principal: owner, body: `"${"x".repeat(1024 * 1024)}"`
+          ...credentials, body: `"${"x".repeat(1024 * 1024)}"`
         })).code).toBe("PAYLOAD_TOO_LARGE");
         expect(ApiError.parse(await check(operation, 413, {
-          principal: owner, body: "x".repeat(1024 * 1024 + 1), contentType: "application/xml"
+          ...credentials, body: "x".repeat(1024 * 1024 + 1), contentType: "application/xml"
         })).code).toBe("PAYLOAD_TOO_LARGE");
       }
     });
