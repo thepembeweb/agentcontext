@@ -339,6 +339,40 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("getWorkspace", 404, { ...admin, id: "missing-workspace" });
     }, 20000);
 
+    it("classifies workspace access and restricts audit reads to the authorised workspace", async () => {
+      const admin = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
+      }));
+      const daniel = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
+      }));
+      const jordan = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "jordan@example.test", password: demoPassword })
+      }));
+      expect(await check("listWorkspaces", 200, admin)).toMatchObject({
+        data: expect.arrayContaining([expect.objectContaining({
+          id: "workspace-platform", access: { membershipRole: null, canAdminister: true, canAccessResources: false, permissions: expect.any(Array) }
+        })])
+      });
+      expect(await check("listWorkspaces", 200, daniel)).toMatchObject({
+        data: expect.arrayContaining([expect.objectContaining({
+          id: "workspace-platform", access: expect.objectContaining({ membershipRole: "owner", canAccessResources: true })
+        })])
+      });
+      const events = await check("listAuditEvents", 200, { ...daniel, query: "?workspaceId=workspace-platform" }) as
+        { data: { items: { id: string; workspaceId: string | null }[] } };
+      expect(events.data.items.length).toBeGreaterThan(0);
+      expect(events.data.items.every((event) => event.workspaceId === "workspace-platform")).toBe(true);
+      const event = events.data.items[0];
+      if (!event) throw new Error("Missing workspace audit event");
+      await check("getAuditEvent", 200, { ...daniel, id: event.id, query: "?workspaceId=workspace-platform" });
+      await check("getAuditEvent", 403, { ...daniel, id: event.id });
+      await check("getAuditEvent", 404, { ...daniel, id: event.id, query: "?workspaceId=workspace-cloud" });
+      await check("listAuditEvents", 403, { ...daniel, query: "?workspaceId=workspace-checkout" });
+      await check("listAuditEvents", 403, { ...jordan, query: "?workspaceId=workspace-platform" });
+      await check("listAuditEvents", 200, admin);
+    }, 30000);
+
     it("authenticates, enforces CSRF, rotates sessions and rejects temporary-password reuse", async () => {
       await check("currentUser", 401);
       const loggedIn = session(await checkResponse("login", 200, {

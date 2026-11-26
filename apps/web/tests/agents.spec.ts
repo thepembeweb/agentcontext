@@ -160,9 +160,7 @@ test("adds existing users to an agent workspace and enforces editor and viewer r
   await expect(selector.locator("option", { hasText: "E2E Agent Workspace" })).toHaveCount(1);
   await selector.selectOption({ label: "E2E Agent Workspace" });
   await expect(page.getByText("Editor Agent", { exact: true })).toBeVisible();
-  await page.getByLabel("Agent name").fill("Viewer Agent");
-  await page.getByRole("button", { name: "Create agent" }).click();
-  await expect(page.getByRole("alert")).toContainText("Permission denied");
+  await expect(page.getByRole("button", { name: "Create agent" })).toHaveCount(0);
   await expect(page.getByRole("cell", { name: "Viewer Agent" })).toHaveCount(0);
 });
 
@@ -190,8 +188,93 @@ test("surfaces denied governance access without exposing controls", async ({ pag
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator("summary")).toHaveText("Jordan");
   await page.getByRole("button", { name: "Resource access" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("Resource access management requires an agent workspace and permission to manage grants.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add grant" })).toHaveCount(0);
+});
+
+test("labels admin-only workspaces without requesting protected agents", async ({ page }) => {
+  await signOut(page);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/v1/workspaces/workspace-platform/agents")) requests.push(request.url());
+  });
+  await signIn(page, "olivia");
+  await expect(page.getByLabel("Workspace").locator("option:checked")).toContainText("(admin only)");
+  await expect(page.getByText("Administrative access only. Join this workspace to access resources.")).toBeVisible();
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  await expect(page.getByRole("row").filter({ hasText: "Platform Engineering Agents" })).toContainText("Admin only");
+  expect(requests).toHaveLength(0);
+});
+
+test("shows workspace-scoped audit to a workspace owner", async ({ page }) => {
+  await page.getByRole("button", { name: "Audit logs" }).click();
+  await expect(page.getByText("Workspace: Platform Engineering Agents")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "workspace-platform" }).first()).toBeVisible();
+  await expect(page.getByLabel("Filter by workspace ID")).toHaveCount(0);
+  await page.getByRole("button", { name: "Details" }).first().click();
+  await expect(page.getByRole("dialog", { name: "Audit event" })).toContainText("workspace-platform");
+});
+
+test("clears the previous identity after a session is revoked", async ({ page }) => {
+  const status = await page.evaluate(async () => {
+    const csrf = document.cookie.split("; ").find((cookie) => cookie.startsWith("agentcontext_csrf="))?.split("=")[1];
+    if (!csrf) throw new Error("Missing CSRF cookie");
+    const response = await fetch("/api/v1/auth/logout", {
+      method: "POST", headers: { "content-type": "application/json", "x-csrf-token": csrf }, body: "{}"
+    });
+    return response.status;
+  });
+  expect(status).toBe(204);
+  await page.getByRole("button", { name: "Memberships", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(page.getByText("Lambda Investigator")).toHaveCount(0);
+  await signIn(page, "jordan");
+  await expect(page.getByRole("button", { name: "Create agent" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Memberships", exact: true }).click();
+  await expect(page.getByText("Membership administration is not available for your role.")).toBeVisible();
+});
+
+test("keeps a valid session when a password change uses an incorrect password", async ({ page }) => {
+  await page.locator("summary").click();
+  await page.getByRole("group").getByRole("button", { name: "Profile", exact: true }).click();
+  await page.getByLabel("Current password").fill("incorrect-password");
+  await page.getByLabel("New password").fill("synthetic-new-password-2026");
+  await page.getByRole("button", { name: "Change password" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("summary")).toHaveText("Daniel");
+});
+
+test("isolates a delayed protected response across an identity change", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "simulated", "The browser mock handles requests in its service worker.");
+  let release!: () => void;
+  let markReceived!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const received = new Promise<void>((resolve) => { markReceived = resolve; });
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route("**/api/v1/workspaces/workspace-platform/members", async (route) => {
+    try {
+      const response = await route.fetch();
+      markReceived();
+      await gate;
+      try {
+        await route.fulfill({ response });
+      } catch (error) {
+        if (!(error instanceof Error) || !/aborted|closed|invalid interception/i.test(error.message)) throw error;
+      }
+    } finally { finish(); }
+  });
+  try {
+    await page.getByRole("button", { name: "Memberships", exact: true }).click();
+    await received;
+    await signOut(page);
+    await signIn(page, "jordan");
+    release();
+    await finished;
+    await page.getByRole("button", { name: "Memberships", exact: true }).click();
+    await expect(page.getByText("Membership administration is not available for your role.")).toBeVisible();
+    await expect(page.getByText("daniel@example.test")).toHaveCount(0);
+  } finally { release(); }
 });
 
 test("loads a scenario and restores the healthy demo", async ({ page }) => {

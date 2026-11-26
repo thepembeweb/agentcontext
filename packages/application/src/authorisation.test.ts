@@ -90,4 +90,27 @@ describe("policy authorisation service", () => {
       ...request, principalId: "workspace-owner", resource: { id: "agent", workspaceId: "other", type: "agent" }
     })).toMatchObject({ allowed: false, reasonCode: "RESOURCE_SCOPE_MISMATCH" });
   });
+
+  it("separates membership prerequisites from resource grants without bypassing membership", async () => {
+    const { store, authorisation } = await setup();
+    await store.accounts.create(account("viewer"));
+    await store.addMember(membership("viewer-membership", "viewer", "viewer"), null, [event("viewer-add")], null);
+    const update = { ...request, principalId: "viewer", action: "agent:update" as const };
+    const { resource: _resource, ...scope } = update;
+    expect(await authorisation.evaluate(scope)).toMatchObject({ allowed: false });
+    await expect(authorisation.requireResourceScope(scope)).resolves.toBeTypeOf("number");
+    await store.addGrant({
+      id: "allow", workspaceId: "workspace", resourceType: "agent", resourceId: "agent", subjectType: "user",
+      subjectId: "viewer", actions: ["agent:update"], effect: "allow", createdBy: "workspace-owner",
+      createdAt: timestamp, expiresAt: null
+    }, event("grant-allow"), null);
+    expect(await authorisation.evaluate(update)).toMatchObject({ allowed: true, reasonCode: "EXPLICIT_ALLOW" });
+    await store.addGrant({
+      id: "deny", workspaceId: "workspace", resourceType: "agent", resourceId: "agent", subjectType: "user",
+      subjectId: "viewer", actions: ["agent:update"], effect: "deny", createdBy: "workspace-owner",
+      createdAt: timestamp, expiresAt: null
+    }, event("grant-deny"), null);
+    expect(await authorisation.evaluate(update)).toMatchObject({ allowed: false, reasonCode: "EXPLICIT_DENY" });
+    await expect(authorisation.requireResourceScope({ ...scope, principalId: "org-owner" })).rejects.toBeInstanceOf(AuthorisationDeniedError);
+  });
 });

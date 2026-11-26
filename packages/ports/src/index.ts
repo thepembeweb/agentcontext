@@ -44,6 +44,7 @@ export interface AuthorisationDecision {
 export interface AuthorisationService {
   evaluate(request: AuthorisationRequest): Promise<AuthorisationDecision>;
   require(request: AuthorisationRequest): Promise<number>;
+  requireResourceScope(request: AuthorisationRequest): Promise<number>;
 }
 
 export interface AccessRevision {

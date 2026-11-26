@@ -162,6 +162,7 @@ export const apiContract = c.router({
   },
   getAuditEvent: {
     method: "GET", path: "/api/v1/audit/events/:id", pathParams: WorkspaceParams,
+    query: z.object({ workspaceId: z.string().min(1).max(128).optional() }).strict(),
     responses: { 200: AuditEventResponse, 400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
     summary: "Retrieve an organisation audit event"
   },

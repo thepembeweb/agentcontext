@@ -44,7 +44,7 @@ export function OverviewPanel({ client, workspaces, workspace, user, navigate }:
     <div className="panel-grid">
       <section className="card"><h3>Accessible workspaces</h3>
         {workspaces.length === 0 ? <p>No workspaces are available to this account.</p> :
-          <ul className="clean-list">{workspaces.map((item) => <li key={item.id}><strong>{item.name}</strong><span>{item.type} · {item.status}</span></li>)}</ul>}
+          <ul className="clean-list">{workspaces.map((item) => <li key={item.id}><strong>{item.name}</strong><span>{item.type} · {item.status}{!item.access.canAccessResources ? " · Admin only" : ""}</span></li>)}</ul>}
       </section>
       <section className="card"><h3>Recent activity</h3>
         {!owner ? <p>Organisation audit activity is available to organisation owners.</p> : audit.isLoading ? <p>Loading activity...</p> :
@@ -119,8 +119,9 @@ export function WorkspacesPanel({ client, workspaces, workspace, onSelect, canCr
   });
   return <section><div className="page-heading"><div><h2>Workspaces</h2><p>Manage workspace metadata and access.</p></div>
     {canCreate && <button onClick={() => setCreating(true)}>Create workspace</button>}</div>
-    <div className="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th /></tr></thead>
+    <div className="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Access</th><th /></tr></thead>
       <tbody>{workspaces.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.type}</td><td>{item.status}</td>
+        <td>{item.access.membershipRole ? `Member: ${item.access.membershipRole}` : "Admin only"}</td>
         <td><button className="quiet" onClick={() => onSelect(item.id)}>{workspace?.id === item.id ? "Selected" : "Select"}</button></td></tr>)}</tbody></table></div>
     {workspace && <WorkspaceSettings key={workspace.id} client={client} workspace={workspace} />}
     {creating && <Dialog title="Create workspace" onClose={() => setCreating(false)}>
@@ -141,13 +142,15 @@ function WorkspaceSettings({ client, workspace }: { client: AgentContextApiClien
   const [description, setDescription] = useState(workspace.description);
   const update = useMutation({ mutationFn: () => client.updateWorkspace(workspace.id, { name, description }), onSuccess: refresh });
   const archive = useMutation({ mutationFn: () => client.archiveWorkspace(workspace.id), onSuccess: refresh });
+  const canUpdate = workspace.access.permissions.includes("workspace:update");
+  const canArchive = workspace.access.permissions.includes("workspace:archive");
   return <section className="card"><h3>Workspace settings: {workspace.name}</h3>
     <form className="stack" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
-      <label>Name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} /></label>
-      <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
-      <div className="actions"><button disabled={workspace.status === "archived" || update.isPending}>Save workspace</button>
-        <button type="button" className="secondary" disabled={workspace.status === "archived" || archive.isPending}
-          onClick={() => { if (window.confirm(`Archive ${workspace.name}?`)) archive.mutate(); }}>Archive workspace</button></div>
+      <label>Name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} disabled={!canUpdate} /></label>
+      <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} disabled={!canUpdate} /></label>
+      <div className="actions">{canUpdate && <button disabled={workspace.status === "archived" || update.isPending}>Save workspace</button>}
+        {canArchive && <button type="button" className="secondary" disabled={workspace.status === "archived" || archive.isPending}
+          onClick={() => { if (window.confirm(`Archive ${workspace.name}?`)) archive.mutate(); }}>Archive workspace</button>}</div>
       <ErrorMessage error={update.error || archive.error} />
     </form>
   </section>;
@@ -161,8 +164,12 @@ export function MembersPanel({ client, workspace }: PanelProps) {
   const [secret, setSecret] = useState("");
   const [inviteError, setInviteError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const canRead = !!workspace?.access.permissions.includes("membership:read");
+  const canInvite = !!workspace?.access.permissions.includes("membership:invite");
+  const canUpdate = !!workspace?.access.permissions.includes("membership:update");
+  const canRemove = !!workspace?.access.permissions.includes("membership:remove");
   const members = useQuery({
-    queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled: !!workspace
+    queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled: canRead
   });
   const change = useMutation({
     mutationFn: ({ memberId, nextRole }: { memberId: string; nextRole: Role }) => client.updateMember(workspace!.id, memberId, { role: nextRole }),
@@ -181,18 +188,19 @@ export function MembersPanel({ client, workspace }: PanelProps) {
     } catch (error) { setInviteError(error); } finally { setBusy(false); }
   }
   return <section><div className="page-heading"><div><h2>Memberships</h2><p>Manage membership for {workspace?.name ?? "the selected workspace"}.</p></div>
-    {workspace && <button onClick={() => setInviting(true)} disabled={workspace.status === "archived"}>Invite member</button>}</div>
+    {workspace && canInvite && <button onClick={() => setInviting(true)} disabled={workspace.status === "archived"}>Invite member</button>}</div>
     {!workspace && <p>Select a workspace to manage members.</p>}
-    {members.isLoading && workspace && <p>Loading members...</p>}<ErrorMessage error={members.error || change.error || remove.error} />
+    {workspace && !canRead && <p>Membership administration is not available for your role.</p>}
+    {members.isLoading && canRead && <p>Loading members...</p>}<ErrorMessage error={members.error || change.error || remove.error} />
     {members.data && <div className="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th /></tr></thead>
       <tbody>{members.data.map(({ membership, user }) => <tr key={membership.id}><td>{user.displayName}</td><td>{user.email}</td>
-        <td><select aria-label={`Role for ${user.displayName}`} value={membership.role} disabled={workspace?.status === "archived" || change.isPending}
+        <td><select aria-label={`Role for ${user.displayName}`} value={membership.role} disabled={!canUpdate || workspace?.status === "archived" || change.isPending}
           onChange={(event) => {
             const nextRole = UpdateMemberInput.shape.role.parse(event.target.value);
             if (window.confirm(`Change ${user.displayName}'s workspace role to ${nextRole}?`)) change.mutate({ memberId: membership.id, nextRole });
           }}>{UpdateMemberInput.shape.role.options.map((value) => <option key={value} value={value}>{value}</option>)}</select></td>
-        <td>{user.status}</td><td><button className="quiet" disabled={workspace?.status === "archived" || remove.isPending}
-          onClick={() => { if (window.confirm(`Remove ${user.displayName} from this workspace?`)) remove.mutate(membership.id); }}>Remove</button></td></tr>)}</tbody></table></div>}
+        <td>{user.status}</td><td>{canRemove && <button className="quiet" disabled={workspace?.status === "archived" || remove.isPending}
+          onClick={() => { if (window.confirm(`Remove ${user.displayName} from this workspace?`)) remove.mutate(membership.id); }}>Remove</button>}</td></tr>)}</tbody></table></div>}
     {inviting && <Dialog title="Invite member" onClose={() => { setInviting(false); setInviteError(null); }}>
       <form className="stack" onSubmit={(event) => { void invite(event); }}>
         <p>Existing accounts keep their credentials. New accounts receive a temporary password.</p>
@@ -281,12 +289,14 @@ export function UsersPanel({ client, workspace, currentUser }: PanelProps & { cu
 }
 
 export function PermissionsPanel({ client, workspace }: PanelProps) {
-  const permissions = useQuery({ queryKey: ["permissions", workspace?.id], queryFn: () => client.getPermissions(workspace!.id), enabled: !!workspace });
+  const canManage = !!workspace?.access.permissions.includes("permission:manage");
+  const permissions = useQuery({ queryKey: ["permissions", workspace?.id], queryFn: () => client.getPermissions(workspace!.id), enabled: canManage });
   const roles = ["owner", "editor", "viewer"] as const;
   const all = permissions.data ? [...new Set(roles.flatMap((role) => permissions.data[role]))].sort() : [];
   return <section><h2>Roles and permissions</h2><p>Workspace roles are distinct from organisation-owner administration. Resource grants can override resource access.</p>
-    {!workspace && <p>Select a workspace.</p>}<ErrorMessage error={permissions.error} />
-    {workspace && permissions.isLoading && <p>Loading permissions...</p>}
+    {!workspace && <p>Select a workspace.</p>}
+    {workspace && !canManage && <p>Permission management is not available for your role.</p>}<ErrorMessage error={permissions.error} />
+    {canManage && permissions.isLoading && <p>Loading permissions...</p>}
     {permissions.data && <div className="table-wrap"><table><thead><tr><th>Permission</th><th>Description</th>{roles.map((role) => <th key={role}>{role}</th>)}</tr></thead>
       <tbody>{all.map((permission) => <tr key={permission}><td>{permission}</td><td>{permission.replaceAll(":", " · ")}</td>{roles.map((role) =>
         <td key={role}>{permissions.data[role].includes(permission) ? "Allowed" : "—"}</td>)}</tr>)}</tbody></table></div>}
@@ -301,7 +311,8 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
   const [action, setAction] = useState<GrantAction>("agent:read");
   const [effect, setEffect] = useState<"allow" | "deny">("deny");
   const [decision, setDecision] = useState<{ allowed: boolean; reasonCode: string } | null>(null);
-  const enabled = !!workspace && workspace.type === "agent";
+  const enabled = !!workspace && workspace.type === "agent" && workspace.access.canAccessResources &&
+    workspace.access.permissions.includes("permission:manage");
   const agents = useQuery({ queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id), enabled });
   const members = useQuery({ queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled });
   const grants = useQuery({ queryKey: ["grants", workspace?.id], queryFn: () => client.listResourceGrants(workspace!.id), enabled });
@@ -319,7 +330,7 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
     onSuccess: setDecision
   });
   return <section><h2>Resource access</h2><p>Manage grants for supported agent resources. Other resource types are planned.</p>
-    {!enabled ? <p>Select an agent workspace.</p> : <>
+    {!enabled ? <p>Resource access management requires an agent workspace and permission to manage grants.</p> : <>
       <ErrorMessage error={agents.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
       {(agents.isLoading || members.isLoading || grants.isLoading) && <p>Loading resource access...</p>}
       {agents.data && members.data && grants.data && <>
@@ -352,24 +363,32 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
   </section>;
 }
 
-export function AuditPanel({ client }: { client: AgentContextApiClient }) {
+export function AuditPanel({ client, workspace, user }: { client: AgentContextApiClient; workspace: Workspace | undefined; user: User }) {
   const [offset, setOffset] = useState(0);
   const [action, setAction] = useState("");
   const [filter, setFilter] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
   const [workspaceFilter, setWorkspaceFilter] = useState("");
   const [selected, setSelected] = useState("");
+  const organisationOwner = user.organisationRole === "organisation-owner";
+  const scope = organisationOwner ? workspaceFilter || undefined : workspace?.id;
+  const enabled = organisationOwner || !!workspace?.access.permissions.includes("audit:read");
   const events = useQuery({
-    queryKey: ["audit", offset, filter, workspaceFilter],
+    queryKey: ["audit", offset, filter, scope],
     queryFn: () => client.listAuditEvents({
-      offset, limit: 10, ...(filter ? { action: filter } : {}), ...(workspaceFilter ? { workspaceId: workspaceFilter } : {})
-    })
+      offset, limit: 10, ...(filter ? { action: filter } : {}), ...(scope ? { workspaceId: scope } : {})
+    }), enabled
   });
-  const detail = useQuery({ queryKey: ["audit-detail", selected], queryFn: () => client.getAuditEvent(selected), enabled: !!selected });
+  const detail = useQuery({
+    queryKey: ["audit-detail", scope, selected], queryFn: () => client.getAuditEvent(selected, scope), enabled: enabled && !!selected
+  });
   return <section><h2>Audit logs</h2><p>In-memory activity is not durable or tamper-proof.</p>
+    {!enabled && <p>Audit access requires an authorised workspace or organisation owner.</p>}
+    {enabled && <>
     <form className="inline-form" onSubmit={(event) => { event.preventDefault(); setOffset(0); setFilter(action); setWorkspaceFilter(workspaceId); }}>
       <label>Filter by action<input value={action} onChange={(event) => setAction(event.target.value)} placeholder="e.g. membership:add" /></label>
-      <label>Filter by workspace ID<input value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} /></label>
+      {organisationOwner ? <label>Filter by workspace ID<input value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} /></label> :
+        <p>Workspace: {workspace?.name}</p>}
       <button>Apply filter</button></form>
     <ErrorMessage error={events.error} />
     {events.isLoading && <p>Loading audit events...</p>}
@@ -386,5 +405,6 @@ export function AuditPanel({ client }: { client: AgentContextApiClient }) {
       {detail.data && <dl className="details">{Object.entries(detail.data).map(([key, value]) =>
         <div key={key}><dt>{key}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value ?? "—")}</dd></div>)}</dl>}
     </Dialog>}
+    </>}
   </section>;
 }

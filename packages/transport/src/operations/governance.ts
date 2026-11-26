@@ -92,8 +92,9 @@ export function governanceOperations(deps: {
     getAuditEvent: async (request) => {
       const user = await actor(request, await deps.authentication(), false);
       const params = apiContract.getAuditEvent.pathParams.safeParse(request.params);
-      if (!params.success) return invalid();
-      return { status: 200, body: { data: await (await deps.governance()).event(user, params.data.id) } };
+      const query = apiContract.getAuditEvent.query.safeParse(request.query);
+      if (!params.success || !query.success) return invalid();
+      return { status: 200, body: { data: await (await deps.governance()).event(user, params.data.id, query.data.workspaceId) } };
     }
   } satisfies Record<
     "listUsers" | "getUser" | "updateUser" | "revokeUserSessions" | "resetUserCredentials" |

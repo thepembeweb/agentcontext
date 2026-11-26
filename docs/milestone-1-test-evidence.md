@@ -53,4 +53,29 @@ first mock-mode navigation. A startup race is suspected but not confirmed.
 The follow-up readiness changes passed local web typecheck, lint and build;
 both browser suites passed 11 tests with one mode-specific skip each. These
 include a six-second mock worker startup delay and a simulated session-loading
-check. Hosted CI has not yet verified the follow-up changes.
+check. The follow-up commit `a5cb79d` subsequently passed the
+[Linux and Windows pull-request CI run](https://github.com/thepembeweb/agentcontext/actions/runs/45772808699).
+
+## Close-out remediation evidence
+
+The independent review assessed `db1f9abf8dd62ba72a9b96515163e8ecdc886b7c`
+as a conditional pass. After the close-out changes, local Windows verification
+on 2026-11-26 produced:
+
+| Command | Result |
+|---|---|
+| `pnpm test` | Passed 158 tests: contracts 7, adapters 23, application 64, demo runtime 8, API 55 and LangGraph 1. |
+| `pnpm test:contract` | Passed 7 contract and 55 API tests, including both transports. |
+| `pnpm test:e2e:mock` | Passed 15; 2 tests skipped because they apply only to simulated mode. |
+| `pnpm test:e2e:simulated` | Passed 16; 1 test skipped because it applies only to mock mode. |
+| `pnpm typecheck`, `pnpm lint`, `pnpm build` | Passed. |
+| `pnpm check:boundaries`, `pnpm check:openapi` | Passed. |
+
+The workspace-scope tests include access classification, workspace audit
+isolation and direct denial versus filtered results. Browser coverage includes
+session revocation, an incorrect password, and a delayed response across an
+identity change. See the [acceptance checklist](./milestone-1-acceptance.md)
+for screenshots and outstanding approval. Hosted CI for the final revision is
+identified by the commit and run on the
+[pull request checks](https://github.com/thepembeweb/agentcontext/pull/2/checks);
+it must be checked independently after the revision is pushed.

@@ -37,12 +37,15 @@ cookie protections, and credential and session-secret redaction. Secure-cookie
 formatting is tested separately; the local simulated server runs over HTTP.
 Playwright exercises workspace creation, existing-user membership, editor and
 viewer permissions, workspace switching, resource denial and audit inspection
-in both modes. This is coverage of the current inventory, not completion of
-Milestone 1: hosted CI, delivery and independent review remain outstanding. Scenario
+in both modes. Scenario
 listing and loading require an organisation owner. Loading and resetting
 restore ephemeral state, invalidate sessions and retain persistent identities
 and ownership audit events. User management and organisation-wide audit queries require an
-active organisation owner. Resource grant management requires an active
+active organisation owner. Workspace owners may list and retrieve audit events
+only with an authorised workspace scope; detail queries also enforce that scope.
+Workspace listings include membership, administration, resource eligibility and
+effective workspace-level permissions; resource decisions remain separate.
+Resource grant management requires an active
 workspace owner membership, including for organisation owners.
 
 Both transports return typed errors and prevent caching API responses. The body

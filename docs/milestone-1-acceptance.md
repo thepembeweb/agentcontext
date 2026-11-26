@@ -1,6 +1,30 @@
-# Milestone 1 Acceptance: Persistent Organisation Owners
+# Milestone 1 Acceptance Checklist
 
-The following criteria supplement the existing Milestone 1 assignment:
+## Platform, IAM and governance
+
+- [x] Three-pillar navigation and workspace shell distinguish implemented
+  features from planned functionality.
+- [x] Shared Zod contracts, typed client, application services and policies
+  support browser mock and local simulated transports.
+- [x] Organisation owners manage users and workspaces; workspace owners manage
+  members, grants and workspace-scoped audit without organisation-wide access.
+- [x] Workspace discovery distinguishes active membership and admin-only
+  access; admin-only views do not request protected agent resources.
+- [x] Resource checks enforce organisation and workspace isolation, active
+  membership, role baseline, explicit allows and deny precedence.
+- [x] Direct permission denials are audited; filtering and authorised
+  hypothetical previews do not generate per-resource denial events.
+- [x] Session invalidation clears protected query state and isolates or cancels
+  outstanding requests; workspace actions reflect effective permissions.
+- [x] Simulated authentication uses hashed opaque sessions, CSRF protection,
+  password hashing, throttling and explicit bootstrap; mock credentials are
+  synthetic and browser mock is not a security boundary.
+- [x] Shared contract, policy, security and browser tests cover owner, editor,
+  viewer, cross-workspace denial, audit scoping and both modes.
+- [ ] GitHub Actions passes for the final pushed revision on Linux and Windows.
+- [ ] Independent final approval is granted; no merge is implied.
+
+## Persistent organisation owners
 
 - [x] A bootstrap owner is created explicitly and can update their profile and
   password without restoring old values after restart.
@@ -19,5 +43,16 @@ The following criteria supplement the existing Milestone 1 assignment:
 - [x] Browser mock mode applies the same ownership and reset invariants using
   page-local memory, without claiming server-side durability.
 
-These criteria cover owner persistence only. Other Milestone 1 verification,
-documentation and delivery work remains outstanding.
+## Evidence and outstanding limitations
+
+See [local test evidence](./milestone-1-test-evidence.md),
+[contract parity](./contract-parity.md), [IAM design](./milestone-1-iam.md)
+and [demo security limitations](./milestone-1-demo-security.md). The
+[pull request checks](https://github.com/thepembeweb/agentcontext/pull/2/checks)
+identify the commit and hosted run for the final revision. Final approval,
+live TLS validation and production-readiness assessment are not claimed.
+
+Synthetic mock-mode screenshots:
+[admin-only workspaces](./screenshots/m1-admin-workspaces.png),
+[resource grants](./screenshots/m1-resource-access.png), and
+[workspace audit](./screenshots/m1-workspace-audit.png).

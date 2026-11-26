@@ -37,7 +37,7 @@ export class AgentService {
 
   async list(workspaceId: string, actor: RequestActor): Promise<readonly Agent[]> {
     await this.ensureWorkspace(workspaceId);
-    await this.authorisation.require({ ...actor, workspaceId, action: "agent:read" });
+    await this.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
     const agents = await this.repository.listByWorkspace(workspaceId);
     const decisions = await Promise.all(agents.map((agent) => this.authorisation.evaluate({
       ...actor, workspaceId, action: "agent:read", resource: { id: agent.id, workspaceId, type: "agent" }
@@ -47,7 +47,7 @@ export class AgentService {
 
   async get(workspaceId: string, agentId: string, actor: RequestActor): Promise<Agent> {
     await this.ensureWorkspace(workspaceId);
-    await this.authorisation.require({ ...actor, workspaceId, action: "agent:read" });
+    await this.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
     const agent = (await this.repository.listByWorkspace(workspaceId)).find((item) => item.id === agentId);
     if (!agent) throw new AgentNotFoundError("Agent not found");
     await this.authorisation.require({

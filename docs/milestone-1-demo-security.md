@@ -35,8 +35,9 @@ remove only the stale lock. Do not delete the identity file to resolve a lock.
 4. As an active workspace owner, open **Resource access**, select an existing
    agent and add an allow or deny grant for an active member or workspace role.
    Evaluate access and sign in as the affected member to observe enforcement.
-5. As the organisation owner, open **Audit logs** to filter events and inspect
-   details. Open **Demo environment** to load a scenario or reset its ephemeral
+5. As the organisation owner, open **Audit logs** to filter organisation-wide
+   events. A workspace owner can inspect events for the selected workspace only.
+   Open **Demo environment** to load a scenario or reset its ephemeral
    state. Both actions invalidate sessions. Switch users by signing out and
    signing in normally.
 
@@ -92,3 +93,9 @@ account may alter a scenario; do not assume resetting restores its credentials.
   MongoDB adapters, external identity providers, agent execution and knowledge
   functionality are not implemented. Permission identifiers for future
   resources do not imply those features exist.
+- Runtime operations are globally serialised in the demo; scoped concurrency
+  is needed before long-running ingestion or agent execution (M1-005).
+- Persistent identity bootstrap still couples demo fixture identifiers to the
+  runtime; remove this before Milestone 6 (M1-007).
+- Six non-empty scenarios share seeded data; scenario-specific datasets are
+  deferred to Milestones 2–5 (M1-008).

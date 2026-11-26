@@ -128,7 +128,14 @@ export const UpdateWorkspaceInput = z.object({
 }).strict();
 
 export const WorkspaceResponse = z.object({ data: WorkspaceDto }).strict();
-export const WorkspacesResponse = z.object({ data: z.array(WorkspaceDto) }).strict();
+export const WorkspaceAccessDto = z.object({
+  membershipRole: z.enum(WorkspaceRoles).nullable(),
+  canAdminister: z.boolean(),
+  canAccessResources: z.boolean(),
+  permissions: z.array(z.enum(Permissions))
+}).strict();
+export const WorkspaceListItemDto = WorkspaceDto.extend({ access: WorkspaceAccessDto }).strict();
+export const WorkspacesResponse = z.object({ data: z.array(WorkspaceListItemDto) }).strict();
 
 export const AddMemberInput = z.object({
   email: z.string().trim().email().max(254),

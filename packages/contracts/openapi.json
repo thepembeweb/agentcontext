@@ -7244,6 +7244,15 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          {
+            "name": "workspaceId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           }
         ],
         "responses": {
@@ -7777,6 +7786,72 @@
                           "updatedAt": {
                             "type": "string",
                             "format": "date-time"
+                          },
+                          "access": {
+                            "type": "object",
+                            "properties": {
+                              "membershipRole": {
+                                "type": "string",
+                                "enum": [
+                                  "owner",
+                                  "editor",
+                                  "viewer"
+                                ],
+                                "nullable": true
+                              },
+                              "canAdminister": {
+                                "type": "boolean"
+                              },
+                              "canAccessResources": {
+                                "type": "boolean"
+                              },
+                              "permissions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "organisation:workspace:list",
+                                    "organisation:workspace:create",
+                                    "organisation:audit:read",
+                                    "organisation:user:read",
+                                    "organisation:user:manage",
+                                    "organisation:user:self:update",
+                                    "workspace:read",
+                                    "workspace:update",
+                                    "workspace:archive",
+                                    "membership:read",
+                                    "membership:invite",
+                                    "membership:update",
+                                    "membership:remove",
+                                    "agent:read",
+                                    "agent:create",
+                                    "agent:update",
+                                    "agent:delete",
+                                    "agent:execute",
+                                    "knowledge:read",
+                                    "knowledge:create",
+                                    "knowledge:update",
+                                    "knowledge:publish",
+                                    "knowledge:delete",
+                                    "skill:read",
+                                    "skill:update",
+                                    "tool:read",
+                                    "tool:execute",
+                                    "connector:read",
+                                    "connector:update",
+                                    "permission:manage",
+                                    "audit:read"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "membershipRole",
+                              "canAdminister",
+                              "canAccessResources",
+                              "permissions"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -7788,7 +7863,8 @@
                           "status",
                           "createdBy",
                           "createdAt",
-                          "updatedAt"
+                          "updatedAt",
+                          "access"
                         ],
                         "additionalProperties": false
                       }

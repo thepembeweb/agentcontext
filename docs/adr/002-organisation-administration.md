@@ -55,7 +55,12 @@ flowchart TD
 ## Consequences
 
 Workspace discovery is policy-filtered: organisation owners can discover
-administrable workspace metadata without becoming resource members. Membership
+administrable workspace metadata without becoming resource members. List
+responses explicitly classify active membership, administrative authority,
+resource eligibility and effective workspace-level permissions. These do not
+replace checks on individual resources. The shell labels admin-only
+workspaces and does not fetch their protected resources. Membership
 changes, including self-membership, are audited. Last-owner protection, audit
-redaction, shared transport enforcement and end-to-end tests are implemented;
-Milestone 1 delivery and independent review remain outstanding.
+redaction, shared transport enforcement and end-to-end tests are implemented.
+Workspace audit listing and detail are restricted to an explicitly authorised
+workspace; organisation owners retain organisation-wide audit access.

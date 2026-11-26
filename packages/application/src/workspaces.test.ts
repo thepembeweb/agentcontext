@@ -70,6 +70,12 @@ describe("workspace service", () => {
     expect(created.name).toBe("Platform");
     expect(await store.memberships.findByWorkspaceAndUser(created.id, actor.principalId)).toMatchObject({ role: "owner", status: "active" });
     expect(await service.list(actor)).toHaveLength(2);
+    expect(await service.list(actor)).toContainEqual(expect.objectContaining({
+      id: workspace.id, access: expect.objectContaining({ membershipRole: null, canAdminister: true, canAccessResources: false })
+    }));
+    expect(await service.list({ ...actor, principalId: "workspace-owner" })).toContainEqual(expect.objectContaining({
+      id: workspace.id, access: expect.objectContaining({ membershipRole: "owner", canAccessResources: true })
+    }));
     expect(await service.list({ ...actor, principalId: "existing" })).toEqual([]);
     expect((await store.audit.listByOrganisation("org")).filter((entry) => entry.workspaceId === created.id).map((entry) => entry.action))
       .toEqual(["workspace:create", "membership:add"]);

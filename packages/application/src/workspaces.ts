@@ -1,4 +1,4 @@
-import { WorkspaceRoles, WorkspaceTypes, type User, type Workspace, type WorkspaceMembership, type WorkspaceRole, type WorkspaceType } from "@agentcontext/domain";
+import { Permissions, WorkspaceRoles, WorkspaceTypes, type Permission, type User, type Workspace, type WorkspaceMembership, type WorkspaceRole, type WorkspaceType } from "@agentcontext/domain";
 import type {
   AccountRecord, AccountRepository, AuthorisationService, Clock, IdGenerator, MembershipRepository,
   PasswordHasher, PlatformTransactions, PlatformWriteResult, SessionTokenProvider, WorkspaceDirectory
@@ -29,11 +29,23 @@ export class WorkspaceService {
     audit: AuditService;
   }) {}
 
-  async list(actor: RequestActor): Promise<readonly Workspace[]> {
+  async list(actor: RequestActor): Promise<readonly (Workspace & { access: {
+    membershipRole: WorkspaceRole | null; canAdminister: boolean; canAccessResources: boolean; permissions: Permission[];
+  } })[]> {
     const workspaces = await this.deps.workspaces.listByOrganisation(actor.organisationId);
-    const decisions = await Promise.all(workspaces.map((workspace) =>
-      this.deps.authorisation.evaluate({ ...actor, workspaceId: workspace.id, action: "workspace:read" })));
-    return workspaces.filter((_workspace, index) => decisions[index]?.allowed);
+    const result = await Promise.all(workspaces.map(async (workspace) => {
+      const membership = await this.deps.memberships.findByWorkspaceAndUser(workspace.id, actor.principalId);
+      const decisions = await Promise.all(Permissions.map((action) =>
+        this.deps.authorisation.evaluate({ ...actor, workspaceId: workspace.id, action })));
+      const permissions = Permissions.filter((_action, index) => decisions[index]?.allowed);
+      if (!permissions.includes("workspace:read")) return null;
+      const membershipRole = membership?.status === "active" ? membership.role : null;
+      return { ...workspace, access: {
+        membershipRole, canAdminister: permissions.includes("membership:read") || permissions.includes("workspace:update"),
+        canAccessResources: membershipRole !== null, permissions
+      } };
+    }));
+    return result.filter((workspace) => workspace !== null);
   }
 
   async get(actor: RequestActor, workspaceId: string): Promise<Workspace> {

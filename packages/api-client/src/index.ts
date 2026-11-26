@@ -19,29 +19,56 @@ export class AgentContextApiError extends Error {
   }
 }
 
-const contractFetch: ApiFetcher = async ({ route, path, method, headers, body }) => {
-  const csrf = typeof document === "undefined" ? undefined : document.cookie.split("; ")
-    .find((cookie) => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
-  const response = await fetch(path, {
-    method, credentials: "same-origin", headers: { ...headers, ...(csrf ? { "x-csrf-token": csrf } : {}) },
-    ...(body == null ? {} : { body })
-  });
-  const schema = route.responses[response.status];
-  if (!(schema instanceof z.ZodType)) throw new Error(`Undeclared or unsupported API response status ${response.status}`);
-  const data: unknown = response.status === 204 ? null : await response.json();
-  return { status: response.status, body: schema.parse(data), headers: response.headers };
-};
-
 export class AgentContextApiClient {
   private readonly client;
+  private readonly controller = new AbortController();
+  private authenticated = false;
+  onSessionInvalidated: (() => void) | undefined;
 
   constructor(options: ApiClientOptions = {}) {
+    const contractFetch: ApiFetcher = async ({ route, path, method, headers, body }) => {
+      const csrf = typeof document === "undefined" ? undefined : document.cookie.split("; ")
+        .find((cookie) => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
+      const response = await fetch(path, {
+        method, credentials: "same-origin", signal: this.controller.signal,
+        headers: { ...headers, ...(csrf ? { "x-csrf-token": csrf } : {}) },
+        ...(body == null ? {} : { body })
+      });
+      const schema = route.responses[response.status];
+      if (!(schema instanceof z.ZodType)) throw new Error(`Undeclared or unsupported API response status ${response.status}`);
+      const data: unknown = response.status === 204 ? null : await response.json();
+      const parsed = schema.parse(data);
+      if (this.controller.signal.aborted) throw new DOMException("Session changed", "AbortError");
+      if (response.status === 200 && (route.path === apiContract.currentUser.path ||
+          route.path === apiContract.login.path || route.path === apiContract.changePassword.path)) {
+        this.authenticated = true;
+      }
+      if (response.status === 401 && this.authenticated && route.path !== apiContract.login.path) {
+        let invalid = true;
+        if (route.path === apiContract.changePassword.path) {
+          const current = await fetch(`${options.baseUrl ?? ""}${apiContract.currentUser.path}`, {
+            credentials: "same-origin", signal: this.controller.signal
+          });
+          if (current.status !== 200 && current.status !== 401) {
+            throw new Error(`Unable to verify session: HTTP ${current.status}`);
+          }
+          invalid = current.status === 401;
+        }
+        if (invalid && !this.controller.signal.aborted) this.onSessionInvalidated?.();
+      }
+      return { status: response.status, body: parsed, headers: response.headers };
+    };
     this.client = initClient(apiContract, {
       baseUrl: options.baseUrl ?? "",
       baseHeaders: {},
       api: contractFetch,
       throwOnUnknownStatus: true
     });
+  }
+
+  dispose(): void {
+    this.onSessionInvalidated = undefined;
+    this.controller.abort();
   }
 
   async login(email: string, password: string) {
@@ -182,8 +209,8 @@ export class AgentContextApiClient {
     return AuditEventsResponse.parse(response.body).data;
   }
 
-  async getAuditEvent(id: string) {
-    const response = await this.client.getAuditEvent({ params: { id } });
+  async getAuditEvent(id: string, workspaceId?: string) {
+    const response = await this.client.getAuditEvent({ params: { id }, query: workspaceId ? { workspaceId } : {} });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return AuditEventResponse.parse(response.body).data;
   }

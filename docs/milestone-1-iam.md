@@ -4,8 +4,8 @@
 
 This is the implementation specification, IAM architecture RFC and product
 requirements record for the current Milestone 1 work. It describes the local
-demo implementation, not a production deployment. Delivery, hosted CI and
-independent review are outstanding.
+demo implementation, not a production deployment. Final approval remains
+outstanding.
 
 The product supports one organisation, multiple knowledge and agent workspaces,
 local accounts and sessions, owner-managed provisioning, workspace membership,
@@ -48,6 +48,13 @@ Agent execution and full knowledge capabilities are deferred.
 - Audit events include correlation IDs and allowlisted metadata; passwords,
   credential hashes and session secrets are excluded. Audit is not a durable
   compliance log.
+- Workspace listings include active membership role, administrative access,
+  resource-access eligibility and effective workspace-level permissions.
+  These permissions are not resource-grant decisions: every individual
+  resource still requires its own check.
+- Organisation owners can inspect organisation-wide audit. Workspace owners
+  can list and retrieve only events explicitly scoped to their authorised
+  workspace. Both list and detail scope checks are enforced by the service.
 
 ## Authentication sequence
 
@@ -175,6 +182,33 @@ Only grants matching workspace, resource, action and user or role apply.
 Expired grants are ignored; malformed matching expiry fails closed.
 Organisation permissions are evaluated separately. Removed memberships can
 be reactivated with the same ID; existing grants remain and can apply again.
+Resource-list and direct-read entry points first enforce identity, membership,
+workspace type and isolation without requiring the baseline role action;
+each resource then receives the full action-and-grant decision.
 See the [logical data model](./milestone-1-data-model.md) for proposed durable
 storage and [ADR 002](./adr/002-organisation-administration.md) for the
 organisation/workspace boundary.
+
+## Permission-denial audit policy
+
+Direct access attempts use `require`, which records a `permission:deny` event
+with actor, safe workspace scope, permission, reason and request ID before
+returning a denial. List filtering uses the non-auditing `evaluate` operation
+for each candidate; excluding ordinary inaccessible results does not create
+one event per item. An authorised administrator's permission preview also uses
+`evaluate` and does not present the hypothetical subject's denial as an
+actual attempt. Denied attempts to perform the preview itself are audited.
+Future permission-aware retrieval should preserve this split: audit the direct
+request and its actual denial, filter candidates without per-document denial
+events, and separately design aggregate telemetry without recording content.
+
+## Frontend session isolation
+
+Each authenticated identity uses its own query client and API client. On
+session invalidation, login, logout, password rotation, reset or scenario
+change, the old client is aborted and its query cache discarded before a new
+realm loads the current user. A 401 from an incorrect current password is
+distinguished from a revoked session by rechecking the current-user endpoint.
+Controls use the workspace-level permissions returned by the backend, but the
+backend remains the security boundary. Requests already committed by a server
+cannot be undone by browser cancellation.

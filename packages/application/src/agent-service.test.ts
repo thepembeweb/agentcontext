@@ -84,8 +84,11 @@ describe("AgentService", () => {
       subjectType: "user", subjectId: "viewer", actions: ["agent:read"], effect: "deny",
       createdBy: "owner", createdAt: timestamp, expiresAt: null
     }, event("seed-deny", "platform"), null);
+    const before = (await store.audit.listByOrganisation("org")).filter((entry) => entry.action === "permission:deny").length;
     expect((await service.list("platform", actor("viewer"))).map((agent) => agent.id)).toEqual(["agent-two"]);
+    expect((await store.audit.listByOrganisation("org")).filter((entry) => entry.action === "permission:deny")).toHaveLength(before);
     await expect(service.get("platform", "agent-one", actor("viewer"))).rejects.toBeInstanceOf(AuthorisationDeniedError);
+    expect((await store.audit.listByOrganisation("org")).filter((entry) => entry.action === "permission:deny")).toHaveLength(before + 1);
     expect((await service.get("platform", "agent-two", actor("viewer"))).id).toBe("agent-two");
   });
 });

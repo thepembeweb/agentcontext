@@ -87,7 +87,30 @@ export function evaluateOrganisationPermission(user: User, organisation: Organis
 }
 
 export function evaluatePermission(context: PermissionContext): PermissionDecision {
-  const { user, organisation, workspace, membership, action, resource, grants, now } = context;
+  const prerequisite = evaluateWorkspacePrerequisites(context);
+  if (!prerequisite.allowed || prerequisite.reasonCode === "ORGANISATION_OWNER_ADMIN") return prerequisite;
+  const { user, workspace, membership, action, resource, grants, now } = context;
+  if (!membership) return decision(false, "NOT_A_MEMBER");
+  const matchingGrants = resource ? grants.filter((grant) =>
+    grant.workspaceId === workspace.id && grant.resourceId === resource.id && grant.resourceType === resource.type &&
+    grant.actions.some((grantAction) => grantAction === action) &&
+    ((grant.subjectType === "user" && grant.subjectId === user.id) ||
+      (grant.subjectType === "workspace-role" && grant.subjectId === membership.role))
+  ) : [];
+  if (matchingGrants.some((grant) => grant.expiresAt !== null && !Number.isFinite(Date.parse(grant.expiresAt)))) {
+    return decision(false, "INVALID_GRANT");
+  }
+  const activeGrants = matchingGrants.filter((grant) =>
+    grant.expiresAt === null || Date.parse(grant.expiresAt) > now.getTime()
+  );
+  if (activeGrants.some((grant) => grant.effect === "deny")) return decision(false, "EXPLICIT_DENY");
+  if (rolePermissions[membership.role]?.includes(action)) return decision(true, "ROLE_ALLOW");
+  if (activeGrants.some((grant) => grant.effect === "allow")) return decision(true, "EXPLICIT_ALLOW");
+  return decision(false, "DEFAULT_DENY");
+}
+
+export function evaluateWorkspacePrerequisites(context: PermissionContext): PermissionDecision {
+  const { user, organisation, workspace, membership, action, resource, now } = context;
   if (user.status !== "active" || organisation.status !== "active") return decision(false, "INACTIVE_IDENTITY");
   if (user.mustChangePassword) return decision(false, "PASSWORD_CHANGE_REQUIRED");
   if (user.organisationId !== organisation.id || workspace.organisationId !== organisation.id) {
@@ -112,20 +135,5 @@ export function evaluatePermission(context: PermissionContext): PermissionDecisi
     return decision(false, "WRONG_WORKSPACE_TYPE");
   }
 
-  const matchingGrants = resource ? grants.filter((grant) =>
-    grant.workspaceId === workspace.id && grant.resourceId === resource.id && grant.resourceType === resource.type &&
-    grant.actions.some((grantAction) => grantAction === action) &&
-    ((grant.subjectType === "user" && grant.subjectId === user.id) ||
-      (grant.subjectType === "workspace-role" && grant.subjectId === membership.role))
-  ) : [];
-  if (matchingGrants.some((grant) => grant.expiresAt !== null && !Number.isFinite(Date.parse(grant.expiresAt)))) {
-    return decision(false, "INVALID_GRANT");
-  }
-  const activeGrants = matchingGrants.filter((grant) =>
-    grant.expiresAt === null || Date.parse(grant.expiresAt) > now.getTime()
-  );
-  if (activeGrants.some((grant) => grant.effect === "deny")) return decision(false, "EXPLICIT_DENY");
-  if (rolePermissions[membership.role]?.includes(action)) return decision(true, "ROLE_ALLOW");
-  if (activeGrants.some((grant) => grant.effect === "allow")) return decision(true, "EXPLICIT_ALLOW");
-  return decision(false, "DEFAULT_DENY");
+  return decision(true, "MEMBERSHIP_ALLOW");
 }

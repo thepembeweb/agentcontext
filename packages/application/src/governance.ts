@@ -16,18 +16,30 @@ export class GovernanceService {
   }
 
   async events(actor: RequestActor, input: { offset: number; limit: number; workspaceId?: string; action?: string }): Promise<{ items: readonly AuditEvent[]; total: number }> {
-    await this.deps.authorisation.require({ ...actor, action: "organisation:audit:read" });
+    await this.requireAuditScope(actor, input.workspaceId);
     const events = (await this.deps.audit.listByOrganisation(actor.organisationId))
       .filter((event) => (!input.workspaceId || event.workspaceId === input.workspaceId) && (!input.action || event.action === input.action))
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id));
     return { items: events.slice(input.offset, input.offset + input.limit), total: events.length };
   }
 
-  async event(actor: RequestActor, id: string): Promise<AuditEvent> {
-    await this.deps.authorisation.require({ ...actor, action: "organisation:audit:read" });
-    const event = (await this.deps.audit.listByOrganisation(actor.organisationId)).find((item) => item.id === id);
+  async event(actor: RequestActor, id: string, workspaceId?: string): Promise<AuditEvent> {
+    await this.requireAuditScope(actor, workspaceId);
+    const event = (await this.deps.audit.listByOrganisation(actor.organisationId))
+      .find((item) => item.id === id && (!workspaceId || item.workspaceId === workspaceId));
     if (!event) throw new PlatformNotFoundError("Audit event not found");
     return event;
+  }
+
+  private async requireAuditScope(actor: RequestActor, workspaceId?: string): Promise<void> {
+    const organisationAccess = await this.deps.authorisation.evaluate({ ...actor, action: "organisation:audit:read" });
+    if (organisationAccess.allowed) {
+      await this.deps.authorisation.require({ ...actor, action: "organisation:audit:read" });
+    } else if (workspaceId) {
+      await this.deps.authorisation.require({ ...actor, workspaceId, action: "audit:read" });
+    } else {
+      await this.deps.authorisation.require({ ...actor, action: "organisation:audit:read" });
+    }
   }
 
   async overview(actor: RequestActor) {
