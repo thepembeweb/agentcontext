@@ -38,3 +38,6 @@ First release is infrastructure-free; all three pillars connected by one inciden
 
 ## AWS connector V1
 Organisation-owned shared AWS connector, one account/read-only profile and multiple regions; explicit workspace shares and user/tool permissions. Guided CloudFormation IAM role + External ID setup, no permanent customer credentials. See [AWS connector V1](11-aws-connector-v1.md).
+
+## Workspace connector access modes
+Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
