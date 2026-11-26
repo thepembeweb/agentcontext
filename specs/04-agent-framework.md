@@ -9,3 +9,6 @@ Lambda Insights: actual graph queries simulated CloudWatch metrics, retrieves au
 Scheduled, one-time and webhook trigger contracts; simulated scheduler and explicit webhook test input. Production trigger identity, deduplication and authentication required. Artifacts immutable versions with provenance and ACL; report/chart first, sharing/password/custom domain/slides/analytics later. No executable untrusted HTML. Execution trace is actual graph events, not fabricated history. Model reasoning quality separately evaluated with live models later.
 ## Acceptance
 Same graph compiled in both server modes; scripted model emits real tool calls; conditional branch, failure/retry, approval interrupt/resume and denied write covered by tests; no duplicate side effect after resume; evidence and trace linked to execution.
+
+## AWS connector integration
+AWS agents and Scouts reuse organisation-owned connectors via explicit workspace shares. Resolve credentials only inside authorised tool execution; simulated adapters in M3, live STS/SDK in M6. See [AWS connector V1](11-aws-connector-v1.md).
