@@ -1,6 +1,6 @@
 # AWS Connector V1 — organisation-owned cross-account access
 
-Status: approved product direction; implementation staged in M3–M7. Supersedes user-specific AWS credential onboarding and workspace-owned AWS connections. Other provider connectors retain their existing scope.
+Status: approved product direction; implementation staged in M3–M7. Defines Managed AWS onboarding; Independent mode supports temporary credentials or workspace-specific roles.
 
 ## Ownership and scope
 One organisation-owned connector per AWS account and access profile (V1 pilot: one account, read-only profile, multiple regions). One CloudFormation stack and IAM role can serve all authorised users and agents. Organisation owners manage connectors and explicit workspace shares; workspace owners manage permitted local usage within the share, never expand upstream privileges. Active membership, workspace share, connector-use grant, tool policy and resource/region scope are mandatory for execution. Organisation ownership alone does not grant resource access. No per-user AWS stack or credentials. Shared role does not inherit individual AWS IAM permissions. Separate roles/connectors for stronger AWS-enforced boundaries are future extensions.
@@ -21,7 +21,7 @@ Statuses: pending_setup, verifying, connected, insufficient_permissions, disconn
 Tool gateway resolves connector from trusted execution context; never accept arbitrary model-supplied ARN, account, External ID or credentials. Check active identity (or explicit scheduled execution principal), membership, share, connector-use grant, tool policy and region/resource constraints on every invocation and resume. AWS IAM is an additional boundary, not a replacement for application policy. Use AWS SDK v3 and STS AssumeRole in live mode; own workload identity has scoped sts:AssumeRole permission. Cache temporary credentials server-side by connector and effective role/session scope with expiry, refresh and isolation; never expose secrets to browser, model, logs, traces or artifacts. MongoDB stores configuration only; no permanent customer AWS keys in V1. Use least privilege, no broad managed ReadOnlyAccess; restrict actions/resources/regions where AWS supports them. Logs access separately scoped; redact sensitive results. No write tools in initial live profile. Audit actor/execution, workspace, connector, account, region, tool, outcome, correlation ID and AWS request ID where available; use session naming/source identity where configured and compatible with cache attribution. Scheduled Scouts use explicit service/execution identity and reauthorise each run.
 
 ## Milestones
-M2: preserve existing knowledge connector scope; do not implement AWS onboarding here.
+M2: establish common connector mode contracts; do not implement AWS onboarding here.
 M3: organisation connector contracts, workspace sharing, simulated onboarding/verification, Lambda tools and actual LangGraph consumer; browser mock and simulated use synthetic fixtures only.
 M4: tool policy and audit integration, negative tests.
 M5: shared connector reuse by Scouts and showcase.
@@ -38,3 +38,6 @@ M7: production threat model, operational security, revocation/rotation, monitori
 - Mock/simulated use shared contracts and policies without external credentials; live never silently falls back to mocks.
 - Audit attribution preserved even when AWS role is shared.
 - Production policy and CloudFormation template reviewed and integration-tested in controlled AWS accounts before release.
+
+## Workspace connector access modes
+Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
