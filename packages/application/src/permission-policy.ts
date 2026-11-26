@@ -62,6 +62,8 @@ export interface PermissionContext {
   membership: WorkspaceMembership | null;
   action: Permission;
   resource?: { id: string; workspaceId: string; type: ResourceType };
+  parentResource?: { id: string; workspaceId: string; type: "knowledge-collection" };
+  sourceResource?: { id: string; workspaceId: string; type: "quick-note" };
   grants: readonly ResourceGrant[];
   now: Date;
 }
@@ -89,14 +91,9 @@ export function evaluateOrganisationPermission(user: User, organisation: Organis
 export function evaluatePermission(context: PermissionContext): PermissionDecision {
   const prerequisite = evaluateWorkspacePrerequisites(context);
   if (!prerequisite.allowed || prerequisite.reasonCode === "ORGANISATION_OWNER_ADMIN") return prerequisite;
-  const { user, workspace, membership, action, resource, grants, now } = context;
+  const { membership, action, now } = context;
   if (!membership) return decision(false, "NOT_A_MEMBER");
-  const matchingGrants = resource ? grants.filter((grant) =>
-    grant.workspaceId === workspace.id && grant.resourceId === resource.id && grant.resourceType === resource.type &&
-    grant.actions.some((grantAction) => grantAction === action) &&
-    ((grant.subjectType === "user" && grant.subjectId === user.id) ||
-      (grant.subjectType === "workspace-role" && grant.subjectId === membership.role))
-  ) : [];
+  const matchingGrants = matchingResourceGrants(context);
   if (matchingGrants.some((grant) => grant.expiresAt !== null && !Number.isFinite(Date.parse(grant.expiresAt)))) {
     return decision(false, "INVALID_GRANT");
   }
@@ -109,8 +106,46 @@ export function evaluatePermission(context: PermissionContext): PermissionDecisi
   return decision(false, "DEFAULT_DENY");
 }
 
+function matchingResourceGrants(context: PermissionContext): readonly ResourceGrant[] {
+  const { user, workspace, membership, action, resource, parentResource, grants } = context;
+  if (!resource || !membership) return [];
+  const resources = [resource, parentResource].filter((item) => item !== undefined);
+  return grants.filter((grant) =>
+    grant.workspaceId === workspace.id &&
+    resources.some((item) => grant.resourceId === item.id && grant.resourceType === item.type) &&
+    grant.actions.some((grantAction) => grantAction === action) &&
+    ((grant.subjectType === "user" && grant.subjectId === user.id) ||
+      (grant.subjectType === "workspace-role" && grant.subjectId === membership.role))
+  );
+}
+
+/** A role allow has no grant deadline; multiple allows remain valid through the latest expiry. */
+export function evaluatePermissionForWrite(context: PermissionContext): { decision: PermissionDecision; validUntil: number | null } {
+  const result = evaluatePermission(context);
+  if (!result.allowed || result.reasonCode !== "EXPLICIT_ALLOW") return { decision: result, validUntil: null };
+  const grants = matchingResourceGrants(context).filter((grant) =>
+    grant.effect === "allow" && (grant.expiresAt === null || Date.parse(grant.expiresAt) > context.now.getTime()));
+  if (grants.some((grant) => grant.expiresAt === null)) return { decision: result, validUntil: null };
+  return { decision: result, validUntil: grants.reduce((latest, grant) => Math.max(latest, Date.parse(grant.expiresAt!)), -Infinity) };
+}
+
+export function evaluateScopedPermission(context: PermissionContext): { decision: PermissionDecision; validUntil: number | null } {
+  const { sourceResource, ...base } = context;
+  if (sourceResource && (context.resource?.type !== "knowledge-document" || sourceResource.type !== "quick-note" ||
+      sourceResource.workspaceId !== context.workspace.id || !sourceResource.id)) {
+    return { decision: decision(false, "RESOURCE_SCOPE_MISMATCH"), validUntil: null };
+  }
+  const result = evaluatePermissionForWrite(base);
+  if (!result.decision.allowed || !sourceResource) return result;
+  const { parentResource: _parent, resource: _resource, ...sourceContext } = base;
+  const source = evaluatePermissionForWrite({ ...sourceContext, action: "knowledge:read", resource: sourceResource });
+  if (!source.decision.allowed) return source;
+  const deadlines = [result.validUntil, source.validUntil].filter((value): value is number => value !== null);
+  return { decision: result.decision, validUntil: deadlines.length ? Math.min(...deadlines) : null };
+}
+
 export function evaluateWorkspacePrerequisites(context: PermissionContext): PermissionDecision {
-  const { user, organisation, workspace, membership, action, resource, now } = context;
+  const { user, organisation, workspace, membership, action, resource, parentResource, now } = context;
   if (user.status !== "active" || organisation.status !== "active") return decision(false, "INACTIVE_IDENTITY");
   if (user.mustChangePassword) return decision(false, "PASSWORD_CHANGE_REQUIRED");
   if (user.organisationId !== organisation.id || workspace.organisationId !== organisation.id) {
@@ -120,6 +155,11 @@ export function evaluateWorkspacePrerequisites(context: PermissionContext): Perm
   if (workspace.status === "archived" && !action.endsWith(":read")) return decision(false, "WORKSPACE_ARCHIVED");
   if (resource && (resource.workspaceId !== workspace.id ||
       !ResourcePermissionMap[resource.type]?.some((permission) => permission === action))) {
+    return decision(false, "RESOURCE_SCOPE_MISMATCH");
+  }
+  if ((resource?.type === "knowledge-document" && (!parentResource || parentResource.workspaceId !== workspace.id ||
+      parentResource.type !== "knowledge-collection" || !parentResource.id)) ||
+      (parentResource && resource?.type !== "knowledge-document")) {
     return decision(false, "RESOURCE_SCOPE_MISMATCH");
   }
   if (!Number.isFinite(now.getTime())) return decision(false, "INVALID_CLOCK");

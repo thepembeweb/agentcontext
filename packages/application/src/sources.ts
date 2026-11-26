@@ -1,0 +1,483 @@
+import type { Connector, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
+import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
+  SourceDirectory, SourceTransactions, PlatformWriteResult } from "@agentcontext/ports";
+import { AuthorisationStateChangedError } from "./authorisation";
+import type { AuditInput, AuditService } from "./audit";
+import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+
+type SourceInput = SourceSelection & { name: string };
+type ConnectorInput = Pick<Connector, "name" | "configuration">;
+type PreviewItem = Omit<SourceSnapshot, "id" | "workspaceId" | "sourceId" | "capturedAt">;
+
+async function hash(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sourceRelatedScopes(knowledge: KnowledgeDirectory, reader: SourceDirectory,
+  workspaceId: string, input: SourceSelection): Promise<ResourceScope[] | null> {
+  if (input.type === "collection") {
+    const item = await knowledge.findCollection(workspaceId, input.configuration.collectionId);
+    return item ? [{ resource: { id: item.id, workspaceId, type: "knowledge-collection" } }] : null;
+  }
+  if (input.type === "quick-notes") {
+    const ids = input.configuration.noteIds;
+    if (!ids.length || new Set(ids).size !== ids.length) return null;
+    const notes = await Promise.all(ids.map((id) => knowledge.findQuickNote(workspaceId, id)));
+    if (notes.some((note) => note === null)) return null;
+    return notes.filter((note) => note !== null).map((note) => ({ resource: { id: note.id, workspaceId, type: "quick-note" as const } }));
+  }
+  const item = await reader.findConnector(workspaceId, input.connectorId);
+  return item && item.provider === (input.type === "git" ? "github" : input.type)
+    ? [{ resource: { id: item.id, workspaceId, type: "connector" } }] : null;
+}
+
+export class SourceService {
+  constructor(private readonly deps: {
+    reader: SourceDirectory; knowledge: KnowledgeReader; transactions: SourceTransactions; authorisation: AuthorisationService;
+    clock: Clock; ids: IdGenerator; audit: AuditService;
+  }) {}
+
+  async listConnectors(actor: RequestActor, workspaceId: string): Promise<readonly PublicConnector[]> {
+    await this.knowledgeScope(actor, workspaceId);
+    await this.deps.authorisation.requireResourceScope({ ...actor, workspaceId, action: "connector:read" });
+    const items = await this.deps.reader.listConnectors(workspaceId);
+    const visible = await this.filter(actor, workspaceId, items.map((item) => [this.connectorScope(item)]), "connector:read");
+    return items.filter((_item, index) => visible[index]).map((item) => this.publicConnector(item));
+  }
+
+  async createConnector(actor: RequestActor, workspaceId: string,
+    input: ConnectorInput & Pick<Connector, "provider">): Promise<PublicConnector> {
+    await this.knowledgeScope(actor, workspaceId);
+    const proof = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "connector:update" });
+    this.validateConnector(input);
+    const now = this.deps.clock.now().toISOString();
+    const item: Connector = { id: this.deps.ids.next("connector"), workspaceId, provider: input.provider, name: input.name.trim(),
+      configuration: { ...input.configuration }, credentialReference: null, status: "active",
+      createdBy: actor.principalId, createdAt: now, updatedAt: now };
+    this.check(await this.deps.transactions.createConnector(item, this.event(actor, workspaceId, "connector:create", "connector", item.id),
+      proof, this.deps.clock), "created");
+    return this.publicConnector(item);
+  }
+
+  async updateConnector(actor: RequestActor, workspaceId: string, id: string, input: ConnectorInput | null): Promise<PublicConnector> {
+    await this.knowledgeScope(actor, workspaceId);
+    const previous = await this.connector(workspaceId, id);
+    const proof = this.combine(await this.requireProof(actor, workspaceId, "connector:update", this.connectorScope(previous)),
+      await this.requireProof(actor, workspaceId, "connector:read", this.connectorScope(previous)));
+    if (input) this.validateConnector(input);
+    const updated: Connector = { ...previous, ...(input ? { name: input.name.trim(), configuration: { ...input.configuration } }
+      : { status: "disabled" as const }), updatedAt: this.deps.clock.now().toISOString() };
+    this.check(await this.deps.transactions.updateConnector(previous, updated,
+      this.event(actor, workspaceId, input ? "connector:update" : "connector:disable", "connector", id), proof, this.deps.clock), "updated");
+    return this.publicConnector(updated);
+  }
+
+  async testConnector(actor: RequestActor, workspaceId: string, id: string) {
+    await this.knowledgeScope(actor, workspaceId);
+    const item = await this.connector(workspaceId, id);
+    await this.deps.authorisation.require({ ...actor, workspaceId, action: "connector:read", ...this.connectorScope(item) });
+    await this.deps.audit.record({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+      action: "connector:test", resourceType: "connector", resourceId: id, outcome: "success", requestId: actor.requestId });
+    return { simulated: true as const, status: item.status === "active" ? "succeeded" as const : "unavailable" as const,
+      message: item.status === "active" ? "Simulated connection succeeded; no external service was contacted."
+        : "Connector is disabled; no external service was contacted." };
+  }
+
+  async listSources(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeSource[]> {
+    await this.knowledgeScope(actor, workspaceId);
+    const items = await this.deps.reader.listSources(workspaceId);
+    const scopes = await Promise.all(items.map(async (item) => {
+      const related = await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, item);
+      return related && [this.sourceScope(item), ...related];
+    }));
+    const first = await this.visibleSources(actor, workspaceId, scopes);
+    const second = await this.visibleSources(actor, workspaceId, scopes);
+    if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
+    return items.filter((_item, index) => first.allowed[index] && second.allowed[index]);
+  }
+
+  async getSource(actor: RequestActor, workspaceId: string, id: string): Promise<KnowledgeSource> {
+    await this.knowledgeScope(actor, workspaceId);
+    const item = await this.source(workspaceId, id);
+    await this.requireSourceRead(actor, workspaceId, item);
+    return item;
+  }
+
+  async createSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<KnowledgeSource> {
+    this.validateSourceName(input.name);
+    const create = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:create" });
+    const related = await this.requireRelated(actor, workspaceId, input);
+    const now = this.deps.clock.now().toISOString();
+    const item: KnowledgeSource = { ...input, id: this.deps.ids.next("source"), workspaceId, name: input.name.trim(),
+      syncStatus: "not-synced", lastSyncedAt: null, lastSuccessfulSyncAt: null, createdBy: actor.principalId, createdAt: now, updatedAt: now };
+    this.check(await this.deps.transactions.createSource(item, this.event(actor, workspaceId, "knowledge-source:create", "knowledge-source", item.id),
+      this.combine(create, ...related), this.deps.clock), "created");
+    return item;
+  }
+
+  async updateSource(actor: RequestActor, workspaceId: string, id: string, input: SourceInput): Promise<KnowledgeSource> {
+    this.validateSourceName(input.name);
+    await this.knowledgeScope(actor, workspaceId);
+    const previous = await this.source(workspaceId, id);
+    const read = await this.requireSourceRead(actor, workspaceId, previous);
+    const update = await this.requireProof(actor, workspaceId, "knowledge:update", this.sourceScope(previous));
+    const related = await this.requireRelated(actor, workspaceId, input);
+    const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.syncStatus,
+      lastSyncedAt: previous.lastSyncedAt, lastSuccessfulSyncAt: previous.lastSuccessfulSyncAt,
+      createdBy: previous.createdBy, createdAt: previous.createdAt, updatedAt: this.deps.clock.now().toISOString() };
+    this.check(await this.deps.transactions.updateSource(previous, item,
+      this.event(actor, workspaceId, "knowledge-source:update", "knowledge-source", id), this.combine(update, ...read, ...related), this.deps.clock), "updated");
+    return item;
+  }
+
+  async previewSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{ simulated: true; items: PreviewItem[]; failures: string[] }> {
+    await this.knowledgeScope(actor, workspaceId);
+    const related = await this.requireRelated(actor, workspaceId, input);
+    const result = await this.acquire(actor, workspaceId, input);
+    const refreshed = await this.requireRelated(actor, workspaceId, input);
+    const proof = this.combine(...related, ...result.proofs, ...refreshed);
+    const now = this.deps.clock.now().getTime();
+    if (!Number.isFinite(now) || now < proof.evaluatedAt || (proof.validUntil !== null && proof.validUntil <= now)) {
+      throw new AuthorisationStateChangedError();
+    }
+    return { simulated: true, items: result.items, failures: result.failures };
+  }
+
+  async listSnapshots(actor: RequestActor, workspaceId: string, id: string): Promise<readonly SourceSnapshot[]> {
+    await this.knowledgeScope(actor, workspaceId);
+    const source = await this.source(workspaceId, id);
+    const before = await this.requireSourceRead(actor, workspaceId, source);
+    const snapshots = await this.deps.reader.listSnapshots(workspaceId, id);
+    const groups = await Promise.all(snapshots.map((snapshot) => this.snapshotScopes(workspaceId, snapshot)));
+    const first = await this.visibleSources(actor, workspaceId, groups);
+    const second = await this.visibleSources(actor, workspaceId, groups);
+    if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
+    const after = await this.requireSourceRead(actor, workspaceId, source);
+    if (JSON.stringify(await this.deps.reader.findSource(workspaceId, id)) !== JSON.stringify(source)) {
+      throw new PlatformConflictError("Source changed; retry");
+    }
+    const proof = this.combine(...before, ...after);
+    if (proof.revision !== second.revision) throw new AuthorisationStateChangedError();
+    const now = this.deps.clock.now().getTime();
+    if (!Number.isFinite(now) || now < proof.evaluatedAt || (proof.validUntil !== null && proof.validUntil <= now)) {
+      throw new AuthorisationStateChangedError();
+    }
+    return snapshots.filter((_item, index) => first.allowed[index] && second.allowed[index] &&
+      (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now));
+  }
+
+  async requireIngestionAccess(actor: RequestActor, workspaceId: string, sourceId: string, origin: KnowledgeSource,
+    snapshotIds: readonly string[], write: boolean) {
+    await this.knowledgeScope(actor, workspaceId);
+    const source = await this.source(workspaceId, sourceId);
+    if (origin.id !== source.id || origin.workspaceId !== workspaceId) throw new PlatformNotFoundError("Ingestion source not found");
+    const proofs = await this.requireSourceRead(actor, workspaceId, source);
+    proofs.push(...await this.requireRelated(actor, workspaceId, origin));
+    if (write) proofs.push(await this.requireProof(actor, workspaceId, "knowledge:update", this.sourceScope(source)));
+    const all = await this.deps.reader.listSnapshots(workspaceId, sourceId);
+    const snapshots = snapshotIds.map((id) => all.find((item) => item.id === id));
+    if (snapshots.some((item) => !item)) throw new PlatformNotFoundError("Ingestion snapshot not found");
+    const resolved = snapshots.filter((item): item is SourceSnapshot => !!item);
+    for (const snapshot of resolved) {
+      const scopes = await this.snapshotScopes(workspaceId, snapshot);
+      if (!scopes) throw new PlatformNotFoundError("Ingestion snapshot not found");
+      for (const scope of scopes) {
+        proofs.push(await this.requireProof(actor, workspaceId,
+          scope.resource.type === "connector" ? "connector:read" : "knowledge:read", scope));
+      }
+    }
+    const proof = this.combine(...proofs);
+    const now = this.deps.clock.now().getTime();
+    if (!Number.isFinite(now) || now < proof.evaluatedAt || (proof.validUntil !== null && proof.validUntil <= now)) {
+      throw new AuthorisationStateChangedError();
+    }
+    return { source, snapshots: resolved, proof };
+  }
+
+  async filterIngestion(actor: RequestActor, workspaceId: string,
+    entries: readonly { sourceId: string; origin: KnowledgeSource | null; snapshotIds: readonly string[] }[]): Promise<boolean[]> {
+    await this.knowledgeScope(actor, workspaceId);
+    const groups = await Promise.all(entries.map(async (entry) => {
+      const current = await this.deps.reader.findSource(workspaceId, entry.sourceId);
+      if (!current || !entry.origin || entry.origin.id !== current.id || entry.origin.workspaceId !== workspaceId) return null;
+      const related = await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, current);
+      const original = await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, entry.origin);
+      if (!related || !original) return null;
+      const snapshots = await this.deps.reader.listSnapshots(workspaceId, current.id);
+      const scopes = await Promise.all(entry.snapshotIds.map(async (id) => {
+        const snapshot = snapshots.find((item) => item.id === id);
+        return snapshot ? this.snapshotScopes(workspaceId, snapshot) : null;
+      }));
+      if (scopes.some((scope) => !scope)) return null;
+      return [this.sourceScope(current), ...related, ...original, ...scopes.flatMap((scope) => scope ?? [])];
+    }));
+    const first = await this.visibleSources(actor, workspaceId, groups);
+    const second = await this.visibleSources(actor, workspaceId, groups);
+    if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
+    const now = this.deps.clock.now().getTime();
+    if (!Number.isFinite(now)) throw new AuthorisationStateChangedError();
+    return entries.map((_entry, index) => !!first.allowed[index] && !!second.allowed[index] &&
+      (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now));
+  }
+
+  async syncSource(actor: RequestActor, workspaceId: string, id: string) {
+    await this.knowledgeScope(actor, workspaceId);
+    const previous = await this.source(workspaceId, id);
+    const read = await this.requireSourceRead(actor, workspaceId, previous);
+    const write = await this.requireProof(actor, workspaceId, "knowledge:update", this.sourceScope(previous));
+    const connector = previous.connectorId ? await this.connector(workspaceId, previous.connectorId) : null;
+    const existing = await this.deps.reader.listSnapshots(workspaceId, id);
+    const now = this.deps.clock.now().toISOString();
+    if (connector?.status === "disabled") {
+      const job: IngestionJob = { id: this.deps.ids.next("ingestion-job"), workspaceId, sourceId: id,
+        snapshotIds: [], status: "failed", currentStage: "failed", attempt: 1, progress: 0,
+        error: { code: "CONNECTOR_UNAVAILABLE", message: "The simulated connector is disabled." },
+        createdAt: now, startedAt: now, completedAt: now };
+      const updated: KnowledgeSource = { ...previous, syncStatus: "failed", lastSyncedAt: now, updatedAt: now };
+      this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: [], notes: [],
+        expectedSnapshotIds: existing.map((item) => item.id), snapshots: [], job,
+        audit: this.syncEvent(actor, workspaceId, id, "failure"), proof: this.combine(write, ...read) }, this.deps.clock), "updated");
+      return { outcome: "failed" as const, source: updated, snapshots: [], job };
+    }
+    const acquired = await this.acquire(actor, workspaceId, previous);
+    const snapshots: SourceSnapshot[] = [];
+    const currentSnapshots: SourceSnapshot[] = [];
+    for (const item of acquired.items) {
+      const last = existing.filter((snapshot) => snapshot.externalResourceId === item.externalResourceId).at(-1);
+      if (last && last.contentHash === item.contentHash && last.title === item.title && last.sourceLocator === item.sourceLocator &&
+          last.externalRevision === item.externalRevision && last.sourceUpdatedAt === item.sourceUpdatedAt &&
+          JSON.stringify(last.metadata) === JSON.stringify(item.metadata)) {
+        currentSnapshots.push(last);
+        continue;
+      }
+      const snapshot = { ...item, id: this.deps.ids.next("snapshot"), workspaceId, sourceId: id, capturedAt: now };
+      snapshots.push(snapshot);
+      currentSnapshots.push(snapshot);
+    }
+    const failed = acquired.failures.length > 0;
+    const shouldQueue = snapshots.length > 0 || (previous.syncStatus === "failed" && currentSnapshots.length > 0);
+    const job: IngestionJob | null = failed || shouldQueue ? {
+      id: this.deps.ids.next("ingestion-job"), workspaceId, sourceId: id,
+      snapshotIds: currentSnapshots.map((snapshot) => snapshot.id), status: failed ? "failed" : "queued",
+      currentStage: failed ? "failed" : "queued", attempt: 1, progress: 0,
+      error: failed ? { code: currentSnapshots.length ? "PARTIAL_IMPORT" : "IMPORT_FAILED",
+        message: acquired.failures.join("; ").slice(0, 1000) } : null,
+      createdAt: now, startedAt: failed ? now : null, completedAt: failed ? now : null
+    } : null;
+    const updated: KnowledgeSource = { ...previous, syncStatus: failed ? "failed" : "succeeded", lastSyncedAt: now,
+      lastSuccessfulSyncAt: failed ? previous.lastSuccessfulSyncAt : now, updatedAt: now };
+    this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: acquired.documents,
+      notes: acquired.notes, expectedSnapshotIds: existing.map((item) => item.id), snapshots, job,
+      audit: this.syncEvent(actor, workspaceId, id, failed ? "failure" : "success"),
+      proof: this.combine(write, ...read, ...acquired.proofs) }, this.deps.clock), "updated");
+    const outcome = failed ? (currentSnapshots.length ? "partial" as const : "failed" as const)
+      : snapshots.length ? "created" as const : shouldQueue ? "recovered" as const : "unchanged" as const;
+    return { outcome, source: updated, snapshots, job };
+  }
+
+  private async acquire(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{
+    items: PreviewItem[]; failures: string[]; proofs: AuthorisationWriteProof[]; documents: KnowledgeDocument[]; notes: QuickNote[];
+  }> {
+    const items: PreviewItem[] = [];
+    const proofs: AuthorisationWriteProof[] = [];
+    const documents: KnowledgeDocument[] = [];
+    const notes: QuickNote[] = [];
+    const failures: string[] = [];
+    if (input.type === "collection") {
+      const candidates = (await this.deps.knowledge.listDocuments(workspaceId))
+        .filter((document) => document.collectionId === input.configuration.collectionId && document.status !== "archived" &&
+          document.currentDraftRevisionId !== null);
+      const groups = await Promise.all(candidates.map((document) => this.documentScopes(workspaceId, document)));
+      const first = await this.visibleSources(actor, workspaceId, groups);
+      const second = await this.visibleSources(actor, workspaceId, groups);
+      if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
+      for (let index = 0; index < candidates.length; index++) {
+        const document = candidates[index]!;
+        const scopes = groups[index];
+        if (!scopes || !first.allowed[index] || !second.allowed[index]) continue;
+        const revisions = await this.deps.knowledge.listRevisions(workspaceId, document.id);
+        const revision = revisions.find((item) => item.id === document.currentDraftRevisionId);
+        if (!revision) throw new PlatformConflictError("Current document revision is unavailable");
+        proofs.push(...await Promise.all(scopes.map((scope) => this.requireProof(actor, workspaceId, "knowledge:read", scope))));
+        documents.push(document);
+        if (document.sourceNote) {
+          const note = await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
+          if (!note) throw new PlatformConflictError("Document source note is unavailable");
+          notes.push(note);
+        }
+        items.push({ externalResourceId: document.id, sourceLocator: `document:${document.id}`,
+          externalRevision: revision.id, title: document.title, content: revision.markdown, contentHash: revision.contentHash,
+          sourceUpdatedAt: document.updatedAt, metadata: { kind: "document", resourceId: document.id,
+            collectionId: document.collectionId, ...(document.sourceNote ? { sourceNoteId: document.sourceNote.id } : {}) } });
+      }
+    } else if (input.type === "quick-notes") {
+      for (const id of input.configuration.noteIds) {
+        const note = await this.deps.knowledge.findQuickNote(workspaceId, id);
+        if (!note) throw new PlatformNotFoundError("Source selection not found");
+        proofs.push(await this.requireProof(actor, workspaceId, "knowledge:read", {
+          resource: { id: note.id, workspaceId, type: "quick-note" }
+        }));
+        notes.push(note);
+        items.push({ externalResourceId: note.id, sourceLocator: `note:${note.id}`, externalRevision: String(note.version),
+          title: note.title, content: note.content, contentHash: await hash(note.content), sourceUpdatedAt: note.updatedAt,
+          metadata: { kind: "quick-note", resourceId: note.id } });
+      }
+    } else if (input.type === "git") {
+      const connector = await this.connector(workspaceId, input.connectorId);
+      if (connector.status !== "active") throw new PlatformConflictError("Simulated connector is disabled");
+      const { repository, branch, directory, filePaths, extensions } = input.configuration;
+      const selected = [...new Set(filePaths.length ? filePaths : ["README.md", "docs/checkout.md"])].filter((path) =>
+        (!directory || path === directory || path.startsWith(`${directory.replace(/\/$/, "")}/`)) &&
+        (!extensions.length || extensions.some((extension) => path.endsWith(extension))));
+      for (const path of selected) {
+        if (path !== "README.md" && path !== "docs/checkout.md") {
+          failures.push(`Synthetic file unavailable: ${path}`.slice(0, 1000));
+          continue;
+        }
+        const externalResourceId = await hash(JSON.stringify({ repository, branch, path }));
+        const content = "# Synthetic Git content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n";
+        items.push({ externalResourceId, sourceLocator: `simulated:git:${externalResourceId}`, externalRevision: "fixture-1",
+          title: path, content, contentHash: await hash(content), sourceUpdatedAt: null,
+          metadata: { kind: "connector", resourceId: connector.id, filePath: path } });
+      }
+    } else {
+      const connector = await this.connector(workspaceId, input.connectorId);
+      if (connector.status !== "active") throw new PlatformConflictError("Simulated connector is disabled");
+      const selection = JSON.stringify({ type: input.type, configuration: input.configuration });
+      const externalResourceId = await hash(selection);
+      const content = `# Synthetic ${input.type} content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n`;
+      items.push({ externalResourceId, sourceLocator: `simulated:${input.type}:${externalResourceId}`, externalRevision: "fixture-1",
+        title: input.name, content, contentHash: await hash(content), sourceUpdatedAt: null,
+        metadata: { kind: "connector", resourceId: connector.id } });
+    }
+    return { items, failures, proofs, documents, notes };
+  }
+
+  private async documentScopes(workspaceId: string, document: KnowledgeDocument): Promise<ResourceScope[] | null> {
+    const collection = await this.deps.knowledge.findCollection(workspaceId, document.collectionId);
+    if (!collection || collection.organisationId !== document.organisationId) return null;
+    const note = document.sourceNote && await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
+    if (document.sourceNote && !note) return null;
+    return [{
+      resource: { id: document.id, workspaceId, type: "knowledge-document" },
+      parentResource: { id: collection.id, workspaceId, type: "knowledge-collection" },
+      ...(note ? { sourceResource: { id: note.id, workspaceId, type: "quick-note" as const } } : {})
+    }];
+  }
+
+  private async snapshotScopes(workspaceId: string, snapshot: SourceSnapshot): Promise<ResourceScope[] | null> {
+    const { kind, resourceId, collectionId, sourceNoteId } = snapshot.metadata;
+    if (!resourceId) return null;
+    if (kind === "connector") {
+      const connector = await this.deps.reader.findConnector(workspaceId, resourceId);
+      return connector ? [this.connectorScope(connector)] : null;
+    }
+    if (kind === "quick-note") {
+      const note = await this.deps.knowledge.findQuickNote(workspaceId, resourceId);
+      return note ? [{ resource: { id: note.id, workspaceId, type: "quick-note" } }] : null;
+    }
+    if (kind === "document") {
+      const document = await this.deps.knowledge.findDocument(workspaceId, resourceId);
+      if (!document || document.collectionId !== collectionId || (document.sourceNote?.id ?? undefined) !== sourceNoteId) return null;
+      return this.documentScopes(workspaceId, document);
+    }
+    return null;
+  }
+
+  private syncEvent(actor: RequestActor, workspaceId: string, resourceId: string, outcome: "success" | "failure") {
+    return this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+      action: "knowledge-source:sync", resourceType: "knowledge-source", resourceId, outcome, requestId: actor.requestId });
+  }
+
+  private async knowledgeScope(actor: RequestActor, workspaceId: string) {
+    return this.deps.authorisation.requireResourceScope({ ...actor, workspaceId, action: "knowledge:read" });
+  }
+  private async connector(workspaceId: string, id: string): Promise<Connector> {
+    const item = await this.deps.reader.findConnector(workspaceId, id);
+    if (!item) throw new PlatformNotFoundError("Connector not found");
+    return item;
+  }
+  private async source(workspaceId: string, id: string): Promise<KnowledgeSource> {
+    const item = await this.deps.reader.findSource(workspaceId, id);
+    if (!item) throw new PlatformNotFoundError("Source not found");
+    return item;
+  }
+  private connectorScope(item: Connector): ResourceScope {
+    return { resource: { id: item.id, workspaceId: item.workspaceId, type: "connector" } };
+  }
+  private sourceScope(item: KnowledgeSource): ResourceScope {
+    return { resource: { id: item.id, workspaceId: item.workspaceId, type: "knowledge-source" } };
+  }
+  private async requireRelated(actor: RequestActor, workspaceId: string, input: SourceSelection): Promise<AuthorisationWriteProof[]> {
+    const scopes = await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, input);
+    if (!scopes) throw new PlatformNotFoundError("Source selection not found");
+    return Promise.all(scopes.map((scope) => this.requireProof(actor, workspaceId,
+      scope.resource.type === "connector" ? "connector:read" : "knowledge:read", scope)));
+  }
+  private async requireSourceRead(actor: RequestActor, workspaceId: string, source: KnowledgeSource): Promise<AuthorisationWriteProof[]> {
+    const own = await this.requireProof(actor, workspaceId, "knowledge:read", this.sourceScope(source));
+    return [own, ...await this.requireRelated(actor, workspaceId, source)];
+  }
+  private requireProof(actor: RequestActor, workspaceId: string, action: Permission, scope: ResourceScope) {
+    return this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action, ...scope });
+  }
+  private async filter(actor: RequestActor, workspaceId: string, scopes: readonly ResourceScope[][], action: Permission) {
+    const request = { ...actor, workspaceId, action };
+    const flattened = scopes.flat();
+    const first = await this.deps.authorisation.evaluateResources(request, flattened);
+    const second = await this.deps.authorisation.evaluateResources(request, flattened);
+    if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
+    return flattened.map((_scope, index) => !!first.decisions[index]?.allowed && !!second.decisions[index]?.allowed);
+  }
+  private async visibleSources(actor: RequestActor, workspaceId: string, groups: readonly (ResourceScope[] | null)[]) {
+    const base = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "knowledge:read" });
+    const decisions = await Promise.all(groups.map(async (group) => {
+      if (!group) return null;
+      const results = await Promise.all(group.map((scope) => this.deps.authorisation.evaluateWithValidity({
+        ...actor, workspaceId, action: scope.resource.type === "connector" ? "connector:read" : "knowledge:read", ...scope
+      })));
+      if (results.some((result) => result.revision !== base.revision)) throw new AuthorisationStateChangedError();
+      return results;
+    }));
+    const now = this.deps.clock.now().getTime();
+    if (!Number.isFinite(now) || now < base.evaluatedAt ||
+        decisions.some((group) => group?.some((result) => now < result.evaluatedAt))) throw new AuthorisationStateChangedError();
+    const allowed = decisions.map((group) => !!group && group.every((result) => result.decision.allowed &&
+      (result.validUntil === null || result.validUntil > now)));
+    const deadlines = decisions.map((group) => {
+      const values = group?.map((result) => result.validUntil).filter((value): value is number => value !== null) ?? [];
+      return values.length ? Math.min(...values) : null;
+    });
+    return { revision: base.revision, allowed, deadlines };
+  }
+  private combine(...proofs: AuthorisationWriteProof[]): AuthorisationWriteProof {
+    const [first, ...rest] = proofs;
+    if (!first || rest.some((proof) => proof.revision !== first.revision)) throw new AuthorisationStateChangedError();
+    const deadlines = proofs.map((proof) => proof.validUntil).filter((value): value is number => value !== null);
+    return { revision: first.revision, evaluatedAt: Math.max(...proofs.map((proof) => proof.evaluatedAt)),
+      validUntil: deadlines.length ? Math.min(...deadlines) : null };
+  }
+  private publicConnector(item: Connector): PublicConnector {
+    const { credentialReference: _reference, ...result } = item;
+    return result;
+  }
+  private validateConnector(input: ConnectorInput) {
+    if (!input.name.trim() || input.name.trim().length > 200 || input.configuration.accountLabel.length > 200) {
+      throw new PlatformInvalidInputError("Invalid connector");
+    }
+  }
+  private validateSourceName(name: string) {
+    if (!name.trim() || name.trim().length > 200) throw new PlatformInvalidInputError("Invalid source name");
+  }
+  private check(result: PlatformWriteResult, expected: "created" | "updated") {
+    if (result === expected) return;
+    if (result === "not_found") throw new PlatformNotFoundError("Resource not found");
+    throw new PlatformConflictError("Resource or access changed; retry");
+  }
+  private event(actor: RequestActor, workspaceId: string, action: AuditInput["action"],
+    resourceType: "connector" | "knowledge-source", resourceId: string) {
+    return this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+      action, resourceType, resourceId, outcome: "success", requestId: actor.requestId });
+  }
+}

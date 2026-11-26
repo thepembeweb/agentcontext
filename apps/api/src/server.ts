@@ -1,10 +1,12 @@
 import Fastify from "fastify";
 import { apiContract, ApiError } from "@agentcontext/contracts";
 import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
-import { executeOperation, MAX_BODY_BYTES, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
+import { executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
 import type { AccountRecord, Clock } from "@agentcontext/ports";
+import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 import { openIdentityStore } from "./bootstrap";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
+import { runRefineryGraph } from "@agentcontext/agent-framework";
 
 const demoHasher = new ScryptPasswordHasher();
 const demoTokens = new CryptoSessionTokenProvider();
@@ -17,6 +19,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     try {
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
+        refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})
       });
@@ -50,7 +53,20 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     workspaces: async () => (await runtime).state.workspaces,
     users: async () => (await runtime).state.users,
     governance: async () => (await runtime).state.governance,
-    grants: async () => (await runtime).state.resourceGrants
+    grants: async () => (await runtime).state.resourceGrants,
+    knowledge: async () => (await runtime).state.knowledge,
+    sources: async () => (await runtime).state.sources,
+    ingestion: async () => (await runtime).state.ingestion,
+    refinery: async () => (await runtime).state.refinery,
+    runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
+      const current = await runtime;
+      return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));
+    },
+    runRefinery: async (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
+      prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => {
+      const current = await runtime;
+      return current.runRefinery(workspaceId, (state) => authenticate(state.authentication), prepare);
+    }
   };
 
   app.removeContentTypeParser("application/json");
@@ -91,7 +107,8 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
           requestId: request.id
         };
         const current = await runtime;
-        const result = await current.run(() => executeOperation(operation, requestData, deps));
+        const result = operationCoordinatesExecution(operation) ? await executeOperation(operation, requestData, deps)
+          : await current.run(() => executeOperation(operation, requestData, deps), operationWorkspaceScope(operation, requestData.params));
         const cookies = responseCookies(result.cookies, request.protocol === "https", true);
         if (cookies.length > 0) reply.header("set-cookie", cookies);
         reply.header("cache-control", "no-store");

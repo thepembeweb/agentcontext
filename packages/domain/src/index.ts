@@ -15,3 +15,5 @@ export interface Agent {
 
 export type DemoPrincipal = (typeof DemoPrincipals)[number];
 export * from "./identity";
+export * from "./knowledge";
+export * from "./knowledge-resources";

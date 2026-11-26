@@ -15,10 +15,14 @@ export class GovernanceService {
     return rolePermissions;
   }
 
-  async events(actor: RequestActor, input: { offset: number; limit: number; workspaceId?: string; action?: string }): Promise<{ items: readonly AuditEvent[]; total: number }> {
+  async events(actor: RequestActor, input: {
+    offset: number; limit: number; workspaceId?: string; action?: string; resourceType?: string; resourceId?: string;
+  }): Promise<{ items: readonly AuditEvent[]; total: number }> {
     await this.requireAuditScope(actor, input.workspaceId);
     const events = (await this.deps.audit.listByOrganisation(actor.organisationId))
-      .filter((event) => (!input.workspaceId || event.workspaceId === input.workspaceId) && (!input.action || event.action === input.action))
+      .filter((event) => (!input.workspaceId || event.workspaceId === input.workspaceId) &&
+        (!input.action || event.action === input.action) && (!input.resourceType || event.resourceType === input.resourceType) &&
+        (!input.resourceId || event.resourceId === input.resourceId))
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id));
     return { items: events.slice(input.offset, input.offset + input.limit), total: events.length };
   }

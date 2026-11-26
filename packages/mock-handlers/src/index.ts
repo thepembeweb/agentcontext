@@ -2,9 +2,10 @@ import { http, HttpResponse } from "msw";
 import { apiContract } from "@agentcontext/contracts";
 import { BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
 import {
-  executeOperation, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
+  executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
 } from "@agentcontext/transport";
 import type { Clock } from "@agentcontext/ports";
+import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 
 export function createContractHandler(
   route: { method: string; path: string },
@@ -84,13 +85,27 @@ export function createMockHandlers(clock: Clock = new SystemClock()) {
     workspaces: async () => (await getRuntime()).state.workspaces,
     users: async () => (await getRuntime()).state.users,
     governance: async () => (await getRuntime()).state.governance,
-    grants: async () => (await getRuntime()).state.resourceGrants
+    grants: async () => (await getRuntime()).state.resourceGrants,
+    knowledge: async () => (await getRuntime()).state.knowledge,
+    sources: async () => (await getRuntime()).state.sources,
+    ingestion: async () => (await getRuntime()).state.ingestion,
+    refinery: async () => (await getRuntime()).state.refinery,
+    runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
+      const current = await getRuntime();
+      return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));
+    },
+    runRefinery: async (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
+      prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => {
+      const current = await getRuntime();
+      return current.runRefinery(workspaceId, (state) => authenticate(state.authentication), prepare);
+    }
   };
   return (Object.keys(apiContract) as Operation[]).map((operation) => {
     const route = apiContract[operation];
     return createContractHandler(route, async (request) => {
       const current = await getRuntime();
-      return current.run(() => executeOperation(operation, request, deps));
+      return operationCoordinatesExecution(operation) ? executeOperation(operation, request, deps)
+        : current.run(() => executeOperation(operation, request, deps), operationWorkspaceScope(operation, request.params));
     });
   });
 }

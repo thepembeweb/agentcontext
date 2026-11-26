@@ -1,0 +1,278 @@
+import type { DocumentProvenance } from "./knowledge";
+
+export const QuickNoteStatuses = ["active", "archived"] as const;
+export const KnowledgeSourceTypes = ["collection", "quick-notes", "confluence", "jira", "git"] as const;
+export const ConnectorProviders = ["confluence", "jira", "github"] as const;
+export const ConnectorStatuses = ["active", "disabled"] as const;
+export const SourceSyncStatuses = ["not-synced", "syncing", "succeeded", "failed"] as const;
+export const IngestionJobStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
+export const IngestionStages = [
+  "queued", "fetching", "normalising", "extracting", "analysing", "ready-for-refinement",
+  "completed", "failed", "cancelled"
+] as const;
+export const VerificationStatuses = ["unverified", "supported", "disputed", "verified", "rejected"] as const;
+export const RefinementSessionStatuses = ["active", "awaiting-answer", "in-review", "completed", "cancelled"] as const;
+export const PublicationStatuses = ["published", "superseded", "archived"] as const;
+export const RetrievalStrategies = ["lexical", "vector", "hybrid"] as const;
+export const EvaluationRunStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
+
+export interface QuickNote {
+  id: string;
+  workspaceId: string;
+  title: string;
+  content: string;
+  tags: string[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  status: (typeof QuickNoteStatuses)[number];
+  version: number;
+}
+
+export type SourceSelection =
+  | { type: "collection"; connectorId: null; configuration: { collectionId: string } }
+  | { type: "quick-notes"; connectorId: null; configuration: { noteIds: string[] } }
+  | { type: "confluence"; connectorId: string; configuration: { pageUrl: string | null; space: string | null; pageId: string | null; includeChildren: boolean } }
+  | { type: "jira"; connectorId: string; configuration: { project: string; issue: string | null; jql: string | null; issueType: string | null } }
+  | { type: "git"; connectorId: string; configuration: { repository: string; branch: string; directory: string; filePaths: string[]; extensions: string[] } };
+
+export type KnowledgeSource = SourceSelection & {
+  id: string;
+  workspaceId: string;
+  name: string;
+  syncStatus: (typeof SourceSyncStatuses)[number];
+  lastSyncedAt: string | null;
+  lastSuccessfulSyncAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+// Connector credentials and references remain server-side; only the public view is a DTO.
+export interface Connector {
+  id: string;
+  workspaceId: string;
+  provider: (typeof ConnectorProviders)[number];
+  name: string;
+  configuration: { accountLabel: string };
+  credentialReference: string | null;
+  status: (typeof ConnectorStatuses)[number];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export type PublicConnector = Omit<Connector, "credentialReference">;
+
+export interface SourceSnapshot {
+  id: string;
+  workspaceId: string;
+  sourceId: string;
+  externalResourceId: string;
+  sourceLocator: string;
+  externalRevision: string | null;
+  title: string;
+  content: string;
+  contentHash: string;
+  capturedAt: string;
+  sourceUpdatedAt: string | null;
+  metadata: Record<string, string>;
+}
+
+export interface IngestionJob {
+  id: string;
+  workspaceId: string;
+  sourceId: string;
+  snapshotIds: string[];
+  status: (typeof IngestionJobStatuses)[number];
+  currentStage: (typeof IngestionStages)[number];
+  attempt: number;
+  progress: number;
+  error: { code: string; message: string } | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface IngestionOutput {
+  jobId: string;
+  workspaceId: string;
+  sources: { snapshotId: string; title: string; content: string; sourceLocator: string; sourceRevision: string | null;
+    metadata: Record<string, string> }[];
+  claims: { statement: string; snapshotId: string; excerpt: string }[];
+  entities: { name: string; snapshotIds: string[] }[];
+  contradictions: { description: string; snapshotIds: string[] }[];
+  gaps: string[];
+  questions: string[];
+}
+
+export interface Claim {
+  id: string;
+  workspaceId: string;
+  refinementSessionId: string;
+  statement: string;
+  classification: "source" | "interview" | "inferred";
+  verificationStatus: (typeof VerificationStatuses)[number];
+  evidenceIds: string[];
+  createdAt: string;
+}
+
+export type Evidence = {
+  id: string;
+  workspaceId: string;
+  capturedAt: string;
+  verificationStatus: (typeof VerificationStatuses)[number];
+} & (
+  | { type: "source"; sourceSnapshotId: string; sourceLocator: string; sourceRevision: string | null; sourceExcerpt: string; interviewAnswerId: null }
+  | { type: "interview"; sourceSnapshotId: null; sourceLocator: null; sourceRevision: null; sourceExcerpt: null; interviewAnswerId: string }
+  | { type: "inferred"; sourceSnapshotId: null; sourceLocator: null; sourceRevision: null; sourceExcerpt: null; interviewAnswerId: null }
+);
+
+export interface RefinementQuestion {
+  id: string;
+  text: string;
+  rationale: string;
+}
+export interface RefinementAnswer {
+  id: string;
+  questionId: string;
+  text: string;
+  answeredBy: string;
+  answeredAt: string;
+}
+export interface RefinementSession {
+  id: string;
+  workspaceId: string;
+  title: string;
+  objective: string;
+  sourceSnapshotIds: string[];
+  status: (typeof RefinementSessionStatuses)[number];
+  currentStage: string;
+  questions: RefinementQuestion[];
+  answers: RefinementAnswer[];
+  claimIds: string[];
+  evidenceIds: string[];
+  unresolvedGapIds: string[];
+  draftRevisionId: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RefineryAssessment = {
+  id: string;
+  targetId: string;
+  rationale: string;
+  evidenceIds: string[];
+  reviewedBy: string;
+  reviewedAt: string;
+} & (
+  | { target: "claim"; status: (typeof VerificationStatuses)[number] }
+  | { target: "gap" | "contradiction"; status: "open" | "resolved" }
+);
+
+export interface RefineryRecord {
+  session: RefinementSession;
+  ingestionJobId: string;
+  source: IngestionOutput;
+  claims: Claim[];
+  evidence: Evidence[];
+  gaps: string[];
+  gapIds: string[];
+  contradictions: IngestionOutput["contradictions"];
+  contradictionIds: string[];
+  questionEvidence: { target: "gap" | "contradiction"; targetId: string; evidenceId: string }[];
+  assessments: RefineryAssessment[];
+  promptMode: "scripted" | "manual" | null;
+  draftMarkdown: string | null;
+  version: number;
+}
+
+export interface Publication {
+  id: string;
+  workspaceId: string;
+  documentId: string;
+  revisionId: string;
+  approvedBy: string;
+  publishedBy: string;
+  publishedAt: string;
+  status: (typeof PublicationStatuses)[number];
+}
+
+export interface KnowledgeChunk {
+  id: string;
+  workspaceId: string;
+  collectionId: string;
+  documentId: string;
+  revisionId: string;
+  publicationId: string;
+  content: string;
+  headingPath: string[];
+  ordinal: number;
+  contentHash: string;
+  metadata: Record<string, string>;
+  provenance: DocumentProvenance[];
+  embeddingReference: string | null;
+  indexVersion: string;
+}
+
+export interface KnowledgeCitation {
+  workspaceId: string;
+  collectionId: string;
+  documentId: string;
+  revisionId: string;
+  chunkId: string;
+  headingPath: string[];
+  excerpt: string;
+  provenance: DocumentProvenance[];
+}
+export interface RetrievalResult {
+  chunkId: string;
+  documentId: string;
+  revisionId: string;
+  title: string;
+  excerpt: string;
+  lexicalScore: number | null;
+  vectorScore: number | null;
+  fusionScore: number | null;
+  rerankScore: number | null;
+  rank: number;
+  citation: KnowledgeCitation;
+}
+
+export interface EvaluationCase {
+  id: string;
+  query: string;
+  relevanceLabels: { documentId: string; chunkId: string | null; relevance: number }[];
+  expectedCitationRevisionIds: string[];
+  expectedEvidenceAvailability: "sufficient" | "insufficient";
+  principalId: string;
+}
+export interface EvaluationDataset {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  version: number;
+  cases: EvaluationCase[];
+  createdBy: string;
+  createdAt: string;
+}
+export interface RetrievalMetrics {
+  precisionAtK: number | null;
+  recallAtK: number | null;
+  hitRateAtK: number | null;
+  reciprocalRank: number | null;
+  ndcgAtK: number | null;
+}
+export interface EvaluationRun {
+  id: string;
+  workspaceId: string;
+  datasetId: string;
+  datasetVersion: number;
+  retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number };
+  status: (typeof EvaluationRunStatuses)[number];
+  results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null }[];
+  aggregateMetrics: RetrievalMetrics | null;
+  createdAt: string;
+  completedAt: string | null;
+}

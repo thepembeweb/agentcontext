@@ -6,6 +6,13 @@ import {
   DecisionResponse, DemoScenariosResponse, EvaluatePermissionInput, GovernanceOverviewResponse, GrantResponse, GrantsResponse, HealthResponse,
   MembersResponse, PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput,
   UpdateWorkspaceInput, UsersResponse, WorkspaceResponse, WorkspacesResponse,
+  ArchiveDocumentInput, CollectionInput, CollectionResponse, CollectionsResponse, CreateDocumentInput, DocumentResponse,
+  DocumentsResponse, RestoreDocumentInput, RevisionsResponse, SaveDocumentInput,
+  ArchiveQuickNoteInput, PromoteQuickNoteInput, QuickNoteInput, QuickNoteResponse, QuickNotesResponse, UpdateQuickNoteInput,
+  ConnectorCreateInput, ConnectorUpdateInput, ConnectorResponse, ConnectorsResponse, ConnectorTestResponse,
+  KnowledgeSourceInput, KnowledgeSourceResponse, KnowledgeSourcesResponse, SourcePreviewResponse, SourceSnapshotsResponse, SourceSyncResponse,
+  IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse,
+  RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
 } from "@agentcontext/contracts";
 
@@ -106,6 +113,238 @@ export class AgentContextApiClient {
     return WorkspacesResponse.parse(response.body).data;
   }
 
+  async listCollections(id: string) {
+    const response = await this.client.listCollections({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return CollectionsResponse.parse(response.body).data;
+  }
+
+  async listConnectors(id: string) {
+    const response = await this.client.listConnectors({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorsResponse.parse(response.body).data;
+  }
+  async createConnector(id: string, input: z.infer<typeof ConnectorCreateInput>) {
+    const response = await this.client.createConnector({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorResponse.parse(response.body).data;
+  }
+  async updateConnector(id: string, connectorId: string, input: z.infer<typeof ConnectorUpdateInput>) {
+    const response = await this.client.updateConnector({ params: { id, connectorId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorResponse.parse(response.body).data;
+  }
+  async disableConnector(id: string, connectorId: string) {
+    const response = await this.client.disableConnector({ params: { id, connectorId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorResponse.parse(response.body).data;
+  }
+  async testConnector(id: string, connectorId: string) {
+    const response = await this.client.testConnector({ params: { id, connectorId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return ConnectorTestResponse.parse(response.body).data;
+  }
+  async listSources(id: string) {
+    const response = await this.client.listSources({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeSourcesResponse.parse(response.body).data;
+  }
+  async getSource(id: string, sourceId: string) {
+    const response = await this.client.getSource({ params: { id, sourceId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeSourceResponse.parse(response.body).data;
+  }
+  async createSource(id: string, input: z.infer<typeof KnowledgeSourceInput>) {
+    const response = await this.client.createSource({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeSourceResponse.parse(response.body).data;
+  }
+  async updateSource(id: string, sourceId: string, input: z.infer<typeof KnowledgeSourceInput>) {
+    const response = await this.client.updateSource({ params: { id, sourceId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeSourceResponse.parse(response.body).data;
+  }
+  async previewSource(id: string, input: z.infer<typeof KnowledgeSourceInput>) {
+    const response = await this.client.previewSource({ params: { id }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return SourcePreviewResponse.parse(response.body).data;
+  }
+  async syncSource(id: string, sourceId: string) {
+    const response = await this.client.syncSource({ params: { id, sourceId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return SourceSyncResponse.parse(response.body).data;
+  }
+  async listSourceSnapshots(id: string, sourceId: string) {
+    const response = await this.client.listSourceSnapshots({ params: { id, sourceId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return SourceSnapshotsResponse.parse(response.body).data;
+  }
+  async listIngestionJobs(id: string) {
+    const response = await this.client.listIngestionJobs({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionJobsResponse.parse(response.body).data;
+  }
+  async listRefinementSessions(id: string) {
+    const response = await this.client.listRefinementSessions({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineriesResponse.parse(response.body).data;
+  }
+  async getRefinementSession(id: string, sessionId: string) {
+    const response = await this.client.getRefinementSession({ params: { id, sessionId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async createRefinementSession(id: string, input: z.infer<typeof RefineryCreateInput>) {
+    const response = await this.client.createRefinementSession({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async answerRefinementQuestion(id: string, sessionId: string, input: z.infer<typeof RefineryAnswerInput>) {
+    const response = await this.client.answerRefinementQuestion({ params: { id, sessionId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async assessRefinementEvidence(id: string, sessionId: string, input: z.infer<typeof RefineryAssessmentInput>) {
+    const response = await this.client.assessRefinementEvidence({ params: { id, sessionId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async generateRefinementDraft(id: string, sessionId: string, expectedVersion: number) {
+    const response = await this.client.generateRefinementDraft({ params: { id, sessionId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async editRefinementDraft(id: string, sessionId: string, markdown: string, expectedVersion: number) {
+    const response = await this.client.editRefinementDraft({ params: { id, sessionId }, body: { markdown, expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async reviewRefinementDraft(id: string, sessionId: string, expectedVersion: number) {
+    const response = await this.client.reviewRefinementDraft({ params: { id, sessionId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async cancelRefinementSession(id: string, sessionId: string, expectedVersion: number) {
+    const response = await this.client.cancelRefinementSession({ params: { id, sessionId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RefineryResponse.parse(response.body).data;
+  }
+  async getIngestionJob(id: string, jobId: string) {
+    const response = await this.client.getIngestionJob({ params: { id, jobId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionJobResponse.parse(response.body).data;
+  }
+  async getIngestionOutput(id: string, jobId: string) {
+    const response = await this.client.getIngestionOutput({ params: { id, jobId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionOutputResponse.parse(response.body).data;
+  }
+  async runIngestionJob(id: string, jobId: string) {
+    const response = await this.client.runIngestionJob({ params: { id, jobId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionJobResponse.parse(response.body).data;
+  }
+  async retryIngestionJob(id: string, jobId: string) {
+    const response = await this.client.retryIngestionJob({ params: { id, jobId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionJobResponse.parse(response.body).data;
+  }
+  async cancelIngestionJob(id: string, jobId: string) {
+    const response = await this.client.cancelIngestionJob({ params: { id, jobId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return IngestionJobResponse.parse(response.body).data;
+  }
+
+  async listQuickNotes(id: string) {
+    const response = await this.client.listQuickNotes({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return QuickNotesResponse.parse(response.body).data;
+  }
+
+  async getQuickNote(id: string, noteId: string) {
+    const response = await this.client.getQuickNote({ params: { id, noteId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return QuickNoteResponse.parse(response.body).data;
+  }
+
+  async createQuickNote(id: string, input: z.infer<typeof QuickNoteInput>) {
+    const response = await this.client.createQuickNote({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return QuickNoteResponse.parse(response.body).data;
+  }
+
+  async updateQuickNote(id: string, noteId: string, input: z.infer<typeof UpdateQuickNoteInput>) {
+    const response = await this.client.updateQuickNote({ params: { id, noteId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return QuickNoteResponse.parse(response.body).data;
+  }
+
+  async archiveQuickNote(id: string, noteId: string, input: z.infer<typeof ArchiveQuickNoteInput>) {
+    const response = await this.client.archiveQuickNote({ params: { id, noteId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return QuickNoteResponse.parse(response.body).data;
+  }
+
+  async promoteQuickNote(id: string, noteId: string, input: z.infer<typeof PromoteQuickNoteInput>) {
+    const response = await this.client.promoteQuickNote({ params: { id, noteId }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
+  }
+
+  async createCollection(id: string, input: z.infer<typeof CollectionInput>) {
+    const response = await this.client.createCollection({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return CollectionResponse.parse(response.body).data;
+  }
+
+  async updateCollection(id: string, collectionId: string, input: z.infer<typeof CollectionInput>) {
+    const response = await this.client.updateCollection({ params: { id, collectionId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return CollectionResponse.parse(response.body).data;
+  }
+
+  async archiveCollection(id: string, collectionId: string) {
+    const response = await this.client.archiveCollection({ params: { id, collectionId }, body: {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return CollectionResponse.parse(response.body).data;
+  }
+
+  async listDocuments(id: string) {
+    const response = await this.client.listDocuments({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentsResponse.parse(response.body).data;
+  }
+
+  async createDocument(id: string, input: z.infer<typeof CreateDocumentInput>) {
+    const response = await this.client.createDocument({ params: { id }, body: input });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
+  }
+
+  async saveDocument(id: string, documentId: string, input: z.infer<typeof SaveDocumentInput>) {
+    const response = await this.client.saveDocument({ params: { id, documentId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
+  }
+
+  async listDocumentRevisions(id: string, documentId: string) {
+    const response = await this.client.listDocumentRevisions({ params: { id, documentId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return RevisionsResponse.parse(response.body).data;
+  }
+
+  async restoreDocument(id: string, documentId: string, input: z.infer<typeof RestoreDocumentInput>) {
+    const response = await this.client.restoreDocument({ params: { id, documentId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
+  }
+
+  async archiveDocument(id: string, documentId: string, input: z.infer<typeof ArchiveDocumentInput>) {
+    const response = await this.client.archiveDocument({ params: { id, documentId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DocumentResponse.parse(response.body).data;
+  }
+
   async createWorkspace(input: z.infer<typeof CreateWorkspaceInput>) {
     const response = await this.client.createWorkspace({ body: input });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
@@ -203,7 +442,9 @@ export class AgentContextApiClient {
     return GovernanceOverviewResponse.parse(response.body).data;
   }
 
-  async listAuditEvents(query: { offset: number; limit: number; workspaceId?: string; action?: string }) {
+  async listAuditEvents(query: {
+    offset: number; limit: number; workspaceId?: string; action?: string; resourceType?: string; resourceId?: string;
+  }) {
     const response = await this.client.listAuditEvents({ query });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return AuditEventsResponse.parse(response.body).data;

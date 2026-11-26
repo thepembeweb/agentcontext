@@ -46,7 +46,7 @@ async function setup() {
   return {
     store,
     service: new ResourceGrantService({
-      agents: new InMemoryAgentRepository(), workspaces: store.workspaces, grants: store.grants,
+      agents: new InMemoryAgentRepository(), knowledge: store.knowledge, sources: store.sources, workspaces: store.workspaces, grants: store.grants,
       transactions: store, authorisation, clock, ids, audit
     })
   };

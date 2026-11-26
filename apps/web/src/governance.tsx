@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
-import { AgentContextApiClient } from "@agentcontext/api-client";
+import { useEffect, useState, type FormEvent } from "react";
+import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { CreateGrantInput, CreateWorkspaceInput, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
 import { Dialog, ErrorMessage, TemporaryPassword } from "./ui";
 
@@ -305,40 +305,121 @@ export function PermissionsPanel({ client, workspace }: PanelProps) {
 
 export function ResourceAccessPanel({ client, workspace }: PanelProps) {
   const refresh = useRefresh();
-  const [agentId, setAgentId] = useState("");
+  const queryClient = useQueryClient();
+  const [blocked, setBlocked] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [refreshError, setRefreshError] = useState<unknown>(null);
+  const [resourceType, setResourceType] = useState<"knowledge-collection" | "knowledge-document" | "quick-note" | "knowledge-source" | "connector">("knowledge-collection");
+  const [resourceId, setResourceId] = useState("");
   const [subjectType, setSubjectType] = useState<"user" | "workspace-role">("user");
   const [subjectId, setSubjectId] = useState("");
-  const [action, setAction] = useState<GrantAction>("agent:read");
+  const [action, setAction] = useState<GrantAction>(workspace?.type === "knowledge" ? "knowledge:read" : "agent:read");
   const [effect, setEffect] = useState<"allow" | "deny">("deny");
   const [decision, setDecision] = useState<{ allowed: boolean; reasonCode: string } | null>(null);
-  const enabled = !!workspace && workspace.type === "agent" && workspace.access.canAccessResources &&
+  const enabled = !blocked && !!workspace && workspace.access.canAccessResources &&
     workspace.access.permissions.includes("permission:manage");
-  const agents = useQuery({ queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id), enabled });
-  const members = useQuery({ queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled });
-  const grants = useQuery({ queryKey: ["grants", workspace?.id], queryFn: () => client.listResourceGrants(workspace!.id), enabled });
-  const chosenAgent = agentId || agents.data?.[0]?.id || "";
+  const workspaceId = workspace?.id;
+  const agentWorkspace = workspace?.type === "agent";
+  useEffect(() => () => {
+    if (!workspaceId || agentWorkspace) return;
+    for (const queryKey of [["knowledge", workspaceId], ["quick-notes", workspaceId], ["members", workspaceId], ["grants", workspaceId]]) {
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+    }
+  }, [workspaceId, agentWorkspace, queryClient]);
+  const interval = agentWorkspace ? false : 1000;
+  const agents = useQuery({ queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id), enabled: enabled && agentWorkspace });
+  const collections = useQuery({
+    queryKey: ["knowledge", workspace?.id, "collections"], queryFn: () => client.listCollections(workspace!.id),
+    enabled: enabled && !agentWorkspace, refetchInterval: interval, refetchIntervalInBackground: true
+  });
+  const documents = useQuery({
+    queryKey: ["knowledge", workspace?.id, "documents"], queryFn: () => client.listDocuments(workspace!.id),
+    enabled: enabled && !agentWorkspace, refetchInterval: interval, refetchIntervalInBackground: true
+  });
+  const notes = useQuery({
+    queryKey: ["quick-notes", workspace?.id, "list"], queryFn: () => client.listQuickNotes(workspace!.id),
+    enabled: enabled && !agentWorkspace, refetchInterval: interval, refetchIntervalInBackground: true
+  });
+  const sources = useQuery({
+    queryKey: ["grants", workspace?.id, "sources"], queryFn: () => client.listSources(workspace!.id),
+    enabled: enabled && !agentWorkspace, refetchInterval: interval, refetchIntervalInBackground: true
+  });
+  const connectors = useQuery({
+    queryKey: ["grants", workspace?.id, "connectors"], queryFn: () => client.listConnectors(workspace!.id),
+    enabled: enabled && !agentWorkspace, refetchInterval: interval, refetchIntervalInBackground: true
+  });
+  const members = useQuery({ queryKey: ["members", workspace?.id], queryFn: () => client.listMembers(workspace!.id), enabled,
+    refetchInterval: interval, refetchIntervalInBackground: true });
+  const grants = useQuery({ queryKey: ["grants", workspace?.id], queryFn: () => client.listResourceGrants(workspace!.id), enabled,
+    refetchInterval: interval, refetchIntervalInBackground: true });
+  const lostAccess = !agentWorkspace && [collections.error, documents.error, notes.error, sources.error, connectors.error, members.error, grants.error].some((error) =>
+    error instanceof AgentContextApiError && (error.details.code === "FORBIDDEN" || error.details.code === "NOT_FOUND"));
+  useEffect(() => { if (lostAccess) setBlocked(true); }, [lostAccess]);
+  useEffect(() => {
+    if (!blocked || !workspaceId) return;
+    let active = true;
+    setClearing(true);
+    setRefreshError(null);
+    const clear = async () => {
+      const keys = [["knowledge", workspaceId], ["quick-notes", workspaceId], ["members", workspaceId], ["grants", workspaceId]];
+      await Promise.all(keys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
+      keys.forEach((queryKey) => queryClient.removeQueries({ queryKey }));
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["workspaces"] }, { throwOnError: true });
+      } catch (error) {
+        if (active) setRefreshError(error);
+      } finally {
+        if (active) setClearing(false);
+      }
+    };
+    void clear();
+    return () => { active = false; };
+  }, [blocked, workspaceId, queryClient]);
+  const type = agentWorkspace ? "agent" : resourceType;
+  const resources = agentWorkspace ? agents.data?.map((item) => ({ id: item.id, name: item.name })) :
+    resourceType === "knowledge-collection" ? collections.data?.map((item) => ({ id: item.id, name: item.name })) :
+      resourceType === "knowledge-document" ? documents.data?.map((item) => ({ id: item.id, name: item.title })) :
+        resourceType === "quick-note" ? notes.data?.map((item) => ({ id: item.id, name: item.title })) :
+          resourceType === "knowledge-source" ? sources.data?.map((item) => ({ id: item.id, name: item.name })) :
+            connectors.data?.map((item) => ({ id: item.id, name: item.name }));
+  const chosenResource = resources?.some((item) => item.id === resourceId) ? resourceId : resources?.[0]?.id ?? "";
   const chosenSubject = subjectId || (subjectType === "user" ? members.data?.[0]?.user.id : "viewer") || "";
   const create = useMutation({
     mutationFn: () => client.createResourceGrant(workspace!.id, {
-      resourceType: "agent", resourceId: chosenAgent, subjectType, subjectId: chosenSubject, actions: [action], effect, expiresAt: null
+      resourceType: type, resourceId: chosenResource, subjectType, subjectId: chosenSubject, actions: [action], effect, expiresAt: null
     }),
     onSuccess: async () => { setDecision(null); await refresh(); }
   });
   const remove = useMutation({ mutationFn: (id: string) => client.deleteResourceGrant(workspace!.id, id), onSuccess: refresh });
   const evaluate = useMutation({
-    mutationFn: () => client.evaluatePermission(workspace!.id, { userId: chosenSubject, resourceType: "agent", resourceId: chosenAgent, action }),
+    mutationFn: () => client.evaluatePermission(workspace!.id, { userId: chosenSubject, resourceType: type, resourceId: chosenResource, action }),
     onSuccess: setDecision
   });
-  return <section><h2>Resource access</h2><p>Manage grants for supported agent resources. Other resource types are planned.</p>
-    {!enabled ? <p>Resource access management requires an agent workspace and permission to manage grants.</p> : <>
-      <ErrorMessage error={agents.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
-      {(agents.isLoading || members.isLoading || grants.isLoading) && <p>Loading resource access...</p>}
-      {agents.data && members.data && grants.data && <>
+  if (blocked || lostAccess) return <section><h2>Resource access</h2>
+    <p role="alert">Workspace access changed. Protected content has been cleared.</p>
+    <ErrorMessage error={refreshError} />
+    <button type="button" disabled={clearing} onClick={() => setBlocked(false)}>Refresh access</button>
+  </section>;
+  return <section><h2>Resource access</h2><p>Manage grants for accessible agents, collections, documents, quick notes, sources and connectors.</p>
+    {!enabled ? <p>Resource access management requires workspace resource access and permission to manage grants.</p> : <>
+      <ErrorMessage error={agents.error || collections.error || documents.error || notes.error || sources.error || connectors.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
+      {((agentWorkspace ? agents.isLoading : collections.isLoading || documents.isLoading || notes.isLoading || sources.isLoading || connectors.isLoading) || members.isLoading || grants.isLoading) && <p>Loading resource access...</p>}
+      {resources && members.data && grants.data && !agents.error && !collections.error && !documents.error && !notes.error && !sources.error && !connectors.error && !members.error && !grants.error && <>
         <form className="card stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
           <h3>Add resource grant</h3>
-          <label>Agent<select value={chosenAgent} onChange={(event) => { setAgentId(event.target.value); setDecision(null); }}>
-            {!chosenAgent && <option value="">No accessible agents</option>}
-            {agents.data.map((agent) => <option value={agent.id} key={agent.id}>{agent.name}</option>)}</select></label>
+          {!agentWorkspace && <label>Resource type<select value={resourceType} onChange={(event) => {
+            const value = event.target.value;
+            if (value === "knowledge-collection" || value === "knowledge-document" || value === "quick-note" ||
+                value === "knowledge-source" || value === "connector") {
+              setResourceType(value); setAction(value === "connector" ? "connector:read" : "knowledge:read"); setResourceId(""); setDecision(null);
+            }
+          }}><option value="knowledge-collection">Collection</option><option value="knowledge-document">Document</option>
+            <option value="quick-note">Quick note</option><option value="knowledge-source">Source</option>
+            <option value="connector">Connector</option></select></label>}
+          <label>{agentWorkspace ? "Agent" : "Resource"}<select value={chosenResource} onChange={(event) => { setResourceId(event.target.value); setDecision(null); }}>
+            {!chosenResource && <option value="">No accessible resources</option>}
+            {resources.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
           <label>Subject type<select value={subjectType} onChange={(event) => {
             setSubjectType(CreateGrantInput.shape.subjectType.parse(event.target.value)); setSubjectId(""); setDecision(null);
           }}><option value="user">User</option><option value="workspace-role">Workspace role</option></select></label>
@@ -346,16 +427,16 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
             {subjectType === "user" ? members.data.map(({ user }) => <option value={user.id} key={user.id}>{user.displayName}</option>) :
               UpdateMemberInput.shape.role.options.map((role) => <option value={role} key={role}>{role}</option>)}</select></label>
           <label>Action<select value={action} onChange={(event) => { setAction(CreateGrantInput.shape.actions.element.parse(event.target.value)); setDecision(null); }}>
-            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith("agent:")).map((value) => <option key={value}>{value}</option>)}</select></label>
+            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith(agentWorkspace ? "agent:" : resourceType === "connector" ? "connector:" : "knowledge:")).map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Effect<select value={effect} onChange={(event) => setEffect(CreateGrantInput.shape.effect.parse(event.target.value))}>
             <option value="deny">Deny</option><option value="allow">Allow</option></select></label>
-          <div className="actions"><button disabled={!chosenAgent || !chosenSubject || create.isPending}>Add grant</button>
-            <button type="button" className="secondary" disabled={!chosenAgent || !chosenSubject || subjectType !== "user" || evaluate.isPending}
+          <div className="actions"><button disabled={!chosenResource || !chosenSubject || create.isPending}>Add grant</button>
+            <button type="button" className="secondary" disabled={!chosenResource || !chosenSubject || subjectType !== "user" || evaluate.isPending}
               onClick={() => evaluate.mutate()}>Evaluate access</button></div>
           {decision && <p role="status">{decision.allowed ? "Allowed" : "Denied"}: {decision.reasonCode}</p>}
         </form>
         <h3>Current grants</h3><div className="table-wrap"><table><thead><tr><th>Resource</th><th>Subject</th><th>Actions</th><th>Effect</th><th /></tr></thead>
-          <tbody>{grants.data.map((grant) => <tr key={grant.id}><td>{agents.data.find((agent) => agent.id === grant.resourceId)?.name ?? grant.resourceId}</td>
+          <tbody>{grants.data.map((grant) => <tr key={grant.id}><td>{grant.resourceType}: {resources.find((item) => item.id === grant.resourceId)?.name ?? grant.resourceId}</td>
             <td>{grant.subjectType}: {grant.subjectId}</td><td>{grant.actions.join(", ")}</td><td>{grant.effect}</td>
             <td><button className="quiet" onClick={() => { if (window.confirm("Remove this resource grant?")) remove.mutate(grant.id); }}>Remove</button></td></tr>)}</tbody></table></div>
       </>}

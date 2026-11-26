@@ -35,3 +35,19 @@ export async function runGraphSmokeTest(): Promise<{
     toolResult: result.toolResult
   };
 }
+
+export async function runRefineryGraph<T>(transition: () => Promise<T>, awaitingHuman: (value: T) => boolean): Promise<T> {
+  const State = Annotation.Root({ result: Annotation<T>(), waiting: Annotation<boolean>() });
+  const graph = new StateGraph(State)
+    .addNode("transition", async () => {
+      const result = await transition();
+      return { result, waiting: awaitingHuman(result) };
+    })
+    .addNode("awaitHumanAnswer", async () => ({}))
+    .addConditionalEdges("transition", (state) => state.waiting ? "awaitHumanAnswer" : END)
+    .addEdge(START, "transition")
+    .addEdge("awaitHumanAnswer", END)
+    .compile();
+  const state = await graph.invoke({});
+  return state.result;
+}

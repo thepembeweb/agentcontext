@@ -8,14 +8,22 @@ export type AuditAction =
   | "login" | "logout" | "user:provision" | "user:update" | "password:change" | "password:reset" | "session:revoke"
   | "workspace:create" | "workspace:update" | "workspace:archive"
   | "membership:add" | "membership:update" | "membership:remove"
-  | "resource-grant:add" | "resource-grant:remove" | "permission:deny" | "agent:create";
+  | "resource-grant:add" | "resource-grant:remove" | "permission:deny" | "agent:create"
+  | "knowledge-collection:create" | "knowledge-collection:update" | "knowledge-collection:archive"
+  | "knowledge-document:create" | "knowledge-document:archive" | "knowledge-revision:create"
+  | "quick-note:create" | "quick-note:update" | "quick-note:archive" | "quick-note:promote"
+  | "connector:create" | "connector:update" | "connector:disable" | "connector:test"
+  | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
+  | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
+  | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:cancel";
 
 export interface AuditInput {
   organisationId: string;
   workspaceId: string | null;
   actorId: string | null;
   action: AuditAction;
-  resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission";
+  resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission"
+    | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;

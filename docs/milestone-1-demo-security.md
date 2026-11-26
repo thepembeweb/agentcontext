@@ -93,8 +93,10 @@ account may alter a scenario; do not assume resetting restores its credentials.
   MongoDB adapters, external identity providers, agent execution and knowledge
   functionality are not implemented. Permission identifiers for future
   resources do not imply those features exist.
-- Runtime operations are globally serialised in the demo; scoped concurrency
-  is needed before long-running ingestion or agent execution (M1-005).
+- Resource operations are serialised per workspace, while identity, permission
+  and reset operations remain exclusive. Long-running ingestion and agent
+  execution must perform work outside these request scopes and use short,
+  fenced state transitions; those workflows are not implemented yet (M1-005).
 - Persistent identity bootstrap still couples demo fixture identifiers to the
   runtime; remove this before Milestone 6 (M1-007).
 - Six non-empty scenarios share seeded data; scenario-specific datasets are

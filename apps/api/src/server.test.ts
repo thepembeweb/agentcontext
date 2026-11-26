@@ -3,6 +3,7 @@ import { setupServer } from "msw/node";
 import { apiContract, ApiError } from "@agentcontext/contracts";
 import { createContractHandler, createMockHandlers } from "@agentcontext/mock-handlers";
 import { demoPassword } from "@agentcontext/demo-runtime";
+import { operationWorkspaceScope } from "@agentcontext/transport";
 import { buildServer } from "./server";
 
 type Operation = keyof typeof apiContract;
@@ -11,6 +12,13 @@ interface RequestOptions {
   agentId?: string;
   memberId?: string;
   grantId?: string;
+  collectionId?: string;
+  documentId?: string;
+  noteId?: string;
+  connectorId?: string;
+  sourceId?: string;
+  jobId?: string;
+  sessionId?: string;
   query?: string;
   principal?: string;
   body?: string;
@@ -22,6 +30,18 @@ interface RequestOptions {
 interface HttpResult { status: number; body: unknown; cookies: string[] }
 type Send = (operation: Operation, options?: RequestOptions) => Promise<HttpResult>;
 const owner = "owner";
+
+describe("runtime operation scopes", () => {
+  it("scopes only explicitly safe resource operations to their workspace", () => {
+    expect(operationWorkspaceScope("listQuickNotes", { id: "workspace-a" })).toBe("workspace-a");
+    expect(operationWorkspaceScope("saveDocument", { id: "workspace-b", documentId: "document" })).toBe("workspace-b");
+    expect(operationWorkspaceScope("listAgents", { id: "workspace-a" })).toBe("workspace-a");
+    for (const operation of ["resetDemo", "loadDemoScenario", "revokeUserSessions", "createResourceGrant", "removeMember"] as const) {
+      expect(operationWorkspaceScope(operation, { id: "workspace-a" })).toBeUndefined();
+    }
+    expect(operationWorkspaceScope("listQuickNotes", {})).toBeUndefined();
+  });
+});
 
 describe("MSW contract handler factory", () => {
   it.each(["GET", "POST", "PUT", "PATCH", "DELETE"])("preserves %s requests", async (method) => {
@@ -53,9 +73,15 @@ describe("MSW contract handler factory", () => {
 });
 
 function url(operation: Operation, id = "workspace-platform", agentId = "agent-lambda-investigator",
-  memberId = "membership-workspace-platform-daniel", grantId = "grant-taylor-deny", query = "") {
+  memberId = "membership-workspace-platform-daniel", grantId = "grant-taylor-deny", query = "",
+  collectionId = "collection-checkout", documentId = "document-checkout-architecture", noteId = "note-checkout-retries",
+  connectorId = "connector", sourceId = "source", jobId = "job", sessionId = "refinement") {
   return apiContract[operation].path.replace(":id", encodeURIComponent(id)).replace(":agentId", encodeURIComponent(agentId))
-    .replace(":memberId", encodeURIComponent(memberId)).replace(":grantId", encodeURIComponent(grantId)) + query;
+    .replace(":memberId", encodeURIComponent(memberId)).replace(":grantId", encodeURIComponent(grantId))
+    .replace(":collectionId", encodeURIComponent(collectionId)).replace(":documentId", encodeURIComponent(documentId))
+    .replace(":noteId", encodeURIComponent(noteId)).replace(":connectorId", encodeURIComponent(connectorId))
+    .replace(":sourceId", encodeURIComponent(sourceId)).replace(":jobId", encodeURIComponent(jobId))
+    .replace(":sessionId", encodeURIComponent(sessionId)) + query;
 }
 
 for (const mode of ["mock", "simulated"] as const) {
@@ -75,7 +101,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query)}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId)}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -97,7 +123,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -153,7 +179,15 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario"
+        "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
+        "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
+        "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
+        "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
+        "listConnectors", "createConnector", "updateConnector", "testConnector", "disableConnector",
+        "listSources", "getSource", "createSource", "updateSource", "previewSource", "syncSource", "listSourceSnapshots",
+        "listIngestionJobs", "getIngestionJob", "getIngestionOutput", "runIngestionJob", "retryIngestionJob", "cancelIngestionJob",
+        "listRefinementSessions", "createRefinementSession", "getRefinementSession", "answerRefinementQuestion",
+        "assessRefinementEvidence", "generateRefinementDraft", "editRefinementDraft", "reviewRefinementDraft", "cancelRefinementSession"
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
       expect(await check("health", 200)).toMatchObject({ status: "ok", mode });
@@ -215,6 +249,696 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listDemoScenarios", 200, admin);
       await check("loadDemoScenario", 204, { ...admin, id: "healthy", body: "{}" });
     }, 30000);
+
+    it("manages authorised knowledge drafts with immutable history and conflict detection", async () => {
+      const maya = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "maya@example.test", password: demoPassword })
+      }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      await check("listCollections", 401, { id: ctx.id });
+      await check("createCollection", 400, { ...ctx, body: JSON.stringify({ name: "", description: "", tags: [] }) });
+      const created = await check("createCollection", 201, { ...ctx,
+        body: JSON.stringify({ name: "Runbooks", description: "", tags: ["ops"] }) }) as { data: { id: string } };
+      const collectionId = created.data.id;
+      const scoped = { ...ctx, collectionId };
+      await check("listCollections", 200, ctx);
+      await check("getCollection", 200, scoped);
+      await check("updateCollection", 200, { ...scoped, body: JSON.stringify({ name: "Runbooks Updated", description: "", tags: [] }) });
+      const filter = `?workspaceId=workspace-checkout&resourceType=knowledge-collection&resourceId=${encodeURIComponent(collectionId)}`;
+      const activity = await check("listAuditEvents", 200, { ...maya, query: filter }) as {
+        data: { total: number; items: { action: string; resourceId: string; resourceType: string; workspaceId: string }[] }
+      };
+      expect(activity.data.total).toBe(2);
+      expect(activity.data.items.every((event) => event.resourceId === collectionId &&
+        event.resourceType === "knowledge-collection" && event.workspaceId === "workspace-checkout")).toBe(true);
+      expect(activity.data.items.map((event) => event.action)).toEqual(expect.arrayContaining([
+        "knowledge-collection:create", "knowledge-collection:update"
+      ]));
+      const empty = await check("listAuditEvents", 200, { ...maya, query: `${filter}-missing` }) as { data: { total: number } };
+      expect(empty.data.total).toBe(0);
+      const jordan = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "jordan@example.test", password: demoPassword })
+      }));
+      await check("listAuditEvents", 403, { ...jordan, query: filter });
+      const daniel = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
+      }));
+      await check("listAuditEvents", 403, { ...daniel, query: filter });
+      const documentInput = { collectionId, title: "Runbook", slug: "runbook", description: "", tags: [],
+        markdown: "# First", changeSummary: "Initial draft" };
+      const document = await check("createDocument", 201, { ...ctx, body: JSON.stringify(documentInput) }) as
+        { data: { id: string; currentDraftRevisionId: string } };
+      const doc = { ...ctx, documentId: document.data.id };
+      await check("getDocument", 200, doc);
+      await check("listDocuments", 200, ctx);
+      const { collectionId: _collectionId, ...saveInput } = documentInput;
+      const saved = await check("saveDocument", 200, { ...doc, body: JSON.stringify({
+        ...saveInput, markdown: "# Second", expectedRevisionId: document.data.currentDraftRevisionId
+      }) }) as { data: { currentDraftRevisionId: string } };
+      await check("saveDocument", 409, { ...doc, body: JSON.stringify({
+        ...saveInput, markdown: "Stale", expectedRevisionId: document.data.currentDraftRevisionId
+      }) });
+      const history = await check("listDocumentRevisions", 200, doc) as { data: { id: string; markdown: string }[] };
+      expect(history.data.map((item) => item.markdown)).toEqual(["# First", "# Second"]);
+      const restored = await check("restoreDocument", 200, { ...doc, body: JSON.stringify({
+        expectedRevisionId: saved.data.currentDraftRevisionId, revisionId: history.data[0]?.id, changeSummary: "Restore"
+      }) }) as { data: { currentDraftRevisionId: string } };
+      expect((await check("listDocumentRevisions", 200, doc) as { data: { markdown: string }[] }).data.map((item) => item.markdown))
+        .toEqual(["# First", "# Second", "# First"]);
+      await check("archiveDocument", 200, { ...doc, body: JSON.stringify({ expectedRevisionId: restored.data.currentDraftRevisionId }) });
+      await check("archiveCollection", 200, { ...scoped, body: "{}" });
+      await check("getDocument", 404, { ...doc, id: "workspace-engineering" });
+    });
+
+    it("manages simulated connectors and scoped source selections", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const connector = await check("createConnector", 201, { ...maya, ...ctx, body: JSON.stringify({
+        provider: "confluence", name: "Synthetic Confluence", configuration: { accountLabel: "Demo" }
+      }) }) as { data: { id: string; credentialReference?: string } };
+      expect(connector.data.credentialReference).toBeUndefined();
+      const connection = { ...ctx, connectorId: connector.data.id };
+      await check("createConnector", 403, { ...jordan, ...ctx, body: JSON.stringify({
+        provider: "jira", name: "Denied", configuration: { accountLabel: "" }
+      }) });
+      await check("createConnector", 400, { ...maya, ...ctx, body: JSON.stringify({
+        provider: "jira", name: "No credentials", configuration: { accountLabel: "", token: "secret" }
+      }) });
+      await check("listConnectors", 200, { ...maya, ...ctx });
+      await check("updateConnector", 200, { ...maya, ...connection, body: JSON.stringify({
+        name: "Updated", configuration: { accountLabel: "Synthetic" }
+      }) });
+      expect(await check("testConnector", 200, { ...maya, ...connection, body: "{}" }))
+        .toMatchObject({ data: { simulated: true, status: "succeeded" } });
+      const external = { name: "Page source", type: "confluence", connectorId: connector.data.id,
+        configuration: { pageUrl: "https://example.test/page", space: null, pageId: null, includeChildren: false } };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(external) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      expect(await check("getSource", 200, { ...maya, ...sourceCtx })).toMatchObject({ data: { ...external, syncStatus: "not-synced" } });
+      await check("getSource", 200, { ...jordan, ...sourceCtx });
+      const connectorDeny = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: connector.data.id, subjectType: "user", subjectId: "user-jordan",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } };
+      expect((await check("listConnectors", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      expect((await check("listSources", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("getSource", 403, { ...jordan, ...sourceCtx });
+      expect(await check("evaluatePermission", 200, { ...maya, ...ctx, body: JSON.stringify({
+        userId: "user-jordan", resourceType: "knowledge-source", resourceId: source.data.id, action: "knowledge:read"
+      }) })).toMatchObject({ data: { allowed: false, reasonCode: "EXPLICIT_DENY" } });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: connectorDeny.data.id });
+      await check("getSource", 200, { ...jordan, ...sourceCtx });
+      await check("listSources", 200, { ...maya, ...ctx });
+      await check("updateSource", 200, { ...maya, ...sourceCtx, body: JSON.stringify({ ...external, name: "Updated source" }) });
+      await check("createSource", 400, { ...maya, ...ctx, body: JSON.stringify({
+        ...external, configuration: { ...external.configuration, pageUrl: "https://name:secret@example.test/page" }
+      }) });
+      await check("createSource", 404, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Wrong provider", type: "jira", connectorId: connector.data.id,
+        configuration: { project: "CHECKOUT", issue: null, jql: null, issueType: null }
+      }) });
+      await check("getSource", 404, { ...maya, ...sourceCtx, id: "workspace-engineering" });
+      for (const [provider, selection] of [
+        ["jira", { type: "jira", configuration: { project: "DEMO", issue: "DEMO-1", jql: null, issueType: null } }],
+        ["github", { type: "git", configuration: { repository: "demo/repo", branch: "main", directory: "docs",
+          filePaths: ["README.md"], extensions: [".md"] } }]
+      ] as const) {
+        const created = await check("createConnector", 201, { ...maya, ...ctx, body: JSON.stringify({
+          provider, name: `${provider} fixture`, configuration: { accountLabel: "Demo" }
+        }) }) as { data: { id: string } };
+        expect(await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+          ...selection, name: `${provider} selection`, connectorId: created.data.id
+        }) })).toMatchObject({ data: { ...selection, syncStatus: "not-synced" } });
+      }
+      for (const selection of [
+        { type: "collection", configuration: { collectionId: "collection-checkout" } },
+        { type: "quick-notes", configuration: { noteIds: ["note-checkout-retries"] } }
+      ]) {
+        expect(await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+          ...selection, name: `${selection.type} selection`, connectorId: null
+        }) })).toMatchObject({ data: { ...selection, syncStatus: "not-synced" } });
+      }
+      await check("disableConnector", 200, { ...maya, ...connection, body: "{}" });
+      expect(await check("testConnector", 200, { ...maya, ...connection, body: "{}" }))
+        .toMatchObject({ data: { simulated: true, status: "unavailable" } });
+      await check("createSource", 409, { ...maya, ...ctx, body: JSON.stringify(external) });
+    });
+
+    it("filters sources independently from connector and selected-resource access", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+        type: "quick-notes", name: "Restricted selection", connectorId: null,
+        configuration: { noteIds: ["note-checkout-retries"] }
+      }) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      await check("getSource", 200, { ...jordan, ...sourceCtx });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "quick-note", resourceId: "note-checkout-retries", subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      }) });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-source", resourceId: source.data.id, subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "allow", expiresAt: null
+      }) });
+      const denials = async () => (await check("listAuditEvents", 200, { ...maya,
+        query: "?workspaceId=workspace-checkout&action=permission%3Adeny" }) as { data: { items: unknown[] } }).data.items.length;
+      const before = await denials();
+      expect((await check("listSources", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("evaluatePermission", 404, { ...jordan, ...ctx, body: JSON.stringify({
+        userId: "user-jordan", resourceType: "knowledge-source", resourceId: source.data.id, action: "knowledge:read"
+      }) });
+      const preview = await check("evaluatePermission", 200, { ...maya, ...ctx, body: JSON.stringify({
+        userId: "user-jordan", resourceType: "knowledge-source", resourceId: source.data.id, action: "knowledge:read"
+      }) }) as { data: { allowed: boolean } };
+      expect(preview.data.allowed).toBe(false);
+      expect(await denials()).toBe(before);
+      await check("getSource", 403, { ...jordan, ...sourceCtx });
+      expect(await denials()).toBe(before + 1);
+      await check("createSource", 403, { ...jordan, ...ctx, body: JSON.stringify({
+        type: "quick-notes", name: "Denied", connectorId: null, configuration: { noteIds: ["note-checkout-retries"] }
+      }) });
+    });
+
+    it("previews and synchronizes immutable snapshots idempotently and reports connector failure", async () => {
+      const maya = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      const connector = await check("createConnector", 201, { ...ctx, body: JSON.stringify({
+        provider: "confluence", name: "Synthetic", configuration: { accountLabel: "" }
+      }) }) as { data: { id: string } };
+      const input = { name: "Checkout page", type: "confluence", connectorId: connector.data.id,
+        configuration: { pageUrl: "https://example.test/checkout", space: null, pageId: null, includeChildren: false } };
+      expect(await check("previewSource", 200, { ...ctx, body: JSON.stringify(input) }))
+        .toMatchObject({ data: { simulated: true, items: [{ content: expect.stringContaining("Checkout publishes") }] } });
+      const source = await check("createSource", 201, { ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      const first = await check("syncSource", 200, { ...sourceCtx, body: "{}" }) as {
+        data: { outcome: string; snapshots: { id: string; content: string }[]; job: { status: string; snapshotIds: string[] } }
+      };
+      expect(first.data.outcome).toBe("created");
+      expect(first.data.job).toMatchObject({ status: "queued", snapshotIds: [first.data.snapshots[0]?.id] });
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" }))
+        .toMatchObject({ data: { outcome: "unchanged", snapshots: [], job: null } });
+      await check("updateSource", 200, { ...sourceCtx, body: JSON.stringify({
+        ...input, configuration: { ...input.configuration, includeChildren: true }
+      }) });
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" })).toMatchObject({ data: { outcome: "created" } });
+      const history = await check("listSourceSnapshots", 200, sourceCtx) as { data: { id: string; content: string }[] };
+      expect(history.data).toHaveLength(2);
+      expect(history.data[0]).toMatchObject(first.data.snapshots[0]!);
+      await check("disableConnector", 200, { ...ctx, connectorId: connector.data.id, body: "{}" });
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" })).toMatchObject({
+        data: { outcome: "failed", source: { syncStatus: "failed" }, job: { status: "failed", error: { code: "CONNECTOR_UNAVAILABLE" } } }
+      });
+      expect((await check("listSourceSnapshots", 200, sourceCtx) as { data: unknown[] }).data).toHaveLength(2);
+      const replacement = await check("createConnector", 201, { ...ctx, body: JSON.stringify({
+        provider: "confluence", name: "Replacement", configuration: { accountLabel: "" }
+      }) }) as { data: { id: string } };
+      await check("updateSource", 200, { ...sourceCtx, body: JSON.stringify({ ...input, connectorId: replacement.data.id }) });
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" }))
+        .toMatchObject({ data: { outcome: "created", source: { syncStatus: "succeeded" } } });
+      await check("resetDemo", 204, { principal: "owner", body: "{}" });
+      const newSession = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
+      await check("listSourceSnapshots", 404, { ...newSession, id: "workspace-checkout", sourceId: source.data.id });
+    });
+
+    it("runs, cancels and retries ingestion without publishing", async () => {
+      const maya = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      const source = await check("createSource", 201, { ...ctx, body: JSON.stringify({ name: "Notes", type: "quick-notes",
+        connectorId: null, configuration: { noteIds: ["note-checkout-retries"] } }) }) as { data: { id: string } };
+      const sync = await check("syncSource", 200, { ...ctx, sourceId: source.data.id, body: "{}" }) as {
+        data: { job: { id: string; snapshotIds: string[] } }
+      };
+      const job = { ...ctx, jobId: sync.data.job.id };
+      await check("getIngestionOutput", 404, job);
+      expect(await check("cancelIngestionJob", 200, { ...job, body: "{}" })).toMatchObject({ data: { status: "cancelled" } });
+      expect(await check("retryIngestionJob", 200, { ...job, body: "{}" })).toMatchObject({ data: { status: "queued", attempt: 2 } });
+      expect(await check("runIngestionJob", 200, { ...job, body: "{}" })).toMatchObject({ data: { status: "completed", progress: 100 } });
+      const output = await check("getIngestionOutput", 200, job) as { data: {
+        sources: { snapshotId: string; content: string }[]; claims: { snapshotId: string; excerpt: string }[]
+      } };
+      expect(output.data.sources[0]?.snapshotId).toBe(sync.data.job.snapshotIds[0]);
+      expect(output.data.claims.length).toBeGreaterThan(0);
+      expect(output.data.sources[0]?.content).toContain(output.data.claims[0]?.excerpt);
+      expect(output.data.claims[0]?.snapshotId).toBe(sync.data.job.snapshotIds[0]);
+      await check("runIngestionJob", 409, { ...job, body: "{}" });
+      await check("getIngestionJob", 404, { ...job, id: "workspace-engineering" });
+      expect((await check("listIngestionJobs", 200, ctx) as { data: { id: string }[] }).data.map((item) => item.id)).toContain(job.jobId);
+    });
+
+    it("runs a resumable evidence-aware refinement and enforces source access", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const connector = await check("createConnector", 201, { ...maya, ...ctx, body: JSON.stringify({
+        provider: "confluence", name: "Refinery source", configuration: { accountLabel: "" }
+      }) }) as { data: { id: string } };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Refinery source", type: "confluence", connectorId: connector.data.id,
+        configuration: { pageUrl: "https://example.test/architecture", space: null, pageId: null, includeChildren: false }
+      }) }) as { data: { id: string } };
+      const sync = await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.data.id, body: "{}" }) as { data: { job: { id: string } } };
+      await check("runIngestionJob", 200, { ...maya, ...ctx, jobId: sync.data.job.id, body: "{}" });
+      type Refinery = { session: { id: string; questions: { id: string; text: string }[]; status: string; unresolvedGapIds: string[] };
+        version: number; claims: { id: string; evidenceIds: string[]; classification: string; verificationStatus: string }[];
+        gapIds: string[]; questionEvidence: { target: string; targetId: string; evidenceId: string }[];
+        assessments: { target: string; targetId: string; status: string; reviewedBy: string }[]; draftMarkdown: string | null };
+      const created = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.data.job.id, title: "Architecture", objective: "architecture"
+      }) }) as { data: Refinery }).data;
+      const ref = { ...ctx, sessionId: created.session.id };
+      expect(created.session.status).toBe("awaiting-answer");
+      expect(created.claims[0]).toMatchObject({ classification: "source", verificationStatus: "unverified" });
+      const body = JSON.stringify({ questionId: created.session.questions[0]!.id,
+        text: "To decouple intake and allow independent scaling.", expectedVersion: created.version });
+      const answered = (await check("answerRefinementQuestion", 200, { ...maya, ...ref, body }) as { data: Refinery }).data;
+      expect(answered.session.questions.at(-1)?.text).toContain("downstream processing fails");
+      expect(answered.claims.at(-1)).toMatchObject({ classification: "interview", verificationStatus: "unverified" });
+      expect(answered.questionEvidence).toContainEqual({ target: "gap", targetId: answered.gapIds[0], evidenceId: answered.claims.at(-1)?.evidenceIds[0] });
+      expect(answered.session.unresolvedGapIds).toContain(answered.gapIds[0]);
+      await check("answerRefinementQuestion", 409, { ...maya, ...ref, body });
+      expect((await check("getRefinementSession", 200, { ...maya, ...ref }) as { data: Refinery }).data).toEqual(answered);
+      const draft = (await check("generateRefinementDraft", 200, { ...maya, ...ref,
+        body: JSON.stringify({ expectedVersion: answered.version }) }) as { data: Refinery }).data;
+      expect(draft.draftMarkdown).toContain("Evidence:");
+      expect(draft.draftMarkdown).toContain("## Architecture and system behaviour");
+      await check("generateRefinementDraft", 409, { ...maya, ...ref, body: JSON.stringify({ expectedVersion: draft.version }) });
+      const laterAnswer = (await check("answerRefinementQuestion", 200, { ...maya, ...ref, body: JSON.stringify({
+        questionId: answered.session.questions.at(-1)!.id, text: "The team reviews failed events.", expectedVersion: draft.version
+      }) }) as { data: Refinery }).data;
+      await check("reviewRefinementDraft", 409, { ...maya, ...ref, body: JSON.stringify({ expectedVersion: laterAnswer.version }) });
+      const edited = (await check("editRefinementDraft", 200, { ...maya, ...ref,
+        body: JSON.stringify({ expectedVersion: laterAnswer.version, markdown: "# Human edited draft" }) }) as { data: Refinery }).data;
+      await check("generateRefinementDraft", 409, { ...maya, ...ref, body: JSON.stringify({ expectedVersion: edited.version }) });
+      expect((await check("getRefinementSession", 200, { ...maya, ...ref }) as { data: Refinery }).data.draftMarkdown)
+        .toBe("# Human edited draft");
+      expect((await check("reviewRefinementDraft", 200, { ...maya, ...ref,
+        body: JSON.stringify({ expectedVersion: edited.version }) }) as { data: Refinery }).data.session.status).toBe("in-review");
+      const runbook = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.data.job.id, title: "Operations", objective: "operational runbook"
+      }) }) as { data: Refinery }).data;
+      const claim = runbook.claims[0]!;
+      const assessment = { target: "claim", targetId: claim.id, status: "verified", rationale: "Reviewed against source.",
+        evidenceIds: claim.evidenceIds, expectedVersion: runbook.version };
+      await check("assessRefinementEvidence", 403, { ...sam, ...ctx, sessionId: runbook.session.id, body: JSON.stringify(assessment) });
+      await check("assessRefinementEvidence", 400, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ ...assessment, evidenceIds: [] }) });
+      await check("assessRefinementEvidence", 400, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ ...assessment, evidenceIds: ["unknown-evidence"] }) });
+      const denied = (await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-source", resourceId: source.data.id, subjectType: "user", subjectId: "user-maya",
+        actions: ["knowledge:publish"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } }).data;
+      await check("assessRefinementEvidence", 403, { ...maya, ...ctx, sessionId: runbook.session.id, body: JSON.stringify(assessment) });
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: denied.id });
+      const verified = (await check("assessRefinementEvidence", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify(assessment) }) as { data: Refinery }).data;
+      expect(verified.claims[0]?.verificationStatus).toBe("verified");
+      expect(verified.assessments.at(-1)).toMatchObject({ target: "claim", targetId: claim.id, status: "verified", reviewedBy: "user-maya" });
+      await check("assessRefinementEvidence", 409, { ...maya, ...ctx, sessionId: runbook.session.id, body: JSON.stringify(assessment) });
+      const gapId = verified.gapIds[0]!;
+      const resolved = (await check("assessRefinementEvidence", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ target: "gap", targetId: gapId, status: "resolved", rationale: "Reviewed.",
+          evidenceIds: claim.evidenceIds, expectedVersion: verified.version }) }) as { data: Refinery }).data;
+      expect(resolved.session.unresolvedGapIds).not.toContain(gapId);
+      const reopened = (await check("assessRefinementEvidence", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ target: "gap", targetId: gapId, status: "open", rationale: "Needs further review.",
+          evidenceIds: [], expectedVersion: resolved.version }) }) as { data: Refinery }).data;
+      expect(reopened.session.unresolvedGapIds).toContain(gapId);
+      const runbookDraft = (await check("generateRefinementDraft", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ expectedVersion: reopened.version }) }) as { data: Refinery }).data;
+      expect(runbookDraft.draftMarkdown).toContain("## Operational context and failure modes");
+      expect(runbookDraft.draftMarkdown).toContain("(verified)");
+      const disputed = (await check("assessRefinementEvidence", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ ...assessment, status: "disputed", rationale: "Further review is needed.",
+          expectedVersion: runbookDraft.version }) }) as { data: Refinery }).data;
+      await check("reviewRefinementDraft", 409, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ expectedVersion: disputed.version }) });
+      const cancelled = (await check("cancelRefinementSession", 200, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ expectedVersion: disputed.version }) }) as { data: Refinery }).data;
+      expect(cancelled.session.status).toBe("cancelled");
+      await check("editRefinementDraft", 409, { ...maya, ...ctx, sessionId: runbook.session.id,
+        body: JSON.stringify({ expectedVersion: cancelled.version, markdown: "No" }) });
+      await check("getRefinementSession", 404, { ...maya, ...ref, id: "workspace-engineering" });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: connector.data.id, subjectType: "user", subjectId: "user-jordan",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) });
+      expect((await check("listRefinementSessions", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("getRefinementSession", 403, { ...jordan, ...ref });
+      await check("getRefinementSession", 200, { ...maya, ...ref });
+    });
+
+    it("retains explicit contradiction review and supports reopening it", async () => {
+      const maya = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      const first = (await check("createQuickNote", 201, { ...ctx,
+        body: JSON.stringify({ title: "First timeout", content: "Timeout is 10 seconds.", tags: [] }) }) as { data: { id: string } }).data;
+      const second = (await check("createQuickNote", 201, { ...ctx,
+        body: JSON.stringify({ title: "Second timeout", content: "Timeout is 30 seconds.", tags: [] }) }) as { data: { id: string } }).data;
+      const source = (await check("createSource", 201, { ...ctx, body: JSON.stringify({
+        name: "Conflicting timeouts", type: "quick-notes", connectorId: null, configuration: { noteIds: [first.id, second.id] }
+      }) }) as { data: { id: string } }).data;
+      const sync = (await check("syncSource", 200, { ...ctx, sourceId: source.id, body: "{}" }) as { data: { job: { id: string } } }).data;
+      await check("runIngestionJob", 200, { ...ctx, jobId: sync.job.id, body: "{}" });
+      type Ref = { version: number; session: { id: string; questions: { id: string }[] }; contradictionIds: string[];
+        evidence: { id: string }[]; questionEvidence: { target: string; targetId: string; evidenceId: string }[];
+        assessments: { status: string; rationale: string }[]; draftMarkdown: string | null };
+      const created = (await check("createRefinementSession", 201, { ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.job.id, title: "Timeouts", objective: "architecture"
+      }) }) as { data: Ref }).data;
+      expect(created.contradictionIds).toHaveLength(1);
+      const target = { ...ctx, sessionId: created.session.id };
+      const answered = (await check("answerRefinementQuestion", 200, { ...target, body: JSON.stringify({
+        questionId: created.session.questions[0]!.id, text: "The settings apply to different services.", expectedVersion: created.version
+      }) }) as { data: Ref }).data;
+      expect(answered.questionEvidence).toContainEqual({ target: "contradiction", targetId: created.contradictionIds[0],
+        evidenceId: answered.evidence.at(-1)?.id });
+      expect(answered.assessments).toEqual([]);
+      const resolved = (await check("assessRefinementEvidence", 200, { ...target, body: JSON.stringify({
+        target: "contradiction", targetId: created.contradictionIds[0], status: "resolved", rationale: "Reviewed both sources.",
+        evidenceIds: answered.evidence.map((item) => item.id), expectedVersion: answered.version
+      }) }) as { data: Ref }).data;
+      const reopened = (await check("assessRefinementEvidence", 200, { ...target, body: JSON.stringify({
+        target: "contradiction", targetId: created.contradictionIds[0], status: "open", rationale: "Review was premature.",
+        evidenceIds: [], expectedVersion: resolved.version
+      }) }) as { data: Ref }).data;
+      expect(reopened.assessments.map((entry) => entry.status)).toEqual(["resolved", "open"]);
+      const draft = (await check("generateRefinementDraft", 200, { ...target,
+        body: JSON.stringify({ expectedVersion: reopened.version }) }) as { data: Ref }).data;
+      expect(draft.draftMarkdown).toContain("Potential conflict");
+    });
+
+    it("filters failed jobs by their original connector after the source changes", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const create = async () => (await check("createConnector", 201, { ...maya, ...ctx,
+        body: JSON.stringify({ provider: "confluence", name: "Connector", configuration: { accountLabel: "" } })
+      }) as { data: { id: string } }).data.id;
+      const old = await create();
+      const replacement = await create();
+      const input = { name: "Source", type: "confluence", connectorId: old,
+        configuration: { pageUrl: "https://example.test/old", space: null, pageId: null, includeChildren: false } };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };
+      await check("disableConnector", 200, { ...maya, ...ctx, connectorId: old, body: "{}" });
+      const sync = await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.data.id, body: "{}" }) as { data: { job: { id: string } } };
+      await check("updateSource", 200, { ...maya, ...ctx, sourceId: source.data.id,
+        body: JSON.stringify({ ...input, connectorId: replacement }) });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: old, subjectType: "user", subjectId: "user-jordan",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) });
+      expect((await check("listIngestionJobs", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("getIngestionJob", 403, { ...jordan, ...ctx, jobId: sync.data.job.id });
+      expect(await check("retryIngestionJob", 200, { ...maya, ...ctx, jobId: sync.data.job.id, body: "{}" }))
+        .toMatchObject({ data: { status: "queued" } });
+    });
+
+    it("filters collection snapshots using current document and note permissions", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const input = { name: "Collection source", type: "collection", connectorId: null,
+        configuration: { collectionId: "collection-checkout" } };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      await check("syncSource", 200, { ...maya, ...sourceCtx, body: "{}" });
+      expect((await check("listSourceSnapshots", 200, { ...jordan, ...sourceCtx }) as { data: unknown[] }).data).toHaveLength(1);
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: "document-checkout-architecture", subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      }) });
+      expect(await check("previewSource", 200, { ...jordan, ...ctx, body: JSON.stringify(input) }))
+        .toMatchObject({ data: { items: [] } });
+      expect((await check("listSourceSnapshots", 200, { ...jordan, ...sourceCtx }) as { data: unknown[] }).data).toEqual([]);
+      expect((await check("listSourceSnapshots", 200, { ...maya, ...sourceCtx }) as { data: unknown[] }).data).toHaveLength(1);
+      await check("syncSource", 403, { ...jordan, ...sourceCtx, body: "{}" });
+      await check("listSourceSnapshots", 404, { ...maya, ...sourceCtx, id: "workspace-engineering" });
+    });
+
+    it("records partial synthetic imports and queues retained snapshots after recovery", async () => {
+      const maya = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      const connector = await check("createConnector", 201, { ...ctx, body: JSON.stringify({
+        provider: "github", name: "Synthetic Git", configuration: { accountLabel: "" }
+      }) }) as { data: { id: string } };
+      const input = { name: "Git source", type: "git", connectorId: connector.data.id,
+        configuration: { repository: "demo/checkout", branch: "main", directory: "", filePaths: ["README.md", "missing.md"], extensions: [".md"] } };
+      expect(await check("previewSource", 200, { ...ctx, body: JSON.stringify(input) })).toMatchObject({
+        data: { items: [{ title: "README.md" }], failures: ["Synthetic file unavailable: missing.md"] }
+      });
+      const source = await check("createSource", 201, { ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      const partial = await check("syncSource", 200, { ...sourceCtx, body: "{}" }) as {
+        data: { snapshots: { id: string }[]; outcome: string; job: { status: string; error: { code: string } } }
+      };
+      expect(partial.data).toMatchObject({ outcome: "partial", job: { status: "failed", error: { code: "PARTIAL_IMPORT" } } });
+      expect(partial.data.snapshots).toHaveLength(1);
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" })).toMatchObject({
+        data: { outcome: "partial", snapshots: [], job: { status: "failed", snapshotIds: [partial.data.snapshots[0]!.id] } }
+      });
+      await check("updateSource", 200, { ...sourceCtx, body: JSON.stringify({
+        ...input, configuration: { ...input.configuration, filePaths: ["README.md"] }
+      }) });
+      expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" })).toMatchObject({
+        data: { outcome: "recovered", snapshots: [], job: { status: "queued", snapshotIds: [partial.data.snapshots[0]!.id] } }
+      });
+      expect((await check("listSourceSnapshots", 200, sourceCtx) as { data: unknown[] }).data).toHaveLength(1);
+    });
+
+    it("keeps historical snapshots restricted when source selections change", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const createConnector = async (name: string) => (await check("createConnector", 201, { ...maya, ...ctx,
+        body: JSON.stringify({ provider: "confluence", name, configuration: { accountLabel: "" } })
+      }) as { data: { id: string } }).data.id;
+      const oldConnector = await createConnector("Old connector");
+      const newConnector = await createConnector("New connector");
+      const input = { name: "Source", type: "confluence", connectorId: oldConnector,
+        configuration: { pageUrl: "https://example.test/old", space: null, pageId: null, includeChildren: false } };
+      const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };
+      const sourceCtx = { ...ctx, sourceId: source.data.id };
+      await check("syncSource", 200, { ...maya, ...sourceCtx, body: "{}" });
+      await check("updateSource", 200, { ...maya, ...sourceCtx, body: JSON.stringify({
+        ...input, connectorId: newConnector, configuration: { ...input.configuration, pageUrl: "https://example.test/new" }
+      }) });
+      await check("syncSource", 200, { ...maya, ...sourceCtx, body: "{}" });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: oldConnector, subjectType: "user", subjectId: "user-jordan",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) });
+      const visible = await check("listSourceSnapshots", 200, { ...jordan, ...sourceCtx }) as { data: { metadata: { resourceId: string } }[] };
+      expect(visible.data.map((item) => item.metadata.resourceId)).toEqual([newConnector]);
+    });
+
+    it("creates, edits, promotes and archives versioned quick notes", async () => {
+      const maya = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "maya@example.test", password: demoPassword })
+      }));
+      const ctx = { ...maya, id: "workspace-checkout" };
+      const input = { title: "Retry observation", content: "Check retry timing", tags: ["checkout", "retry"] };
+      const created = await check("createQuickNote", 201, { ...ctx, body: JSON.stringify(input) }) as
+        { data: { id: string; version: number } };
+      const note = { ...ctx, noteId: created.data.id };
+      expect(created.data.version).toBe(1);
+      expect(await check("getQuickNote", 200, note)).toMatchObject({ data: input });
+      expect(await check("listQuickNotes", 200, ctx)).toMatchObject({ data: expect.arrayContaining([expect.objectContaining(input)]) });
+      const changed = { ...input, content: "Updated retry timing", tags: ["updated"], expectedVersion: 1 };
+      expect(await check("updateQuickNote", 200, { ...note, body: JSON.stringify(changed) }))
+        .toMatchObject({ data: { content: changed.content, tags: changed.tags, version: 2 } });
+      await check("updateQuickNote", 409, { ...note, body: JSON.stringify(changed) });
+      await check("promoteQuickNote", 409, { ...note, body: JSON.stringify({
+        collectionId: "collection-checkout", slug: "retry-note", expectedVersion: 1
+      }) });
+      const draft = await check("promoteQuickNote", 201, { ...note, body: JSON.stringify({
+        collectionId: "collection-checkout", slug: "retry-note", expectedVersion: 2
+      }) }) as { data: { id: string; status: string; publishedRevisionId: string | null; sourceNote: unknown } };
+      expect(draft.data).toMatchObject({ status: "draft", publishedRevisionId: null,
+        sourceNote: { id: note.noteId, version: 2 } });
+      expect(await check("listDocumentRevisions", 200, { ...ctx, documentId: draft.data.id }))
+        .toMatchObject({ data: [expect.objectContaining({ markdown: changed.content })] });
+      expect(await check("archiveQuickNote", 200, { ...note, body: JSON.stringify({ expectedVersion: 2 }) }))
+        .toMatchObject({ data: { status: "archived", version: 3 } });
+      await check("promoteQuickNote", 409, { ...note, body: JSON.stringify({
+        collectionId: "collection-checkout", slug: "archived-note", expectedVersion: 3
+      }) });
+      await check("getQuickNote", 404, { ...note, id: "workspace-engineering" });
+    });
+
+    it("enforces source note restrictions on promoted drafts and note mutations", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const note = { ...ctx, noteId: "note-checkout-retries" };
+      const draft = await check("promoteQuickNote", 201, { ...maya, ...note, body: JSON.stringify({
+        collectionId: "collection-checkout", slug: "restricted-note", expectedVersion: 1
+      }) }) as { data: { id: string; currentDraftRevisionId: string } };
+      const doc = { ...ctx, documentId: draft.data.id };
+      await check("getDocument", 200, { ...sam, ...doc });
+      await check("listDocumentRevisions", 200, { ...sam, ...doc });
+      const addGrant = async (resourceType: "quick-note" | "knowledge-document", resourceId: string,
+        action: "knowledge:read" | "knowledge:delete", effect: "allow" | "deny") =>
+        check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+          resourceType, resourceId, subjectType: "user", subjectId: "user-sam", actions: [action], effect, expiresAt: null
+        }) }) as Promise<{ data: { id: string } }>;
+      await addGrant("knowledge-document", draft.data.id, "knowledge:read", "allow");
+      await addGrant("quick-note", note.noteId, "knowledge:delete", "allow");
+      const denied = await addGrant("quick-note", note.noteId, "knowledge:read", "deny");
+      const notes = await check("listQuickNotes", 200, { ...sam, ...ctx }) as { data: { id: string }[] };
+      expect(notes.data.some((item) => item.id === note.noteId)).toBe(false);
+      const documents = await check("listDocuments", 200, { ...sam, ...ctx }) as { data: { id: string }[] };
+      expect(documents.data.some((item) => item.id === draft.data.id)).toBe(false);
+      await check("getQuickNote", 403, { ...sam, ...note });
+      await check("updateQuickNote", 403, { ...sam, ...note, body: JSON.stringify({
+        title: "Replacement", content: "Replacement", tags: [], expectedVersion: 1
+      }) });
+      await check("archiveQuickNote", 403, { ...sam, ...note, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("getDocument", 403, { ...sam, ...doc });
+      await check("listDocumentRevisions", 403, { ...sam, ...doc });
+      await check("saveDocument", 403, { ...sam, ...doc, body: JSON.stringify({
+        title: "Blocked", slug: "restricted-note", description: "", tags: [], markdown: "No",
+        changeSummary: "", expectedRevisionId: draft.data.currentDraftRevisionId
+      }) });
+      const preview = JSON.stringify({ userId: "user-sam", resourceType: "knowledge-document",
+        resourceId: draft.data.id, action: "knowledge:read" });
+      await check("evaluatePermission", 404, { ...sam, ...ctx, body: preview });
+      expect(await check("evaluatePermission", 200, { ...maya, ...ctx, body: preview }))
+        .toMatchObject({ data: { allowed: false, reasonCode: "EXPLICIT_DENY" } });
+      await check("getQuickNote", 403, { ...jordan, id: "workspace-engineering", noteId: note.noteId });
+      const events = await check("listAuditEvents", 200, { ...maya,
+        query: "?workspaceId=workspace-checkout&action=permission%3Adeny" }) as { data: { items: { outcome: string }[] } };
+      expect(events.data.items.some((event) => event.outcome === "denied")).toBe(true);
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: denied.data.id });
+      await check("getDocument", 200, { ...sam, ...doc });
+    });
+
+    it("filters collection denies from document lists and rejects direct access", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const jordan = await login("jordan@example.test");
+      const olivia = await login("olivia@example.test");
+      const ctx = { id: "workspace-checkout" };
+      await check("listCollections", 403, { ...olivia, ...ctx });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-collection", resourceId: "collection-checkout", subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      }) });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: "document-checkout-architecture", subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "allow", expiresAt: null
+      }) });
+      expect((await check("listCollections", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      expect((await check("listDocuments", 200, { ...jordan, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("getDocument", 403, { ...jordan, ...ctx });
+      await check("listDocumentRevisions", 403, { ...jordan, ...ctx });
+    });
+
+    it("does not allow document creation through a denied parent collection", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-collection", resourceId: "collection-checkout", subjectType: "user", subjectId: "user-sam",
+        actions: ["knowledge:update"], effect: "deny", expiresAt: null
+      }) });
+      await check("createDocument", 403, { ...sam, ...ctx, body: JSON.stringify({
+        collectionId: "collection-checkout", title: "Blocked", slug: "blocked", description: "", tags: [],
+        markdown: "Private", changeSummary: ""
+      }) });
+    });
+
+    it("returns only self knowledge decisions to members and re-evaluates grant expiry", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const jordan = await login("jordan@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const add = async (resourceType: "knowledge-collection" | "knowledge-document", resourceId: string,
+        subjectId: string, effect: "allow" | "deny", expiresAt: string | null = null) =>
+        check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+          resourceType, resourceId, subjectType: "user", subjectId, actions: ["knowledge:update"], effect, expiresAt
+        }) });
+      await add("knowledge-collection", "collection-checkout", "user-sam", "deny");
+      await add("knowledge-document", "document-checkout-architecture", "user-sam", "allow");
+      await add("knowledge-document", "document-checkout-architecture", "user-jordan", "allow", "2026-11-25T19:54:02.589Z");
+      const input = (userId: string, resourceType: "knowledge-collection" | "knowledge-document", resourceId: string) =>
+        JSON.stringify({ userId, resourceType, resourceId, action: "knowledge:update" });
+      expect(await check("evaluatePermission", 200, { ...sam, ...ctx,
+        body: input("user-sam", "knowledge-collection", "collection-checkout") })).toMatchObject({
+        data: { allowed: false, reasonCode: "EXPLICIT_DENY", validForMs: 2000 }
+      });
+      expect(await check("evaluatePermission", 200, { ...sam, ...ctx,
+        body: input("user-sam", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: false, reasonCode: "EXPLICIT_DENY" }
+      });
+      expect(await check("evaluatePermission", 200, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: true, reasonCode: "EXPLICIT_ALLOW", validForMs: 2000 }
+      });
+      const doc = { ...ctx, documentId: "document-checkout-architecture" };
+      const existing = await check("getDocument", 200, { ...jordan, ...doc }) as
+        { data: { currentDraftRevisionId: string } };
+      const save = JSON.stringify({ title: "Architecture", slug: "architecture", description: "", tags: [],
+        markdown: "# Allowed", changeSummary: "", expectedRevisionId: existing.data.currentDraftRevisionId });
+      await check("saveDocument", 403, { ...sam, ...doc, body: save });
+      await check("saveDocument", 200, { ...jordan, ...doc, body: save });
+      await check("evaluatePermission", 403, { ...jordan, ...ctx,
+        body: input("user-sam", "knowledge-document", "document-checkout-architecture") });
+      timestamp = "2026-11-25T19:54:02.089Z";
+      expect(await check("evaluatePermission", 200, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: true, validForMs: 500 }
+      });
+      timestamp = "2026-11-25T19:54:02.589Z";
+      expect(await check("evaluatePermission", 200, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: false, reasonCode: "DEFAULT_DENY" }
+      });
+      await check("saveDocument", 403, { ...jordan, ...doc, body: save });
+      await add("knowledge-collection", "collection-checkout", "user-jordan", "allow");
+      expect(await check("evaluatePermission", 200, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: true }
+      });
+      await add("knowledge-collection", "collection-checkout", "user-jordan", "deny");
+      expect(await check("evaluatePermission", 200, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") })).toMatchObject({
+        data: { allowed: false, reasonCode: "EXPLICIT_DENY" }
+      });
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-collection", resourceId: "collection-checkout", subjectType: "user", subjectId: "user-jordan",
+        actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      }) });
+      await check("evaluatePermission", 404, { ...jordan, ...ctx,
+        body: input("user-jordan", "knowledge-document", "document-checkout-architecture") });
+    });
 
     it("protects scenario controls and restores the selected scenario deterministically", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, {
@@ -371,6 +1095,36 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listAuditEvents", 403, { ...daniel, query: "?workspaceId=workspace-checkout" });
       await check("listAuditEvents", 403, { ...jordan, query: "?workspaceId=workspace-platform" });
       await check("listAuditEvents", 200, admin);
+    }, 30000);
+
+    it("enforces collection inheritance for knowledge grant previews", async () => {
+      const maya = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "maya@example.test", password: demoPassword })
+      }));
+      const admin = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
+      }));
+      const collectionGrant = {
+        resourceType: "knowledge-collection", resourceId: "collection-checkout", subjectType: "user",
+        subjectId: "user-jordan", actions: ["knowledge:read"], effect: "deny", expiresAt: null
+      };
+      await check("createResourceGrant", 403, { ...admin, id: "workspace-checkout", body: JSON.stringify(collectionGrant) });
+      await check("createResourceGrant", 404, { ...maya, id: "workspace-engineering", body: JSON.stringify(collectionGrant) });
+      const deny = await check("createResourceGrant", 201, {
+        ...maya, id: "workspace-checkout", body: JSON.stringify(collectionGrant)
+      }) as { data: { id: string } };
+      await check("createResourceGrant", 201, { ...maya, id: "workspace-checkout", body: JSON.stringify({
+        ...collectionGrant, resourceType: "knowledge-document", resourceId: "document-checkout-architecture", effect: "allow"
+      }) });
+      const preview = {
+        userId: "user-jordan", resourceType: "knowledge-document", resourceId: "document-checkout-architecture",
+        action: "knowledge:read"
+      };
+      expect(await check("evaluatePermission", 200, { ...maya, id: "workspace-checkout", body: JSON.stringify(preview) }))
+        .toMatchObject({ data: { allowed: false, reasonCode: "EXPLICIT_DENY" } });
+      await check("deleteResourceGrant", 204, { ...maya, id: "workspace-checkout", grantId: deny.data.id });
+      expect(await check("evaluatePermission", 200, { ...maya, id: "workspace-checkout", body: JSON.stringify(preview) }))
+        .toMatchObject({ data: { allowed: true } });
     }, 30000);
 
     it("authenticates, enforces CSRF, rotates sessions and rejects temporary-password reuse", async () => {

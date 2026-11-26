@@ -6,6 +6,10 @@ import {
   AuditPanel, GovernanceOverview, MembersPanel, OverviewPanel, PermissionsPanel, ResourceAccessPanel, UsersPanel, WorkspacesPanel
 } from "./governance";
 import { ErrorMessage } from "./ui";
+import { CollectionsPanel } from "./knowledge";
+import { QuickNotesPanel } from "./quick-notes";
+import { SourceManagementPanel } from "./source-management";
+import { RefineryPanel } from "./refinery";
 import "./styles.css";
 
 interface AppProps { runtimeMode: "mock" | "simulated" }
@@ -28,7 +32,7 @@ const navigation = [
   { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Policies", "Approvals", "Evaluations", "Audit logs", "Usage"] },
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
-const implemented = new Set(["Overview", "Knowledge", "Agents", "Governance", "Users", "Workspaces", "Memberships",
+const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation"]);
 
 export default function App({ runtimeMode }: AppProps) {
@@ -159,7 +163,11 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
           workspace={workspace} user={currentUser} navigate={setActive} />}
-        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage its settings and membership. Collections, sources and search are planned.</p></section>}
+        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage Markdown drafts, Quick Notes and simulated sources. Synchronization and search are planned.</p></section>}
+        {active === "Collections" && <CollectionsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Knowledge Sources" && <SourceManagementPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}

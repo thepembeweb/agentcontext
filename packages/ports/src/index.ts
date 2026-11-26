@@ -1,10 +1,96 @@
 import type {
-  Agent, AuditEvent, DemoPrincipal, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
-  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole
+  Agent, AuditEvent, Connector, DemoPrincipal, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
+  UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord
 } from "@agentcontext/domain";
 
 export interface AgentReader {
   listByWorkspace(workspaceId: string): Promise<readonly Agent[]>;
+}
+
+export interface KnowledgeDirectory {
+  findCollection(workspaceId: string, collectionId: string): Promise<KnowledgeCollection | null>;
+  findDocument(workspaceId: string, documentId: string): Promise<KnowledgeDocument | null>;
+  findQuickNote(workspaceId: string, noteId: string): Promise<QuickNote | null>;
+}
+
+export interface KnowledgeReader extends KnowledgeDirectory {
+  listCollections(workspaceId: string): Promise<readonly KnowledgeCollection[]>;
+  listDocuments(workspaceId: string): Promise<readonly KnowledgeDocument[]>;
+  listRevisions(workspaceId: string, documentId: string): Promise<readonly DocumentRevision[]>;
+  listQuickNotes(workspaceId: string): Promise<readonly QuickNote[]>;
+}
+
+export interface KnowledgeTransactions {
+  /** Validate the proof against the injected clock inside the atomic commit, then write data and audit. */
+  createCollection(collection: KnowledgeCollection, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  /** Atomically insert the initial draft and immutable revision with audit, or leave all state unchanged. */
+  createDocumentDraft(document: KnowledgeDocument, initialRevision: DocumentRevision, audit: readonly AuditEvent[],
+    proof: AuthorisationWriteProof, clock: Clock, sourceNote?: QuickNote): Promise<PlatformWriteResult>;
+  createQuickNote(note: QuickNote, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  updateQuickNote(previous: QuickNote, updated: QuickNote, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  /** Compare the full stored collection snapshot and commit its metadata or archive state with audit. */
+  updateCollection(previous: KnowledgeCollection, updated: KnowledgeCollection, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  /** Compare the current draft and document snapshot, then append a new immutable revision and audit atomically. */
+  saveDocument(previous: KnowledgeDocument, updated: KnowledgeDocument, next: DocumentRevision,
+    audit: readonly AuditEvent[], proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  /** Compare the document snapshot before archiving; revisions remain unchanged. */
+  archiveDocument(previous: KnowledgeDocument, updated: KnowledgeDocument, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+}
+
+export interface SourceDirectory {
+  findConnector(workspaceId: string, id: string): Promise<Connector | null>;
+  listConnectors(workspaceId: string): Promise<readonly Connector[]>;
+  findSource(workspaceId: string, id: string): Promise<KnowledgeSource | null>;
+  listSources(workspaceId: string): Promise<readonly KnowledgeSource[]>;
+  listSnapshots(workspaceId: string, sourceId: string): Promise<readonly SourceSnapshot[]>;
+}
+
+export interface SourceSyncCommit {
+  previous: KnowledgeSource;
+  updated: KnowledgeSource;
+  connector: Connector | null;
+  documents: readonly KnowledgeDocument[];
+  notes: readonly QuickNote[];
+  expectedSnapshotIds: readonly string[];
+  snapshots: readonly SourceSnapshot[];
+  job: IngestionJob | null;
+  audit: AuditEvent;
+  proof: AuthorisationWriteProof;
+}
+
+export interface SourceTransactions {
+  createConnector(connector: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  updateConnector(previous: Connector, updated: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  createSource(source: KnowledgeSource, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  updateSource(previous: KnowledgeSource, updated: KnowledgeSource, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  commitSourceSync(commit: SourceSyncCommit, clock: Clock): Promise<PlatformWriteResult>;
+}
+
+export interface IngestionDirectory {
+  listJobs(workspaceId: string): Promise<readonly IngestionJob[]>;
+  findJob(workspaceId: string, jobId: string): Promise<IngestionJob | null>;
+  findJobSource(workspaceId: string, jobId: string): Promise<KnowledgeSource | null>;
+  findOutput(workspaceId: string, jobId: string): Promise<IngestionOutput | null>;
+}
+
+export interface IngestionTransactions {
+  updateJob(previous: IngestionJob, updated: IngestionJob, source: KnowledgeSource, snapshots: readonly SourceSnapshot[],
+    output: IngestionOutput | null, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
+  failRunningJob(previous: IngestionJob, updated: IngestionJob, audit: AuditEvent): Promise<PlatformWriteResult>;
+}
+
+export interface RefineryDirectory {
+  list(workspaceId: string): Promise<readonly RefineryRecord[]>;
+  find(workspaceId: string, sessionId: string): Promise<RefineryRecord | null>;
+}
+
+export interface RefineryTransactions {
+  saveRefinery(previous: RefineryRecord | null, updated: RefineryRecord, job: IngestionJob,
+    source: KnowledgeSource, snapshots: readonly SourceSnapshot[], audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
 }
 
 export interface AgentRepository extends AgentReader {
@@ -32,6 +118,10 @@ export interface AuthorisationRequest {
   action: Permission;
   /** Must be loaded from a trusted repository, never constructed from an unchecked client request. */
   resource?: { id: string; workspaceId: string; type: ResourceType };
+  /** For a knowledge document, its collection resolved from trusted storage. */
+  parentResource?: { id: string; workspaceId: string; type: "knowledge-collection" };
+  /** Source note resolved from trusted document storage; its read permission is mandatory. */
+  sourceResource?: { id: string; workspaceId: string; type: "quick-note" };
   requestId: string;
 }
 
@@ -41,9 +131,30 @@ export interface AuthorisationDecision {
   policyVersion: string;
 }
 
+/** Internal proof from an authorised snapshot; validUntil is exclusive, in epoch milliseconds. */
+export interface AuthorisationWriteProof {
+  revision: number;
+  evaluatedAt: number;
+  validUntil: number | null;
+}
+
+export interface ResourceScope {
+  resource: NonNullable<AuthorisationRequest["resource"]>;
+  parentResource?: NonNullable<AuthorisationRequest["parentResource"]>;
+  sourceResource?: NonNullable<AuthorisationRequest["sourceResource"]>;
+}
+
 export interface AuthorisationService {
   evaluate(request: AuthorisationRequest): Promise<AuthorisationDecision>;
+  /** Non-auditing decision and expiry from a revision-consistent policy snapshot. */
+  evaluateWithValidity(request: AuthorisationRequest): Promise<{
+    decision: AuthorisationDecision; revision: number; evaluatedAt: number; validUntil: number | null;
+  }>;
+  /** Non-auditing filtering only. Resolve each scope from trusted storage and re-evaluate before returning protected data. */
+  evaluateResources(request: Omit<AuthorisationRequest, "resource" | "parentResource" | "sourceResource"> & { workspaceId: string },
+    resources: readonly ResourceScope[]): Promise<{ revision: number; decisions: readonly AuthorisationDecision[] }>;
   require(request: AuthorisationRequest): Promise<number>;
+  requireForWrite(request: AuthorisationRequest): Promise<AuthorisationWriteProof>;
   requireResourceScope(request: AuthorisationRequest): Promise<number>;
 }
 

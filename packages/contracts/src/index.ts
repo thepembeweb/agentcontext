@@ -8,8 +8,21 @@ import {
   PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput, UpdateWorkspaceInput,
   UsersResponse, WorkspaceResponse, WorkspacesResponse
 } from "./identity";
+import {
+  ArchiveDocumentInput, CollectionInput, CollectionResponse, CollectionsResponse, CreateDocumentInput,
+  DocumentResponse, DocumentsResponse, RestoreDocumentInput, RevisionsResponse, SaveDocumentInput
+} from "./knowledge";
+import {
+  ArchiveQuickNoteInput, PromoteQuickNoteInput, QuickNoteInput, QuickNoteResponse, QuickNotesResponse, UpdateQuickNoteInput,
+  ConnectorCreateInput, ConnectorUpdateInput, ConnectorResponse, ConnectorsResponse, ConnectorTestResponse,
+  KnowledgeSourceInput, KnowledgeSourceResponse, KnowledgeSourcesResponse, SourcePreviewResponse, SourceSnapshotsResponse, SourceSyncResponse,
+  IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse, RefineryCreateInput, RefineryAnswerInput,
+  RefineryDraftInput, RefineryVersionInput, RefineryAssessmentInput, RefineryResponse, RefineriesResponse
+} from "./knowledge-resources";
 
 export * from "./identity";
+export * from "./knowledge";
+export * from "./knowledge-resources";
 
 export const AgentArchetype = z.enum(AgentArchetypes);
 export const AgentStatus = z.enum(AgentStatuses);
@@ -58,6 +71,13 @@ export const WorkspaceParams = z.object({ id: z.string().min(1) }).strict();
 export const AgentParams = WorkspaceParams.extend({ agentId: z.string().min(1) }).strict();
 export const MemberParams = WorkspaceParams.extend({ memberId: z.string().min(1) }).strict();
 export const GrantParams = WorkspaceParams.extend({ grantId: z.string().min(1) }).strict();
+export const CollectionParams = WorkspaceParams.extend({ collectionId: z.string().min(1).max(128) }).strict();
+export const DocumentParams = WorkspaceParams.extend({ documentId: z.string().min(1).max(128) }).strict();
+export const QuickNoteParams = WorkspaceParams.extend({ noteId: z.string().min(1).max(128) }).strict();
+export const ConnectorParams = WorkspaceParams.extend({ connectorId: z.string().min(1).max(128) }).strict();
+export const SourceParams = WorkspaceParams.extend({ sourceId: z.string().min(1).max(128) }).strict();
+export const IngestionJobParams = WorkspaceParams.extend({ jobId: z.string().min(1).max(128) }).strict();
+export const RefineryParams = WorkspaceParams.extend({ sessionId: z.string().min(1).max(128) }).strict();
 
 export type Agent = z.infer<typeof AgentDto>;
 export type CreateAgentInputType = z.infer<typeof CreateAgentInput>;
@@ -65,8 +85,192 @@ export type ApiErrorType = z.infer<typeof ApiError>;
 export type HealthResponseType = z.infer<typeof HealthResponse>;
 
 const c = initContract();
+const knowledgeErrors = {
+  400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError
+};
 
 export const apiContract = c.router({
+  listConnectors: {
+    method: "GET", path: "/api/v1/workspaces/:id/connectors", pathParams: WorkspaceParams,
+    responses: { 200: ConnectorsResponse, ...knowledgeErrors }, summary: "List accessible simulated connectors"
+  },
+  createConnector: {
+    method: "POST", path: "/api/v1/workspaces/:id/connectors", pathParams: WorkspaceParams, body: ConnectorCreateInput,
+    responses: { 201: ConnectorResponse, ...knowledgeErrors }, summary: "Create a simulated connector"
+  },
+  updateConnector: {
+    method: "PATCH", path: "/api/v1/workspaces/:id/connectors/:connectorId", pathParams: ConnectorParams, body: ConnectorUpdateInput,
+    responses: { 200: ConnectorResponse, ...knowledgeErrors }, summary: "Update connector metadata"
+  },
+  testConnector: {
+    method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/test", pathParams: ConnectorParams, body: ResetInput,
+    responses: { 200: ConnectorTestResponse, ...knowledgeErrors }, summary: "Test a simulated connector"
+  },
+  disableConnector: {
+    method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/disable", pathParams: ConnectorParams, body: ResetInput,
+    responses: { 200: ConnectorResponse, ...knowledgeErrors }, summary: "Disable a connector"
+  },
+  listSources: {
+    method: "GET", path: "/api/v1/workspaces/:id/sources", pathParams: WorkspaceParams,
+    responses: { 200: KnowledgeSourcesResponse, ...knowledgeErrors }, summary: "List accessible knowledge sources"
+  },
+  getSource: {
+    method: "GET", path: "/api/v1/workspaces/:id/sources/:sourceId", pathParams: SourceParams,
+    responses: { 200: KnowledgeSourceResponse, ...knowledgeErrors }, summary: "Get a knowledge source"
+  },
+  createSource: {
+    method: "POST", path: "/api/v1/workspaces/:id/sources", pathParams: WorkspaceParams, body: KnowledgeSourceInput,
+    responses: { 201: KnowledgeSourceResponse, ...knowledgeErrors }, summary: "Create a knowledge source"
+  },
+  updateSource: {
+    method: "PATCH", path: "/api/v1/workspaces/:id/sources/:sourceId", pathParams: SourceParams, body: KnowledgeSourceInput,
+    responses: { 200: KnowledgeSourceResponse, ...knowledgeErrors }, summary: "Update a knowledge source"
+  },
+  previewSource: {
+    method: "POST", path: "/api/v1/workspaces/:id/sources/preview", pathParams: WorkspaceParams, body: KnowledgeSourceInput,
+    responses: { 200: SourcePreviewResponse, ...knowledgeErrors }, summary: "Preview a simulated source selection"
+  },
+  syncSource: {
+    method: "POST", path: "/api/v1/workspaces/:id/sources/:sourceId/sync", pathParams: SourceParams, body: ResetInput,
+    responses: { 200: SourceSyncResponse, ...knowledgeErrors }, summary: "Synchronize a knowledge source"
+  },
+  listSourceSnapshots: {
+    method: "GET", path: "/api/v1/workspaces/:id/sources/:sourceId/snapshots", pathParams: SourceParams,
+    responses: { 200: SourceSnapshotsResponse, ...knowledgeErrors }, summary: "List accessible immutable source snapshots"
+  },
+  listIngestionJobs: {
+    method: "GET", path: "/api/v1/workspaces/:id/ingestion/jobs", pathParams: WorkspaceParams,
+    responses: { 200: IngestionJobsResponse, ...knowledgeErrors }, summary: "List accessible ingestion jobs"
+  },
+  getIngestionJob: {
+    method: "GET", path: "/api/v1/workspaces/:id/ingestion/jobs/:jobId", pathParams: IngestionJobParams,
+    responses: { 200: IngestionJobResponse, ...knowledgeErrors }, summary: "Get an ingestion job"
+  },
+  getIngestionOutput: {
+    method: "GET", path: "/api/v1/workspaces/:id/ingestion/jobs/:jobId/output", pathParams: IngestionJobParams,
+    responses: { 200: IngestionOutputResponse, ...knowledgeErrors }, summary: "Get authorized ingestion output"
+  },
+  runIngestionJob: {
+    method: "POST", path: "/api/v1/workspaces/:id/ingestion/jobs/:jobId/run", pathParams: IngestionJobParams, body: ResetInput,
+    responses: { 200: IngestionJobResponse, ...knowledgeErrors }, summary: "Run a queued ingestion job"
+  },
+  retryIngestionJob: {
+    method: "POST", path: "/api/v1/workspaces/:id/ingestion/jobs/:jobId/retry", pathParams: IngestionJobParams, body: ResetInput,
+    responses: { 200: IngestionJobResponse, ...knowledgeErrors }, summary: "Retry a failed ingestion job"
+  },
+  cancelIngestionJob: {
+    method: "POST", path: "/api/v1/workspaces/:id/ingestion/jobs/:jobId/cancel", pathParams: IngestionJobParams, body: ResetInput,
+    responses: { 200: IngestionJobResponse, ...knowledgeErrors }, summary: "Cancel an ingestion job"
+  },
+  listRefinementSessions: {
+    method: "GET", path: "/api/v1/workspaces/:id/refinement/sessions", pathParams: WorkspaceParams,
+    responses: { 200: RefineriesResponse, ...knowledgeErrors }, summary: "List accessible refinement sessions"
+  },
+  createRefinementSession: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions", pathParams: WorkspaceParams, body: RefineryCreateInput,
+    responses: { 201: RefineryResponse, ...knowledgeErrors }, summary: "Create a refinement session from an ingestion job"
+  },
+  getRefinementSession: {
+    method: "GET", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId", pathParams: RefineryParams,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Get a refinement session"
+  },
+  answerRefinementQuestion: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/answers", pathParams: RefineryParams, body: RefineryAnswerInput,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Answer the current refinement question"
+  },
+  assessRefinementEvidence: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/assessments",
+    pathParams: RefineryParams, body: RefineryAssessmentInput,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Review refinement evidence, gaps or contradictions"
+  },
+  generateRefinementDraft: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/generate-draft", pathParams: RefineryParams, body: RefineryVersionInput,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Generate an unpublished refinement draft"
+  },
+  editRefinementDraft: {
+    method: "PUT", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/draft", pathParams: RefineryParams, body: RefineryDraftInput,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Edit an unpublished refinement draft"
+  },
+  reviewRefinementDraft: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/complete", pathParams: RefineryParams, body: RefineryVersionInput,
+    responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Submit a refinement draft for review"
+  },
+  cancelRefinementSession: {
+    method: "POST", path: "/api/v1/workspaces/:id/refinement/sessions/:sessionId/cancel", pathParams: RefineryParams,
+    body: RefineryVersionInput, responses: { 200: RefineryResponse, ...knowledgeErrors }, summary: "Cancel a refinement session"
+  },
+  listQuickNotes: {
+    method: "GET", path: "/api/v1/workspaces/:id/notes", pathParams: WorkspaceParams,
+    responses: { 200: QuickNotesResponse, ...knowledgeErrors }, summary: "List accessible quick notes"
+  },
+  createQuickNote: {
+    method: "POST", path: "/api/v1/workspaces/:id/notes", pathParams: WorkspaceParams, body: QuickNoteInput,
+    responses: { 201: QuickNoteResponse, ...knowledgeErrors }, summary: "Create a quick note"
+  },
+  getQuickNote: {
+    method: "GET", path: "/api/v1/workspaces/:id/notes/:noteId", pathParams: QuickNoteParams,
+    responses: { 200: QuickNoteResponse, ...knowledgeErrors }, summary: "Get a quick note"
+  },
+  updateQuickNote: {
+    method: "PATCH", path: "/api/v1/workspaces/:id/notes/:noteId", pathParams: QuickNoteParams, body: UpdateQuickNoteInput,
+    responses: { 200: QuickNoteResponse, ...knowledgeErrors }, summary: "Update a quick note"
+  },
+  archiveQuickNote: {
+    method: "POST", path: "/api/v1/workspaces/:id/notes/:noteId/archive", pathParams: QuickNoteParams, body: ArchiveQuickNoteInput,
+    responses: { 200: QuickNoteResponse, ...knowledgeErrors }, summary: "Archive a quick note"
+  },
+  promoteQuickNote: {
+    method: "POST", path: "/api/v1/workspaces/:id/notes/:noteId/promote", pathParams: QuickNoteParams, body: PromoteQuickNoteInput,
+    responses: { 201: DocumentResponse, ...knowledgeErrors }, summary: "Promote a quick note into a draft document"
+  },
+  listCollections: {
+    method: "GET", path: "/api/v1/workspaces/:id/collections", pathParams: WorkspaceParams,
+    responses: { 200: CollectionsResponse, ...knowledgeErrors }, summary: "List accessible knowledge collections"
+  },
+  createCollection: {
+    method: "POST", path: "/api/v1/workspaces/:id/collections", pathParams: WorkspaceParams, body: CollectionInput,
+    responses: { 201: CollectionResponse, ...knowledgeErrors }, summary: "Create a knowledge collection"
+  },
+  getCollection: {
+    method: "GET", path: "/api/v1/workspaces/:id/collections/:collectionId", pathParams: CollectionParams,
+    responses: { 200: CollectionResponse, ...knowledgeErrors }, summary: "Get a knowledge collection"
+  },
+  updateCollection: {
+    method: "PATCH", path: "/api/v1/workspaces/:id/collections/:collectionId", pathParams: CollectionParams, body: CollectionInput,
+    responses: { 200: CollectionResponse, ...knowledgeErrors }, summary: "Update collection metadata"
+  },
+  archiveCollection: {
+    method: "POST", path: "/api/v1/workspaces/:id/collections/:collectionId/archive", pathParams: CollectionParams, body: ResetInput,
+    responses: { 200: CollectionResponse, ...knowledgeErrors }, summary: "Archive a collection"
+  },
+  listDocuments: {
+    method: "GET", path: "/api/v1/workspaces/:id/documents", pathParams: WorkspaceParams,
+    responses: { 200: DocumentsResponse, ...knowledgeErrors }, summary: "List accessible documents"
+  },
+  createDocument: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents", pathParams: WorkspaceParams, body: CreateDocumentInput,
+    responses: { 201: DocumentResponse, ...knowledgeErrors }, summary: "Create a Markdown draft"
+  },
+  getDocument: {
+    method: "GET", path: "/api/v1/workspaces/:id/documents/:documentId", pathParams: DocumentParams,
+    responses: { 200: DocumentResponse, ...knowledgeErrors }, summary: "Get a knowledge document"
+  },
+  saveDocument: {
+    method: "PATCH", path: "/api/v1/workspaces/:id/documents/:documentId", pathParams: DocumentParams, body: SaveDocumentInput,
+    responses: { 200: DocumentResponse, ...knowledgeErrors }, summary: "Save a new immutable draft revision"
+  },
+  listDocumentRevisions: {
+    method: "GET", path: "/api/v1/workspaces/:id/documents/:documentId/revisions", pathParams: DocumentParams,
+    responses: { 200: RevisionsResponse, ...knowledgeErrors }, summary: "List authorised document revisions"
+  },
+  restoreDocument: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/restore", pathParams: DocumentParams, body: RestoreDocumentInput,
+    responses: { 200: DocumentResponse, ...knowledgeErrors }, summary: "Restore a revision as a new draft"
+  },
+  archiveDocument: {
+    method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/archive", pathParams: DocumentParams, body: ArchiveDocumentInput,
+    responses: { 200: DocumentResponse, ...knowledgeErrors }, summary: "Archive a knowledge document"
+  },
   health: {
     method: "GET",
     path: "/api/v1/health",

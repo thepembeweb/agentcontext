@@ -1,4 +1,7 @@
-import type { Organisation, ResourceGrant, User, Workspace, WorkspaceMembership, WorkspaceRole, WorkspaceType } from "@agentcontext/domain";
+import type {
+  DocumentRevision, KnowledgeCollection, KnowledgeDocument, QuickNote, Organisation, ResourceGrant, User, Workspace,
+  WorkspaceMembership, WorkspaceRole, WorkspaceType
+} from "@agentcontext/domain";
 
 export const demoOrganisationId = "organisation-northstar";
 export const demoPassword = "Synthetic-demo-password-2026!";
@@ -73,3 +76,38 @@ export const demoGrants: readonly ResourceGrant[] = [{
   resourceId: "agent-lambda-investigator", subjectType: "user", subjectId: "user-taylor",
   actions: ["agent:read"], effect: "deny", createdBy: "user-daniel", createdAt: timestamp, expiresAt: null
 }];
+
+export const demoKnowledgeCollections: readonly KnowledgeCollection[] = [{
+  id: "collection-checkout", organisationId: demoOrganisationId, workspaceId: "workspace-checkout",
+  name: "Checkout Architecture", description: "Synthetic checkout architecture drafts.", tags: ["checkout"],
+  status: "active", createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp
+}];
+
+export const demoKnowledgeDrafts: readonly { document: KnowledgeDocument; revision: DocumentRevision }[] = [{
+  document: {
+    id: "document-checkout-architecture", organisationId: demoOrganisationId, workspaceId: "workspace-checkout",
+    collectionId: "collection-checkout", title: "Checkout Architecture", slug: "checkout-architecture",
+    description: "An incomplete synthetic architecture draft.", tags: ["checkout"], status: "draft",
+    currentDraftRevisionId: "revision-checkout-1", publishedRevisionId: null, sourceNote: null,
+    createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp, archivedAt: null
+  },
+  revision: {
+    id: "revision-checkout-1", documentId: "document-checkout-architecture", workspaceId: "workspace-checkout",
+    revisionNumber: 1, parentRevisionId: null, markdown: "# Checkout architecture\n\nCheckout publishes order events to SQS.\n",
+    contentHash: "940b972b5a9616e0805cbe24621e17ba6e95826fdf79cca5a39b076175eb6acd",
+    changeSummary: "Synthetic draft", provenance: [], createdBy: "user-maya", createdAt: timestamp
+  }
+}];
+
+export const demoQuickNotes: readonly QuickNote[] = [
+  {
+    id: "note-checkout-retries", workspaceId: "workspace-checkout", title: "Investigate duplicate events",
+    content: "Checkout retries may be causing duplicate events. This observation is unverified.",
+    tags: ["checkout", "retries"], createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp, status: "active", version: 1
+  },
+  {
+    id: "note-visibility-timeout", workspaceId: "workspace-checkout", title: "Ask about queue visibility",
+    content: "Ask the platform team why the visibility timeout is 180 seconds.",
+    tags: ["checkout", "question"], createdBy: "user-sam", createdAt: timestamp, updatedAt: timestamp, status: "active", version: 1
+  }
+];

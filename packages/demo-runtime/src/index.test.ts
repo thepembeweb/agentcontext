@@ -19,6 +19,201 @@ const tokens: SessionTokenProvider = {
 };
 
 describe("shared demo runtime", () => {
+  it.each(["reset", "revoke", "permission", "expiry"] as const)("fences refinement when %s wins during execution", async (action) => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let now = clock.now();
+    const runtime = await createDemoRuntime({ clock: { now: () => now }, hasher, tokens, refineryWorkflow: async (transition) => {
+      markStarted();
+      await gate;
+      return transition();
+    } });
+    const session = await runtime.state.authentication.login("maya@example.test", demoPassword, "client", "request");
+    const actor = { principalId: session.user.id, organisationId: demoOrganisation.id, requestId: "request" };
+    const authenticate = async (state: typeof runtime.state) => {
+      const user = await state.authentication.authenticateMutation(session.token, session.csrfToken);
+      return { ...actor, principalId: user.id };
+    };
+    const source = await runtime.state.sources.createSource(actor, "workspace-checkout", {
+      name: "Notes", type: "quick-notes", connectorId: null, configuration: { noteIds: ["note-checkout-retries"] }
+    });
+    const sync = await runtime.state.sources.syncSource(actor, "workspace-checkout", source.id);
+    if (!sync.job) throw new Error("Missing ingestion job");
+    await runtime.runIngestion("workspace-checkout", sync.job.id, authenticate);
+    const execution = runtime.runRefinery("workspace-checkout", authenticate, (service, user) =>
+      service.prepareCreate(user, "workspace-checkout", { ingestionJobId: sync.job!.id, title: "Test", objective: "architecture" }));
+    await started;
+    expect(await runtime.run(async () => "available", "workspace-checkout")).toBe("available");
+    if (action === "reset") await runtime.run(() => runtime.reset());
+    if (action === "revoke") await runtime.run(() => runtime.state.users.revokeSessions({ ...actor, principalId: "user-olivia" }, actor.principalId));
+    if (action === "permission") await runtime.run(() => runtime.state.resourceGrants.add(actor, "workspace-checkout", {
+      resourceType: "quick-note", resourceId: "note-checkout-retries", subjectType: "user", subjectId: actor.principalId,
+      actions: ["knowledge:read"], effect: "deny", expiresAt: null
+    }));
+    if (action === "expiry") now = new Date("2026-01-03T00:00:00.000Z");
+    release();
+    await expect(execution).rejects.toThrow();
+    expect(await runtime.state.identity.refinery.list("workspace-checkout")).toEqual([]);
+  });
+
+  it("does not commit an answer after its session is cancelled", async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    let block = false;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const runtime = await createDemoRuntime({ clock, hasher, tokens, refineryWorkflow: async (transition) => {
+      if (block) { markStarted(); await gate; }
+      return transition();
+    } });
+    const session = await runtime.state.authentication.login("maya@example.test", demoPassword, "client", "request");
+    const actor = { principalId: session.user.id, organisationId: demoOrganisation.id, requestId: "request" };
+    const authenticate = async (state: typeof runtime.state) => {
+      const user = await state.authentication.authenticateMutation(session.token, session.csrfToken);
+      return { ...actor, principalId: user.id };
+    };
+    const source = await runtime.state.sources.createSource(actor, "workspace-checkout", {
+      name: "Notes", type: "quick-notes", connectorId: null, configuration: { noteIds: ["note-checkout-retries"] }
+    });
+    const sync = await runtime.state.sources.syncSource(actor, "workspace-checkout", source.id);
+    if (!sync.job) throw new Error("Missing ingestion job");
+    await runtime.runIngestion("workspace-checkout", sync.job.id, authenticate);
+    const created = await runtime.runRefinery("workspace-checkout", authenticate, (service, user) =>
+      service.prepareCreate(user, "workspace-checkout", { ingestionJobId: sync.job!.id, title: "Test", objective: "architecture" }));
+    block = true;
+    const answer = runtime.runRefinery("workspace-checkout", authenticate, (service, user) =>
+      service.prepareAnswer(user, "workspace-checkout", created.session.id,
+        { questionId: created.session.questions[0]!.id, text: "Additional context", expectedVersion: created.version }));
+    await started;
+    await runtime.run(() => runtime.state.refinery.cancel(actor, "workspace-checkout", created.session.id, created.version), "workspace-checkout");
+    release();
+    await expect(answer).rejects.toThrow("Refinement session or access changed");
+    expect(await runtime.state.refinery.get(actor, "workspace-checkout", created.session.id))
+      .toMatchObject({ session: { status: "cancelled", answers: [] } });
+  });
+
+  it.each(["cancel", "revoke", "permission", "reset"] as const)("fences ingestion when %s wins during extraction", async (action) => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const session = await runtime.state.authentication.login("maya@example.test", demoPassword, "client", "request");
+    const actor = { principalId: session.user.id, organisationId: demoOrganisation.id, requestId: "request" };
+    const source = await runtime.state.sources.createSource(actor, "workspace-checkout", {
+      name: "Notes", type: "quick-notes", connectorId: null, configuration: { noteIds: ["note-checkout-retries"] }
+    });
+    const sync = await runtime.state.sources.syncSource(actor, "workspace-checkout", source.id);
+    if (!sync.job) throw new Error("Missing ingestion job");
+    const id = sync.job.id;
+    let checks = 0;
+    let competing: Promise<unknown> | undefined;
+    const execution = runtime.runIngestion("workspace-checkout", id, async (state) => {
+      const user = await state.authentication.authenticateMutation(session.token, session.csrfToken);
+      checks++;
+      if (checks === 3) {
+        competing = action === "cancel"
+          ? runtime.run(() => runtime.state.ingestion.cancel(actor, "workspace-checkout", id), "workspace-checkout")
+          : action === "revoke"
+            ? runtime.run(() => runtime.state.users.revokeSessions({ ...actor, principalId: "user-olivia" }, actor.principalId))
+            : action === "permission"
+              ? runtime.run(() => runtime.state.resourceGrants.add(actor, "workspace-checkout", {
+                resourceType: "quick-note", resourceId: "note-checkout-retries", subjectType: "user", subjectId: actor.principalId,
+                actions: ["knowledge:read"], effect: "deny", expiresAt: null
+              }))
+            : runtime.run(() => runtime.reset());
+      }
+      return { ...actor, principalId: user.id };
+    });
+    if (action === "cancel") {
+      expect(await execution).toMatchObject({ status: "cancelled" });
+      expect(await runtime.state.identity.ingestion.findOutput("workspace-checkout", id)).toBeNull();
+    } else {
+      await expect(execution).rejects.toThrow();
+      expect(await runtime.state.identity.ingestion.findOutput("workspace-checkout", id)).toBeNull();
+      if (action === "revoke" || action === "permission") expect(await runtime.state.identity.ingestion.findJob("workspace-checkout", id))
+        .toMatchObject({ status: "failed" });
+    }
+    await competing;
+  });
+
+  it("runs distinct workspaces concurrently while preserving per-workspace order", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const events: string[] = [];
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const first = runtime.run(async () => {
+      events.push("first start");
+      markStarted();
+      await gate;
+      events.push("first end");
+    }, "workspace-a");
+    await started;
+    const same = runtime.run(async () => { events.push("same workspace"); }, "workspace-a");
+    const other = runtime.run(async () => { events.push("other workspace"); }, "workspace-b");
+    await other;
+    expect(events).toEqual(["first start", "other workspace"]);
+    release();
+    await Promise.all([first, same]);
+    expect(events).toEqual(["first start", "other workspace", "first end", "same workspace"]);
+  });
+
+  it("drains workspace work before reset and prevents new requests using old sessions", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const session = await runtime.state.authentication.login("olivia@example.test", demoPassword, "client", "request");
+    const previousState = runtime.state;
+    const events: string[] = [];
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const first = runtime.run(async () => { markStarted(); await gate; events.push("workspace done"); }, "workspace-a");
+    await started;
+    const reset = runtime.run(async () => { events.push("reset"); await runtime.reset(); });
+    const after = runtime.run(async () => {
+      events.push("after reset");
+      expect(runtime.state).not.toBe(previousState);
+      await expect(runtime.state.authentication.authenticate(session.token)).rejects.toThrow("Invalid credentials or session");
+    }, "workspace-b");
+    await Promise.resolve();
+    expect(events).toEqual([]);
+    release();
+    await Promise.all([first, reset, after]);
+    expect(events).toEqual(["workspace done", "reset", "after reset"]);
+  });
+
+  it("orders session revocation between protected operations in different workspaces", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const session = await runtime.state.authentication.login("jordan@example.test", demoPassword, "client", "request");
+    const actor = { principalId: "user-olivia", organisationId: demoOrganisation.id, requestId: "request" };
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const first = runtime.run(async () => {
+      await runtime.state.authentication.authenticate(session.token);
+      markStarted();
+      await gate;
+    }, "workspace-platform");
+    await started;
+    const revoke = runtime.run(() => runtime.state.users.revokeSessions(actor, session.user.id));
+    const after = runtime.run(() => runtime.state.authentication.authenticate(session.token), "workspace-checkout");
+    release();
+    await first;
+    await revoke;
+    await expect(after).rejects.toThrow("Invalid credentials or session");
+  });
+
+  it("releases both workspace and exclusive queues after failures", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const first = runtime.run(async () => { throw new Error("workspace failure"); }, "workspace-a");
+    const exclusive = runtime.run(async () => { throw new Error("exclusive failure"); });
+    const next = runtime.run(async () => "continued", "workspace-a");
+    await expect(first).rejects.toThrow("workspace failure");
+    await expect(exclusive).rejects.toThrow("exclusive failure");
+    await expect(next).resolves.toBe("continued");
+  });
+
   it("validates and seeds scoped memberships and an explicit resource denial", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
     const session = await runtime.state.authentication.login("taylor@example.test", demoPassword, "client", "request");
@@ -43,6 +238,36 @@ describe("shared demo runtime", () => {
     await runtime.reset();
     expect(await runtime.state.identity.workspaces.listByOrganisation(login.user.organisationId)).toHaveLength(5);
     await expect(runtime.state.authentication.authenticate(login.token)).rejects.toThrow("Invalid credentials or session");
+  });
+
+  it("validates and isolates seeded knowledge drafts across resets and workspaces", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const knowledge = runtime.state.identity.knowledge;
+    const collections = await knowledge.listCollections("workspace-checkout");
+    const documents = await knowledge.listDocuments("workspace-checkout");
+    expect(collections).toHaveLength(1);
+    expect(documents).toHaveLength(1);
+    const collection = collections[0];
+    const document = documents[0];
+    if (!collection || !document) throw new Error("Missing knowledge fixtures");
+    const revisions = await knowledge.listRevisions("workspace-checkout", document.id);
+    const revision = revisions[0];
+    if (!revision) throw new Error("Missing knowledge revision fixture");
+    expect(document).toMatchObject({
+      collectionId: collection.id, status: "draft", currentDraftRevisionId: revision.id, publishedRevisionId: null
+    });
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(revision.markdown));
+    expect(Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")).toBe(revision.contentHash);
+    collection.tags.push("mutated");
+    revision.provenance.push({ type: "inferred", referenceId: "mutated" });
+    expect((await knowledge.findCollection("workspace-checkout", collection.id))?.tags).not.toContain("mutated");
+    expect((await knowledge.listRevisions("workspace-checkout", document.id))[0]?.provenance).toEqual([]);
+    expect(await knowledge.findDocument("workspace-engineering", document.id)).toBeNull();
+    expect(await knowledge.listRevisions("workspace-engineering", document.id)).toEqual([]);
+    await runtime.load("new-organisation");
+    expect(await runtime.state.identity.knowledge.listCollections("workspace-checkout")).toEqual([]);
+    await runtime.load("healthy");
+    expect(await runtime.state.identity.knowledge.listDocuments("workspace-checkout")).toHaveLength(1);
   });
 
   it("loads each documented scenario and restores its fixture state", async () => {

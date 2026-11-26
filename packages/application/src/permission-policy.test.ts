@@ -3,7 +3,7 @@ import {
   Permissions,
   type Organisation, type ResourceGrant, type User, type Workspace, type WorkspaceMembership
 } from "@agentcontext/domain";
-import { evaluateOrganisationPermission, evaluatePermission, type PermissionContext } from "./permission-policy";
+import { evaluateOrganisationPermission, evaluatePermission, evaluatePermissionForWrite, type PermissionContext } from "./permission-policy";
 
 const time = "2026-01-01T00:00:00.000Z";
 const organisation: Organisation = { id: "org", name: "Example", slug: "example", status: "active", createdAt: time, updatedAt: time };
@@ -58,9 +58,56 @@ describe("workspace permission policy", () => {
     expect(evaluatePermission({ ...context, action: "agent:update", grants: [{ ...allow, subjectType: "workspace-role", subjectId: "viewer" }] }).allowed).toBe(true);
   });
 
+  it("inherits collection grants for documents and applies denies at either scope", () => {
+    const document = {
+      ...context, workspace: { ...workspace, type: "knowledge" as const }, action: "knowledge:read" as const,
+      resource: { id: "document", workspaceId: "workspace", type: "knowledge-document" as const },
+      parentResource: { id: "collection", workspaceId: "workspace", type: "knowledge-collection" as const }
+    };
+    const collectionDeny: ResourceGrant = {
+      ...grant, resourceType: "knowledge-collection", resourceId: "collection", actions: ["knowledge:read"]
+    };
+    const documentAllow: ResourceGrant = {
+      ...collectionDeny, id: "document-allow", resourceType: "knowledge-document", resourceId: "document", effect: "allow"
+    };
+    expect(evaluatePermission({ ...document, grants: [collectionDeny, documentAllow] }).reasonCode).toBe("EXPLICIT_DENY");
+    const collectionAllow = { ...collectionDeny, effect: "allow" as const, actions: ["knowledge:update" as const] };
+    expect(evaluatePermission({ ...document, action: "knowledge:update", grants: [collectionAllow] }).reasonCode).toBe("EXPLICIT_ALLOW");
+    const documentDeny = { ...documentAllow, effect: "deny" as const };
+    expect(evaluatePermission({ ...document, grants: [{ ...collectionDeny, effect: "allow" }, documentDeny] }).reasonCode).toBe("EXPLICIT_DENY");
+    expect(evaluatePermission({ ...document, grants: [{ ...collectionDeny, resourceId: "other" }] }).allowed).toBe(true);
+    expect(evaluatePermission({ ...document, grants: [{ ...collectionDeny, expiresAt: "invalid" }] }).reasonCode).toBe("INVALID_GRANT");
+  });
+
+  it("fails closed for missing or invalid document collection scope and still requires membership", () => {
+    const document = {
+      ...context, workspace: { ...workspace, type: "knowledge" as const }, action: "knowledge:read" as const,
+      resource: { id: "document", workspaceId: "workspace", type: "knowledge-document" as const }
+    };
+    const parentResource = { id: "collection", workspaceId: "workspace", type: "knowledge-collection" as const };
+    expect(evaluatePermission(document).reasonCode).toBe("RESOURCE_SCOPE_MISMATCH");
+    expect(evaluatePermission({ ...document, parentResource: { ...parentResource, workspaceId: "other" } }).allowed).toBe(false);
+    expect(evaluatePermission({ ...document, parentResource, membership: null }).reasonCode).toBe("NOT_A_MEMBER");
+    expect(evaluatePermission({ ...context, parentResource }).reasonCode).toBe("RESOURCE_SCOPE_MISMATCH");
+  });
+
   it("ignores expired grants and fails closed on malformed expiration", () => {
     expect(evaluatePermission({ ...context, grants: [{ ...grant, expiresAt: time }] }).allowed).toBe(true);
     expect(evaluatePermission({ ...context, grants: [{ ...grant, expiresAt: "invalid" }] }).reasonCode).toBe("INVALID_GRANT");
+  });
+
+  it("uses the last effective allow expiry, but no deadline when role or unbounded access suffices", () => {
+    const first = { ...grant, effect: "allow" as const, actions: ["agent:update" as const], expiresAt: "2026-01-01T00:00:01.000Z" };
+    const second = { ...first, id: "second", expiresAt: "2026-01-01T00:00:02.000Z" };
+    const update = { ...context, action: "agent:update" as const, grants: [first, second] };
+    expect(evaluatePermissionForWrite(update)).toMatchObject({
+      decision: { reasonCode: "EXPLICIT_ALLOW" }, validUntil: Date.parse(second.expiresAt)
+    });
+    expect(evaluatePermissionForWrite({ ...update, grants: [first, { ...second, expiresAt: null }] }).validUntil).toBeNull();
+    expect(evaluatePermissionForWrite({ ...update, membership: { ...membership, role: "editor" } })).toMatchObject({
+      decision: { reasonCode: "ROLE_ALLOW" }, validUntil: null
+    });
+    expect(evaluatePermissionForWrite({ ...update, grants: [first, { ...second, effect: "deny" }] }).decision.reasonCode).toBe("EXPLICIT_DENY");
   });
 
   it("does not allow grants to bypass identity, membership or resource scope", () => {

@@ -166,7 +166,10 @@ export const EvaluatePermissionInput = z.object({
   userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: z.enum(GrantablePermissions)
 }).strict();
 export const DecisionResponse = z.object({
-  data: z.object({ allowed: z.boolean(), reasonCode: z.string(), policyVersion: z.string() }).strict()
+  data: z.object({
+    allowed: z.boolean(), reasonCode: z.string(), policyVersion: z.string(),
+    validForMs: z.number().int().min(0).max(2000).optional()
+  }).strict()
 }).strict();
 export const PermissionsResponse = z.object({
   data: z.object({
@@ -176,7 +179,8 @@ export const PermissionsResponse = z.object({
 export const AuditQuery = z.object({
   offset: z.coerce.number().int().min(0).max(1000000).default(0),
   limit: z.coerce.number().int().min(1).max(100).default(50),
-  workspaceId: id.optional(), action: z.string().min(1).max(128).optional()
+  workspaceId: id.optional(), action: z.string().min(1).max(128).optional(),
+  resourceType: z.string().min(1).max(128).optional(), resourceId: id.optional()
 }).strict();
 export const AuditEventsResponse = z.object({
   data: z.object({ items: z.array(AuditEventDto), total: z.number().int().nonnegative() }).strict()

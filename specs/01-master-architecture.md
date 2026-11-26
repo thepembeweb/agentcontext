@@ -35,3 +35,9 @@ specs/
 Create packages only when used. Dependency direction: web -> client -> contracts; transports -> application -> domain/ports; composition root -> concrete adapters. Domain never imports transport or adapters. Keep browser entrypoints free of Node-only dependencies. Knowledge access through authorised service/API, not direct cross-workspace database reads. API and worker independently deployable; start with modular monolith. Use dependency injection with explicit constructors and composition roots. Separate DTOs from persistence documents. Record ADRs for deviations.
 ## Release boundaries
 First release is infrastructure-free; all three pillars connected by one incident workflow. Production durability, real connectors, cloud deployment and live-model quality are later gates. Existing repo must be audited before migration; do not overwrite it blindly.
+
+## AWS connector V1
+Organisation-owned shared AWS connector, one account/read-only profile and multiple regions; explicit workspace shares and user/tool permissions. Guided CloudFormation IAM role + External ID setup, no permanent customer credentials. See [AWS connector V1](11-aws-connector-v1.md).
+
+## Workspace connector access modes
+Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).

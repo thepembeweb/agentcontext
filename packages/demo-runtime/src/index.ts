@@ -2,14 +2,17 @@ import {
   InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, GovernanceService, PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService
+  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
-  AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, OrganisationDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
+  AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
-import type { AuditEvent } from "@agentcontext/domain";
+import type { AuditEvent, RefineryRecord } from "@agentcontext/domain";
 import type { AccountRecord, Clock, DurableIdentityRepository, DurableIdentityState, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
-import { demoGrants, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces } from "./fixtures";
+import {
+  demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
+} from "./fixtures";
 
 export * from "./browser-security";
 export * from "./fixtures";
@@ -24,6 +27,7 @@ export interface DemoRuntimeOptions {
   tokens: SessionTokenProvider;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
+  refineryWorkflow?: (transition: () => Promise<RefineryRecord>) => Promise<RefineryRecord>;
 }
 
 export type DemoScenarioIdType = (typeof DemoScenarioId.options)[number];
@@ -116,6 +120,17 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
   for (const agent of scenario === "new-organisation" ? [] : SeededAgents) {
     if (!await identity.seedAgent(AgentDto.parse(agent))) throw new Error("Duplicate demo agent");
   }
+  for (const collection of scenario === "new-organisation" ? [] : demoKnowledgeCollections) {
+    if (!await identity.seedCollection(KnowledgeCollectionDto.parse(collection))) throw new Error("Duplicate demo knowledge collection");
+  }
+  for (const draft of scenario === "new-organisation" ? [] : demoKnowledgeDrafts) {
+    if (!await identity.seedDraftDocument(KnowledgeDocumentDto.parse(draft.document), DocumentRevisionDto.parse(draft.revision))) {
+      throw new Error("Duplicate demo knowledge document");
+    }
+    for (const note of scenario === "new-organisation" ? [] : demoQuickNotes) {
+      if (!await identity.seedQuickNote(QuickNoteDto.parse(note))) throw new Error("Duplicate demo quick note");
+    }
+  }
   for (const fixture of scenario === "new-organisation" ? [] : demoMemberships) {
     const membership = WorkspaceMembershipDto.parse(fixture);
     const workspace = demoWorkspaces.find((item) => item.id === membership.workspaceId);
@@ -149,10 +164,19 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
   const resourceGrants = new ResourceGrantService({
-    agents, workspaces: identity.workspaces, grants: identity.grants, transactions: identity,
+    agents, knowledge: identity.knowledge, sources: identity.sources, workspaces: identity.workspaces, grants: identity.grants, transactions: identity,
     authorisation, clock: options.clock, ids, audit
   });
   const agentService = new AgentService(agents, identity.workspaces, authorisation, ids, identity, audit);
+  const knowledge = new KnowledgeService({
+    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit
+  });
+  const sources = new SourceService({
+    reader: identity.sources, knowledge: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit
+  });
+  const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
+  const refinery = new RefineryService({ reader: identity.refinery, transactions: identity, ingestion, authorisation,
+    clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit
@@ -161,7 +185,7 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit
   });
-  return { identity, agents, agentService, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
+  return { identity, agents, agentService, knowledge, sources, ingestion, refinery, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
 }
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;
@@ -189,23 +213,103 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
   };
   let scenario: DemoScenarioIdType = "healthy";
   let state = await buildState(options, scenario, repository);
-  let operationTail: Promise<void> = Promise.resolve();
-  async function run<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = operationTail;
+  let exclusiveTail: Promise<void> = Promise.resolve();
+  const workspaceTails = new Map<string, Promise<void>>();
+  async function run<T>(operation: () => Promise<T>, workspaceId?: string): Promise<T> {
+    const previous = workspaceId === undefined
+      ? [exclusiveTail, ...workspaceTails.values()]
+      : [exclusiveTail, ...(workspaceTails.has(workspaceId) ? [workspaceTails.get(workspaceId)!] : [])];
     let release!: () => void;
-    operationTail = new Promise<void>((resolve) => { release = resolve; });
-    await previous;
-    try { await repository.load(); return await operation(); } finally { release(); }
+    const finished = new Promise<void>((resolve) => { release = resolve; });
+    if (workspaceId === undefined) exclusiveTail = finished;
+    else workspaceTails.set(workspaceId, finished);
+    try {
+      await Promise.all(previous);
+      await repository.load();
+      return await operation();
+    } finally {
+      if (workspaceId !== undefined && workspaceTails.get(workspaceId) === finished) workspaceTails.delete(workspaceId);
+      release();
+    }
   }
   async function load(next: DemoScenarioIdType): Promise<void> {
     const nextState = await buildState(options, next, repository);
     state = nextState;
     scenario = next;
   }
+  async function runIngestion(workspaceId: string, id: string, authenticate: (state: DemoRuntimeState) => Promise<RequestActor>) {
+    let captured: DemoRuntimeState | undefined;
+    let initiator: RequestActor | undefined;
+    let currentJob: Awaited<ReturnType<IngestionService["get"]>> | undefined;
+    try {
+      const started = await run(async () => {
+        captured = state;
+        initiator = await authenticate(state);
+        const result = await state.ingestion.start(initiator, workspaceId, id);
+        currentJob = result.job;
+        return result;
+      }, workspaceId);
+      const step = async (stage: "normalising" | "extracting" | "analysing" | "ready-for-refinement", progress: number) =>
+        run(async () => {
+          if (state !== captured || !currentJob) throw new PlatformConflictError("Runtime changed during ingestion");
+          currentJob = await state.ingestion.advance(await authenticate(state), workspaceId, currentJob, stage, progress);
+          return currentJob;
+        }, workspaceId);
+      if ((await step("normalising", 25)).status === "cancelled") return currentJob!;
+      if ((await step("extracting", 45)).status === "cancelled") return currentJob!;
+      const output = await extractIngestion(started.job, started.snapshots, async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        return run(async () => {
+          if (state !== captured) throw new PlatformConflictError("Runtime changed during ingestion");
+          const job = await state.ingestion.get(await authenticate(state), workspaceId, id);
+          return job.status === "running";
+        }, workspaceId);
+      });
+      if (!output) return run(async () => {
+        if (state !== captured) throw new PlatformConflictError("Runtime changed during ingestion");
+        return state.ingestion.get(await authenticate(state), workspaceId, id);
+      }, workspaceId);
+      if ((await step("analysing", 70)).status === "cancelled") return currentJob!;
+      if ((await step("ready-for-refinement", 90)).status === "cancelled") return currentJob!;
+      return await run(async () => {
+        if (state !== captured || !currentJob) throw new PlatformConflictError("Runtime changed during ingestion");
+        currentJob = await state.ingestion.complete(await authenticate(state), workspaceId, currentJob, output);
+        return currentJob;
+      }, workspaceId);
+    } catch (error) {
+      if (captured && initiator && currentJob) {
+        await run(async () => {
+          if (state === captured && currentJob) await state.ingestion.failRunning(currentJob, initiator!);
+        }, workspaceId);
+      }
+      throw error;
+    }
+  }
+  async function runRefinery(workspaceId: string, authenticate: (state: DemoRuntimeState) => Promise<RequestActor>,
+    prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>): Promise<RefineryRecord> {
+    let captured!: DemoRuntimeState;
+    let initiator!: RequestActor;
+    const execution = await run(async () => {
+      captured = state;
+      initiator = await authenticate(state);
+      return prepare(state.refinery, initiator);
+    }, workspaceId);
+    const result = await execution.execute();
+    return run(async () => {
+      if (state !== captured) throw new PlatformConflictError("Runtime changed during refinement");
+      const current = await authenticate(state);
+      if (current.principalId !== initiator.principalId || current.organisationId !== initiator.organisationId) {
+        throw new PlatformConflictError("Refinement identity changed");
+      }
+      return execution.commit(current, result);
+    }, workspaceId);
+  }
   return {
     get state(): DemoRuntimeState { return state; },
     get scenario(): DemoScenarioIdType { return scenario; },
     run,
+    runIngestion,
+    runRefinery,
     load,
     async reset(): Promise<void> {
       await load(scenario);

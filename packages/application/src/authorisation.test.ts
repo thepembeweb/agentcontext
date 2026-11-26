@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryPlatformStore, SequentialIdGenerator } from "@agentcontext/adapters-mock";
 import type { AuditEvent, Organisation, Workspace, WorkspaceMembership } from "@agentcontext/domain";
 import type { AccountRecord, AuthorisationRequest } from "@agentcontext/ports";
 import { AuditService } from "./audit";
-import { AuthorisationDeniedError, PolicyAuthorisationService } from "./authorisation";
+import { AuthorisationDeniedError, AuthorisationStateChangedError, PolicyAuthorisationService } from "./authorisation";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const organisation: Organisation = {
@@ -46,7 +46,7 @@ async function setup() {
     accounts: store.accounts, organisations: store.organisations, workspaces: store.workspaces,
     memberships: store.memberships, grants: store.grants, access: store.access, clock, audit
   });
-  return { store, authorisation };
+  return { store, authorisation, clock };
 }
 
 describe("policy authorisation service", () => {
@@ -112,5 +112,99 @@ describe("policy authorisation service", () => {
     }, event("grant-deny"), null);
     expect(await authorisation.evaluate(update)).toMatchObject({ allowed: false, reasonCode: "EXPLICIT_DENY" });
     await expect(authorisation.requireResourceScope({ ...scope, principalId: "org-owner" })).rejects.toBeInstanceOf(AuthorisationDeniedError);
+  });
+
+  it("applies collection denies to document checks and audits only direct denials", async () => {
+    const { store, authorisation } = await setup();
+    const knowledgeWorkspace = { ...workspace, id: "knowledge", name: "Knowledge", type: "knowledge" as const };
+    const knowledgeEvent = (id: string) => ({ ...event(id), workspaceId: "knowledge" });
+    expect(await store.createWorkspace(
+      knowledgeWorkspace, { ...membership("knowledge-owner", "workspace-owner", "owner"), workspaceId: "knowledge" },
+      [knowledgeEvent("knowledge-create")], null
+    )).toBe("created");
+    expect(await store.seedCollection({
+      id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Collection", description: "",
+      tags: [], status: "active", createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
+    })).toBe(true);
+    expect(await store.addGrant({
+      id: "collection-deny", workspaceId: "knowledge", resourceType: "knowledge-collection", resourceId: "collection",
+      subjectType: "user", subjectId: "workspace-owner", actions: ["knowledge:read"], effect: "deny",
+      createdBy: "workspace-owner", createdAt: timestamp, expiresAt: null
+    }, knowledgeEvent("knowledge-grant"), null)).toBe("created");
+    const documentRequest: AuthorisationRequest = {
+      principalId: "workspace-owner", organisationId: "org", workspaceId: "knowledge", action: "knowledge:read",
+      resource: { id: "document", workspaceId: "knowledge", type: "knowledge-document" },
+      parentResource: { id: "collection", workspaceId: "knowledge", type: "knowledge-collection" }, requestId: "document-read"
+    };
+    const before = (await store.audit.listByOrganisation("org")).length;
+    expect(await authorisation.evaluate(documentRequest)).toMatchObject({ allowed: false, reasonCode: "EXPLICIT_DENY" });
+    expect(await store.audit.listByOrganisation("org")).toHaveLength(before);
+    await expect(authorisation.require(documentRequest)).rejects.toBeInstanceOf(AuthorisationDeniedError);
+    expect(await store.audit.listByOrganisation("org")).toContainEqual(expect.objectContaining({
+      workspaceId: "knowledge", resourceId: "document", action: "permission:deny",
+      metadata: { permission: "knowledge:read", reasonCode: "EXPLICIT_DENY" }
+    }));
+  });
+
+  it("evaluates a resource batch from one policy snapshot and re-evaluates after grants change", async () => {
+    const { store, authorisation } = await setup();
+    const grants = vi.spyOn(store.grants, "listByWorkspace");
+    const scope = {
+      principalId: "workspace-owner", organisationId: "org", workspaceId: "workspace",
+      action: "agent:read" as const, requestId: "list"
+    };
+    const resources = ["first", "second"].map((id) => ({
+      resource: { id, workspaceId: "workspace", type: "agent" as const }
+    }));
+    const first = await authorisation.evaluateResources(scope, resources);
+    expect(first.decisions.map((decision) => decision.allowed)).toEqual([true, true]);
+    expect(grants).toHaveBeenCalledTimes(1);
+    await store.addGrant({
+      id: "batch-deny", workspaceId: "workspace", resourceType: "agent", resourceId: "first",
+      subjectType: "user", subjectId: "workspace-owner", actions: ["agent:read"], effect: "deny",
+      createdBy: "workspace-owner", createdAt: timestamp, expiresAt: null
+    }, event("batch-grant"), null);
+    const second = await authorisation.evaluateResources(scope, resources);
+    expect(second.revision).toBeGreaterThan(first.revision);
+    expect(second.decisions.map((decision) => decision.allowed)).toEqual([false, true]);
+  });
+
+  it("rejects a batch if access changes while the snapshot is loaded", async () => {
+    const { store, authorisation } = await setup();
+    const original = store.grants.listByWorkspace.bind(store.grants);
+    vi.spyOn(store.grants, "listByWorkspace").mockImplementation(async (workspaceId) => {
+      await store.addGrant({
+        id: "racing-deny", workspaceId, resourceType: "agent", resourceId: "agent",
+        subjectType: "user", subjectId: "workspace-owner", actions: ["agent:read"], effect: "deny",
+        createdBy: "workspace-owner", createdAt: timestamp, expiresAt: null
+      }, event("racing-grant"), null);
+      return original(workspaceId);
+    });
+    await expect(authorisation.evaluateResources({
+      principalId: "workspace-owner", organisationId: "org", workspaceId: "workspace",
+      action: "agent:read", requestId: "list"
+    }, [{ resource: { id: "agent", workspaceId: "workspace", type: "agent" } }]))
+      .rejects.toBeInstanceOf(AuthorisationStateChangedError);
+  });
+
+  it("uses a fresh clock when re-evaluating an expiring grant", async () => {
+    const { store, authorisation, clock } = await setup();
+    await store.accounts.create(account("viewer"));
+    await store.addMember(membership("viewer-membership", "viewer", "viewer"), null, [event("viewer-add")], null);
+    await store.addGrant({
+      id: "expiring-allow", workspaceId: "workspace", resourceType: "agent", resourceId: "agent",
+      subjectType: "user", subjectId: "viewer", actions: ["agent:update"], effect: "allow",
+      createdBy: "workspace-owner", createdAt: timestamp, expiresAt: "2026-01-02T00:00:00.000Z"
+    }, event("expiring-grant"), null);
+    const request = {
+      principalId: "viewer", organisationId: "org", workspaceId: "workspace", action: "agent:update" as const, requestId: "batch"
+    };
+    const resources = [{ resource: { id: "agent", workspaceId: "workspace", type: "agent" as const } }];
+    const before = await authorisation.evaluateResources(request, resources);
+    vi.spyOn(clock, "now").mockReturnValue(new Date("2026-01-02T00:00:00.000Z"));
+    const after = await authorisation.evaluateResources(request, resources);
+    expect(after.revision).toBe(before.revision);
+    expect(before.decisions[0]?.allowed).toBe(true);
+    expect(after.decisions[0]?.allowed).toBe(false);
   });
 });

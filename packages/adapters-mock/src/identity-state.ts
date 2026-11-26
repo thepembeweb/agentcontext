@@ -1,4 +1,6 @@
-import type { Agent, AuditEvent, Organisation, ResourceGrant, Session, Workspace, WorkspaceMembership } from "@agentcontext/domain";
+import type {
+  Agent, AuditEvent, Connector, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, ResourceGrant, Session, Workspace, WorkspaceMembership, RefineryRecord
+} from "@agentcontext/domain";
 import type { AccountRecord, DurableIdentityRepository, DurableIdentityState } from "@agentcontext/ports";
 
 export class IdentityState {
@@ -14,6 +16,17 @@ export class IdentityState {
   readonly grants = new Map<string, ResourceGrant>();
   readonly auditEvents = new Map<string, AuditEvent>();
   readonly agents = new Map<string, Agent>();
+  readonly collections = new Map<string, KnowledgeCollection>();
+  readonly documents = new Map<string, KnowledgeDocument>();
+  readonly revisions = new Map<string, DocumentRevision>();
+  readonly quickNotes = new Map<string, QuickNote>();
+  readonly connectors = new Map<string, Connector>();
+  readonly sources = new Map<string, KnowledgeSource>();
+  readonly sourceSnapshots = new Map<string, SourceSnapshot>();
+  readonly ingestionJobs = new Map<string, IngestionJob>();
+  readonly ingestionJobSources = new Map<string, KnowledgeSource>();
+  readonly ingestionOutputs = new Map<string, IngestionOutput>();
+  readonly refineries = new Map<string, RefineryRecord>();
 
   async write<T>(operation: () => T | Promise<T>): Promise<T> {
     const previous = this.writeTail;

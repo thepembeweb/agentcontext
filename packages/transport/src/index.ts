@@ -4,14 +4,19 @@ import {
   AgentConflictError, AgentNotFoundError, AgentService, AuthenticationError, AuthenticationService, AuthorisationDeniedError,
   AuthorisationStateChangedError, CsrfError, DuplicateAgentError, InvalidAgentError, LoginThrottledError,
   PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, WorkspaceNotFoundError,
-  GovernanceService, ResourceGrantService, UserService, WorkspaceService, type RequestActor
+  GovernanceService, IngestionService, KnowledgeService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
+import type { IngestionJob, RefineryRecord } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
 import { agentOperations } from "./operations/agents";
 import { systemOperations } from "./operations/system";
 import { authenticationOperations } from "./operations/authentication";
 import { workspaceOperations } from "./operations/workspaces";
 import { governanceOperations } from "./operations/governance";
+import { knowledgeOperations } from "./operations/knowledge";
+import { sourceOperations } from "./operations/sources";
+import { ingestionOperations } from "./operations/ingestion";
+import { refineryOperations } from "./operations/refinery";
 import { RequestError } from "./validation";
 
 export * from "./cookies";
@@ -46,9 +51,38 @@ export interface TransportDependencies {
   users: () => Promise<UserService>;
   governance: () => Promise<GovernanceService>;
   grants: () => Promise<ResourceGrantService>;
+  knowledge: () => Promise<KnowledgeService>;
+  sources: () => Promise<SourceService>;
+  ingestion: () => Promise<IngestionService>;
+  refinery: () => Promise<RefineryService>;
+  runIngestion: (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => Promise<IngestionJob>;
+  runRefinery: (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
+    prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => Promise<RefineryRecord>;
 }
 
 export type Handler = (request: TransportRequest) => Promise<TransportResponse>;
+
+export function operationCoordinatesExecution(operation: Operation): boolean {
+  return operation === "runIngestionJob" || operation === "createRefinementSession" ||
+    operation === "answerRefinementQuestion" || operation === "generateRefinementDraft";
+}
+
+const workspaceOperationsForConcurrency = new Set<Operation>([
+  "listAgents", "getAgent", "createAgent",
+  "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
+  "listCollections", "getCollection", "createCollection", "updateCollection", "archiveCollection",
+  "listDocuments", "getDocument", "createDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
+  "previewSource", "syncSource", "listSourceSnapshots",
+  "listIngestionJobs", "getIngestionJob", "getIngestionOutput", "retryIngestionJob", "cancelIngestionJob",
+  "listRefinementSessions", "createRefinementSession", "getRefinementSession", "answerRefinementQuestion",
+  "assessRefinementEvidence", "generateRefinementDraft", "editRefinementDraft", "reviewRefinementDraft", "cancelRefinementSession"
+]);
+
+export function operationWorkspaceScope(operation: Operation, params: unknown): string | undefined {
+  if (!workspaceOperationsForConcurrency.has(operation) || !params || typeof params !== "object" || !("id" in params) ||
+      typeof params.id !== "string" || !params.id) return undefined;
+  return params.id;
+}
 
 function validate(operation: Operation, response: TransportResponse): TransportResponse {
   const schemas: Record<number, z.ZodTypeAny> = apiContract[operation].responses;
@@ -71,7 +105,11 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...systemOperations(deps),
       ...authenticationOperations(deps.authentication),
       ...workspaceOperations(deps.workspaces, deps.authentication),
-      ...governanceOperations(deps)
+      ...governanceOperations(deps),
+      ...knowledgeOperations(deps.knowledge, deps.authentication),
+      ...sourceOperations(deps.sources, deps.authentication),
+      ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
+      ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;
     return validate(operation, await operations[operation](request));
   } catch (caught) {

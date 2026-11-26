@@ -1,10 +1,10 @@
 import type {
   AccessRevision, AccountRepository, AuthorisationDecision, AuthorisationRequest, AuthorisationService, Clock,
-  MembershipRepository, OrganisationRepository, ResourceGrantRepository, WorkspaceDirectory
+  AuthorisationWriteProof, MembershipRepository, OrganisationRepository, ResourceGrantRepository, ResourceScope, WorkspaceDirectory
 } from "@agentcontext/ports";
 import { GrantablePermissions } from "@agentcontext/domain";
 import type { AuditService } from "./audit";
-import { evaluateOrganisationPermission, evaluatePermission, evaluateWorkspacePrerequisites, permissionScopes } from "./permission-policy";
+import { evaluateOrganisationPermission, evaluateScopedPermission, evaluateWorkspacePrerequisites, permissionScopes } from "./permission-policy";
 
 export class AuthorisationDeniedError extends Error {
   constructor(readonly decision: AuthorisationDecision) {
@@ -29,49 +29,97 @@ export class PolicyAuthorisationService implements AuthorisationService {
   }) {}
 
   async evaluate(request: AuthorisationRequest): Promise<AuthorisationDecision> {
-    return this.decide(request, false);
+    return (await this.decide(request, false)).decision;
   }
 
-  private async decide(request: AuthorisationRequest, scopeOnly: boolean): Promise<AuthorisationDecision> {
-    if (scopeOnly && (!request.workspaceId || request.resource || permissionScopes[request.action] !== "workspace-resource" ||
+  async evaluateWithValidity(request: AuthorisationRequest) {
+    const revision = await this.deps.access.current();
+    const result = await this.decide(request, false);
+    if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
+    return { ...result, revision };
+  }
+
+  async evaluateResources(request: Omit<AuthorisationRequest, "resource" | "parentResource" | "sourceResource"> & { workspaceId: string },
+    resources: readonly ResourceScope[]): Promise<{ revision: number; decisions: readonly AuthorisationDecision[] }> {
+    const revision = await this.deps.access.current();
+    const [account, organisation, workspace] = await Promise.all([
+      this.deps.accounts.findById(request.principalId),
+      this.deps.organisations.findById(request.organisationId),
+      this.deps.workspaces.findById(request.workspaceId)
+    ]);
+    let decisions: AuthorisationDecision[];
+    if (!account || !organisation || !workspace) {
+      const reasonCode = !account || !organisation ? "IDENTITY_NOT_FOUND" : "WORKSPACE_NOT_FOUND";
+      decisions = resources.map(() => ({ allowed: false, reasonCode, policyVersion: "m1-v1" }));
+    } else {
+      const [membership, grants] = await Promise.all([
+        this.deps.memberships.findByWorkspaceAndUser(workspace.id, account.user.id),
+        this.deps.grants.listByWorkspace(workspace.id)
+      ]);
+      const now = this.deps.clock.now();
+      decisions = resources.map((scope) => evaluateScopedPermission({
+        user: account.user, organisation, workspace, membership, grants, now, action: request.action,
+        resource: scope.resource, ...(scope.parentResource ? { parentResource: scope.parentResource } : {}),
+        ...(scope.sourceResource ? { sourceResource: scope.sourceResource } : {})
+      }).decision);
+    }
+    if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
+    return { revision, decisions };
+  }
+
+  private async decide(request: AuthorisationRequest, scopeOnly: boolean): Promise<{
+    decision: AuthorisationDecision; evaluatedAt: number; validUntil: number | null;
+  }> {
+    const now = this.deps.clock.now();
+    const evaluatedAt = now.getTime();
+    const wrap = (decision: AuthorisationDecision) => ({ decision, evaluatedAt, validUntil: null });
+    if (!Number.isFinite(evaluatedAt)) return wrap({ allowed: false, reasonCode: "INVALID_CLOCK", policyVersion: "m1-v1" });
+    if (scopeOnly && (!request.workspaceId || request.resource || request.parentResource || request.sourceResource || permissionScopes[request.action] !== "workspace-resource" ||
         !GrantablePermissions.some((action) => action === request.action))) {
-      return { allowed: false, reasonCode: "WRONG_PERMISSION_SCOPE", policyVersion: "m1-v1" };
+      return wrap({ allowed: false, reasonCode: "WRONG_PERMISSION_SCOPE", policyVersion: "m1-v1" });
     }
     const [account, organisation] = await Promise.all([
       this.deps.accounts.findById(request.principalId),
       this.deps.organisations.findById(request.organisationId)
     ]);
-    if (!account || !organisation) return { allowed: false, reasonCode: "IDENTITY_NOT_FOUND", policyVersion: "m1-v1" };
+    if (!account || !organisation) return wrap({ allowed: false, reasonCode: "IDENTITY_NOT_FOUND", policyVersion: "m1-v1" });
     if (!request.workspaceId) {
-      if (request.resource) return { allowed: false, reasonCode: "WORKSPACE_REQUIRED", policyVersion: "m1-v1" };
-      return evaluateOrganisationPermission(account.user, organisation, request.action);
+      if (request.resource || request.parentResource || request.sourceResource) return wrap({ allowed: false, reasonCode: "WORKSPACE_REQUIRED", policyVersion: "m1-v1" });
+      return wrap(evaluateOrganisationPermission(account.user, organisation, request.action));
     }
     const workspace = await this.deps.workspaces.findById(request.workspaceId);
-    if (!workspace) return { allowed: false, reasonCode: "WORKSPACE_NOT_FOUND", policyVersion: "m1-v1" };
+    if (!workspace) return wrap({ allowed: false, reasonCode: "WORKSPACE_NOT_FOUND", policyVersion: "m1-v1" });
     const [membership, grants] = await Promise.all([
       this.deps.memberships.findByWorkspaceAndUser(workspace.id, account.user.id),
       this.deps.grants.listByWorkspace(workspace.id)
     ]);
     const context = {
       user: account.user, organisation, workspace, membership, grants,
-      action: request.action, ...(request.resource ? { resource: request.resource } : {}), now: this.deps.clock.now()
+      action: request.action, ...(request.resource ? { resource: request.resource } : {}),
+      ...(request.parentResource ? { parentResource: request.parentResource } : {}),
+      ...(request.sourceResource ? { sourceResource: request.sourceResource } : {}), now
     };
-    return scopeOnly ? evaluateWorkspacePrerequisites(context) : evaluatePermission(context);
+    if (scopeOnly) return wrap(evaluateWorkspacePrerequisites(context));
+    return { ...evaluateScopedPermission(context), evaluatedAt };
   }
 
   async require(request: AuthorisationRequest): Promise<number> {
+    return (await this.requireDecision(request, false)).revision;
+  }
+
+  async requireForWrite(request: AuthorisationRequest): Promise<AuthorisationWriteProof> {
     return this.requireDecision(request, false);
   }
 
   async requireResourceScope(request: AuthorisationRequest): Promise<number> {
-    return this.requireDecision(request, true);
+    return (await this.requireDecision(request, true)).revision;
   }
 
-  private async requireDecision(request: AuthorisationRequest, scopeOnly: boolean): Promise<number> {
+  private async requireDecision(request: AuthorisationRequest, scopeOnly: boolean): Promise<AuthorisationWriteProof> {
     const revision = await this.deps.access.current();
-    const decision = await this.decide(request, scopeOnly);
+    const { decision, evaluatedAt, validUntil } = await this.decide(request, scopeOnly);
     if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
-    if (decision.allowed) return revision;
+    if (decision.allowed) return { revision, evaluatedAt, validUntil };
     const [account, organisation, workspace] = await Promise.all([
       this.deps.accounts.findById(request.principalId),
       this.deps.organisations.findById(request.organisationId),

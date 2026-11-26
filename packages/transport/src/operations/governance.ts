@@ -86,7 +86,9 @@ export function governanceOperations(deps: {
       return { status: 200, body: { data: await (await deps.governance()).events(user, {
         offset: query.data.offset, limit: query.data.limit,
         ...(query.data.workspaceId !== undefined ? { workspaceId: query.data.workspaceId } : {}),
-        ...(query.data.action !== undefined ? { action: query.data.action } : {})
+        ...(query.data.action !== undefined ? { action: query.data.action } : {}),
+        ...(query.data.resourceType !== undefined ? { resourceType: query.data.resourceType } : {}),
+        ...(query.data.resourceId !== undefined ? { resourceId: query.data.resourceId } : {})
       }) } };
     },
     getAuditEvent: async (request) => {

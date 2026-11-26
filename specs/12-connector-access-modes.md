@@ -1,0 +1,48 @@
+# Workspace connector access modes V1
+
+Status: approved direction. Applies to both Knowledge and Agent Workspaces. Supersedes any requirement that all connectors be organisation-owned or all external connections use PATs.
+
+## Workspace policy
+Add connectorAccessMode: "managed" | "independent" to canonical workspace domain, DTOs, creation/update contracts and persistence. Managed is default for new workspaces. Modes mutually exclusive in V1; no implicit fallback or mixed mode. Existing workspaces with local bindings migrate to independent subject to organisation policy; empty workspaces default managed. Preserve existing IDs and access restrictions; never silently rebind credentials.
+
+Managed: organisation-owned integrations explicitly shared with workspace, scoped by external resources, capabilities and regions. Independent: workspace-owned connectors using provider-supported credentials, for specialised agents, single/multiple repositories and quick testing. Organisation policy may prohibit independent mode or restrict providers, credential types, writes, scheduled use and credential lifetime. Workspace owner manages local connectors within policy; organisation owner manages shared connections and shares. No implicit resource access for organisation administrators.
+
+## Provider authentication
+| Provider | Managed | Independent |
+|---|---|---|
+| AWS | IAM role + External ID, shared CloudFormation setup | Temporary AWS credentials or workspace-specific IAM role; no permanent keys in V1 |
+| GitHub | GitHub App installation, selected repositories | Fine-grained PAT where supported |
+| Jira | Shared Atlassian app integration, Forge Remote candidate | Provider-supported delegated OAuth or permitted token integration |
+| Confluence | Shared Atlassian app integration, Forge Remote candidate | Provider-supported delegated OAuth or permitted token integration |
+
+Validate Atlassian Cloud distribution, app-system/background token lifecycle and product permissions in M6 proof of concept. Do not collect API tokens where provider terms prohibit it. PAT support is conditional on provider and deployment type. No claim of native per-user entitlement inheritance from shared credentials. Architect for future user-delegated access; V1 shared access requires explicit approved resource scopes.
+
+## Common domain
+Connector ownership discriminated union: organisation(organisationId) or workspace(organisationId, workspaceId). Connector includes provider, typed authentication configuration, credential reference, status, capabilities, creator and timestamps. ConnectorInstallation captures upstream installation identity. ConnectorResource uses stable provider IDs, parent relationships and capability metadata. ConnectorWorkspaceShare includes workspace, allowed resources/capabilities/regions, status and revision. Personal credential delegation records owner, allowed principals, scheduled-use consent, expiry and revocation. ResourceGroup is optional logical grouping across connectors; never grants access. Direct bindings specify connector ID, resource IDs and capabilities; support multiple repositories without ResourceGroup.
+
+## Resolution and security
+Shared resolver derives principal and workspace from trusted context, checks mode and organisation policy, validates ownership or explicit share, active membership, user/resource/tool grants, upstream scope, credential validity and delegation, then resolves credentials server-side and invokes provider adapter. Default deny; explicit deny precedence; no arbitrary model-supplied credentials, URLs or resource scope expansion. Check on each invocation, ingestion, scheduled run and resume. Resource discovery and counts are filtered. Personal credentials default to creator-only use; explicit consent and policy required for other members or background jobs. Credential owner departure/revocation blocks use. No silent fallback to another credential. Encrypt secrets in server-side secret store; MongoDB stores references; no secrets in DTOs, model, logs, traces, fixtures or artifacts. Mock/simulated use synthetic credentials only. Audit configuration, shares, delegation, use, failures, mode changes and revocation.
+
+## Knowledge and provenance
+Sources remain workspace-owned and distinct from connectors. One connector may support many sources and repositories. Preserve upstream resource IDs and restrictions through snapshots, refinement, publication, chunks, citations, graphs and caches. Imported content cannot bypass source confidentiality. Require explicit approved ingestion/distribution scope; if upstream restrictions cannot be established or refreshed, fail closed for affected content. Revocation invalidates access to derived content and cached results; no automatic declassification.
+
+## UI and migration
+Workspace creation exposes mode selector and explains implications. Managed workspace shows only shared eligible resources; independent workspace offers supported local authentication methods. Resource Groups optional in either mode. Mode change is authorised, audited migration: inventory bindings, map stable resources, validate permissions and credential delegation, preview impact, pause affected jobs, atomically activate new bindings/mode, invalidate old credentials/cache, revalidate derived content. Failed migration leaves previous mode intact or safely paused; never silently expand access. Full migration UI later; M2 may reject changes with active bindings and document manual migration.
+
+## Delivery
+M2: workspace mode contract, migration/default rules, simulated shared/local GitHub/Jira/Confluence connectors, scoped source selection and shared resolver foundation. No live credentials.
+M3: direct agent bindings, simulated AWS connector for both modes, resolver integration.
+M4: granular policy, delegation, audit and revocation.
+M5: optional Resource Groups, cross-connector showcase, controlled migration UI.
+M6: live provider adapters, secret storage, Atlassian feasibility gate and integration tests.
+M7: production security, operational validation.
+
+## Acceptance
+- Managed workspace cannot use local credentials; independent cannot use shared connector; no cross-workspace or cross-organisation leakage.
+- Twenty users can reuse one approved organisation installation across explicitly shared workspaces.
+- Independent specialised agent can bind one or multiple repos directly without ResourceGroup.
+- Personal credential not shared or scheduled without explicit delegation; expiry/revocation fails closed.
+- Organisation policy overrides workspace mode and connector permissions.
+- Source restrictions survive refinement, publication, retrieval and citation; revocation invalidates access.
+- Both modes use same contracts, services, provider ports and policy checks in browser mock and simulated backend.
+- No real secrets or external network required before M6.

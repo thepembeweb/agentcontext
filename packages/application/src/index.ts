@@ -11,6 +11,11 @@ export * from "./workspaces";
 export * from "./resource-grants";
 export * from "./users";
 export * from "./governance";
+export * from "./knowledge";
+export * from "./sources";
+export * from "./ingestion";
+export * from "./refinery-workflow";
+export * from "./refinery";
 
 export class WorkspaceNotFoundError extends Error {}
 export class DuplicateAgentError extends Error {}
@@ -39,9 +44,10 @@ export class AgentService {
     await this.ensureWorkspace(workspaceId);
     await this.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
     const agents = await this.repository.listByWorkspace(workspaceId);
-    const decisions = await Promise.all(agents.map((agent) => this.authorisation.evaluate({
-      ...actor, workspaceId, action: "agent:read", resource: { id: agent.id, workspaceId, type: "agent" }
-    })));
+    const { decisions } = await this.authorisation.evaluateResources(
+      { ...actor, workspaceId, action: "agent:read" },
+      agents.map((agent) => ({ resource: { id: agent.id, workspaceId: agent.workspaceId, type: "agent" } }))
+    );
     return agents.filter((_agent, index) => decisions[index]?.allowed);
   }
 

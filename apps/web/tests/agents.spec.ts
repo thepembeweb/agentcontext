@@ -111,7 +111,7 @@ test("shows live governance data and planned navigation", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Platform overview" })).toBeVisible();
   await expect(page.getByText("Accessible workspaces", { exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Collections" }).click();
-  await expect(page.getByText("Planned for a later milestone. This feature is not available yet.")).toBeVisible();
+  await expect(page.getByText("Select a knowledge workspace.")).toBeVisible();
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Knowledge", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Agents", exact: true }).click();
@@ -188,7 +188,7 @@ test("surfaces denied governance access without exposing controls", async ({ pag
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator("summary")).toHaveText("Jordan");
   await page.getByRole("button", { name: "Resource access" }).click();
-  await expect(page.getByText("Resource access management requires an agent workspace and permission to manage grants.")).toBeVisible();
+  await expect(page.getByText("Resource access management requires workspace resource access and permission to manage grants.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add grant" })).toHaveCount(0);
 });
 
