@@ -40,7 +40,17 @@ demo reset in both modes. Secure cookie formatting is tested separately; a
 real HTTPS request and production deployment are not tested.
 
 The tests do not establish production security, durability, performance or
-compliance. Hosted GitHub Actions results, the pull request and independent
-architectural review remain outstanding. See the
+compliance. At the time of this local run, hosted GitHub Actions results, the
+pull request and independent architectural review were outstanding. See the
 [contract parity report](./contract-parity.md) and
 [security limitations](./milestone-1-demo-security.md).
+
+## Startup readiness follow-up
+
+On 2026-11-26, the M1 pull-request CI run passed on Linux and Windows, while
+the separate Windows push run timed out waiting for the runtime marker on its
+first mock-mode navigation. A startup race is suspected but not confirmed.
+The follow-up readiness changes passed local web typecheck, lint and build;
+both browser suites passed 11 tests with one mode-specific skip each. These
+include a six-second mock worker startup delay and a simulated session-loading
+check. Hosted CI has not yet verified the follow-up changes.

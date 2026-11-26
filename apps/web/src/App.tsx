@@ -65,12 +65,14 @@ export default function App({ runtimeMode }: AppProps) {
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
   const signOut = () => logout.mutate();
 
-  if (user.isLoading) return <main className="auth-page"><p>Loading session...</p></main>;
+  if (user.isLoading) return <main className="auth-page">
+    <p>Loading session...</p><span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
+  </main>;
   const sessionExpired = user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED";
   if (!user.data || sessionExpired || user.data.mustChangePassword) {
     const needsChange = !!user.data && !sessionExpired;
     return <main className="auth-page">
-      <section className="auth-card">
+      <section className="auth-card" data-testid="app-ready">
         <div className="brand"><span className="brand-mark">A</span><strong>AgentContext</strong></div>
         <p className="eyebrow">PLATFORM ACCESS</p>
         <h1>{needsChange ? "Change your temporary password" : "Welcome back"}</h1>
@@ -100,7 +102,7 @@ export default function App({ runtimeMode }: AppProps) {
   const panels = {
     client, workspace
   };
-  return <div className="app-shell">
+  return <div className="app-shell" data-testid="app-ready">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark">A</span><strong>AgentContext</strong></div>
       <p className="sidebar-caption">WORKSPACE PLATFORM</p>

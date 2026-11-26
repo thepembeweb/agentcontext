@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { waitForAppReady } from "./readiness";
 
 async function signIn(page: import("@playwright/test").Page, name: string) {
   await page.getByLabel("Email").fill(`${name}@example.test`);
@@ -15,7 +16,7 @@ async function signOut(page: import("@playwright/test").Page) {
 
 test.beforeEach(async ({ page }, testInfo) => {
   await page.goto("/");
-  await expect(page.getByTestId("runtime-mode")).toHaveText(`${testInfo.project.name} mode`);
+  await waitForAppReady(page, testInfo.project.name);
   const health = await page.evaluate(async () => {
     const response = await fetch("/api/v1/health");
     return response.json() as Promise<{ mode: string }>;

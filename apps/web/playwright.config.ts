@@ -16,6 +16,7 @@ export default defineConfig({
   ...(simulated ? { globalTeardown: "./tests/e2e-teardown.ts" } : {}),
   fullyParallel: false,
   workers: 1,
+  timeout: 60_000,
   reporter: "list",
   use: {
     baseURL: "http://127.0.0.1:5173",
