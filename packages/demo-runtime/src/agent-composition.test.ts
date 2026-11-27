@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryCompositionRepository } from "@agentcontext/adapters-mock";
 import { CompositionValidator, type CompositionIssue } from "@agentcontext/application";
 import {
@@ -8,7 +8,7 @@ import {
 import type { AgentComposition, AgentProfileVersion, Workspace } from "@agentcontext/domain";
 import type { CompositionConnectorDirectory, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import {
-  compositionConnectors, compositionSeed, knowledgeAssistantComposition, lambdaInsightsComposition,
+  compositionSeed, knowledgeAssistantComposition, lambdaInsightsComposition,
   privateLatencyCompositions
 } from "./agent-composition";
 import { createDemoRuntime, demoOrganisation, demoWorkspaces } from "./index";
@@ -38,7 +38,7 @@ async function setup(overrides: ValidatorOverrides = {}) {
       modelCapabilities: ModelCapabilitiesDto, policyScope: SharedDefinitionScopeDto
     },
     repository, organisations: state.identity.organisations,
-    workspaces: state.identity.workspaces, knowledge: state.identity.knowledge, connectors: compositionConnectors, ...overrides
+    workspaces: state.identity.workspaces, knowledge: state.identity.knowledge, connectors: state.compositionConnectors, ...overrides
   });
   return { repository, validator, state };
 }
@@ -284,14 +284,12 @@ describe("composition security boundaries", () => {
 
   it("supports eligible resources across multiple regions and rejects an unrepresented region", async () => {
     const useastId = "arn:aws:lambda:us-east-1:000000000000:function:checkout";
-    const connectors: CompositionConnectorDirectory = {
-      ...compositionConnectors,
-      async listSharedResources(workspace, id) {
-        const resources = await compositionConnectors.listSharedResources(workspace, id);
-        return resources.flatMap((resource) => [resource, { ...resource, providerResourceId: useastId, regions: ["us-east-1"] }]);
-      }
-    };
-    const { validator } = await setup({ connectors });
+    const { validator, state } = await setup();
+    const dir = state.compositionConnectors, read = dir.listSharedResources.bind(dir);
+    vi.spyOn(dir, "listSharedResources").mockImplementation(async (workspace, id) => {
+      const resources = await read(workspace, id);
+      return resources.flatMap(resource => [resource, { ...resource, providerResourceId: useastId, regions: ["us-east-1"] }]);
+    });
     const [binding] = lambdaInsightsComposition.connectorBindings;
     if (!binding) throw new Error("Missing fixture binding");
     const regional = { ...binding, resourceIds: [...binding.resourceIds, useastId], regions: ["eu-west-1", "us-east-1"] };
@@ -303,14 +301,12 @@ describe("composition security boundaries", () => {
   });
 
   it("requires tool connector provider compatibility independently of resource eligibility", async () => {
-    const connectors: CompositionConnectorDirectory = {
-      ...compositionConnectors,
-      async findConnector(workspace, id) {
-        const connector = await compositionConnectors.findConnector(workspace, id);
-        return connector ? { ...connector, provider: "github" } : null;
-      }
-    };
-    const { validator } = await setup({ connectors });
+    const { validator, state } = await setup();
+    const dir = state.compositionConnectors, read = dir.findConnector.bind(dir);
+    vi.spyOn(dir, "findConnector").mockImplementation(async (workspace, id) => {
+      const connector = await read(workspace, id);
+      return connector ? { ...connector, provider: "github" } : null;
+    });
     await expectIssue(validator.pin(profileId, workspaceId, actor), "incompatible", ["tools", 0, "connectorId"]);
   });
 

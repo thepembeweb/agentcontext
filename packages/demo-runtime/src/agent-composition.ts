@@ -4,14 +4,14 @@ import type {
   SkillDefinition, ToolDefinition, VersionedReference
 } from "@agentcontext/domain";
 import type { CompositionConnectorResource } from "@agentcontext/ports";
-import { SyntheticConnectorDirectory, type SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
+import { syntheticCheckoutResource, type SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
 import { demoOrganisation, demoOrganisationId } from "./fixtures";
 
 const workspaceId = "workspace-platform";
 const createdBy = "user-daniel";
 const createdAt = demoOrganisation.createdAt;
 const connectorId = "connector-northstar-aws";
-const checkoutLambda = "arn:aws:lambda:eu-west-1:000000000000:function:checkout";
+const checkoutLambda = syntheticCheckoutResource.id;
 
 const ref = (id: string, version = 1): VersionedReference => ({ id, version });
 const definition = (id: string, name: string, description: string): DefinitionVersion =>
@@ -147,9 +147,4 @@ export const metricsScope: SyntheticConnectorScope = {
   connection: "synthetic", inventory: [awsResource],
   shares: [{ organisationId: demoOrganisationId, workspaceId, connectorId, status: "active", resources: [awsResource] }]
 };
-const fixtureDirectory = new SyntheticConnectorDirectory([metricsScope]);
-export const compositionConnectors = {
-  findConnector: fixtureDirectory.findConnector.bind(fixtureDirectory),
-  listConnectorResources: fixtureDirectory.listConnectorResources.bind(fixtureDirectory),
-  listSharedResources: fixtureDirectory.listSharedResources.bind(fixtureDirectory)
-};
+export { connectorId as checkoutConnectorId, checkoutLambda };

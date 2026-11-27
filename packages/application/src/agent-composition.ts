@@ -54,11 +54,15 @@ export class CompositionValidator {
   constructor(private readonly deps: ValidatorDependencies) {}
 
   async validate(input: unknown, workspaceId: string, actor: RequestActor): Promise<AgentComposition> {
+    const revision = this.deps.connectors.revision?.();
     const workspace = await this.agentWorkspace(workspaceId, actor);
-    return (await this.resolve(input, workspace, actor)).composition;
+    const { composition } = await this.resolve(input, workspace, actor);
+    this.checkConnectorRevision(composition, revision);
+    return composition;
   }
 
   async pin(profileId: string, workspaceId: string, actor: RequestActor, versionId?: string): Promise<CompositionSnapshot> {
+    const revision = this.deps.connectors.revision?.();
     const workspace = await this.agentWorkspace(workspaceId, actor);
     const profile = await this.deps.repository.findProfile(workspaceId, profileId);
     if (!profile || profile.id !== profileId || profile.workspaceId !== workspaceId ||
@@ -79,11 +83,18 @@ export class CompositionValidator {
 
     const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, ...input } = version;
     const { composition, archetype } = await this.resolve(input, workspace, actor);
+    this.checkConnectorRevision(composition, revision);
     return {
       ...composition, schemaVersion: 1, organisationId: workspace.organisationId, workspaceId,
       agentProfileId, agentProfileVersionId: id, agentProfileVersion: ordinal,
       graph: { id: archetype.graph.id, version: archetype.graph.version }
     };
+  }
+
+  private checkConnectorRevision(composition: AgentComposition, revision: number | undefined) {
+    if (composition.connectorBindings.length && revision !== this.deps.connectors.revision?.()) {
+      throw new InvalidCompositionError([{ code: "invalid_scope", path: ["connectorBindings"], message: "Connector access changed during validation" }]);
+    }
   }
 
   private async agentWorkspace(workspaceId: string, actor: RequestActor): Promise<Workspace> {

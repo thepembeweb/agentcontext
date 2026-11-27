@@ -26,8 +26,11 @@ import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
-import { metricsScope, compositionSeed } from "./agent-composition";
-import { SyntheticConnectorDirectory, InMemoryToolResults, SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
+import { checkoutConnectorId, checkoutLambda, compositionSeed } from "./agent-composition";
+import { ToolConnectorDirectory, InMemoryAwsConnectors, SyntheticAwsProvider, InMemoryToolResults, SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
+import { AwsConnectorService } from "@agentcontext/application";
+import { AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput, AwsIdentityObservationDto, AwsRegionalObservationDto } from "@agentcontext/contracts";
+import { awsAccessProfile } from "@agentcontext/domain";
 import { createToolGateway } from "./tool-gateway";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
@@ -47,6 +50,7 @@ export interface DemoRuntimeOptions {
   executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   syntheticMetricsAdapter?: SyntheticMetricsAdapter;
+  syntheticExternalId?: () => string;
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
   bootstrapOwner?: AccountRecord;
@@ -104,8 +108,14 @@ async function buildState(
 ) {
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
-  const compositionConnectors: SyntheticConnectorDirectory = new SyntheticConnectorDirectory(
-    scenario === "new-organisation" ? [] : [metricsScope], identity.sources);
+  let initialising = true;
+  const generationCurrent = () => initialising || simulationGeneration === currentGeneration();
+  const awsRepository: InMemoryAwsConnectors = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
+    record => awsProvider.provision(record), () => identity.currentAccessRevision());
+  const awsProvider = new SyntheticAwsProvider(awsRepository.clock);
+  const compositionConnectors: ToolConnectorDirectory = new ToolConnectorDirectory({
+    get: id => awsRepository.scope(id), revision: () => awsRepository.revision()
+  }, identity.sources);
   if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
@@ -246,6 +256,28 @@ async function buildState(
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
+  let seedConnectorId = scenario !== "new-organisation";
+  const awsConnectors = new AwsConnectorService({ repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
+    iam: authorisation, current: authorisationCurrent, generationCurrent, workspaces: identity.workspaces, organisations: identity.organisations,
+    scheduler: options.executionScheduler ?? systemExecutionScheduler, audit, externalId: options.syntheticExternalId ?? (() => crypto.randomUUID()),
+    nextId: () => {
+      if (seedConnectorId) { seedConnectorId = false; return checkoutConnectorId; }
+      return ids.next("aws");
+    },
+    managedInput: AwsSettingsDto, independentInput: AwsIndependentInput, operationInput: AwsOperationInput, shareInput: AwsShareInput,
+    identityResult: AwsIdentityObservationDto, regionalResult: AwsRegionalObservationDto });
+  if (seedConnectorId) {
+    const seedActor = { organisationId: organisation.id, principalId: fallbackOwner.user.id, requestId: "seed-aws-connector" };
+    const pending = await awsConnectors.create(seedActor, null, { name: "Synthetic checkout AWS", accountId: "000000000000",
+      partition: "aws", enabledRegions: ["eu-west-1", "us-east-1"], accessProfile: awsAccessProfile });
+    const connected = await awsConnectors.operate(seedActor, null, pending.id, { operation: "verify", expectedRevision: pending.accessRevision });
+    const checkout = connected.inventory.find(row => row.providerResourceId === checkoutLambda);
+    if (!checkout) throw new Error("Checkout fixture failed verification");
+    await awsConnectors.share(seedActor, pending.id, { status: "active", workspaceId: "workspace-platform", expectedRevision: 0,
+      resources: [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
+        capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
+  }
+  initialising = false;
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
@@ -313,7 +345,7 @@ async function buildState(
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
   return {
-    identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     simulationGeneration

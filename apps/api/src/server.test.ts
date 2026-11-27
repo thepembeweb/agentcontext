@@ -185,6 +185,50 @@ for (const mode of ["mock", "simulated"] as const) {
       return { cookie, csrf: data.data.csrfToken };
     }
 
+    it("onboards, verifies, shares and revokes simulated AWS in both transport modes", async () => {
+      const org = session(await send("login", { body: JSON.stringify({ email: "olivia@example.test", password: demoPassword }) }));
+      const member = session(await send("login", { body: JSON.stringify({ email: "alex@example.test", password: demoPassword }) }));
+      const settings = { name: "Parity account", accountId: "000000000001", partition: "aws", accessProfile: "lambda-cloudwatch-readonly-v1",
+        enabledRegions: ["eu-west-1", "us-east-1"] };
+      await check("listManagedAwsConnectors", 403, member);
+      await check("listManagedAwsConnectors", 200, org);
+      await check("createManagedAwsConnector", 400, { ...org, body: JSON.stringify({ ...settings, secretAccessKey: "invalid" }) });
+      const created = apiContract.createManagedAwsConnector.responses[201].parse(await check("createManagedAwsConnector", 201,
+        { ...org, body: JSON.stringify(settings) })).data;
+      const connectorId = created.id;
+      await check("createManagedAwsConnector", 409, { ...org, body: JSON.stringify(settings) });
+      expect(await check("inspectManagedAwsConnector", 200, { ...org, connectorId })).toMatchObject({ data: { status: "pending_setup", setup: created.setup } });
+      const active = apiContract.operateManagedAwsConnector.responses[200].parse(await check("operateManagedAwsConnector", 200,
+        { ...org, connectorId, body: JSON.stringify({ operation: "verify", expectedRevision: 1 }) })).data;
+      const scope = { providerResourceId: active.inventory[0]!.providerResourceId, region: "eu-west-1", capabilities: ["cloudwatch:metrics"] };
+      const share = { workspaceId: "workspace-cloud", status: "active", expectedRevision: 0, resources: [scope] };
+      await check("saveAwsWorkspaceShare", 200, { ...org, connectorId, body: JSON.stringify(share) });
+      expect(await check("discoverAwsConnectors", 200, { ...member, id: "workspace-cloud" })).toEqual({ data: [
+        { id: connectorId, name: settings.name, mode: "managed", resources: [scope] }
+      ] });
+      await check("saveAwsWorkspaceShare", 200, { ...org, connectorId,
+        body: JSON.stringify({ workspaceId: "workspace-cloud", status: "revoked", expectedRevision: 1 }) });
+      expect(await check("discoverAwsConnectors", 200, { ...member, id: "workspace-cloud" })).toEqual({ data: [] });
+    });
+
+    it("configures an Independent synthetic session through the existing authenticated transport", async () => {
+      const ws = session(await send("login", { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) }));
+      const input = { name: "Local synthetic session", accountId: "000000000000", partition: "aws",
+        authentication: "temporary-session", enabledRegions: ["eu-west-1"], accessProfile: "lambda-cloudwatch-readonly-v1" };
+      await check("createIndependentAwsConnector", 404, { ...ws, body: JSON.stringify(input) });
+      await check("updateWorkspace", 200, { ...ws, body: JSON.stringify({ name: "Platform", description: "", connectorAccessMode: "independent" }) });
+      const created = apiContract.createIndependentAwsConnector.responses[201].parse(await check("createIndependentAwsConnector", 201,
+        { ...ws, body: JSON.stringify(input) })).data;
+      const connectorId = created.id;
+      expect(await check("listIndependentAwsConfigurations", 200, ws)).toMatchObject({ data: [{ id: connectorId, status: "pending_setup" }] });
+      expect(await check("inspectIndependentAwsConnector", 200, { ...ws, connectorId })).toMatchObject({ data: { setup: { externalId: null }, authentication: "temporary-session" } });
+      await check("inspectIndependentAwsConnector", 404, { ...ws, connectorId, id: "workspace-cloud" });
+      expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
+        body: JSON.stringify({ operation: "verify", expectedRevision: 1 }) })).toMatchObject({ data: { status: "connected" } });
+      expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
+        body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
+    });
+
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
@@ -201,6 +245,15 @@ for (const mode of ["mock", "simulated"] as const) {
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
+        "listIndependentAwsConfigurations", "listManagedAwsConnectors",
+        "createManagedAwsConnector",
+        "inspectManagedAwsConnector",
+        "operateManagedAwsConnector",
+        "saveAwsWorkspaceShare",
+        "discoverAwsConnectors",
+        "createIndependentAwsConnector",
+        "inspectIndependentAwsConnector",
+        "operateIndependentAwsConnector",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
         "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",

@@ -7,6 +7,7 @@ export * from "./permission-policy";
 export * from "./agent-composition";
 export * from "./model-gateway";
 export * from "./audit";
+export * from "./aws-connectors";
 export * from "./authentication";
 export * from "./authorisation";
 export * from "./workspaces";

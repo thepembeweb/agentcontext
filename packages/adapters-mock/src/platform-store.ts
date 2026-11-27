@@ -6,7 +6,7 @@ import {
 } from "@agentcontext/domain";
 import type {
   AccessRevision, AccountRecord, AgentReader, AgentTransactions, MembershipRepository, OrganisationRepository, PlatformTransactions, PlatformWriteResult,
-  AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory,
+  AuthorisationWriteProof, AwsWriteFailure, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory,
   EvaluationDirectory, EvaluationTransactions
 } from "@agentcontext/ports";
 import { activeConnectorShare, matchesConnectorOwner } from "@agentcontext/domain";
@@ -1517,6 +1517,17 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   private matchesRevision(revision: number | null): boolean {
     return revision === null || (Number.isSafeInteger(revision) && revision === this.state.accessRevision);
+  }
+
+  currentAccessRevision() { return this.state.accessRevision; }
+
+  commitAwsConnectorEvent(event: AuditEvent, apply: () => AwsWriteFailure | null): AwsWriteFailure | null {
+    const entry = copyEvent(event);
+    if (!entry.id || this.state.auditEvents.has(entry.id)) throw new Error("Duplicate connector audit event");
+    const failure = apply();
+    if (failure !== null) return failure;
+    this.state.auditEvents.set(entry.id, entry);
+    return null;
   }
 
   private matchesKnowledgeProof(proof: AuthorisationWriteProof, clock: Clock): boolean {

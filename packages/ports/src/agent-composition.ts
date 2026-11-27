@@ -30,6 +30,8 @@ export type CompositionConnectorResource = Pick<ConnectorResource, "connectorId"
 
 /** Reuses the scoped SourceDirectory lookups. Adapters can supply richer capability and region projections. */
 export interface CompositionConnectorDirectory {
+  /** Dynamic directories fence eligible projections during composition resolution. */
+  revision?(): number;
   findConnector(...args: Parameters<SourceDirectory["findConnector"]>):
     Promise<(Pick<Connector, "id" | "ownership" | "status"> & { readonly provider: string }) | null>;
   listConnectorResources(...args: Parameters<SourceDirectory["listConnectorResources"]>):

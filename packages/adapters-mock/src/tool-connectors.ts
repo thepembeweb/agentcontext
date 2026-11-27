@@ -11,19 +11,10 @@ export interface SyntheticConnectorScope {
   })[];
 }
 
-/** Bounded M3.1 directory extension. Each share row names one exact resource projection. */
-export class SyntheticConnectorDirectory implements CurrentToolConnectors {
-  private version = 0;
-  private readonly records = new Map<string, SyntheticConnectorScope>();
-  constructor(scopes: readonly SyntheticConnectorScope[], private readonly sources?: SourceDirectory) {
-    for (const scope of scopes) this.replace(scope);
-  }
-  replace(scope: SyntheticConnectorScope) {
-    if (this.version === Number.MAX_SAFE_INTEGER) throw new Error("Connector revision exhausted");
-    this.records.set(scope.connector.id, structuredClone(scope));
-    this.version++;
-  }
-  revision() { return this.version; }
+export class ToolConnectorDirectory implements CurrentToolConnectors {
+  constructor(private readonly records: { get(id: string): SyntheticConnectorScope | undefined; revision(): number },
+    private readonly sources?: SourceDirectory) {}
+  revision() { return this.records.revision(); }
   syntheticConnection(id: string) { return this.records.get(id)?.connection === "synthetic"; }
   visible(workspace: Workspace, id: string) {
     const scope = this.records.get(id);

@@ -43,7 +43,7 @@ export interface AuditInput {
     previousRequireIndependentReview?: boolean; requireIndependentReview?: boolean;
     previousPublicationPolicy?: PublicationPolicy; publicationPolicy?: PublicationPolicy;
     reviewerId?: string; authorId?: string; revisionId?: string; reviewPolicy?: PublicationPolicy; selfApproval?: boolean;
-    connectorShareStatus?: "active" | "revoked"; connectorShareRevision?: number; connectorShareResourceCount?: number;
+    connectorShareStatus?: "active" | "revoked"; connectorShareRevision?: number; connectorShareResourceCount?: number; connectorAccessRevision?: number;
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
@@ -120,7 +120,7 @@ export class AuditService {
       if (input.metadata.connectorShareStatus !== "active" && input.metadata.connectorShareStatus !== "revoked") throw new Error("Invalid share status");
       metadata.connectorShareStatus = input.metadata.connectorShareStatus;
     }
-    for (const key of ["connectorShareRevision", "connectorShareResourceCount"] as const) {
+    for (const key of ["connectorShareRevision", "connectorShareResourceCount", "connectorAccessRevision"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
         if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid share metadata");

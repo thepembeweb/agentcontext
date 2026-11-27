@@ -17,7 +17,7 @@ async function deny(env: Env, type: "tool" | "connector" = "tool") {
     subjectId: env.actor.principalId, subjectType: "user" });
 }
 async function ledger(env: Env) { return env.state.executionRepository.toolInvocations.listInvocations(env.scope); }
-const revokeShare = (env: Env) => env.state.compositionConnectors.replace({ ...metricsScope, shares: [] });
+const revokeShare = (env: Env) => env.replaceScope({ ...metricsScope, shares: [] });
 
 function timeoutFixture(env: Env, timeoutMs: number) {
   const catalog = env.state.compositionRepository;
@@ -422,8 +422,8 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
         expect(JSON.stringify(stored)).toContain("p95Ms");
         if (change === "tool" || change === "connector") await deny(env, change);
         if (change === "share") revokeShare(env);
-        if (change === "resource") env.state.compositionConnectors.replace({ ...metricsScope, inventory: [] });
-        if (change === "capability") env.state.compositionConnectors.replace({ ...metricsScope,
+        if (change === "resource") env.replaceScope({ ...metricsScope, inventory: [] });
+        if (change === "capability") env.replaceScope({ ...metricsScope,
           inventory: metricsScope.inventory.map(resource => ({ ...resource, capabilities: ["read"] })) });
         if (change === "Independent policy") await env.state.governance.updateConnectorPolicy(admin,
           { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
@@ -495,7 +495,7 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
   ];
   it.each(managedDenials)("denies Managed access on %s", async (_name, change) => {
     const env = await fixture({ first: "single-tool", barrier: async stage => {
-      if (stage === "after-admission") env.state.compositionConnectors.replace(change(metricsScope));
+      if (stage === "after-admission") env.replaceScope(change(metricsScope));
     } });
     await env.process();
     expect(env.adapter.dispatchCount).toBe(0);
@@ -511,8 +511,8 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
         else if (point === "workspace mode") await env.state.workspaces.update(owner, workspace, {
           name: "Platform", description: "", connectorAccessMode: "managed" });
         else {
-          const id = "synthetic-independent-aws";
-          env.state.compositionConnectors.replace({ ...metricsScope, connection: point === "personal credential" ? "personal" : "synthetic",
+          const id = env.record.compositionSnapshot.connectorBindings[0]!.connectorId;
+          env.replaceScope({ ...metricsScope, connection: point === "personal credential" ? "personal" : "synthetic",
             connector: { ...metricsScope.connector, id, ownership: point === "shared connector" ? metricsScope.connector.ownership : {
               type: "workspace", organisationId: owner.organisationId, workspaceId: point === "different workspace" ? "other" : workspace } },
             inventory: metricsScope.inventory.map(r => ({ ...r, connectorId: id })),
@@ -537,7 +537,7 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
       try {
         if (point === "tool deny") await deny(env);
         if (point === "share revoked") revokeShare(env);
-        if (point === "capability removed") env.state.compositionConnectors.replace({ ...metricsScope, inventory: [] });
+        if (point === "capability removed") env.replaceScope({ ...metricsScope, inventory: [] });
         if (point === "grant expiry") env.advance(70);
         if (point === "lease expiry") env.expire();
         if (point === "cancellation") await env.state.executionService.cancel(owner, workspace, env.record.id);

@@ -114,7 +114,7 @@ export const ConnectorWorkspaceShareDto = z.object({
   id, organisationId: id, connectorId: id, workspaceId: id, resourceIds: z.array(id).min(1).max(100),
   capabilities: z.array(z.literal("read")).min(1).max(1), status: z.enum(["active", "revoked"]), revision: z.number().int().positive().safe()
 }).strict() satisfies z.ZodType<ConnectorWorkspaceShare>;
-const connectorOwnership = z.discriminatedUnion("type", [
+export const connectorOwnership = z.discriminatedUnion("type", [
   z.object({ type: z.literal("workspace"), organisationId: id, workspaceId: id }).strict(),
   z.object({ type: z.literal("organisation"), organisationId: id }).strict()
 ]);

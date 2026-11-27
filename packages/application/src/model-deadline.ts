@@ -16,7 +16,7 @@ export class ModelDeadline {
 
   constructor(
     private readonly clock: Clock, private readonly scheduler: ModelScheduler,
-    private readonly expiresAt: number, private readonly callerSignal: AbortSignal | undefined
+    readonly expiresAt: number, private readonly callerSignal: AbortSignal | undefined
   ) {
     let notify: (value: ModelInterrupted) => void = () => undefined;
     this.interrupted = new Promise((resolve) => { notify = resolve; });

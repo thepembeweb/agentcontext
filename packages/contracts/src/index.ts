@@ -34,6 +34,8 @@ import {
 export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
+export * from "./aws-connector";
+import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
 
 export const AgentArchetype = z.enum(AgentArchetypes);
 export const AgentStatus = z.enum(AgentStatuses);
@@ -629,7 +631,53 @@ const existingContract = c.router({
   }
 });
 
-export const apiContract: typeof publicationContract & typeof policyContract & typeof existingContract = {
+const OrganisationAwsParams = ConnectorParams.pick({ connectorId: true });
+const awsContract = c.router({
+  listIndependentAwsConfigurations: {
+    method: "GET", path: "/api/v1/workspaces/:id/aws-connector-configurations", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: z.array(AwsSummaryDto) }).strict(), ...knowledgeErrors },
+    summary: "List workspace-managed AWS setup and lifecycle summaries"
+  },
+  listManagedAwsConnectors: {
+    method: "GET", path: "/api/v1/organisation/aws-connectors",
+    responses: { 200: z.object({ data: z.array(AwsSummaryDto) }).strict(), ...knowledgeErrors }, summary: "List Managed AWS configurations"
+  },
+  createManagedAwsConnector: {
+    method: "POST", path: "/api/v1/organisation/aws-connectors", body: AwsSettingsDto,
+    responses: { 201: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Start simulated Managed AWS setup"
+  },
+  inspectManagedAwsConnector: {
+    method: "GET", path: "/api/v1/organisation/aws-connectors/:connectorId", pathParams: OrganisationAwsParams,
+    responses: { 200: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Inspect Managed AWS setup and verification"
+  },
+  operateManagedAwsConnector: {
+    method: "POST", path: "/api/v1/organisation/aws-connectors/:connectorId/operations", pathParams: OrganisationAwsParams, body: AwsOperationInput,
+    responses: { 200: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Verify or change Managed AWS configuration"
+  },
+  saveAwsWorkspaceShare: {
+    method: "PUT", path: "/api/v1/organisation/aws-connectors/:connectorId/share", pathParams: OrganisationAwsParams, body: AwsShareInput,
+    responses: { 200: z.object({ data: AwsShareDto }).strict(), ...knowledgeErrors }, summary: "Create, update or revoke an exact AWS workspace share"
+  },
+  discoverAwsConnectors: {
+    method: "GET", path: "/api/v1/workspaces/:id/aws-connectors", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: z.array(AwsDiscoveryDto) }).strict(), ...knowledgeErrors }, summary: "Discover individually authorised AWS resource tuples"
+  },
+  createIndependentAwsConnector: {
+    method: "POST", path: "/api/v1/workspaces/:id/aws-connectors", pathParams: WorkspaceParams, body: AwsIndependentInput,
+    responses: { 201: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Start simulated workspace AWS setup"
+  },
+  inspectIndependentAwsConnector: {
+    method: "GET", path: "/api/v1/workspaces/:id/aws-connectors/:connectorId", pathParams: ConnectorParams,
+    responses: { 200: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Inspect Independent AWS configuration"
+  },
+  operateIndependentAwsConnector: {
+    method: "POST", path: "/api/v1/workspaces/:id/aws-connectors/:connectorId/operations", pathParams: ConnectorParams, body: AwsOperationInput,
+    responses: { 200: z.object({ data: AwsManagementDto }).strict(), ...knowledgeErrors }, summary: "Verify or change Independent AWS configuration"
+  }
+});
+
+export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract = {
+  ...awsContract,
   ...publicationContract,
   ...policyContract,
   ...existingContract
