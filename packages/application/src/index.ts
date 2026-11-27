@@ -4,6 +4,7 @@ import type { AuditService } from "./audit";
 import type { RequestActor } from "./workspaces";
 
 export * from "./permission-policy";
+export * from "./agent-composition";
 export * from "./audit";
 export * from "./authentication";
 export * from "./authorisation";

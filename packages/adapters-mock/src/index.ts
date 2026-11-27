@@ -7,6 +7,7 @@ export * from "./audit";
 export * from "./identity-store";
 export * from "./login-throttle";
 export * from "./platform-store";
+export * from "./agent-composition";
 
 export const SeededAgents: readonly Agent[] = [
   {

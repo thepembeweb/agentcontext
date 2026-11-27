@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./agent-composition": "./src/agent-composition.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
