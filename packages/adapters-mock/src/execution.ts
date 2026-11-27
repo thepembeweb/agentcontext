@@ -5,7 +5,8 @@ import type {
 } from "@agentcontext/domain/execution";
 import {
   canReserveModelCall, claimExecutionRecord, executionBudgetSnapshot, executionCheckpointFormat, ExecutionCancellationPendingError,
-  InvalidExecutionTransitionError, maxExecutionLeaseMs, nextExecutionRevision, nextFencingToken, transitionExecutionRecord
+  InvalidExecutionTransitionError, isSuccessfulExecutionAdvance, maxExecutionLeaseMs, nextExecutionRevision,
+  nextFencingToken, transitionExecutionRecord
 } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type {
@@ -112,26 +113,29 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
           this.activeLease(current.id, this.now())) return { status: "stale_lease" };
     } else if (!this.owns(command, command.fence, this.now())) return { status: "stale_lease" };
     if (current.revision !== command.expectedRevision) return { status: "stale" };
-    if ((command.status === "running" && !command.authorise) || (command.authorise && !command.authorise())) {
-      return { status: "stale_authorisation" };
-    }
     const lease = this.leases.get(current.id);
-    if (command.status === "running" && lease && !lease.claimed &&
-        (current.status === "queued" || current.status === "running") &&
-        command.terminalOutcome === null) {
-      const result = this.storeTransition(claimExecutionRecord(current, command.occurredAt));
-      this.leases.set(current.id, { ...lease, claimed: true });
-      return result;
-    }
-    if (command.fence && !lease?.claimed) return { status: "stale_lease" };
-    if ((command.status === "succeeded" || command.status === "waiting-human" || command.status === "waiting-tool") &&
-        this.deadlineElapsed(current, this.now())) return { status: "deadline_elapsed" };
-    if (current.status === command.status && current.updatedAt === command.occurredAt &&
-        sameOutcome(current.terminalOutcome, command.terminalOutcome)) {
-      return { status: "unchanged", execution: this.view(current) };
-    }
+    const claim = command.status === "running" && lease && !lease.claimed &&
+      (current.status === "queued" || current.status === "running") && command.terminalOutcome === null ? lease : undefined;
+    if (command.fence && !claim && !lease?.claimed) return { status: "stale_lease" };
+    const unchanged = !claim && current.status === command.status && current.updatedAt === command.occurredAt &&
+      sameOutcome(current.terminalOutcome, command.terminalOutcome);
+    const successfulAdvance = isSuccessfulExecutionAdvance(command.status);
     try {
-      const updated = transitionExecutionRecord(current, command.status, command.occurredAt, command.terminalOutcome);
+      const updated = unchanged ? current : copy(claim
+        ? claimExecutionRecord(current, command.occurredAt)
+        : transitionExecutionRecord(current, command.status, command.occurredAt, command.terminalOutcome));
+      if ((command.status === "running" || successfulAdvance || command.authorise) && !command.authorise?.()) {
+        return { status: "stale_authorisation" };
+      }
+      if (this.executions.get(current.id) !== current) return { status: "stale" };
+      if (command.fence) {
+        const commitTime = this.now();
+        if (!this.owns(command, command.fence, commitTime)) return { status: "stale_lease" };
+        if (command.authorise && !command.authorise(commitTime)) return { status: "stale_authorisation" };
+        if (successfulAdvance && this.deadlineElapsed(current, commitTime)) return { status: "deadline_elapsed" };
+      }
+      if (unchanged) return { status: "unchanged", execution: this.view(current) };
+      if (claim) this.leases.set(current.id, { ...claim, claimed: true });
       return this.storeTransition(updated);
     } catch (error) {
       if (error instanceof ExecutionCancellationPendingError) {
@@ -151,7 +155,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (current.revision !== command.expectedRevision) return { status: "stale" };
     if (current.status !== "queued" && current.status !== "running") return { status: "invalid_transition" };
     return this.storeTransition(current.cancellationRequestedAt === null
-      ? transitionExecutionRecord(current, "failed", command.occurredAt, failure)
+      ? transitionExecutionRecord(current, "failed", command.occurredAt, copy(failure))
       : transitionExecutionRecord(current, "cancelled", command.occurredAt, { status: "cancelled" }));
   }
 
@@ -330,7 +334,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   }
 
   private storeTransition(updated: ExecutionRecord): ExecutionMutationResult {
-    this.executions.set(updated.id, copy(updated));
+    this.executions.set(updated.id, updated);
     if (updated.status !== "running" && updated.status !== "queued") {
       const lease = this.leases.get(updated.id);
       if (lease) this.leases.set(updated.id, { lastToken: lease.lastToken, current: null, claimed: false });

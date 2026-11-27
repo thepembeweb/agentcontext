@@ -14,6 +14,11 @@ export const ExecutionFailureCodes = [
 export type ExecutionStatus = (typeof ExecutionStatuses)[number];
 export type ExecutionFailureCode = (typeof ExecutionFailureCodes)[number];
 
+export function isSuccessfulExecutionAdvance(status: ExecutionStatus): boolean {
+  return status === "succeeded" || status === "waiting-human" || status === "waiting-tool";
+}
+
+
 export type ExecutionTerminalOutcome =
   | { readonly status: "succeeded"; readonly summary: string }
   | { readonly status: "failed"; readonly code: ExecutionFailureCode; readonly message: string }

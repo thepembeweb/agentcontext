@@ -223,7 +223,8 @@ async function buildState(
   const cancellations = new ExecutionCancellationRegistry();
   const executionHandler = options.executionHandler ?? new ScriptedExecutionHandler();
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
-  const authorisationCurrent = (proof: AuthorisationWriteProof) => identity.isAuthorisationProofCurrent(proof, options.clock);
+  const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
+    identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
   const executionService = new ExecutionService({
     repository: executionRepository,
     queue: executionQueue,

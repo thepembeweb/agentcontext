@@ -54,7 +54,8 @@ async function harness(execute: ExecutionHandler["execute"], duration = 1_000) {
     worker: (workerId: string) => new ExecutionWorker({
       workerId, leaseDurationMs: leaseMs, repository: state.executionRepository, queue: state.executionQueue,
       handler: { execute }, authorisation: state.authorisation,
-      authorisationCurrent: (proof) => state.identity.isAuthorisationProofCurrent(proof, clock),
+      authorisationCurrent: (proof, commitTime) =>
+        state.identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? clock : { now: () => new Date(commitTime) }),
       agents: state.agents, compositions: state.compositionRepository, clock, scheduler, audit: state.audit,
       cancellations: state.cancellations, simulationGeneration: () => runtime.state.simulationGeneration, codecs: executionCodecs
     }),
@@ -419,11 +420,14 @@ describe("M3.4 worker recovery", () => {
     expect(await processing).toBe("ignored");
   });
 
-  it("guards checkpoint persistence against a proof made stale at the repository boundary", async () => {
+  it("denies both checkpoint persistence and successful completion after revocation, while accepting late settlement", async () => {
+    const reserved = barrier<RunnerInput>();
     const env = await harness(async (input) => {
+      expect(await input.budget.reserve("incurred", allowance)).toBe("reserved");
+      reserved.resolve(input);
       expect(await input.persistCheckpoint(checkpointOf(input.execution))).toBe("stale_authorisation");
       expect(await input.persistCheckpoint(checkpointOf(input.execution))).toBe("authorisation_denied");
-      return { status: "succeeded" };
+      return { status: "succeeded", summary: "Protected output" };
     });
     const grant = await env.grant();
     const execution = await env.start(restricted);
@@ -433,8 +437,95 @@ describe("M3.4 worker recovery", () => {
       return persist(...args);
     });
     expect(await env.state.executionWorker.processNext()).toBe("processed");
-    expect((await env.repo.findById(execution.id))?.status).toBe("succeeded");
+    const before = await env.repo.findById(execution.id);
+    expect(before).toMatchObject({
+      status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" },
+      budget: { revision: 1, tokens: { reserved: 3, unknownUsage: true } }
+    });
+    expect(before?.terminalOutcome).not.toHaveProperty("summary");
     expect(await env.repo.listCheckpoints(scopeOf(execution), "")).toEqual([]);
+    const input = await reserved.promise;
+    expect(await input.budget.reconcile("incurred", report(execution, "incurred"))).toBe("reconciled");
+    expect(await input.budget.reconcile("incurred", report(execution, "incurred"))).toBe("unchanged");
+    expect(await env.repo.findById(execution.id)).toEqual({
+      ...before, budget: {
+        ...before?.budget, revision: 2,
+        tokens: { ...before?.budget.tokens, reserved: 0, consumed: 2, unknownUsage: false, available: 8 },
+        costUsdMicros: { ...before?.budget.costUsdMicros, reserved: 0, consumed: 1, unknownUsage: false, available: 9 }
+      }
+    });
+  });
+
+  it.each(["waiting-human", "waiting-tool"] as const)("rejects %s when permission is revoked before the handler returns", async (status) => {
+    const started = barrier<void>();
+    const finish = barrier<void>();
+    const env = await harness(async () => {
+      started.resolve();
+      await finish.promise;
+      return { status };
+    });
+    const grant = await env.grant();
+    const execution = await env.start(restricted);
+    const work = env.state.executionWorker.processNext();
+    await started.promise;
+    await env.state.resourceGrants.remove(owner, workspaceId, grant.id);
+    finish.resolve();
+    expect(await work).toBe("processed");
+    expect(await env.repo.findById(execution.id)).toMatchObject({
+      status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" }
+    });
+  });
+
+  it.each(["current", "expired"] as const)("records successful completion only while permission is %s", async (permission) => {
+    const expiresIn = leaseMs / 2;
+    const env = await harness(async () => {
+      if (permission === "expired") env.advance(expiresIn);
+      return { status: "succeeded", summary: "Protected output" };
+    });
+    await env.grant(new Date(timeOrigin + expiresIn).toISOString());
+    const execution = await env.start(restricted);
+    expect(await env.state.executionWorker.processNext()).toBe("processed");
+    expect(await env.repo.findById(execution.id)).toMatchObject(permission === "current"
+      ? { status: "succeeded", terminalOutcome: { summary: "Protected output" } }
+      : { status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" } });
+  });
+
+  it.each(["revocation", "expiry", "cancellation"] as const)("rejects a completion proof invalidated by %s at the repository boundary", async (mode) => {
+    const env = await harness(async () => ({ status: "succeeded", summary: "Protected output" }));
+    const expiresIn = leaseMs / 2;
+    const grant = await env.grant(mode === "expiry" ? new Date(timeOrigin + expiresIn).toISOString() : null);
+    const execution = await env.start(restricted);
+    const transition = env.repo.transition.bind(env.repo);
+    const rejected = vi.fn();
+    vi.spyOn(env.repo, "transition").mockImplementation(async (command) => {
+      if (command.status !== "succeeded") return transition(command);
+      const before = await env.repo.findById(execution.id);
+      const authorise = command.authorise;
+      if (!authorise || !authorise()) throw new Error("Expected a current completion proof");
+      if (mode !== "expiry") await env.state.resourceGrants.remove(owner, workspaceId, grant.id);
+      const result = await transition(mode === "expiry" ? {
+        ...command, authorise: (commitTime) => {
+          const current = authorise(commitTime);
+          if (commitTime === undefined) env.advance(expiresIn);
+          return current;
+        }
+      } : command);
+      expect(result).toEqual({ status: "stale_authorisation" });
+      expect(await env.repo.findById(execution.id)).toEqual(before);
+      rejected();
+      if (mode === "cancellation") {
+        expect(await env.state.executionService.cancel(owner, workspaceId, execution.id)).toMatchObject({
+          status: "running", cancellationRequestedAt: expect.any(String)
+        });
+      }
+      return result;
+    });
+    expect(await env.state.executionWorker.processNext()).toBe("processed");
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(await env.repo.findById(execution.id)).toMatchObject(mode === "cancellation"
+      ? { status: "cancelled", terminalOutcome: { status: "cancelled" } }
+      : { status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" } });
+    expect((await env.repo.findById(execution.id))?.terminalOutcome).not.toHaveProperty("summary");
   });
 
   it("retains unresolved reservation exposure across replacement and accepts idempotent late settlement", async () => {

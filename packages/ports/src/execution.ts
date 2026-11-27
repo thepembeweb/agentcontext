@@ -5,8 +5,8 @@ import type {
 } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
 
-/** Check the current IAM revision and exclusive expiry synchronously at the commit boundary. */
-export type ExecutionWriteGuard = () => boolean;
+/** Check the IAM revision and exclusive expiry synchronously, using the commit timestamp when supplied. */
+export type ExecutionWriteGuard = (commitTime?: number) => boolean;
 
 export interface ExecutionTransitionCommand {
   readonly executionId: string;

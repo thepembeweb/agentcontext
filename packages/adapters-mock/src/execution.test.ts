@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CompositionSnapshot } from "@agentcontext/domain";
 import { executionBudgetSnapshot, type ExecutionRecord } from "@agentcontext/domain/execution";
 import { InMemoryExecutionQueue, InMemoryExecutionRepository } from "./execution";
@@ -21,10 +21,10 @@ const execution: ExecutionRecord = {
 };
 const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
 const authorise = () => true;
-function repositoryFixture() {
+function repositoryFixture(clock = { now: () => new Date(timestamp) }) {
   let nextId = 0;
   return new InMemoryExecutionRepository({
-    clock: { now: () => new Date(timestamp) }, generation: () => 1,
+    clock, generation: () => 1,
     ids: { next: (prefix) => `${prefix}-${++nextId}` }, checkpoint: { safeParse: () => ({ success: false }) }
   });
 }
@@ -60,7 +60,7 @@ describe("in-memory execution adapters", () => {
     const terminal = current.status === "running"
       ? await repository.transition({
         executionId: current.id, simulationGeneration: 1, expectedRevision: current.revision,
-        status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence
+        status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence, authorise
       })
       : { status: "updated" as const, execution: current };
     if (terminal.status !== "updated") throw new Error("Execution did not reach a terminal state");
@@ -68,6 +68,65 @@ describe("in-memory execution adapters", () => {
       executionId: terminal.execution.id, simulationGeneration: 1, expectedRevision: terminal.execution.revision,
       status: "queued", occurredAt: timestamp, terminalOutcome: null
     })).status).toBe("stale_lease");
+  });
+
+  it.each([
+    { phase: "initial claim", status: "running", outcome: null },
+    { phase: "replacement claim", status: "running", outcome: null },
+    { phase: "human wait", status: "waiting-human", outcome: null },
+    { phase: "tool wait", status: "waiting-tool", outcome: null },
+    { phase: "success", status: "succeeded", outcome: { status: "succeeded", summary: "Complete." } },
+    { phase: "failure", status: "failed", outcome: { status: "failed", code: "EXECUTION_FAILED", message: "Failed." } },
+    { phase: "worker cancellation", status: "cancelled", outcome: { status: "cancelled" } }
+  ] as const)("rejects lease expiry at the final boundary for $phase", async ({ phase, status, outcome }) => {
+    let now = Date.parse(timestamp);
+    const clock = { now: vi.fn(() => new Date(now)) };
+    const repository = repositoryFixture(clock);
+    await repository.create(execution);
+    let fence = await acquire(repository);
+    if (phase !== "initial claim") {
+      expect((await repository.transition({
+        ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp,
+        terminalOutcome: null, fence, authorise
+      })).status).toBe("updated");
+      if (phase === "replacement claim") {
+        now += 100;
+        fence = await acquire(repository);
+      }
+    }
+    const before = await repository.findById(execution.id);
+    if (!before) throw new Error("Missing execution fixture");
+    const leaseState: unknown = Reflect.get(repository, "leases");
+    const beforeLease = structuredClone(leaseState);
+    const occurredAt = new Date(now).toISOString();
+    clock.now.mockImplementationOnce(() => new Date(now)).mockImplementationOnce(() => {
+      now = Date.parse(fence.expiresAt);
+      return new Date(now);
+    });
+    expect(await repository.transition({
+      ...scope, expectedRevision: before.revision, occurredAt, status, terminalOutcome: outcome, fence,
+      ...(status === "failed" || status === "cancelled" ? {} : { authorise })
+    })).toEqual({ status: "stale_lease" });
+    expect(await repository.findById(execution.id)).toEqual(before);
+    expect(leaseState).toEqual(beforeLease);
+    expect(await repository.isLeaseCurrent(fence)).toBe(false);
+  });
+
+  it.each(["waiting-human", "waiting-tool", "succeeded"] as const)("requires an IAM guard at the repository for %s", async (status) => {
+    const repository = repositoryFixture();
+    await repository.create(execution);
+    const fence = await acquire(repository);
+    const claimed = await repository.transition({
+      ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp, terminalOutcome: null, fence, authorise
+    });
+    if (claimed.status !== "updated") throw new Error("Execution was not claimed");
+    const command = {
+      ...scope, expectedRevision: claimed.execution.revision, occurredAt: timestamp, status, fence,
+      terminalOutcome: status === "succeeded" ? { status: "succeeded", summary: "Complete." } as const : null
+    };
+    expect(await repository.transition(command)).toEqual({ status: "stale_authorisation" });
+    expect(await repository.transition({ ...command, authorise: () => false })).toEqual({ status: "stale_authorisation" });
+    expect(await repository.findById(execution.id)).toEqual(claimed.execution);
   });
 
   it("checks the reservation guard before changing the ledger or returning a replay", async () => {
@@ -118,7 +177,7 @@ describe("in-memory execution adapters", () => {
     if (claim.status !== "updated") throw new Error("Execution was not claimed");
     const completion = {
       executionId: execution.id, simulationGeneration: 1, expectedRevision: claim.execution.revision,
-      status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence
+      status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence, authorise
     } as const;
     const results = await Promise.all([repository.transition(completion), repository.transition(completion)]);
     expect(results.map(({ status }) => status).sort()).toEqual(["stale_lease", "updated"]);

@@ -2,14 +2,14 @@ import type {
   ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFailureCode, ExecutionLease, ExecutionQueueMessage, ExecutionRecord,
   ExecutionTerminalOutcome, ModelCallAllowance
 } from "@agentcontext/domain/execution";
-import { maxExecutionLeaseMs } from "@agentcontext/domain/execution";
+import { isSuccessfulExecutionAdvance, maxExecutionLeaseMs } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, ModelScheduler
 } from "@agentcontext/ports";
 import type {
   CheckpointRepository, ExecutionHandler, ExecutionHandlerResult, ExecutionLeaseRepository, ExecutionModelBudget, ExecutionQueue,
-  ExecutionQueueDelivery, ExecutionRepository
+  ExecutionQueueDelivery, ExecutionRepository, ExecutionWriteGuard
 } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
@@ -79,7 +79,7 @@ export class ExecutionWorker {
     queue: ExecutionQueue;
     handler: ExecutionHandler;
     authorisation: AuthorisationService;
-    authorisationCurrent: (proof: AuthorisationWriteProof) => boolean;
+    authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
@@ -139,7 +139,8 @@ export class ExecutionWorker {
     if (this.deps.simulationGeneration() !== execution.simulationGeneration) return "ignored";
 
     const scope = { executionId, simulationGeneration };
-    const authorise = () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(claimProof);
+    const authorise: ExecutionWriteGuard = (commitTime) => this.deps.simulationGeneration() === simulationGeneration &&
+      this.deps.authorisationCurrent(claimProof, commitTime);
     const acquired = await this.deps.repository.acquireLease(scope, this.deps.workerId, this.deps.leaseDurationMs, authorise);
     if (acquired.status === "stale_authorisation") throw new AuthorisationStateChangedError();
     if (acquired.status === "fence_exhausted") throw new Error("Execution fencing token exhausted");
@@ -375,13 +376,19 @@ export class ExecutionWorker {
     terminalOutcome: ExecutionTerminalOutcome | null,
     fence: ExecutionLease
   ): Promise<DeliveryResult> {
+    let authorise: ExecutionWriteGuard | undefined;
+    if (isSuccessfulExecutionAdvance(status)) {
+      const proof = await this.advancementProof(execution);
+      if (typeof proof === "string") return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
+      authorise = (commitTime) => this.deps.authorisationCurrent(proof, commitTime);
+    }
     const result = await this.deps.repository.transition({
       executionId: execution.id,
       simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision,
       status,
       occurredAt: this.timestamp(),
-      terminalOutcome, fence
+      terminalOutcome, fence, ...(authorise ? { authorise } : {})
     });
     if (result.status === "updated") {
       await this.recordTransition(result.execution);
@@ -389,6 +396,9 @@ export class ExecutionWorker {
     }
     if (result.status === "cancellation_pending") {
       return this.finish(result.execution, "cancelled", { status: "cancelled" }, fence);
+    }
+    if (result.status === "stale_authorisation" && authorise) {
+      return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
     }
     if (result.status === "deadline_elapsed") {
       return this.finish(execution, "failed", failure("EXECUTION_TIMEOUT"), fence);
