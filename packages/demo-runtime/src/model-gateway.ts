@@ -1,0 +1,114 @@
+import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
+import { DefaultModelGateway } from "@agentcontext/application";
+import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
+import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto } from "@agentcontext/contracts/model-gateway-fixtures";
+import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } from "@agentcontext/domain";
+import type { Clock, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
+import { compositionSeed } from "./agent-composition";
+
+export const modelFixtureSchemas: ModelSchemaRegistry = {
+  resolve(reference) {
+    if (reference.version !== 1) return null;
+    switch (reference.id) {
+      case "schema-investigation-findings": return LambdaFindingsDto;
+      case "schema-knowledge-response": return KnowledgeResponseDto;
+      case "schema-lambda-metrics-input": return LambdaMetricsInputDto;
+      default: return null;
+    }
+  }
+};
+
+export function createDemoModelCatalog(): InMemoryCompositionRepository {
+  return new InMemoryCompositionRepository({
+    ...compositionSeed,
+    models: compositionSeed.models.map((model) => ({ ...model, capabilities: { ...model.capabilities, toolCalling: true } }))
+  });
+}
+
+const systemScheduler: ModelScheduler = {
+  schedule(delayMs, callback) {
+    const timer = setTimeout(callback, delayMs);
+    return () => clearTimeout(timer);
+  }
+};
+
+/** Standalone demo composition root. Every scripted call must be explicitly assigned. */
+export function createScriptedModelGateway(options: {
+  clock: Clock; scheduler?: ModelScheduler; assignments: readonly ScriptedModelAssignment[];
+}): ModelGateway {
+  const scheduler = options.scheduler ?? systemScheduler;
+  return new DefaultModelGateway({
+    clock: options.clock, scheduler, catalog: createDemoModelCatalog(), schemas: modelFixtureSchemas,
+    providers: new Map([["scripted", new ScriptedModelAdapter(options.assignments, scheduler)]]),
+    codecs: ModelGatewayCodecs
+  });
+}
+
+const metrics = { id: "lambda-metrics", version: 1 };
+const proposal = { id: "proposal-1", tool: metrics, arguments: { functionName: "checkout", minutes: 15 } };
+const normal: ModelUsage = { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" };
+const failed: ModelUsage = { inputTokens: 5, outputTokens: 0, totalTokens: 5, costUsdMicros: 3, provenance: "scripted" };
+const findings = { kind: "structured", value: { summary: "Synthetic checkout latency increased.", p95Ms: 620 } } as const;
+const text = { kind: "text", text: "This response is scripted." } as const;
+const step = (outcome: ProviderModelOutcome, usage = normal) => ({ result: { outcome, usage } });
+
+interface Scenario {
+  readonly profile?: "lambda" | "knowledge-structured";
+  readonly withTools?: boolean;
+  readonly limits?: ModelRequest["limits"];
+  readonly steps: ScriptedModelAssignment["steps"];
+}
+
+const scenarios = {
+  text: { steps: [step(text)] },
+  structured: { profile: "lambda", steps: [step(findings)] },
+  clarification: { profile: "knowledge-structured", steps: [step({ kind: "structured", value: { kind: "clarification", question: "Which incident window?" } })] },
+  "single-tool": { profile: "lambda", withTools: true, steps: [step({ kind: "tool-calls", calls: [proposal], text: "Checking latency." })] },
+  "multiple-tools": { profile: "lambda", withTools: true, steps: [step({ kind: "tool-calls", calls: [
+    proposal, { ...proposal, id: "proposal-2", arguments: { functionName: "checkout", minutes: 30 } }
+  ] })] },
+  "tool-result": { profile: "lambda", steps: [step(findings)] },
+  "invalid-structured": { profile: "lambda", steps: [step({ kind: "structured", value: { summary: "Incomplete" } })] },
+  "unknown-tool": { profile: "lambda", withTools: true, steps: [step({ kind: "tool-calls", calls: [{ ...proposal, tool: { id: "unknown", version: 1 } }] })] },
+  "rate-limit": { steps: [step({ kind: "failure", code: "rate_limited", retryAfterMs: 250 }, failed), step(text)] },
+  transient: { steps: [step({ kind: "failure", code: "transient_provider_failure" }, failed), step(text)] },
+  permanent: { steps: [step({ kind: "failure", code: "permanent_provider_failure" }, failed)] },
+  timeout: { limits: { timeoutMs: 50 }, steps: [{ ...step(text), delayMs: 5_000 }] },
+  cancellation: { steps: [{ ...step(text), delayMs: 5_000 }] },
+  "token-exhaustion": { limits: { maxTotalTokens: 0 }, steps: [step(text)] },
+  "cost-exhaustion": { limits: { maxCostUsdMicros: 0 }, steps: [step(text)] },
+  truncated: { profile: "lambda", steps: [step({ kind: "incomplete", reason: "length" })] },
+  refusal: { steps: [step({ kind: "refusal" })] }
+} satisfies Record<string, Scenario>;
+
+export function demoModelScenario(name: keyof typeof scenarios, executionId: string, modelCallId: string) {
+  const scenario: Scenario = scenarios[name];
+  const profileId = scenario.profile === "lambda" ? "agent-lambda-investigator" : "agent-knowledge-assistant";
+  const profile = compositionSeed.profiles.find((item) => item.id === profileId);
+  const version = compositionSeed.versions.find((item) => item.agentProfileId === profileId);
+  if (!profile || !version) throw new Error("Missing scripted composition fixture");
+  const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, ...configuration } = version;
+  const assistantVariant = scenario.profile === "knowledge-structured";
+  const modelConfiguration = assistantVariant ? {
+    ...configuration.modelConfiguration, outputSchema: { id: "schema-knowledge-response", version: 1 }
+  } : configuration.modelConfiguration;
+  const messages: ModelMessage[] = [{ role: "user", text: "Investigate the synthetic checkout incident." }];
+  if (name === "tool-result") messages.push(
+    { role: "assistant", toolCalls: [{ ...proposal, modelCallId: "prior-model-call" }] },
+    { role: "tool", toolCallId: proposal.id, value: { p95Ms: 620 } }
+  );
+  const request: ModelRequest = {
+    modelCallId, executionId, messages, tools: scenario.withTools ? [metrics] : [], limits: scenario.limits,
+    composition: {
+      ...configuration, modelConfiguration, schemaVersion: 1, organisationId: profile.organisationId, workspaceId: profile.workspaceId,
+      agentProfileId, agentProfileVersionId: assistantVariant ? `${id}-structured-fixture` : id,
+      agentProfileVersion: assistantVariant ? ordinal + 1 : ordinal, graph: { id: `graph-${configuration.archetype.id}`, version: 1 }
+    }
+  };
+  const assignment: ScriptedModelAssignment = {
+    identity: { modelCallId, executionId, organisationId: profile.organisationId, workspaceId: profile.workspaceId },
+    exposure: { maxInputTokens: 8, maxBaseCostUsdMicros: 5, maxOutputTokenCostUsdMicros: 2 },
+    steps: scenario.steps
+  };
+  return { request, assignment };
+}

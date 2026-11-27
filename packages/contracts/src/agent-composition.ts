@@ -103,7 +103,8 @@ export const ModelCapabilitiesDto = z.object({
   maxOutputTokens: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   reasoningEfforts: uniqueItems(reasoningEffort, (value) => value),
   generationParameters: uniqueItems(z.enum(["temperature", "topP"]), (value) => value),
-  structuredOutput: z.boolean()
+  structuredOutput: z.boolean(),
+  toolCalling: z.boolean().optional()
 }).strict() satisfies z.ZodType<ModelCapabilities>;
 
 export const ModelConfigurationDto = z.object({

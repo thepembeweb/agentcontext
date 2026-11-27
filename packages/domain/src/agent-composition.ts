@@ -89,6 +89,7 @@ export interface ModelCapabilities {
   readonly reasoningEfforts: readonly ReasoningEffort[];
   readonly generationParameters: readonly ("temperature" | "topP")[];
   readonly structuredOutput: boolean;
+  readonly toolCalling?: boolean | undefined;
 }
 
 export type KnowledgeScope =
