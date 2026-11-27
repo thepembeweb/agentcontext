@@ -1,12 +1,14 @@
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
-import { effectiveExecutionLimits } from "@agentcontext/domain/execution";
+import { effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
-  AgentReader, AuthorisationService, Clock, CompositionRepository, IdGenerator
+  AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
 import type { ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
 import type { CompositionValidator } from "./agent-composition";
 import type { AuditService } from "./audit";
-import type { RequestActor } from "./workspaces";
+import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
+
+export type ExecutionDecoder<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
 
 export class ExecutionNotFoundError extends Error {
   constructor() { super("Execution not found"); }
@@ -50,6 +52,11 @@ interface ExecutionServiceDependencies {
   readonly validator: Pick<CompositionValidator, "pin">;
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
+  readonly authorisationCurrent: (proof: AuthorisationWriteProof) => boolean;
+  readonly codecs: {
+    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined }>;
+    readonly record: ExecutionDecoder<ExecutionRecord>;
+  };
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly audit: AuditService;
@@ -61,7 +68,14 @@ interface ExecutionServiceDependencies {
 export class ExecutionService {
   constructor(private readonly deps: ExecutionServiceDependencies) {}
 
-  async create(actor: RequestActor, workspaceId: string, agentProfileId: string): Promise<ExecutionRecord> {
+  async create(actor: RequestActor, workspaceId: string, input: unknown): Promise<ExecutionRecord> {
+    const parsed = this.deps.codecs.create.safeParse(input);
+    if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
+    const { agentProfileId, idempotencyKey } = parsed.data;
+    const simulationGeneration = this.deps.simulationGeneration();
+    if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
+      throw new Error("Invalid simulated runtime generation");
+    }
     const resource = { id: agentProfileId, workspaceId, type: "agent" as const };
     const initialProof = await this.requireExecution(actor, workspaceId, resource);
     const [agent, profile] = await Promise.all([
@@ -79,17 +93,11 @@ export class ExecutionService {
       throw new ExecutionProfileUnavailableError();
     }
     const finalProof = await this.requireExecution(actor, workspaceId, resource);
-    this.assertProofCurrent(initialProof.validUntil);
-    this.assertProofCurrent(finalProof.validUntil);
-
-    const simulationGeneration = this.deps.simulationGeneration();
-    if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
-      throw new Error("Invalid simulated runtime generation");
-    }
     const now = this.deps.clock.now();
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
-    const execution: ExecutionRecord = {
+    const effectiveLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
+    const execution = this.readRecord({
       id: this.deps.ids.next("execution"),
       organisationId: actor.organisationId,
       workspaceId,
@@ -100,17 +108,28 @@ export class ExecutionService {
       createdAt,
       queuedAt: createdAt,
       startedAt: null,
+      updatedAt: createdAt,
       completedAt: null,
       cancellationRequestedAt: null,
-      effectiveLimits: effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings),
+      effectiveLimits,
+      budget: executionBudgetSnapshot(effectiveLimits, []),
+      workerAttempts: 0,
       correlationId: this.deps.ids.next("correlation"),
       simulationGeneration,
       terminalOutcome: null,
       revision: 1
-    };
+    });
 
-    if (await this.deps.repository.create(execution) !== "created") {
-      throw new ExecutionConflictError("Execution identifier already exists");
+    const created = await this.deps.repository.create(execution, () =>
+      this.deps.simulationGeneration() === simulationGeneration &&
+      this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey);
+    if (created === "stale_authorisation") throw new ExecutionConflictError("Execution access changed; retry the request");
+    if (created === "duplicate") throw new ExecutionConflictError("Execution identifier already exists");
+    if (typeof created === "object") {
+      const existing = this.readRecord(created.existing);
+      if (existing.agentProfileId !== agentProfileId) throw new ExecutionConflictError("Execution start key is already in use");
+      if (existing.status === "queued") await this.publish(existing);
+      return existing;
     }
     await this.deps.audit.record({
       organisationId: execution.organisationId,
@@ -123,11 +142,7 @@ export class ExecutionService {
       requestId: actor.requestId,
       metadata: { executionStatus: "queued", correlationId: execution.correlationId }
     });
-    try {
-      await this.deps.queue.enqueue({ executionId: execution.id, simulationGeneration });
-    } catch {
-      throw new ExecutionDispatchError(execution.id);
-    }
+    await this.publish(execution);
     return execution;
   }
 
@@ -151,19 +166,20 @@ export class ExecutionService {
     if (!Number.isFinite(now) || (final.validUntil !== null && now >= final.validUntil)) {
       throw new ExecutionNotFoundError();
     }
-    return current;
+    return this.readRecord(current);
   }
 
   async list(actor: RequestActor, workspaceId: string): Promise<readonly ExecutionRecord[]> {
     await this.deps.authorisation.requireResourceScope({ ...actor, workspaceId, action: "agent:read" });
-    const executions = await this.deps.repository.listByWorkspace(workspaceId);
+    const executions = (await this.deps.repository.listByWorkspace(workspaceId))
+      .filter((execution) => execution.organisationId === actor.organisationId && execution.workspaceId === workspaceId);
     const resources = executions.map((execution) => ({
       resource: { id: execution.agentProfileId, workspaceId, type: "agent" as const }
     }));
     const first = await this.deps.authorisation.evaluateResources({ ...actor, workspaceId, action: "agent:read" }, resources);
     const final = await this.deps.authorisation.evaluateResources({ ...actor, workspaceId, action: "agent:read" }, resources);
     if (first.revision !== final.revision) throw new ExecutionConflictError("Access changed; retry the request");
-    return executions.filter((_execution, index) => final.decisions[index]?.allowed === true);
+    return executions.filter((_execution, index) => final.decisions[index]?.allowed === true).map((execution) => this.readRecord(execution));
   }
 
   async cancel(actor: RequestActor, workspaceId: string, executionId: string): Promise<ExecutionRecord> {
@@ -175,12 +191,13 @@ export class ExecutionService {
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const proof = await this.requireExecution(actor, workspaceId, resource);
-      this.assertProofCurrent(proof.validUntil);
       const now = this.deps.clock.now();
       if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
+      const simulationGeneration = execution.simulationGeneration;
       const result = await this.deps.repository.requestCancellation({
-        executionId, simulationGeneration: execution.simulationGeneration,
-        expectedRevision: execution.revision, requestedAt: now.toISOString()
+        executionId, simulationGeneration,
+        expectedRevision: execution.revision, requestedAt: now.toISOString(),
+        authorise: () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(proof)
       });
       if (result.status === "updated" || result.status === "unchanged") {
         if (result.execution.status === "running" && result.execution.cancellationRequestedAt !== null) {
@@ -202,7 +219,7 @@ export class ExecutionService {
             }
           });
         }
-        return result.execution;
+        return this.readRecord(result.execution);
       }
       if (result.status === "stale") {
         const latest = await this.deps.repository.findById(executionId);
@@ -222,14 +239,16 @@ export class ExecutionService {
   async recoverQueued(): Promise<number> {
     const generation = this.deps.simulationGeneration();
     const queued = await this.deps.repository.listRecoverableQueued(generation);
-    for (const execution of queued) {
-      try {
-        await this.deps.queue.enqueue({ executionId: execution.id, simulationGeneration: generation });
-      } catch {
-        throw new ExecutionDispatchError(execution.id);
-      }
-    }
+    for (const execution of queued) await this.publish(execution);
     return queued.length;
+  }
+
+  private async publish(execution: ExecutionRecord): Promise<void> {
+    try {
+      await this.deps.queue.enqueue({ executionId: execution.id, simulationGeneration: execution.simulationGeneration });
+    } catch {
+      throw new ExecutionDispatchError(execution.id);
+    }
   }
 
   private async requireExecution(
@@ -242,9 +261,9 @@ export class ExecutionService {
     });
   }
 
-  private assertProofCurrent(validUntil: number | null): void {
-    if (validUntil === null) return;
-    const now = this.deps.clock.now().getTime();
-    if (!Number.isFinite(now) || now >= validUntil) throw new ExecutionConflictError("Execution access expired; retry the request");
+  private readRecord(value: unknown): ExecutionRecord {
+    const parsed = this.deps.codecs.record.safeParse(value);
+    if (!parsed.success) throw new Error("Invalid execution record");
+    return parsed.data;
   }
 }

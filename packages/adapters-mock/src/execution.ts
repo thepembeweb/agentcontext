@@ -1,45 +1,74 @@
 import type {
-  ExecutionQueueMessage, ExecutionRecord, ExecutionTerminalOutcome
+  ExecutionModelCall, ExecutionQueueMessage, ExecutionRecord, ExecutionTerminalOutcome,
+  ModelCallAllowance, ModelCallSettlement
 } from "@agentcontext/domain/execution";
 import {
-  ExecutionCancellationPendingError, InvalidExecutionTransitionError, transitionExecutionRecord
+  canReserveModelCall, executionBudgetSnapshot, ExecutionCancellationPendingError,
+  InvalidExecutionTransitionError, nextExecutionRevision, transitionExecutionRecord
 } from "@agentcontext/domain/execution";
 import type {
   ExecutionCancellationCommand, ExecutionHandler, ExecutionHandlerResult, ExecutionMutationResult,
-  ExecutionQueue, ExecutionQueueDelivery, ExecutionRepository, ExecutionTransitionCommand
+  ExecutionBudgetMutation, ExecutionBudgetScope, ExecutionQueue, ExecutionQueueDelivery,
+  ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard
 } from "@agentcontext/ports/execution";
 
 function copy<T>(value: T): T {
   return structuredClone(value);
 }
 
+function sameOutcome(left: ExecutionTerminalOutcome | null, right: ExecutionTerminalOutcome | null): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.status === "succeeded") return right.status === "succeeded" && left.summary === right.summary;
+  if (left.status === "failed") return right.status === "failed" && left.code === right.code && left.message === right.message;
+  return right.status === "cancelled";
+}
+
+function sameSettlement(left: ModelCallSettlement, right: ModelCallSettlement): boolean {
+  return left.failure === right.failure && left.attempts.length === right.attempts.length &&
+    left.attempts.every((attempt, index) => {
+      const other = right.attempts[index];
+      return attempt.attempt === other?.attempt && attempt.tokens === other.tokens && attempt.costUsdMicros === other.costUsdMicros;
+    });
+}
+
 export class InMemoryExecutionRepository implements ExecutionRepository {
   private readonly executions = new Map<string, ExecutionRecord>();
+  private readonly modelCalls = new Map<string, Map<string, ExecutionModelCall>>();
+  private readonly starts = new Map<string, string>();
 
-  async create(execution: ExecutionRecord): Promise<"created" | "duplicate"> {
+  async create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string):
+    ReturnType<ExecutionRepository["create"]> {
+    if (authorise && !authorise()) return "stale_authorisation";
+    const key = idempotencyKey === undefined ? undefined :
+      JSON.stringify([execution.simulationGeneration, execution.organisationId, execution.workspaceId, execution.principalId, idempotencyKey]);
+    const existingId = key === undefined ? undefined : this.starts.get(key);
+    const existing = existingId === undefined ? undefined : this.executions.get(existingId);
+    if (existing) return { existing: this.view(existing) };
     if (this.executions.has(execution.id)) return "duplicate";
     if (execution.revision !== 1 || execution.status !== "queued" || execution.terminalOutcome !== null) {
       throw new Error("New executions must begin queued at revision 1");
     }
     this.executions.set(execution.id, copy(execution));
+    this.modelCalls.set(execution.id, new Map());
+    if (key !== undefined) this.starts.set(key, execution.id);
     return "created";
   }
 
   async findById(executionId: string): Promise<ExecutionRecord | null> {
     const execution = this.executions.get(executionId);
-    return execution ? copy(execution) : null;
+    return execution ? this.view(execution) : null;
   }
 
   async listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]> {
     return [...this.executions.values()]
       .filter((execution) => execution.workspaceId === workspaceId)
-      .map(copy);
+      .map((execution) => this.view(execution));
   }
 
   async listRecoverableQueued(simulationGeneration: number): Promise<readonly ExecutionRecord[]> {
     return [...this.executions.values()]
       .filter((execution) => execution.simulationGeneration === simulationGeneration && execution.status === "queued")
-      .map(copy);
+      .map((execution) => this.view(execution));
   }
 
   async transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult> {
@@ -47,13 +76,18 @@ export class InMemoryExecutionRepository implements ExecutionRepository {
     if (!current) return { status: "not_found" };
     if (current.simulationGeneration !== command.simulationGeneration) return { status: "wrong_generation" };
     if (current.revision !== command.expectedRevision) return { status: "stale" };
+    if (command.authorise && !command.authorise()) return { status: "stale_authorisation" };
+    if (current.status === command.status && current.updatedAt === command.occurredAt &&
+        sameOutcome(current.terminalOutcome, command.terminalOutcome)) {
+      return { status: "unchanged", execution: this.view(current) };
+    }
     try {
       const updated = transitionExecutionRecord(current, command.status, command.occurredAt, command.terminalOutcome);
       this.executions.set(updated.id, copy(updated));
-      return { status: "updated", execution: copy(updated) };
+      return { status: "updated", execution: this.view(updated) };
     } catch (error) {
       if (error instanceof ExecutionCancellationPendingError) {
-        return { status: "cancellation_pending", execution: copy(current) };
+        return { status: "cancellation_pending", execution: this.view(current) };
       }
       if (error instanceof InvalidExecutionTransitionError) return { status: "invalid_transition" };
       throw error;
@@ -65,22 +99,56 @@ export class InMemoryExecutionRepository implements ExecutionRepository {
     if (!current) return { status: "not_found" };
     if (current.simulationGeneration !== command.simulationGeneration) return { status: "wrong_generation" };
     if (current.revision !== command.expectedRevision) return { status: "stale" };
+    if (command.authorise && !command.authorise()) return { status: "stale_authorisation" };
     if (current.status === "succeeded" || current.status === "failed" || current.status === "cancelled") {
-      return { status: "unchanged", execution: copy(current) };
+      return { status: "unchanged", execution: this.view(current) };
     }
-    if (!Number.isFinite(Date.parse(command.requestedAt))) throw new Error("Invalid cancellation timestamp");
-
     if (current.status === "running") {
-      if (current.cancellationRequestedAt !== null) return { status: "unchanged", execution: copy(current) };
-      const updated = { ...current, cancellationRequestedAt: command.requestedAt, revision: current.revision + 1 };
+      if (current.cancellationRequestedAt !== null) return { status: "unchanged", execution: this.view(current) };
+      const revision = nextExecutionRevision(current, command.requestedAt);
+      const updated = { ...current, cancellationRequestedAt: command.requestedAt, updatedAt: command.requestedAt, revision };
       this.executions.set(updated.id, copy(updated));
-      return { status: "updated", execution: copy(updated) };
+      return { status: "updated", execution: this.view(updated) };
     }
 
     const terminalOutcome: ExecutionTerminalOutcome = { status: "cancelled" };
     const updated = transitionExecutionRecord(current, "cancelled", command.requestedAt, terminalOutcome);
     this.executions.set(updated.id, copy(updated));
-    return { status: "updated", execution: copy(updated) };
+    return { status: "updated", execution: this.view(updated) };
+  }
+
+  async reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation> {
+    const execution = this.executions.get(scope.executionId);
+    const calls = this.modelCalls.get(scope.executionId);
+    if (!execution || !calls || execution.simulationGeneration !== scope.simulationGeneration) return "unavailable";
+    const existing = calls.get(modelCallId);
+    if (existing) {
+      return existing.allowance.maxTotalTokens === allowance.maxTotalTokens &&
+        existing.allowance.maxCostUsdMicros === allowance.maxCostUsdMicros ? "unchanged" : "conflict";
+    }
+    if (execution.status !== "running" || execution.cancellationRequestedAt !== null) return "unavailable";
+    if (!canReserveModelCall(executionBudgetSnapshot(execution.effectiveLimits, [...calls.values()]), allowance)) return "insufficient";
+    calls.set(modelCallId, copy({ modelCallId, allowance, settlement: null }));
+    return "reserved";
+  }
+
+  async reconcileModelCall(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation> {
+    const execution = this.executions.get(scope.executionId);
+    const calls = this.modelCalls.get(scope.executionId);
+    if (!execution || !calls || execution.simulationGeneration !== scope.simulationGeneration) return "unavailable";
+    const existing = calls.get(modelCallId);
+    if (!existing) return "unavailable";
+    const valid = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0);
+    if (settlement.attempts.some(({ attempt, tokens, costUsdMicros }, index) =>
+      attempt !== index + 1 || !valid(tokens) || !valid(costUsdMicros))) return "invalid";
+    if (existing.settlement) return sameSettlement(existing.settlement, settlement) ? "unchanged" : "conflict";
+    calls.set(modelCallId, copy({ ...existing, settlement }));
+    return "reconciled";
+  }
+
+  private view(execution: ExecutionRecord): ExecutionRecord {
+    const calls = this.modelCalls.get(execution.id);
+    return copy({ ...execution, budget: executionBudgetSnapshot(execution.effectiveLimits, calls ? [...calls.values()] : []) });
   }
 }
 
@@ -139,17 +207,19 @@ export class InMemoryExecutionQueue implements ExecutionQueue {
 export type ScriptedExecutionPlan =
   | ExecutionHandlerResult
   | "timeout"
-  | "wait-for-cancellation";
+  | "wait-for-cancellation"
+  | ExecutionHandler["execute"];
 
 export class ScriptedExecutionHandler implements ExecutionHandler {
   private readonly invocationCounts = new Map<string, number>();
 
   constructor(private readonly plans: ReadonlyMap<string, ScriptedExecutionPlan> = new Map()) {}
 
-  async execute(input: { readonly execution: ExecutionRecord; readonly signal: AbortSignal }): Promise<ExecutionHandlerResult> {
+  async execute(input: Parameters<ExecutionHandler["execute"]>[0]): Promise<ExecutionHandlerResult> {
     const executionId = input.execution.id;
     this.invocationCounts.set(executionId, (this.invocationCounts.get(executionId) ?? 0) + 1);
     const plan = this.plans.get(executionId) ?? { status: "succeeded", summary: "Simulated execution completed." };
+    if (typeof plan === "function") return plan(input);
     if (plan === "timeout") return new Promise<ExecutionHandlerResult>(() => {});
     if (plan === "wait-for-cancellation") {
       return new Promise<ExecutionHandlerResult>((resolve) => {

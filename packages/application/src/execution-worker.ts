@@ -1,23 +1,23 @@
 import type {
-  ExecutionFailureCode, ExecutionRecord, ExecutionTerminalOutcome
+  ExecutionFailureCode, ExecutionQueueMessage, ExecutionRecord, ExecutionTerminalOutcome, ModelCallAllowance
 } from "@agentcontext/domain/execution";
+import type { ModelResult } from "@agentcontext/domain";
 import type {
-  AgentReader, AuthorisationService, Clock, CompositionRepository
+  AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, ModelScheduler
 } from "@agentcontext/ports";
 import type {
-  ExecutionHandler, ExecutionQueue, ExecutionQueueDelivery, ExecutionRepository
+  ExecutionHandler, ExecutionHandlerResult, ExecutionModelBudget, ExecutionQueue, ExecutionQueueDelivery, ExecutionRepository
 } from "@agentcontext/ports/execution";
-import {
-  AuthorisationDeniedError
-} from "./authorisation";
+import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
-import { ExecutionCancellationRegistry } from "./execution-service";
+import { ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
 import type { RequestActor } from "./workspaces";
 
 type HandlerRace =
   | { readonly kind: "result"; readonly result: Awaited<ReturnType<ExecutionHandler["execute"]>> }
   | { readonly kind: "timeout" }
   | { readonly kind: "handler-failed" }
+  | { readonly kind: "authorisation-revoked" }
   | { readonly kind: "cancelled" };
 
 export type ExecutionWorkerResult = "idle" | "processed" | "ignored";
@@ -49,12 +49,21 @@ export class ExecutionWorker {
     queue: ExecutionQueue;
     handler: ExecutionHandler;
     authorisation: AuthorisationService;
+    authorisationCurrent: (proof: AuthorisationWriteProof) => boolean;
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
+    scheduler: ModelScheduler;
     audit: AuditService;
     cancellations: ExecutionCancellationRegistry;
     simulationGeneration: () => number;
+    codecs: {
+      message: ExecutionDecoder<ExecutionQueueMessage>;
+      handlerResult: ExecutionDecoder<ExecutionHandlerResult>;
+      modelCallId: ExecutionDecoder<string>;
+      allowance: ExecutionDecoder<ModelCallAllowance>;
+      modelResult: ExecutionDecoder<ModelResult>;
+    };
   }) {}
 
   async processNext(): Promise<ExecutionWorkerResult> {
@@ -71,18 +80,20 @@ export class ExecutionWorker {
   }
 
   private async processDelivery(delivery: ExecutionQueueDelivery): Promise<"processed" | "ignored"> {
-    const currentGeneration = this.deps.simulationGeneration();
-    if (delivery.message.simulationGeneration !== currentGeneration) return "ignored";
-    let execution = await this.deps.repository.findById(delivery.message.executionId);
-    if (!execution || execution.simulationGeneration !== delivery.message.simulationGeneration) return "ignored";
+    const decoded = this.deps.codecs.message.safeParse(delivery.message);
+    if (!decoded.success || decoded.data.simulationGeneration !== this.deps.simulationGeneration()) return "ignored";
+    const { executionId, simulationGeneration } = decoded.data;
+    let execution = await this.deps.repository.findById(executionId);
+    if (!execution || execution.simulationGeneration !== simulationGeneration) return "ignored";
     if (execution.status !== "queued") return "ignored";
 
     const actor: RequestActor = {
       principalId: execution.principalId, organisationId: execution.organisationId, requestId: execution.correlationId
     };
     const resource = { id: execution.agentProfileId, workspaceId: execution.workspaceId, type: "agent" as const };
+    let claimProof: AuthorisationWriteProof;
     try {
-      await this.requireCurrentExecutionAccess(actor, execution, resource);
+      claimProof = await this.requireCurrentExecutionAccess(actor, execution, resource);
     } catch (error) {
       if (error instanceof AuthorisationDeniedError) {
         return this.failBeforeStart(execution, "AUTHORIZATION_REVOKED");
@@ -99,21 +110,16 @@ export class ExecutionWorker {
       expectedRevision: execution.revision,
       status: "running",
       occurredAt: this.timestamp(),
-      terminalOutcome: null
+      terminalOutcome: null,
+      authorise: () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(claimProof)
     });
+    if (claimed.status === "stale_authorisation") {
+      if (this.deps.simulationGeneration() !== simulationGeneration) return "ignored";
+      throw new AuthorisationStateChangedError();
+    }
     if (claimed.status !== "updated") return "ignored";
     execution = claimed.execution;
     await this.recordTransition(execution);
-
-    try {
-      await this.requireCurrentExecutionAccess(actor, execution, resource);
-    } catch (error) {
-      if (error instanceof AuthorisationDeniedError) {
-        await this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"));
-        return "processed";
-      }
-      throw error;
-    }
 
     if (!await this.agentIsActive(execution)) {
       await this.finish(execution, "failed", failure("AGENT_UNAVAILABLE"));
@@ -129,16 +135,25 @@ export class ExecutionWorker {
 
       let race: HandlerRace;
       try {
-        race = await this.runHandler(latest, controller);
-      } catch {
-        race = { kind: "handler-failed" };
+        if (controller.signal.aborted) race = { kind: "cancelled" };
+        else {
+          const proof = await this.requireCurrentExecutionAccess(actor, latest, resource);
+          race = await this.runHandler(latest, controller, proof);
+        }
+      } catch (error) {
+        race = error instanceof AuthorisationDeniedError || error instanceof AuthorisationStateChangedError
+          ? { kind: "authorisation-revoked" } : { kind: "handler-failed" };
       }
       if (this.deps.simulationGeneration() !== latest.simulationGeneration) return "ignored";
       const current = await this.deps.repository.findById(latest.id);
       if (!current || current.status !== "running" || current.simulationGeneration !== latest.simulationGeneration) return "ignored";
 
-      if (race.kind === "timeout") return this.finish(current, "failed", failure("EXECUTION_TIMEOUT"));
+      if (race.kind === "timeout") {
+        controller.abort();
+        return this.finish(current, "failed", failure("EXECUTION_TIMEOUT"));
+      }
       if (race.kind === "handler-failed") return this.finish(current, "failed", failure("HANDLER_FAILED"));
+      if (race.kind === "authorisation-revoked") return this.finish(current, "failed", failure("AUTHORIZATION_REVOKED"));
       if (race.kind === "cancelled" || race.result.status === "cancelled" || current.cancellationRequestedAt !== null) {
         return this.finish(current, "cancelled", { status: "cancelled" });
       }
@@ -156,14 +171,14 @@ export class ExecutionWorker {
     actor: RequestActor,
     execution: ExecutionRecord,
     resource: { id: string; workspaceId: string; type: "agent" }
-  ): Promise<void> {
+  ): Promise<AuthorisationWriteProof> {
     const proof = await this.deps.authorisation.requireForWrite({
       ...actor, workspaceId: execution.workspaceId, action: "agent:execute", resource
     });
-    const now = this.deps.clock.now().getTime();
-    if (!Number.isFinite(now) || (proof.validUntil !== null && now >= proof.validUntil)) {
+    if (!this.deps.authorisationCurrent(proof)) {
       throw new AuthorisationDeniedError({ allowed: false, reasonCode: "AUTHORIZATION_EXPIRED", policyVersion: "m1-v1" });
     }
+    return proof;
   }
 
   private async agentIsActive(execution: ExecutionRecord): Promise<boolean> {
@@ -173,13 +188,14 @@ export class ExecutionWorker {
       this.deps.compositions.findProfileVersion(execution.agentProfileId, execution.compositionSnapshot.agentProfileVersionId)
     ]);
     return agents.some((agent) => agent.id === execution.agentProfileId && agent.status === "active") &&
-      profile?.status === "active" && profile.organisationId === execution.organisationId &&
+      profile?.status === "active" && profile.organisationId === execution.organisationId && profile.workspaceId === execution.workspaceId &&
       version?.id === execution.compositionSnapshot.agentProfileVersionId &&
       version.agentProfileId === execution.agentProfileId &&
       version.version === execution.compositionSnapshot.agentProfileVersion;
   }
 
-  private async runHandler(execution: ExecutionRecord, controller: AbortController): Promise<HandlerRace> {
+  private async runHandler(execution: ExecutionRecord, controller: AbortController, proof: AuthorisationWriteProof): Promise<HandlerRace> {
+    if (controller.signal.aborted) return { kind: "cancelled" };
     const startedAt = execution.startedAt === null ? Number.NaN : Date.parse(execution.startedAt);
     const now = this.deps.clock.now().getTime();
     const duration = execution.effectiveLimits.maxDurationMs;
@@ -188,10 +204,10 @@ export class ExecutionWorker {
       return { kind: "timeout" };
     }
     const remaining = duration - elapsed;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopTimer: (() => void) | undefined;
     let abortListener: (() => void) | undefined;
     const timeout = new Promise<HandlerRace>((resolve) => {
-      timer = setTimeout(() => resolve({ kind: "timeout" }), remaining);
+      stopTimer = this.deps.scheduler.schedule(remaining, () => resolve({ kind: "timeout" }));
     });
     const cancelled = new Promise<HandlerRace>((resolve) => {
       abortListener = () => resolve({ kind: "cancelled" });
@@ -199,8 +215,16 @@ export class ExecutionWorker {
       else controller.signal.addEventListener("abort", abortListener, { once: true });
     });
     const handled = Promise.resolve()
-      .then(() => this.deps.handler.execute({ execution: structuredClone(execution), signal: controller.signal }))
-      .then((result): HandlerRace => ({ kind: "result", result }));
+      .then(async (): Promise<HandlerRace> => {
+        if (controller.signal.aborted) return { kind: "cancelled" };
+        if (execution.simulationGeneration !== this.deps.simulationGeneration() || !this.deps.authorisationCurrent(proof)) {
+          return { kind: "authorisation-revoked" };
+        }
+        const result = this.deps.codecs.handlerResult.safeParse(await this.deps.handler.execute({
+          execution: structuredClone(execution), signal: controller.signal, budget: this.modelBudget(execution, controller.signal)
+        }));
+        return result.success ? { kind: "result", result: result.data } : { kind: "handler-failed" };
+      });
     try {
       const result = await Promise.race([handled, timeout, cancelled]);
       if (result.kind === "result") {
@@ -211,9 +235,39 @@ export class ExecutionWorker {
       }
       return result;
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      stopTimer?.();
       if (abortListener) controller.signal.removeEventListener("abort", abortListener);
     }
+  }
+
+  private modelBudget(execution: ExecutionRecord, signal: AbortSignal): ExecutionModelBudget {
+    const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
+    const current = () => this.deps.simulationGeneration() === scope.simulationGeneration;
+    return {
+      reserve: async (modelCallId, input) => {
+        if (!this.deps.codecs.modelCallId.safeParse(modelCallId).success) return "invalid";
+        const parsed = this.deps.codecs.allowance.safeParse(input);
+        if (!parsed.success) return "invalid";
+        return current() && !signal.aborted ? this.deps.repository.reserveModelCall(scope, modelCallId, parsed.data) : "unavailable";
+      },
+      reconcile: async (modelCallId, input) => {
+        const parsed = this.deps.codecs.modelResult.safeParse(input);
+        const meta = parsed.success ? parsed.data.metadata : undefined;
+        const pinned = execution.compositionSnapshot;
+        if (!parsed.success || !meta || meta.modelCallId !== modelCallId || meta.executionId !== execution.id ||
+            meta.organisationId !== execution.organisationId || meta.workspaceId !== execution.workspaceId ||
+            meta.agentProfileId !== execution.agentProfileId || meta.agentProfileVersionId !== pinned.agentProfileVersionId ||
+            meta.agentProfileVersion !== pinned.agentProfileVersion || meta.providerId !== pinned.modelConfiguration.providerId ||
+            meta.modelId !== pinned.modelConfiguration.modelId) return "invalid";
+        const { outcome, attempts } = parsed.data;
+        return current() ? this.deps.repository.reconcileModelCall(scope, modelCallId, {
+          failure: outcome.kind === "failure" ? outcome.code : null,
+          attempts: attempts.map(({ attempt, usage }) => ({
+            attempt, tokens: usage?.totalTokens ?? null, costUsdMicros: usage?.costUsdMicros ?? null
+          }))
+        }) : "unavailable";
+      }
+    };
   }
 
   private async failBeforeStart(execution: ExecutionRecord, code: ExecutionFailureCode): Promise<"processed" | "ignored"> {

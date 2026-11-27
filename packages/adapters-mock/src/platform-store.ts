@@ -1528,6 +1528,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
         proof.validUntil > proof.evaluatedAt && now < proof.validUntil));
   }
 
+  /** Shared IAM guard for synchronous writes in the offline execution store. */
+  isAuthorisationProofCurrent(proof: AuthorisationWriteProof, clock: Clock): boolean {
+    return this.matchesKnowledgeProof(proof, clock);
+  }
+
   private validateQuickNote(note: QuickNote): void {
     if (!note.id || !note.workspaceId || !note.createdBy || !note.title || note.title !== note.title.trim() ||
         note.title.length > 200 || note.content.length > 500000 || note.tags.length > 50 ||

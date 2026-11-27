@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CompositionSnapshot } from "./agent-composition";
 import {
   ExecutionCancellationPendingError, ExecutionStatuses, InvalidExecutionTransitionError, LegalExecutionTransitions,
-  effectiveExecutionLimits, transitionExecutionRecord, type ExecutionRecord, type ExecutionStatus
+  effectiveExecutionLimits, executionBudgetSnapshot, transitionExecutionRecord, type ExecutionRecord, type ExecutionStatus
 } from "./execution";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -35,9 +35,12 @@ const initial: ExecutionRecord = {
   createdAt: timestamp,
   queuedAt: timestamp,
   startedAt: null,
+  updatedAt: timestamp,
   completedAt: null,
   cancellationRequestedAt: null,
   effectiveLimits: compositionSnapshot.executionLimits,
+  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, []),
+  workerAttempts: 0,
   correlationId: "correlation-1",
   simulationGeneration: 1,
   terminalOutcome: null,
@@ -100,5 +103,15 @@ describe("execution lifecycle domain", () => {
     expect(ExecutionStatuses).toEqual([
       "queued", "running", "waiting-human", "waiting-tool", "succeeded", "failed", "cancelled"
     ]);
+  });
+
+  it("sets monotonic update and completion timestamps and counts worker claims only", () => {
+    const started = "2026-01-01T00:00:01.000Z";
+    const finished = "2026-01-01T00:00:02.000Z";
+    const running = transitionExecutionRecord(initial, "running", started);
+    expect(running).toMatchObject({ startedAt: started, updatedAt: started, revision: 2, workerAttempts: 1 });
+    expect(() => transitionExecutionRecord(running, "succeeded", timestamp, outcome("succeeded"))).toThrow(/nondecreasing/u);
+    expect(transitionExecutionRecord(running, "succeeded", finished, outcome("succeeded")))
+      .toMatchObject({ startedAt: started, completedAt: finished, updatedAt: finished, revision: 3, workerAttempts: 1 });
   });
 });

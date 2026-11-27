@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { AuthorisationDeniedError, InvalidCompositionError } from "@agentcontext/application";
+import { AuthorisationDeniedError, InvalidCompositionError, PlatformInvalidInputError } from "@agentcontext/application";
 import {
-  ExecutionCancellationRegistry, ExecutionDispatchError, ExecutionNotFoundError,
+  ExecutionCancellationRegistry, ExecutionConflictError, ExecutionDispatchError, ExecutionNotFoundError,
   ExecutionProfileUnavailableError, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import { ScriptedExecutionHandler, type ScriptedExecutionPlan } from "@agentcontext/adapters-mock/execution";
@@ -9,6 +9,7 @@ import type { AgentReader, Clock, PasswordHasher, SessionTokenProvider } from "@
 import type { ExecutionHandler, ExecutionQueue } from "@agentcontext/ports/execution";
 import { createDemoRuntime } from "./index";
 import { demoOrganisation } from "./fixtures";
+import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
 const workspaceId = "workspace-platform";
 const profileId = "agent-lambda-investigator";
@@ -49,7 +50,7 @@ async function setup(options: {
 }
 
 async function createExecution(runtime: Awaited<ReturnType<typeof createDemoRuntime>>, principalId = "user-daniel") {
-  return runtime.state.executionService.create(actor(principalId), workspaceId, profileId);
+  return runtime.state.executionService.create(actor(principalId), workspaceId, { agentProfileId: profileId });
 }
 
 async function grant(
@@ -87,6 +88,64 @@ async function grant(
 }
 
 describe("M3.3 execution creation and IAM", () => {
+  it("rejects spoofed identity, permissions and composition at the application boundary", async () => {
+    const { runtime } = await setup();
+    for (const body of [{ principalId: "user-olivia" }, { organisationId: demoOrganisation.id },
+      { permissions: ["agent:execute"] }, { compositionSnapshot: {} }]) {
+      await expect(runtime.state.executionService.create(actor(), workspaceId, { agentProfileId: profileId, ...body }))
+        .rejects.toBeInstanceOf(PlatformInvalidInputError);
+    }
+    expect(await runtime.state.executionRepository.listByWorkspace(workspaceId)).toEqual([]);
+  });
+
+  it("makes a concurrent keyed execution start idempotent across queue publication", async () => {
+    const { runtime } = await setup();
+    const { executionService, executionWorker, executionHandler } = runtime.state;
+    const request = { agentProfileId: profileId, idempotencyKey: "logical-start" };
+    const [first, replay] = await Promise.all([
+      executionService.create(actor(), workspaceId, request), executionService.create(actor(), workspaceId, request)
+    ]);
+    expect(replay.id).toBe(first.id);
+    expect(await executionWorker.processNext()).toBe("processed");
+    expect(await executionWorker.processNext()).toBe("ignored");
+    expect((await executionService.create(actor(), workspaceId, request)).status).toBe("succeeded");
+    if (!(executionHandler instanceof ScriptedExecutionHandler)) throw new Error("Expected scripted execution handler");
+    expect(executionHandler.invocationCount(first.id)).toBe(1);
+  });
+
+  it("fences authorisation expiry at persistence and claim", async () => {
+    const leaseMs = 100;
+    const expiresAt = new Date(Date.parse(startTime) + leaseMs).toISOString();
+    const { runtime, time } = await setup();
+    await grant(runtime, { principalId: "user-jordan", permission: "agent:execute", expiresAt });
+    const repository = runtime.state.executionRepository;
+    const create = repository.create.bind(repository);
+    vi.spyOn(repository, "create").mockImplementationOnce((value, authorise, key) => {
+      time.advance(leaseMs);
+      return create(value, authorise, key);
+    });
+    await expect(createExecution(runtime, "user-jordan")).rejects.toBeInstanceOf(ExecutionConflictError);
+    expect(await repository.listByWorkspace(workspaceId)).toEqual([]);
+    expect(runtime.state.executionQueue.pendingCount()).toBe(0);
+
+    const queuedRuntime = await setup();
+    const state = queuedRuntime.runtime.state;
+    await grant(queuedRuntime.runtime, { principalId: "user-jordan", permission: "agent:execute", expiresAt });
+    const execution = await createExecution(queuedRuntime.runtime, "user-jordan");
+    const transition = state.executionRepository.transition.bind(state.executionRepository);
+    vi.spyOn(state.executionRepository, "transition").mockImplementationOnce((command) => {
+      queuedRuntime.time.advance(leaseMs);
+      return transition(command);
+    });
+    await expect(state.executionWorker.processNext()).rejects.toThrow(/Access state changed/u);
+    expect(await state.executionRepository.findById(execution.id)).toMatchObject({ status: "queued", workerAttempts: 0 });
+    expect(state.executionQueue.pendingCount()).toBe(1);
+    expect(await state.executionWorker.processNext()).toBe("processed");
+    expect(await state.executionRepository.findById(execution.id)).toMatchObject({
+      status: "failed", workerAttempts: 0, terminalOutcome: { code: "AUTHORIZATION_REVOKED" }
+    });
+  });
+
   it("authorises before pinning and stores the exact immutable profile version", async () => {
     const { runtime } = await setup();
     const execution = await createExecution(runtime, "user-alex");
@@ -124,7 +183,7 @@ describe("M3.3 execution creation and IAM", () => {
     const created = await createExecution(runtime);
     await expect(runtime.state.executionService.get(actor(), "workspace-cloud", created.id))
       .rejects.toBeInstanceOf(ExecutionNotFoundError);
-    await expect(runtime.state.executionService.create(actor(), "workspace-cloud", profileId))
+    await expect(runtime.state.executionService.create(actor(), "workspace-cloud", { agentProfileId: profileId }))
       .rejects.toBeInstanceOf(ExecutionProfileUnavailableError);
 
     const state = runtime.state;
@@ -136,20 +195,22 @@ describe("M3.3 execution creation and IAM", () => {
     const service = new ExecutionService({
       repository: state.executionRepository, queue: state.executionQueue, compositions: state.compositionRepository,
       validator: state.compositionValidator, agents: disabledReader, authorisation: state.authorisation, clock: time.clock,
+      authorisationCurrent: (proof) => state.identity.isAuthorisationProofCurrent(proof, time.clock), codecs: executionCodecs,
       ids: state.ids, audit: state.audit,
       executionCeilings: { maxSteps: 100, maxToolInvocations: 100, maxDurationMs: 60_000, maxRetries: 3 },
       simulationGeneration: () => runtime.state.simulationGeneration, cancellations: new ExecutionCancellationRegistry()
     });
-    await expect(service.create(actor(), workspaceId, profileId)).rejects.toBeInstanceOf(ExecutionProfileUnavailableError);
+    await expect(service.create(actor(), workspaceId, { agentProfileId: profileId })).rejects.toBeInstanceOf(ExecutionProfileUnavailableError);
 
     const invalidCompositionService = new ExecutionService({
       repository: state.executionRepository, queue: state.executionQueue, compositions: state.compositionRepository,
       validator: { pin: async () => { throw new InvalidCompositionError([]); } },
       agents: activeReader, authorisation: state.authorisation, clock: time.clock, ids: state.ids, audit: state.audit,
+      authorisationCurrent: (proof) => state.identity.isAuthorisationProofCurrent(proof, time.clock), codecs: executionCodecs,
       executionCeilings: { maxSteps: 100, maxToolInvocations: 100, maxDurationMs: 60_000, maxRetries: 3 },
       simulationGeneration: () => runtime.state.simulationGeneration, cancellations: new ExecutionCancellationRegistry()
     });
-    await expect(invalidCompositionService.create(actor(), workspaceId, profileId)).rejects.toBeInstanceOf(InvalidCompositionError);
+    await expect(invalidCompositionService.create(actor(), workspaceId, { agentProfileId: profileId })).rejects.toBeInstanceOf(InvalidCompositionError);
   });
 
   it("caps profile limits at trusted effective ceilings", async () => {
@@ -216,7 +277,6 @@ describe("M3.3 queue and worker", () => {
       enqueue: (item) => underlying.enqueue(item),
       receive: () => underlying.receive(),
       retry: (id) => underlying.retry(id),
-      simulateDuplicate: (item) => underlying.simulateDuplicate(item),
       acknowledge: async (id) => {
         expect((await runtime.state.executionRepository.findById(execution.id))?.status).toBe("succeeded");
         await underlying.acknowledge(id);
@@ -225,6 +285,8 @@ describe("M3.3 queue and worker", () => {
     const worker = new ExecutionWorker({
       repository: runtime.state.executionRepository, queue, handler: runtime.state.executionHandler,
       authorisation: runtime.state.authorisation, agents: runtime.state.agents,
+      authorisationCurrent: (proof) => runtime.state.identity.isAuthorisationProofCurrent(proof, time.clock),
+      scheduler: systemExecutionScheduler, codecs: executionCodecs,
       compositions: runtime.state.compositionRepository, clock: time.clock,
       audit: runtime.state.audit, cancellations: runtime.state.cancellations,
       simulationGeneration: () => runtime.state.simulationGeneration
@@ -469,7 +531,7 @@ describe("M3.3 queue and worker", () => {
     expect((await runtime.state.executionService.cancel(actor(), workspaceId, execution.id)).status).toBe("succeeded");
     await expect(runtime.state.executionService.get(actor(), "workspace-cloud", execution.id))
       .rejects.toBeInstanceOf(ExecutionNotFoundError);
-    await expect(runtime.state.executionService.create(actor(), workspaceId, "missing-agent"))
+    await expect(runtime.state.executionService.create(actor(), workspaceId, { agentProfileId: "missing-agent" }))
       .rejects.toBeInstanceOf(ExecutionProfileUnavailableError);
     await expect(runtime.state.executionService.cancel(actor(), workspaceId, "missing-execution"))
       .rejects.toBeInstanceOf(ExecutionNotFoundError);

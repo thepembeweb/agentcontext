@@ -21,7 +21,7 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 | M3.13 Agent execution experience | M3.6,M3.10,M3.11 | Chat, ordered streaming/replay, history, cancellation and basic traces | Reconnect and revocation tests; mock labelled replay if needed |
 | M3.14 Integration and acceptance | M3.1–M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
 
-M3.3 is implemented on the accepted M3.1 baseline; see [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, guarantees, test evidence and limitations.
+M3.3 uses the accepted M3.1 composition and M3.2 Model Gateway contracts. See [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, accounting guarantees, test evidence and limitations.
 
 ## M4 — Governance
 

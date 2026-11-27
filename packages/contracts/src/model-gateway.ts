@@ -4,6 +4,7 @@ import type { ModelExposure, ModelJson, ModelJsonObject, ModelLimits, ModelReque
 import { CompositionSnapshotDto, ModelCapabilitiesDto, ToolDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/);
+export const ModelCallIdDto = id;
 const text = z.string().min(1).max(128_000);
 const uint = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.string().datetime();

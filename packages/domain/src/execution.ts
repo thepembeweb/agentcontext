@@ -1,4 +1,6 @@
 import type { CompositionSnapshot, RequestedExecutionLimits } from "./agent-composition";
+import type { ExecutionBudgetSnapshot } from "./execution-budget";
+export * from "./execution-budget";
 
 export const ExecutionStatuses = [
   "queued", "running", "waiting-human", "waiting-tool", "succeeded", "failed", "cancelled"
@@ -26,9 +28,12 @@ export interface ExecutionRecord {
   readonly createdAt: string;
   readonly queuedAt: string;
   readonly startedAt: string | null;
+  readonly updatedAt: string;
   readonly completedAt: string | null;
   readonly cancellationRequestedAt: string | null;
   readonly effectiveLimits: RequestedExecutionLimits;
+  readonly budget: ExecutionBudgetSnapshot;
+  readonly workerAttempts: number;
   readonly correlationId: string;
   readonly simulationGeneration: number;
   readonly terminalOutcome: ExecutionTerminalOutcome | null;
@@ -66,6 +71,16 @@ function isTerminal(status: ExecutionStatus): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
+export function nextExecutionRevision(current: ExecutionRecord, occurredAt: string): number {
+  const timestamp = Date.parse(occurredAt);
+  const previous = Date.parse(current.updatedAt);
+  if (!Number.isFinite(timestamp) || !Number.isFinite(previous) || timestamp < previous) {
+    throw new Error("Execution timestamps must be nondecreasing");
+  }
+  if (!Number.isSafeInteger(current.revision + 1)) throw new Error("Execution revision overflow");
+  return current.revision + 1;
+}
+
 export function transitionExecutionRecord(
   current: ExecutionRecord,
   status: ExecutionStatus,
@@ -84,17 +99,21 @@ export function transitionExecutionRecord(
       (!isTerminal(status) && terminalOutcome !== null)) {
     throw new Error("Execution terminal outcome does not match the target state");
   }
-  if (!Number.isFinite(Date.parse(occurredAt))) throw new Error("Invalid execution transition timestamp");
+  const revision = nextExecutionRevision(current, occurredAt);
+  const workerAttempts = current.workerAttempts + (status === "running" ? 1 : 0);
+  if (!Number.isSafeInteger(workerAttempts)) throw new Error("Execution attempt overflow");
 
   return {
     ...current,
     status,
     queuedAt: status === "queued" ? occurredAt : current.queuedAt,
     startedAt: status === "running" && current.startedAt === null ? occurredAt : current.startedAt,
+    updatedAt: occurredAt,
+    workerAttempts,
     completedAt: isTerminal(status) ? occurredAt : null,
     cancellationRequestedAt: status === "cancelled" ? current.cancellationRequestedAt ?? occurredAt : current.cancellationRequestedAt,
     terminalOutcome,
-    revision: current.revision + 1
+    revision
   };
 }
 

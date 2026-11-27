@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompositionSnapshot } from "@agentcontext/domain";
-import type { ExecutionRecord } from "@agentcontext/domain/execution";
+import { executionBudgetSnapshot, type ExecutionRecord } from "@agentcontext/domain/execution";
 import { InMemoryExecutionQueue, InMemoryExecutionRepository } from "./execution";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -14,8 +14,9 @@ const compositionSnapshot: CompositionSnapshot = {
 };
 const execution: ExecutionRecord = {
   id: "execution-1", organisationId: "org", workspaceId: "workspace", principalId: "user-1", agentProfileId: "agent",
-  compositionSnapshot, status: "queued", createdAt: timestamp, queuedAt: timestamp, startedAt: null, completedAt: null,
+  compositionSnapshot, status: "queued", createdAt: timestamp, queuedAt: timestamp, startedAt: null, updatedAt: timestamp, completedAt: null,
   cancellationRequestedAt: null, effectiveLimits: compositionSnapshot.executionLimits, correlationId: "correlation-1",
+  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, []), workerAttempts: 0,
   simulationGeneration: 1, terminalOutcome: null, revision: 1
 };
 
@@ -77,5 +78,22 @@ describe("in-memory execution adapters", () => {
     if (!retried) throw new Error("Expected retry delivery");
     await queue.acknowledge(retried.deliveryId);
     expect(await queue.receive()).toBeNull();
+  });
+
+  it("commits only one terminal completion and recognises equivalent replays at the current revision", async () => {
+    const repository = new InMemoryExecutionRepository();
+    await repository.create(execution);
+    const claim = await repository.transition({
+      executionId: execution.id, simulationGeneration: 1, expectedRevision: 1,
+      status: "running", occurredAt: timestamp, terminalOutcome: null
+    });
+    if (claim.status !== "updated") throw new Error("Execution was not claimed");
+    const completion = {
+      executionId: execution.id, simulationGeneration: 1, expectedRevision: claim.execution.revision,
+      status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }
+    } as const;
+    const results = await Promise.all([repository.transition(completion), repository.transition(completion)]);
+    expect(results.map(({ status }) => status).sort()).toEqual(["stale", "updated"]);
+    expect((await repository.transition({ ...completion, expectedRevision: claim.execution.revision + 1 })).status).toBe("unchanged");
   });
 });

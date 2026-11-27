@@ -18,7 +18,7 @@ import {
   SharedDefinitionScopeDto, SkillDefinitionDto, ToolDefinitionDto
 } from "@agentcontext/contracts/agent-composition";
 import type { AuditEvent, RefineryRecord, RequestedExecutionLimits } from "@agentcontext/domain";
-import type { AccountRecord, Clock, DurableIdentityRepository, DurableIdentityState, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
+import type { AccountRecord, AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import {
   InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
 } from "@agentcontext/adapters-mock/execution";
@@ -27,6 +27,7 @@ import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
 import { compositionConnectors, compositionSeed } from "./agent-composition";
+import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
 export * from "./browser-security";
 export * from "./fixtures";
@@ -40,6 +41,7 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
+  executionScheduler?: ModelScheduler;
   executionCeilings?: RequestedExecutionLimits;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
@@ -218,6 +220,7 @@ async function buildState(
   const cancellations = new ExecutionCancellationRegistry();
   const executionHandler = options.executionHandler ?? new ScriptedExecutionHandler();
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
+  const authorisationCurrent = (proof: AuthorisationWriteProof) => identity.isAuthorisationProofCurrent(proof, options.clock);
   const executionService = new ExecutionService({
     repository: executionRepository,
     queue: executionQueue,
@@ -225,6 +228,8 @@ async function buildState(
     validator: compositionValidator,
     agents,
     authorisation,
+    authorisationCurrent,
+    codecs: executionCodecs,
     clock: options.clock,
     ids,
     audit,
@@ -237,9 +242,12 @@ async function buildState(
     queue: executionQueue,
     handler: executionHandler,
     authorisation,
+    authorisationCurrent,
+    codecs: executionCodecs,
     agents,
     compositions: compositionRepository,
     clock: options.clock,
+    scheduler: options.executionScheduler ?? systemExecutionScheduler,
     audit,
     cancellations,
     simulationGeneration: currentGeneration
