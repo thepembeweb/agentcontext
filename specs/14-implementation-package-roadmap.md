@@ -1,6 +1,6 @@
 # Focused implementation package roadmap (M3–M7)
 
-Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 55 packages (14/10/11/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
+Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/15/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
 
 ## M3 — Agent Framework
 
@@ -93,3 +93,13 @@ Copilot default for routine contracts, services, UI, adapters and tests; Codex p
 
 ## Scope and gates
 M3–M5 infrastructure-free. M6 real adapters and controlled integration; M7 operational validation. Preserve existing backlog: additional agents/Scouts, FinOps, Pinger, Security, full GraphRAG, programmatic sandbox, advanced artifact sharing/slides, self-hosted inference and behavior library. M5 Resource Groups optional, never access grants. Follow specs 01–09, 11–13 and accepted ADRs; no new functional scope implied by decomposition. Detailed individual prompts generated just in time against accepted baseline, not pre-generated here.
+
+## M5 extension — Agent Tasks and Notifications
+| Package | Dependencies | Scope | Acceptance |
+|---|---|---|---|
+| M5.12 Agent Tasks lifecycle | M5.1,M4.6,M3.3 | Versioned tasks, consent, dispatch, run history, fencing | Idempotent creation and lifecycle, revocation blocks dispatch |
+| M5.13 Conversational task creation | M5.12,M3.13 | Proposal, confirmation, chat card and editor | Confirmed task created once; no fabricated success |
+| M5.14 Conditional monitoring and delivery | M5.12,M5.2 | Verdicts, condition state, outbox, dedup, stop rule, in-app channels | Silent no-match; one notification per match; retry and revocation tests |
+| M5.15 Task management and notification centre | M5.13,M5.14 | Management UI, inbox, history and deep links | Permission-aware lifecycle and delivery journeys |
+
+M5.11 depends additionally on M5.12–M5.15. M6.11 includes durable task/run/notification/outbox storage and EventBridge scheduling; M7 validates operational recovery. See [spec 15](15-agent-tasks-notifications.md). M3/M4 unchanged.

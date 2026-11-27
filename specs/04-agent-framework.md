@@ -18,3 +18,6 @@ Managed (default) uses explicitly shared organisation connectors; Independent us
 
 ## Runtime recovery and isolation
 M3 introduces ModelGateway, worker/queue/checkpoint/lease ports and tool invocation ledger with replay-safe recovery; M4 adds approval-bound writes and reconciliation. Credentials resolved only in action plane; unknown non-idempotent effects never blindly retried. See [runtime infrastructure RFC](13-agent-runtime-execution-infrastructure.md).
+
+## Conversational Agent Tasks
+See [Agent Tasks and Notifications V1](15-agent-tasks-notifications.md). Eligible agents can create confirmed scheduled, one-time or conditional tasks from chat, using the shared execution runtime and trigger framework. In-app chat and inbox notifications, task lifecycle and management are M5 scope; no M3/M4 expansion.

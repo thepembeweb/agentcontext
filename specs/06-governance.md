@@ -15,3 +15,6 @@ Organisation owners configure connectors and workspace shares; resource use requ
 
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
+
+## Background tasks and notification access
+See [Agent Tasks V1](15-agent-tasks-notifications.md): explicit background consent, current principal and scope reauthorisation at dispatch/invocation/resume/delivery/read, revocation fencing, no approval bypass, deduplicated delivery and audit. Notification access never grants evidence access.
