@@ -39,6 +39,8 @@ export type ExecutionMutationResult =
   | { readonly status: "stale_lease" }
   | { readonly status: "deadline_elapsed" }
   | { readonly status: "invocation_unresolved" }
+  | { readonly status: "revision_exhausted" }
+  | { readonly status: "invocation_classification_failed" }
   | { readonly status: "invalid_transition" }
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
@@ -77,6 +79,7 @@ export interface ExecutionLeaseRepository {
 }
 
 export type CheckpointMutation = "persisted" | "unchanged" | "conflict" | "invalid" | "incompatible" | "invocation_unresolved" |
+  "invocation_links_required" |
   "unavailable" | "stale_lease" | "authorisation_denied" | "stale_authorisation" | "sequence_exhausted";
 
 export interface CheckpointRepository {

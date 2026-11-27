@@ -34,6 +34,7 @@ export interface ExecutionCheckpointInput {
   readonly formatVersion: typeof executionCheckpointFormat;
   readonly graph: VersionedReference;
   readonly state: ModelJson;
+  /** Successful invocation attempts anchored to this checkpoint's direct parent in the same namespace. */
   readonly invocationResults?: readonly ToolInvocationResultLink[] | undefined;
   readonly pendingWrites: readonly {
     readonly taskId: string;

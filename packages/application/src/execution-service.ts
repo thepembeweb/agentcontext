@@ -3,7 +3,7 @@ import { effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
-import type { CheckpointRepository, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
+import type { CheckpointRepository, ExecutionMutationResult, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
 import type { CompositionValidator } from "./agent-composition";
 import type { AuditService } from "./audit";
 import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
@@ -20,6 +20,11 @@ export class ExecutionProfileUnavailableError extends Error {
 
 export class ExecutionConflictError extends Error {
   constructor(message = "Execution state changed; retry the request") { super(message); }
+}
+
+export function assertTerminalInvocationClassification(result: ExecutionMutationResult): void {
+  if (result.status === "revision_exhausted") throw new ExecutionConflictError("Tool invocation revision exhausted");
+  if (result.status === "invocation_classification_failed") throw new ExecutionConflictError("Running tool attempt cannot be classified");
 }
 
 export class ExecutionDispatchError extends Error {
@@ -59,7 +64,7 @@ interface ExecutionServiceDependencies {
   readonly validator: Pick<CompositionValidator, "pin">;
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
-  readonly authorisationCurrent: (proof: AuthorisationWriteProof) => boolean;
+  readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
   readonly codecs: {
     readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
@@ -227,8 +232,10 @@ export class ExecutionService {
       const result = await this.deps.repository.requestCancellation({
         executionId, simulationGeneration,
         expectedRevision: execution.revision, requestedAt: now.toISOString(),
-        authorise: () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(proof)
+        authorise: (commitTime) => this.deps.simulationGeneration() === simulationGeneration &&
+          this.deps.authorisationCurrent(proof, commitTime)
       });
+      assertTerminalInvocationClassification(result);
       if (result.status === "updated" || result.status === "unchanged") {
         if (result.execution.status === "cancelled" ||
             (result.execution.status === "running" && result.execution.cancellationRequestedAt !== null)) {

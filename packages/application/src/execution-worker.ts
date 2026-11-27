@@ -13,7 +13,7 @@ import type {
 } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
-import { ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
+import { assertTerminalInvocationClassification, ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
 import { monitorLease } from "./execution-lease-monitor";
 import { executionToolLedger, type ToolLedgerCodecs } from "./tool-invocation";
 
@@ -374,6 +374,7 @@ export class ExecutionWorker {
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision, occurredAt: this.timestamp()
     }, failure(code));
+    assertTerminalInvocationClassification(result);
     if (result.status !== "updated") return "ignored";
     await this.recordTransition(result.execution);
     return "processed";
@@ -399,6 +400,7 @@ export class ExecutionWorker {
       occurredAt: this.timestamp(),
       terminalOutcome, fence, ...(authorise ? { authorise } : {})
     });
+    assertTerminalInvocationClassification(result);
     if (result.status === "updated") {
       await this.recordTransition(result.execution);
       return "processed";

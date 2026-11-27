@@ -13,7 +13,7 @@ import type {
   CheckpointMutation, CheckpointRepository, ExecutionLeaseRepository,
   ExecutionCancellationCommand, ExecutionHandler, ExecutionHandlerResult, ExecutionMutationResult,
   ExecutionBudgetMutation, ExecutionBudgetScope, ExecutionQueue, ExecutionQueueDelivery,
-  ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority
+  ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
 export { SyntheticToolOperation } from "./synthetic-tool-operation";
@@ -54,7 +54,9 @@ interface CheckpointChain {
 }
 
 export class InMemoryExecutionRepository implements ExecutionRepository, ExecutionLeaseRepository, CheckpointRepository {
-  readonly toolInvocations: InMemoryToolInvocationRepository;
+  private readonly invocationState: InMemoryToolInvocationRepository;
+
+  get toolInvocations(): ToolInvocationRepository { return this.invocationState; }
   private readonly executions = new Map<string, ExecutionRecord>();
   private readonly accounting = new Map<string, ExecutionAccounting>();
   private readonly starts = new Map<string, string>();
@@ -69,7 +71,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     syntheticWriteEffects?: boolean;
   }) {
-    this.toolInvocations = new InMemoryToolInvocationRepository({
+    this.invocationState = new InMemoryToolInvocationRepository({
       execution: (scope) => this.inCheckpointScope(scope),
       checkpointHead: (scope, namespace) => this.checkpoints.get(scope.executionId)?.get(namespace)?.history.at(-1)?.id ?? null,
       advance: (authority) => this.toolAdvancement(authority),
@@ -138,18 +140,19 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       if ((command.status === "running" || successfulAdvance || command.authorise) && !command.authorise?.()) {
         return { status: "stale_authorisation" };
       }
-      const unresolved = command.status === "succeeded" && this.toolInvocations.hasUnresolved(current.id);
-      if (this.executions.get(current.id) !== current) return { status: "stale" };
-      if (command.fence) {
-        const commitTime = this.now();
-        if (!this.owns(command, command.fence, commitTime)) return { status: "stale_lease" };
-        if (command.authorise && !command.authorise(commitTime)) return { status: "stale_authorisation" };
-        if (successfulAdvance && this.deadlineElapsed(current, commitTime)) return { status: "deadline_elapsed" };
-      }
-      if (unresolved) return { status: "invocation_unresolved" };
-      if (unchanged) return { status: "unchanged", execution: this.view(current) };
-      if (claim) this.leases.set(current.id, { ...claim, claimed: true });
-      return this.storeTransition(updated);
+      const unresolved = command.status === "succeeded" && this.invocationState.hasUnresolved(current.id);
+      const finalCheck = (): ExecutionMutationResult | null => {
+        if (this.executions.get(current.id) !== current) return { status: "stale" };
+        if (command.fence) {
+          const commitTime = this.now();
+          if (!this.owns(command, command.fence, commitTime)) return { status: "stale_lease" };
+          if (command.authorise && !command.authorise(commitTime)) return { status: "stale_authorisation" };
+          if (successfulAdvance && this.deadlineElapsed(current, commitTime)) return { status: "deadline_elapsed" };
+        }
+        return unresolved ? { status: "invocation_unresolved" } : null;
+      };
+      if (unchanged) return finalCheck() ?? { status: "unchanged", execution: this.view(current) };
+      return this.storeTransition(updated, finalCheck, claim);
     } catch (error) {
       if (error instanceof ExecutionCancellationPendingError) {
         return { status: "cancellation_pending", execution: this.view(current) };
@@ -191,7 +194,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
 
     const terminalOutcome: ExecutionTerminalOutcome = { status: "cancelled" };
     const updated = transitionExecutionRecord(current, "cancelled", command.requestedAt, terminalOutcome);
-    return this.storeTransition(updated);
+    return this.storeTransition(updated, () => command.authorise && !command.authorise(this.now())
+      ? { status: "stale_authorisation" } : null);
   }
 
   async reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance,
@@ -312,7 +316,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const existing = chain.byId.get(data.id);
     if (existing) return existing.content === content ? "unchanged" : "conflict";
     if (data.parentId !== (chain.history.at(-1)?.id ?? null)) return "conflict";
-    const ledgerRejection = this.toolInvocations.validateCheckpoint(scope, data);
+    const ledgerRejection = this.invocationState.validateCheckpoint(scope, data);
     if (ledgerRejection) return ledgerRejection;
     const sequence = nextFencingToken(chain.history.length);
     if (sequence === null) return "sequence_exhausted";
@@ -348,7 +352,15 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     return this.inCheckpointScope(scope) ? copy(this.checkpoints.get(scope.executionId)?.get(namespace)?.history ?? []) : [];
   }
 
-  private storeTransition(updated: ExecutionRecord): ExecutionMutationResult {
+  private storeTransition(updated: ExecutionRecord, finalCheck?: () => ExecutionMutationResult | null,
+    claim?: LeaseState): ExecutionMutationResult {
+    const terminalise = updated.status === "failed" || updated.status === "cancelled"
+      ? this.invocationState.prepareTerminalClassification(updated.id, updated.updatedAt) : undefined;
+    const denied = finalCheck?.();
+    if (denied) return denied;
+    if (typeof terminalise === "string") return { status: terminalise };
+    terminalise?.();
+    if (claim) this.leases.set(updated.id, { ...claim, claimed: true });
     this.executions.set(updated.id, updated);
     if (updated.status !== "running" && updated.status !== "queued") {
       const lease = this.leases.get(updated.id);

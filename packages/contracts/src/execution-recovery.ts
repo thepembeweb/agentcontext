@@ -65,6 +65,7 @@ export const ToolInvocationResultLinkDto = z.object({ invocationId: ToolInvocati
 const checkpointInput = {
   id, namespace: CheckpointNamespaceDto, parentId: id.nullable(),
   formatVersion: z.literal(executionCheckpointFormat), graph: VersionedReferenceDto, state: CheckpointJsonDto,
+  // The repository decides whether a parent has successes that require links.
   invocationResults: z.array(ToolInvocationResultLinkDto).max(256).optional(),
   pendingWrites: z.array(z.object({
     taskId: id, index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),

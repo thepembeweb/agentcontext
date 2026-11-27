@@ -1,7 +1,7 @@
 import {
   toolRecoveryDecision, type CheckpointScope, type ExecutionCheckpointInput, type ExecutionFence, type ExecutionRecord,
   type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent,
-  type ToolInvocationRecord, type ToolOutcomeEvidence
+  type ToolInvocationRecord, type ToolOutcomeEvidence, type ToolRecoveryDecision
 } from "@agentcontext/domain/execution";
 import type {
   ToolInvocationAuthority, ToolInvocationRejection, ToolInvocationRepository
@@ -10,6 +10,18 @@ import type {
 type Entry = { record: ToolInvocationRecord; resultRef: string | null; late: Map<string, ToolOutcomeEvidence> };
 type Accounting = { entries: Map<string, Entry>; attempts: number; retries: number };
 type Advance = { execution: ExecutionRecord; time: number } | { status: ToolInvocationRejection };
+type Abandonment = { record: ToolInvocationRecord } | { status: "invalid_transition" | "revision_exhausted" };
+
+function abandonRunning(record: ToolInvocationRecord, at: string): Abandonment {
+  const attempt = record.attempts.at(-1);
+  if (!attempt || attempt.evidence !== null || attempt.completedAt !== null) return { status: "invalid_transition" };
+  if (!Number.isSafeInteger(record.revision + 1)) return { status: "revision_exhausted" };
+  return { record: {
+    ...record, status: "outcome-unknown", revision: record.revision + 1,
+    updatedAt: Date.parse(at) >= Date.parse(record.updatedAt) ? at : record.updatedAt,
+    attempts: [...record.attempts.slice(0, -1), { ...attempt, evidence: { effect: "unknown", code: "unobserved" } }]
+  } };
+}
 
 function sameFence(left: ExecutionFence, right: ExecutionFence): boolean {
   return left.executionId === right.executionId && left.simulationGeneration === right.simulationGeneration &&
@@ -109,7 +121,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const { record } = entry;
     if (record.revision !== expectedRevision) return { status: "stale_revision" };
     if (record.status === "succeeded") return { status: "invalid_transition" };
-    const decision = toolRecoveryDecision(record, this.budget(execution));
+    const decision = this.recoveryDecision(authority.scope, record, this.budget(execution));
     if (decision !== "pending" && decision !== "retryable") return { status: decision };
     if (record.effect !== "read-only" && !this.deps.syntheticWriteEffects) return { status: "effect_disabled" };
     const ordinal = record.attempts.length + 1;
@@ -169,15 +181,16 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
         { status: "replay", record: structuredClone(record), resultRef: entry.resultRef };
     }
     const attempt = record.attempts.at(-1);
-    if (record.status === "running" && attempt && !sameFence(attempt.fence, authority.fence)) {
-      if (!Number.isSafeInteger(record.revision + 1)) return { status: "revision_exhausted" };
-      record = {
-        ...record, status: "outcome-unknown", revision: record.revision + 1, updatedAt: new Date(checked.time).toISOString(),
-        attempts: [...record.attempts.slice(0, -1), { ...attempt, evidence: { effect: "unknown", code: "unobserved" } }]
-      };
+    if (record.status === "running" && (!attempt || !sameFence(attempt.fence, authority.fence))) {
+      const abandoned = abandonRunning(record, new Date(checked.time).toISOString());
+      if ("status" in abandoned) return abandoned;
+      record = abandoned.record;
       entry.record = record;
     }
-    return { status: "decision", decision: toolRecoveryDecision(record, this.budget(checked.execution)), record: structuredClone(record) };
+    return {
+      status: "decision", decision: this.recoveryDecision(authority.scope, record, this.budget(checked.execution)),
+      record: structuredClone(record)
+    };
   }
 
   async retainLateEvidence(scope: CheckpointScope, receipt: ToolAttemptReceipt, value: ToolOutcomeEvidence):
@@ -199,14 +212,38 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return evidence ? structuredClone(evidence) : null;
   }
 
-  validateCheckpoint(scope: CheckpointScope, checkpoint: ExecutionCheckpointInput): "invalid" | "invocation_unresolved" | null {
+  validateCheckpoint(scope: CheckpointScope, checkpoint: ExecutionCheckpointInput):
+    "invalid" | "invocation_unresolved" | "invocation_links_required" | null {
     const entries = this.executions.get(scope.executionId)?.entries;
+    const linked = new Set<string>();
     for (const link of checkpoint.invocationResults ?? []) {
-      const result = entries?.get(link.invocationId)?.record;
-      if (result?.status !== "succeeded" || result.occurrence.namespace !== checkpoint.namespace ||
+      const entry = entries?.get(link.invocationId);
+      const result = entry?.record;
+      if (result?.status !== "succeeded" || entry?.resultRef === null ||
+          result.occurrence.namespace !== checkpoint.namespace || result.checkpointId !== checkpoint.parentId ||
           result.attempts.at(-1)?.attemptId !== link.attemptId) return "invalid";
+      linked.add(link.invocationId);
     }
-    return this.hasUnresolved(scope.executionId, checkpoint.namespace) ? "invocation_unresolved" : null;
+    if (this.hasUnresolved(scope.executionId, checkpoint.namespace)) return "invocation_unresolved";
+    for (const { record } of entries?.values() ?? []) {
+      if (record.status === "succeeded" && record.occurrence.namespace === checkpoint.namespace &&
+          record.checkpointId === checkpoint.parentId && !linked.has(record.invocationId)) return "invocation_links_required";
+    }
+    return null;
+  }
+
+  /** Prepare every record before the execution repository commits lifecycle and ledger state together. */
+  prepareTerminalClassification(executionId: string, at: string): (() => void) | "revision_exhausted" | "invocation_classification_failed" {
+    const updates: { entry: Entry; record: ToolInvocationRecord }[] = [];
+    for (const entry of this.executions.get(executionId)?.entries.values() ?? []) {
+      if (entry.record.status !== "running") continue;
+      const abandoned = abandonRunning(entry.record, at);
+      if ("status" in abandoned) return abandoned.status === "revision_exhausted" ? "revision_exhausted" : "invocation_classification_failed";
+      updates.push({ entry, record: abandoned.record });
+    }
+    return () => {
+      for (const { entry, record } of updates) entry.record = record;
+    };
   }
 
   hasUnresolved(executionId: string, namespace?: string): boolean {
@@ -219,6 +256,14 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
 
   private entry(scope: CheckpointScope, invocationId: string): Entry | undefined {
     return this.deps.execution(scope) ? this.executions.get(scope.executionId)?.entries.get(invocationId) : undefined;
+  }
+
+  private recoveryDecision(scope: CheckpointScope, record: ToolInvocationRecord, budget: ToolInvocationBudget): ToolRecoveryDecision {
+    const decision = toolRecoveryDecision(record, budget);
+    if (decision === "retryable" && this.deps.checkpointHead(scope, record.occurrence.namespace) !== record.checkpointId) {
+      return "known_failure";
+    }
+    return decision;
   }
 
   private budget(execution: ExecutionRecord): ToolInvocationBudget {

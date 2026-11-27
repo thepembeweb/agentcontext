@@ -3,7 +3,7 @@ import { ExecutionWorker } from "@agentcontext/application/execution";
 import { SyntheticToolOperation, InMemoryExecutionRepository } from "@agentcontext/adapters-mock/execution";
 import { ToolInvocationRecordDto } from "@agentcontext/contracts/execution";
 import type {
-  CheckpointScope, ExecutionRecord, ToolAttemptReceipt, ToolEffect, ToolInvocationInput, ToolInvocationIntent
+  CheckpointScope, ExecutionRecord, ToolAttemptReceipt, ToolEffect, ToolInvocationInput, ToolInvocationIntent, ToolInvocationRecord
 } from "@agentcontext/domain/execution";
 import type { PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import type { ExecutionHandler, ToolDispatchResult, ToolIntentResult } from "@agentcontext/ports/execution";
@@ -111,7 +111,19 @@ describe("M3.5 identity and checkpoint ordering", () => {
       expect(await ledger.recover({ ...input, arguments: { changed: true } }, dispatched.revision + 1)).toEqual({ status: "conflict" });
       expect(await ledger.recover(reordered, dispatched.revision + 1)).toMatchObject({ status: "replay", resultRef: completed.resultRef });
       const link = { invocationId: record.invocationId, attemptId: dispatched.receipt.attemptId };
-      expect(await runner.persistCheckpoint({ ...checkpoint(runner, "next", "root"), invocationResults: [link] })).toBe("persisted");
+      const next = checkpoint(runner, "next", "root");
+      const before = await env.ledger.listInvocations(scope(runner.execution));
+      expect(await runner.persistCheckpoint(next)).toBe("invocation_links_required");
+      expect(await runner.persistCheckpoint({ ...next, invocationResults: [] })).toBe("invocation_links_required");
+      expect(await runner.persistCheckpoint({ ...next, invocationResults: [{ ...link, attemptId: record.invocationId + ":a2" }] }))
+        .toBe("invalid");
+      expect(await env.repo.latestCheckpoint(scope(runner.execution), "")).toMatchObject({ id: "root", sequence: 1 });
+      expect(await env.ledger.listInvocations(scope(runner.execution))).toEqual(before);
+      const linked = { ...next, invocationResults: [link] };
+      expect(await runner.persistCheckpoint(linked)).toBe("persisted");
+      expect(await runner.persistCheckpoint({ ...checkpoint(runner, "later", "next"), invocationResults: [link] })).toBe("invalid");
+      expect(await runner.persistCheckpoint(checkpoint(runner, "later", "next"))).toBe("persisted");
+      expect(await runner.persistCheckpoint(linked)).toBe("unchanged");
       expect(await ledger.admitAttempt(record.invocationId, dispatched.revision + 1)).toEqual({ status: "invalid_transition" });
       return { status: "succeeded" };
     }, 1);
@@ -126,6 +138,78 @@ describe("M3.5 identity and checkpoint ordering", () => {
     expect(await env.ledger.listInvocations({ ...scope(execution), workspaceId: "workspace-cloud" })).toEqual([]);
     const other = await env.start();
     expect(await env.ledger.findInvocation(scope(other), record!.invocationId)).toBeNull();
+  });
+
+  it("requires every success on the parent edge, rejects cross-namespace links, and permits known-failure continuation", async () => {
+    const env = await fixture(async (runner) => {
+      expect(await runner.persistCheckpoint(checkpoint(runner))).toBe("persisted");
+      expect(await runner.persistCheckpoint(checkpoint(runner, "root", null, "nested"))).toBe("persisted");
+      const ledger = runner.toolLedger;
+      const links = [];
+      for (const ordinal of [0, 1, 2]) {
+        const stored = intent(await ledger.ensureIntent({ ...input, occurrence: { ...input.occurrence, ordinal } }));
+        const attempt = admission(await ledger.admitAttempt(stored.invocationId, stored.revision));
+        if (ordinal === 2) {
+          expect(await ledger.recordOutcome(attempt.receipt, attempt.revision, {
+            effect: "completed-failure", code: "rejected", externalRef: "synthetic:known-failure"
+          })).toBe("recorded");
+        } else {
+          expect(await ledger.recordOutcome(attempt.receipt, attempt.revision, completed)).toBe("recorded");
+          links.push({ invocationId: stored.invocationId, attemptId: attempt.receipt.attemptId });
+        }
+      }
+      const before = await env.ledger.listInvocations(scope(runner.execution));
+      const append = checkpoint(runner, "next", "root");
+      expect(await runner.persistCheckpoint({ ...append, invocationResults: links.slice(0, 1) })).toBe("invocation_links_required");
+      expect(await runner.persistCheckpoint({
+        ...checkpoint(runner, "next", "root", "nested"), invocationResults: links
+      })).toBe("invalid");
+      expect(await env.repo.listCheckpoints(scope(runner.execution), "")).toHaveLength(1);
+      expect(await env.repo.listCheckpoints(scope(runner.execution), "nested")).toHaveLength(1);
+      expect(await env.ledger.listInvocations(scope(runner.execution))).toEqual(before);
+      expect(await runner.persistCheckpoint({ ...append, invocationResults: links })).toBe("persisted");
+
+      const failedInput = {
+        ...input, checkpointId: "next", occurrence: { ...input.occurrence, ordinal: 3 }
+      };
+      const failureOnly = intent(await ledger.ensureIntent(failedInput));
+      const attempt = admission(await ledger.admitAttempt(failureOnly.invocationId, failureOnly.revision));
+      expect(await ledger.recordOutcome(attempt.receipt, attempt.revision, { effect: "not-executed", code: "transient" }))
+        .toBe("recorded");
+      expect(await ledger.recover(failedInput, attempt.revision + 1)).toMatchObject({ status: "decision", decision: "retryable" });
+      expect(await runner.persistCheckpoint(checkpoint(runner, "after-failure", "next"))).toBe("persisted");
+      expect(await ledger.recover(failedInput, attempt.revision + 1)).toMatchObject({ status: "decision", decision: "known_failure" });
+      expect(await ledger.admitAttempt(failureOnly.invocationId, attempt.revision + 1)).toEqual({ status: "known_failure" });
+      return { status: "succeeded" };
+    }, 4);
+    const execution = await env.start();
+    expect(await env.worker("a").processNext()).toBe("processed");
+    expect(await env.repo.findById(execution.id)).toMatchObject({ status: "succeeded" });
+  });
+
+  it("rejects a result reference from another execution and permits an edge without any invocation", async () => {
+    let foreignLink: { invocationId: string; attemptId: string } | undefined;
+    const env = await fixture(async (runner) => {
+      expect(await runner.persistCheckpoint(checkpoint(runner))).toBe("persisted");
+      const next = checkpoint(runner, "next", "root");
+      if (foreignLink) {
+        expect(await runner.persistCheckpoint({ ...next, invocationResults: [foreignLink] })).toBe("invalid");
+        expect(await runner.persistCheckpoint(next)).toBe("persisted");
+      } else {
+        const ledger = runner.toolLedger;
+        const stored = intent(await ledger.ensureIntent(input));
+        const attempt = admission(await ledger.admitAttempt(stored.invocationId, stored.revision));
+        expect(await ledger.recordOutcome(attempt.receipt, attempt.revision, completed)).toBe("recorded");
+        foreignLink = { invocationId: stored.invocationId, attemptId: attempt.receipt.attemptId };
+        expect(await runner.persistCheckpoint({ ...next, invocationResults: [foreignLink] })).toBe("persisted");
+      }
+      return { status: "succeeded" };
+    });
+    for (const worker of ["first", "second"]) {
+      const execution = await env.start();
+      expect(await env.worker(worker).processNext()).toBe("processed");
+      expect(await env.repo.findById(execution.id)).toMatchObject({ status: "succeeded" });
+    }
   });
 
   it("distinguishes namespace, occurrence and ordinal while enforcing concurrent logical budget admission", async () => {
@@ -477,5 +561,173 @@ describe("M3.5 authority and accounting fences", () => {
     expect(await env.runtime.state.executionRepository.toolInvocations.invocationBudget(scope(current)))
       .toMatchObject({ logicalInvocations: 0, dispatchAttempts: 0 });
     done.resolve();
+  });
+});
+
+
+describe("M3.5 terminal attempt classification", () => {
+  it("rechecks worker lease expiry after preparing terminal ledger updates", async () => {
+    const started = barrier<Runner>();
+    const finish = barrier<void>();
+    const env = await fixture(async (runner) => {
+      await runner.persistCheckpoint(checkpoint(runner));
+      const record = intent(await runner.toolLedger.ensureIntent(input));
+      admission(await runner.toolLedger.admitAttempt(record.invocationId, record.revision));
+      started.resolve(runner);
+      await finish.promise;
+      return { status: "failed" };
+    });
+    const execution = await env.start();
+    const work = env.worker("first").processNext();
+    const runner = await started.promise;
+    const before = await env.repo.findById(execution.id);
+    const records = await env.ledger.listInvocations(scope(execution));
+    const state = Reflect.get(env.repo, "invocationState") as {
+      prepareTerminalClassification(executionId: string, at: string): unknown;
+    };
+    const prepare = state.prepareTerminalClassification.bind(state);
+    vi.spyOn(state, "prepareTerminalClassification").mockImplementationOnce((...args) => {
+      const staged = prepare(...args);
+      env.step(ttl);
+      return staged;
+    });
+    expect(await env.repo.transition({
+      ...scope(execution), fence: runner.lease, expectedRevision: runner.execution.revision, status: "failed",
+      occurredAt: env.clock.now().toISOString(),
+      terminalOutcome: { status: "failed", code: "EXECUTION_FAILED", message: "Injected terminal operation" }
+    })).toEqual({ status: "stale_lease" });
+    expect(await env.repo.findById(execution.id)).toEqual(before);
+    expect(await env.ledger.listInvocations(scope(execution))).toEqual(records);
+    expect((await env.state.executionService.cancel(owner, workspaceId, execution.id)).status).toBe("cancelled");
+    finish.resolve();
+    expect(await work).toBe("ignored");
+  });
+
+  it.each([
+    ["runner-failure", "failed", "EXECUTION_FAILED"],
+    ["timeout", "failed", "EXECUTION_TIMEOUT"],
+    ["revocation", "failed", "AUTHORIZATION_REVOKED"],
+    ["unowned rejection", "failed", "AUTHORIZATION_REVOKED"],
+    ["running cancellation", "cancelled", undefined],
+    ["administrative cancellation", "cancelled", undefined],
+    ["waiting cancellation", "cancelled", undefined]
+  ] as const)("classifies running attempts after %s", async (route, status, code) => {
+    const started = barrier<{ runner: Runner; abandoned: ReturnType<typeof admission> }>();
+    const finish = barrier<void>();
+    const env = await fixture(async (runner) => {
+      expect(await runner.persistCheckpoint(checkpoint(runner))).toBe("persisted");
+      const ledger = runner.toolLedger;
+      const first = intent(await ledger.ensureIntent(input));
+      const complete = admission(await ledger.admitAttempt(first.invocationId, first.revision));
+      expect(await ledger.recordOutcome(complete.receipt, complete.revision, completed)).toBe("recorded");
+      const next = intent(await ledger.ensureIntent({ ...input, occurrence: { ...input.occurrence, ordinal: 1 } }));
+      const abandoned = admission(await ledger.admitAttempt(next.invocationId, next.revision));
+      intent(await ledger.ensureIntent({ ...input, occurrence: { ...input.occurrence, ordinal: 2 } }));
+      started.resolve({ runner, abandoned });
+      await finish.promise;
+      if (route === "waiting cancellation") return { status: "waiting-tool" };
+      if (route === "runner-failure") return { status: "failed" };
+      return { status: "succeeded", summary: "Stale tool result" };
+    }, 3, route === "timeout" ? 100 : 2_000);
+    const grant = await env.grant();
+    const execution = await env.start(reader);
+    const work = env.worker("first").processNext();
+    const { runner, abandoned } = await started.promise;
+    const trusted = scope(execution);
+    const budget = await env.ledger.invocationBudget(trusted);
+    const [known, running, pending] = await env.ledger.listInvocations(trusted);
+    if (!known || !running || !pending) throw new Error("Missing invocation fixtures");
+
+    if (route === "revocation" || route === "unowned rejection") {
+      await env.state.resourceGrants.remove(owner, workspaceId, grant.id);
+      expect(await runner.toolLedger.recordOutcome(abandoned.receipt, abandoned.revision, completed)).toBe("authorisation_denied");
+    }
+    if (route === "administrative cancellation" || route === "unowned rejection") env.step(ttl);
+    if (route === "timeout") env.step(100);
+    if (route === "running cancellation" || route === "administrative cancellation") {
+      const cancelled = await env.state.executionService.cancel(owner, workspaceId, execution.id);
+      expect(cancelled.status).toBe(route === "running cancellation" ? "running" : "cancelled");
+    }
+    if (route === "unowned rejection") {
+      expect(await env.state.executionService.recoverQueued()).toBe(1);
+      expect(await env.worker("replacement").processNext()).toBe("processed");
+    }
+
+    finish.resolve();
+    await work;
+    if (route === "waiting cancellation") {
+      expect(await env.repo.findById(execution.id)).toMatchObject({ status: "waiting-tool" });
+      expect(await env.ledger.findInvocation(trusted, running.invocationId)).toEqual(running);
+      await env.state.executionService.cancel(owner, workspaceId, execution.id);
+    }
+    const terminal = await env.repo.findById(execution.id);
+    expect(terminal).toMatchObject({
+      status, terminalOutcome: code ? { status, code } : { status }
+    });
+    const unknown = {
+      ...running, status: "outcome-unknown", revision: running.revision + 1,
+      updatedAt: terminal?.updatedAt,
+      attempts: [{ ...running.attempts[0], evidence: { effect: "unknown", code: "unobserved" } }]
+    };
+    expect(await env.ledger.listInvocations(trusted)).toEqual([known, unknown, pending]);
+    expect(await env.ledger.invocationBudget(trusted)).toEqual(budget);
+    expect(await env.state.executionService.cancel(owner, workspaceId, execution.id)).toEqual(terminal);
+    expect(await env.ledger.listInvocations(trusted)).toEqual([known, unknown, pending]);
+
+    expect(await runner.toolLedger.retainLateEvidence(abandoned.receipt, { effect: "completed", externalRef: "synthetic:late" }))
+      .toBe("retained");
+    expect(await runner.toolLedger.retainLateEvidence(abandoned.receipt, { effect: "completed", externalRef: "synthetic:late" }))
+      .toBe("unchanged");
+    expect(await runner.toolLedger.recordOutcome(abandoned.receipt, abandoned.revision, completed)).not.toBe("recorded");
+    expect(await runner.toolLedger.recover(input, known.revision)).not.toHaveProperty("resultRef");
+    expect(await env.ledger.listInvocations(trusted)).toEqual([known, unknown, pending]);
+    expect(await env.repo.findById(execution.id)).toEqual(terminal);
+  });
+
+  it.each(["exhausted revision", "missing attempt"] as const)("rejects the entire terminal mutation on a %s", async (reason) => {
+    const started = barrier<{ runner: Runner; invocationId: string }>();
+    const finish = barrier<void>();
+    const env = await fixture(async (runner) => {
+      expect(await runner.persistCheckpoint(checkpoint(runner))).toBe("persisted");
+      const first = intent(await runner.toolLedger.ensureIntent(input));
+      admission(await runner.toolLedger.admitAttempt(first.invocationId, first.revision));
+      const second = intent(await runner.toolLedger.ensureIntent({ ...input, occurrence: { ...input.occurrence, ordinal: 1 } }));
+      admission(await runner.toolLedger.admitAttempt(second.invocationId, second.revision));
+      started.resolve({ runner, invocationId: second.invocationId });
+      await finish.promise;
+      return { status: "failed" };
+    });
+    const execution = await env.start();
+    const work = env.worker("first").processNext();
+    const { runner, invocationId } = await started.promise;
+    const trusted = scope(execution);
+    // Deliberately inject a boundary state into the second record after both admissions.
+    const accounts = Reflect.get(env.ledger, "executions") as Map<string, { entries: Map<string, { record: ToolInvocationRecord }> }>;
+    const entry = accounts.get(execution.id)?.entries.get(invocationId);
+    if (!entry) throw new Error("Missing classification fixture");
+    const healthy = entry.record;
+    entry.record = reason === "exhausted revision" ? { ...healthy, revision: Number.MAX_SAFE_INTEGER } : { ...healthy, attempts: [] };
+    const before = await env.repo.findById(execution.id);
+    const records = await env.ledger.listInvocations(trusted);
+    const budget = await env.ledger.invocationBudget(trusted);
+    expect(await env.repo.transition({
+      ...trusted, fence: runner.lease, expectedRevision: runner.execution.revision, status: "failed",
+      occurredAt: env.clock.now().toISOString(),
+      terminalOutcome: { status: "failed", code: "EXECUTION_FAILED", message: "Injected terminal operation" }
+    })).toEqual({ status: reason === "exhausted revision" ? "revision_exhausted" : "invocation_classification_failed" });
+    expect(await env.repo.findById(execution.id)).toEqual(before);
+    expect(await env.ledger.listInvocations(trusted)).toEqual(records);
+    expect(await env.ledger.invocationBudget(trusted)).toEqual(budget);
+    expect(await env.repo.isLeaseCurrent(runner.lease)).toBe(true);
+    env.step(ttl);
+    await expect(env.state.executionService.cancel(owner, workspaceId, execution.id)).rejects.toThrow(
+      reason === "exhausted revision" ? "Tool invocation revision exhausted" : "Running tool attempt cannot be classified"
+    );
+    expect(await env.repo.findById(execution.id)).toEqual(before);
+    expect(await env.ledger.listInvocations(trusted)).toEqual(records);
+    entry.record = healthy;
+    expect((await env.state.executionService.cancel(owner, workspaceId, execution.id)).status).toBe("cancelled");
+    finish.resolve();
+    expect(await work).toBe("ignored");
   });
 });
