@@ -1,22 +1,31 @@
 import type {
-  ExecutionFailureCode, ExecutionQueueMessage, ExecutionRecord, ExecutionTerminalOutcome, ModelCallAllowance
+  ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFailureCode, ExecutionLease, ExecutionQueueMessage, ExecutionRecord,
+  ExecutionTerminalOutcome, ModelCallAllowance
 } from "@agentcontext/domain/execution";
+import { isSuccessfulExecutionAdvance, maxExecutionLeaseMs } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, ModelScheduler
 } from "@agentcontext/ports";
 import type {
-  ExecutionHandler, ExecutionHandlerResult, ExecutionModelBudget, ExecutionQueue, ExecutionQueueDelivery, ExecutionRepository
+  CheckpointRepository, ExecutionHandler, ExecutionHandlerResult, ExecutionLeaseRepository, ExecutionModelBudget, ExecutionQueue,
+  ExecutionQueueDelivery, ExecutionRepository, ExecutionWriteGuard
 } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
 import { ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
+import { monitorLease } from "./execution-lease-monitor";
+
+const leaseLost = Symbol("execution lease lost");
+const deadlineElapsed = Symbol("execution deadline elapsed");
+type DeliveryResult = "processed" | "ignored" | "recoverable";
 
 type HandlerRace =
   | { readonly kind: "result"; readonly result: Awaited<ReturnType<ExecutionHandler["execute"]>> }
   | { readonly kind: "timeout" }
   | { readonly kind: "handler-failed" }
   | { readonly kind: "authorisation-revoked" }
+  | { readonly kind: "lease-lost" }
   | { readonly kind: "cancelled" };
 
 export type ExecutionWorkerResult = "idle" | "processed" | "ignored";
@@ -26,10 +35,12 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   AUTHORIZATION_REVOKED: "Current access no longer permits execution.",
   EXECUTION_TIMEOUT: "Execution exceeded its configured duration limit.",
   HANDLER_FAILED: "Execution failed unexpectedly.",
-  EXECUTION_FAILED: "The simulated execution failed."
+  EXECUTION_FAILED: "The simulated execution failed.",
+  CHECKPOINT_REQUIRED: "Interrupted execution has no compatible checkpoint.",
+  RECOVERY_UNSETTLED_USAGE: "Interrupted execution has an unsettled model reservation."
 };
 
-function failure(code: ExecutionFailureCode): ExecutionTerminalOutcome {
+function failure<Code extends ExecutionFailureCode>(code: Code): { status: "failed"; code: Code; message: string } {
   return { status: "failed", code, message: failureMessages[code] };
 }
 
@@ -42,13 +53,33 @@ function sanitiseSummary(value: string | undefined): string {
   return summary || "Execution completed.";
 }
 
+async function untilInterrupted<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | undefined> {
+  if (signal.aborted) return undefined;
+  let onAbort!: () => void;
+  const interrupted = new Promise<undefined>((resolve) => { onAbort = () => resolve(undefined); });
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([interrupted, work()]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function interruption(signal: AbortSignal): HandlerRace {
+  if (signal.reason === leaseLost) return { kind: "lease-lost" };
+  if (signal.reason === deadlineElapsed) return { kind: "timeout" };
+  return { kind: "cancelled" };
+}
+
 export class ExecutionWorker {
   constructor(private readonly deps: {
-    repository: ExecutionRepository;
+    repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository;
+    workerId: string;
+    leaseDurationMs: number;
     queue: ExecutionQueue;
     handler: ExecutionHandler;
     authorisation: AuthorisationService;
-    authorisationCurrent: (proof: AuthorisationWriteProof) => boolean;
+    authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
@@ -62,104 +93,152 @@ export class ExecutionWorker {
       modelCallId: ExecutionDecoder<string>;
       allowance: ExecutionDecoder<ModelCallAllowance>;
       modelResult: ExecutionDecoder<ModelResult>;
+      checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
     };
-  }) {}
+  }) {
+    if (!Number.isSafeInteger(deps.leaseDurationMs) || deps.leaseDurationMs < 2 || deps.leaseDurationMs > maxExecutionLeaseMs) {
+      throw new Error("Invalid execution lease duration");
+    }
+  }
 
   async processNext(): Promise<ExecutionWorkerResult> {
     const delivery = await this.deps.queue.receive();
     if (!delivery) return "idle";
+    let result: DeliveryResult;
     try {
-      const result = await this.processDelivery(delivery);
-      await this.deps.queue.acknowledge(delivery.deliveryId);
-      return result;
+      result = await this.processDelivery(delivery);
+      if (result !== "recoverable") await this.deps.queue.acknowledge(delivery.deliveryId);
     } catch (error) {
       await this.deps.queue.retry(delivery.deliveryId);
       throw error;
     }
+    if (result !== "recoverable") return result;
+    await this.deps.queue.retry(delivery.deliveryId);
+    return "ignored";
   }
 
-  private async processDelivery(delivery: ExecutionQueueDelivery): Promise<"processed" | "ignored"> {
+  private async processDelivery(delivery: ExecutionQueueDelivery): Promise<DeliveryResult> {
     const decoded = this.deps.codecs.message.safeParse(delivery.message);
     if (!decoded.success || decoded.data.simulationGeneration !== this.deps.simulationGeneration()) return "ignored";
     const { executionId, simulationGeneration } = decoded.data;
-    let execution = await this.deps.repository.findById(executionId);
+    const execution = await this.deps.repository.findById(executionId);
     if (!execution || execution.simulationGeneration !== simulationGeneration) return "ignored";
-    if (execution.status !== "queued") return "ignored";
+    if (execution.status !== "queued" && execution.status !== "running") return "ignored";
 
     let claimProof: AuthorisationWriteProof;
     try {
       claimProof = await this.requireCurrentExecutionAccess(execution);
     } catch (error) {
       if (error instanceof AuthorisationDeniedError) {
-        return this.failBeforeStart(execution, "AUTHORIZATION_REVOKED");
+        return this.rejectUnowned(execution, "AUTHORIZATION_REVOKED");
       }
       throw error;
     }
 
-    if (!await this.agentIsActive(execution)) return this.failBeforeStart(execution, "AGENT_UNAVAILABLE");
+    if (!await this.agentIsActive(execution)) return this.rejectUnowned(execution, "AGENT_UNAVAILABLE");
     if (this.deps.simulationGeneration() !== execution.simulationGeneration) return "ignored";
 
-    const claimed = await this.deps.repository.transition({
-      executionId: execution.id,
-      simulationGeneration: execution.simulationGeneration,
-      expectedRevision: execution.revision,
-      status: "running",
-      occurredAt: this.timestamp(),
-      terminalOutcome: null,
-      authorise: () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(claimProof)
-    });
-    if (claimed.status === "stale_authorisation") {
+    const scope = { executionId, simulationGeneration };
+    const authorise: ExecutionWriteGuard = (commitTime) => this.deps.simulationGeneration() === simulationGeneration &&
+      this.deps.authorisationCurrent(claimProof, commitTime);
+    const acquired = await this.deps.repository.acquireLease(scope, this.deps.workerId, this.deps.leaseDurationMs, authorise);
+    if (acquired.status === "stale_authorisation") throw new AuthorisationStateChangedError();
+    if (acquired.status === "fence_exhausted") throw new Error("Execution fencing token exhausted");
+    if (acquired.status !== "acquired") return "ignored";
+    const { lease } = acquired;
+    try {
+      const claimed = await this.deps.repository.transition({
+        ...scope, expectedRevision: execution.revision, status: "running", occurredAt: this.timestamp(),
+        terminalOutcome: null, fence: lease, authorise
+      });
       if (this.deps.simulationGeneration() !== simulationGeneration) return "ignored";
-      throw new AuthorisationStateChangedError();
+      if (claimed.status === "stale_authorisation") throw new AuthorisationStateChangedError();
+      if (claimed.status !== "updated") {
+        return claimed.status === "stale" || claimed.status === "stale_lease" ? "recoverable" : "ignored";
+      }
+      await this.recordTransition(claimed.execution);
+      return await this.runClaim(claimed.execution, lease, execution.startedAt !== null);
+    } finally {
+      await this.deps.repository.releaseLease(lease);
     }
-    if (claimed.status !== "updated") return "ignored";
-    execution = claimed.execution;
-    await this.recordTransition(execution);
+  }
 
-    if (!await this.agentIsActive(execution)) {
-      await this.finish(execution, "failed", failure("AGENT_UNAVAILABLE"));
-      return "processed";
-    }
-    if (this.deps.simulationGeneration() !== execution.simulationGeneration) return "ignored";
+  private async runClaim(execution: ExecutionRecord, lease: ExecutionLease, recovering: boolean): Promise<DeliveryResult> {
     const controller = new AbortController();
     this.deps.cancellations.register(execution.id, controller);
+    let stopMonitor: (() => void) | undefined;
+    let stopDeadline: (() => void) | undefined;
     try {
+      stopMonitor = monitorLease(lease, this.deps.leaseDurationMs, {
+        repository: this.deps.repository, clock: this.deps.clock, scheduler: this.deps.scheduler,
+        onLoss: () => controller.abort(leaseLost)
+      });
       const latest = await this.deps.repository.findById(execution.id);
-      if (!latest || latest.status !== "running" || latest.simulationGeneration !== this.deps.simulationGeneration()) return "ignored";
+      if (!latest || latest.status !== "running" || latest.simulationGeneration !== this.deps.simulationGeneration() ||
+          latest.simulationGeneration !== lease.simulationGeneration) return "ignored";
+      if (controller.signal.reason === leaseLost || !await this.deps.repository.isLeaseCurrent(lease)) return "recoverable";
       if (latest.cancellationRequestedAt !== null) controller.abort();
+      if (controller.signal.aborted) return await this.finish(latest, "cancelled", { status: "cancelled" }, lease);
+      const remaining = this.remainingDuration(latest);
+      if (remaining <= 0) return await this.finish(latest, "failed", failure("EXECUTION_TIMEOUT"), lease);
+      stopDeadline = this.deps.scheduler.schedule(remaining, () => controller.abort(deadlineElapsed));
 
       let race: HandlerRace;
       try {
-        if (controller.signal.aborted) race = { kind: "cancelled" };
-        else {
-          const proof = await this.requireCurrentExecutionAccess(latest);
-          race = await this.runHandler(latest, controller, proof);
-        }
+        const prepared = await untilInterrupted(controller.signal, () => this.prepareRunner(latest, lease, recovering));
+        if (!prepared) race = interruption(controller.signal);
+        else if (typeof prepared === "string") return await this.finish(latest, "failed", failure(prepared), lease);
+        else race = await this.runHandler(latest, controller, prepared.proof, lease, prepared.checkpoint);
       } catch (error) {
         race = error instanceof AuthorisationDeniedError || error instanceof AuthorisationStateChangedError
           ? { kind: "authorisation-revoked" } : { kind: "handler-failed" };
       }
       if (this.deps.simulationGeneration() !== latest.simulationGeneration) return "ignored";
+      if (race.kind === "lease-lost" || controller.signal.reason === leaseLost) return "recoverable";
       const current = await this.deps.repository.findById(latest.id);
       if (!current || current.status !== "running" || current.simulationGeneration !== latest.simulationGeneration) return "ignored";
 
       if (race.kind === "timeout") {
         controller.abort();
-        return this.finish(current, "failed", failure("EXECUTION_TIMEOUT"));
+        return await this.finish(current, "failed", failure("EXECUTION_TIMEOUT"), lease);
       }
-      if (race.kind === "handler-failed") return this.finish(current, "failed", failure("HANDLER_FAILED"));
-      if (race.kind === "authorisation-revoked") return this.finish(current, "failed", failure("AUTHORIZATION_REVOKED"));
+      if (race.kind === "handler-failed") return await this.finish(current, "failed", failure("HANDLER_FAILED"), lease);
+      if (race.kind === "authorisation-revoked") return await this.finish(current, "failed", failure("AUTHORIZATION_REVOKED"), lease);
       if (race.kind === "cancelled" || race.result.status === "cancelled" || current.cancellationRequestedAt !== null) {
-        return this.finish(current, "cancelled", { status: "cancelled" });
+        return await this.finish(current, "cancelled", { status: "cancelled" }, lease);
       }
-      if (race.result.status === "failed") return this.finish(current, "failed", failure("EXECUTION_FAILED"));
+      if (race.result.status === "failed") return await this.finish(current, "failed", failure("EXECUTION_FAILED"), lease);
       if (race.result.status === "waiting-human" || race.result.status === "waiting-tool") {
-        return this.finish(current, race.result.status, null);
+        return await this.finish(current, race.result.status, null, lease);
       }
-      return this.finish(current, "succeeded", { status: "succeeded", summary: sanitiseSummary(race.result.summary) });
+      return await this.finish(current, "succeeded", { status: "succeeded", summary: sanitiseSummary(race.result.summary) }, lease);
     } finally {
+      stopDeadline?.();
+      stopMonitor?.();
       this.deps.cancellations.release(execution.id, controller);
     }
+  }
+
+  private async prepareRunner(execution: ExecutionRecord, lease: ExecutionLease, recovering: boolean) {
+    if (!await this.agentIsActive(execution)) return "AGENT_UNAVAILABLE" as const;
+    const proof = await this.requireCurrentExecutionAccess(execution);
+    const scope = {
+      executionId: execution.id, simulationGeneration: execution.simulationGeneration,
+      organisationId: execution.organisationId, workspaceId: execution.workspaceId
+    };
+    const checkpoint = await this.deps.repository.latestCheckpoint(scope, "");
+    if (checkpoint) {
+      const parsed = this.deps.codecs.checkpoint.safeParse(checkpoint);
+      const graph = execution.compositionSnapshot.graph;
+      if (!parsed.success || checkpoint.executionId !== scope.executionId || checkpoint.namespace !== "" ||
+          checkpoint.simulationGeneration !== scope.simulationGeneration || checkpoint.organisationId !== scope.organisationId ||
+          checkpoint.workspaceId !== scope.workspaceId || checkpoint.graph.id !== graph.id || checkpoint.graph.version !== graph.version) {
+        return "CHECKPOINT_REQUIRED" as const;
+      }
+    }
+    if (recovering && !checkpoint) return "CHECKPOINT_REQUIRED" as const;
+    if (recovering && await this.deps.repository.hasUnsettledModelCalls(lease)) return "RECOVERY_UNSETTLED_USAGE" as const;
+    return { proof, checkpoint };
   }
 
   private executionAccessProof(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
@@ -191,53 +270,60 @@ export class ExecutionWorker {
       version.version === execution.compositionSnapshot.agentProfileVersion;
   }
 
-  private async runHandler(execution: ExecutionRecord, controller: AbortController, proof: AuthorisationWriteProof): Promise<HandlerRace> {
-    if (controller.signal.aborted) return { kind: "cancelled" };
+  private remainingDuration(execution: ExecutionRecord): number {
     const startedAt = execution.startedAt === null ? Number.NaN : Date.parse(execution.startedAt);
-    const now = this.deps.clock.now().getTime();
-    const duration = execution.effectiveLimits.maxDurationMs;
-    const elapsed = now - startedAt;
-    if (!Number.isFinite(now) || !Number.isFinite(startedAt) || elapsed < 0 || elapsed >= duration) {
-      return { kind: "timeout" };
-    }
-    const remaining = duration - elapsed;
-    let stopTimer: (() => void) | undefined;
-    let abortListener: (() => void) | undefined;
-    const timeout = new Promise<HandlerRace>((resolve) => {
-      stopTimer = this.deps.scheduler.schedule(remaining, () => resolve({ kind: "timeout" }));
-    });
-    const cancelled = new Promise<HandlerRace>((resolve) => {
-      abortListener = () => resolve({ kind: "cancelled" });
-      if (controller.signal.aborted) abortListener();
-      else controller.signal.addEventListener("abort", abortListener, { once: true });
-    });
-    const handled = Promise.resolve()
-      .then(async (): Promise<HandlerRace> => {
-        if (controller.signal.aborted) return { kind: "cancelled" };
+    const elapsed = this.deps.clock.now().getTime() - startedAt;
+    return Number.isFinite(elapsed) && elapsed >= 0 ? execution.effectiveLimits.maxDurationMs - elapsed : 0;
+  }
+
+  private async runHandler(execution: ExecutionRecord, controller: AbortController, proof: AuthorisationWriteProof,
+    lease: ExecutionLease, checkpoint: ExecutionCheckpoint | null): Promise<HandlerRace> {
+    const signal = controller.signal;
+    const handled = await untilInterrupted(signal,
+      async (): Promise<HandlerRace> => {
+        if (!await this.deps.repository.isLeaseCurrent(lease)) return { kind: "lease-lost" };
+        if (signal.aborted) return interruption(signal);
         if (execution.simulationGeneration !== this.deps.simulationGeneration() || !this.deps.authorisationCurrent(proof)) {
           return { kind: "authorisation-revoked" };
         }
+        if (this.remainingDuration(execution) <= 0) return { kind: "timeout" };
         const result = this.deps.codecs.handlerResult.safeParse(await this.deps.handler.execute({
-          execution: structuredClone(execution), signal: controller.signal, budget: this.modelBudget(execution, controller.signal)
+          execution: structuredClone(execution), signal, lease: structuredClone(lease), checkpoint,
+          budget: this.modelBudget(execution, signal, lease),
+          persistCheckpoint: (input) => this.persistCheckpoint(execution, signal, lease, input)
         }));
         return result.success ? { kind: "result", result: result.data } : { kind: "handler-failed" };
       });
+    if (handled?.kind === "result" && this.remainingDuration(execution) <= 0) return { kind: "timeout" };
+    return handled ?? interruption(signal);
+  }
+
+  private async persistCheckpoint(execution: ExecutionRecord, signal: AbortSignal, lease: ExecutionLease,
+    input: ExecutionCheckpointInput) {
+    const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration,
+      organisationId: execution.organisationId, workspaceId: execution.workspaceId };
+    const current = () => this.deps.simulationGeneration() === scope.simulationGeneration;
+    if (!current()) return "unavailable";
+    if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
+    const proof = await this.advancementProof(execution);
+    if (typeof proof === "string") return proof;
+    if (!current()) return "unavailable";
+    if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
+    return this.deps.repository.persistCheckpoint(scope, input, lease,
+      () => current() && !signal.aborted && this.deps.authorisationCurrent(proof));
+  }
+
+  private async advancementProof(execution: ExecutionRecord) {
     try {
-      const result = await Promise.race([handled, timeout, cancelled]);
-      if (result.kind === "result") {
-        const finishedAt = this.deps.clock.now().getTime();
-        if (!Number.isFinite(finishedAt) || finishedAt < startedAt || finishedAt - startedAt >= duration) {
-          return { kind: "timeout" };
-        }
-      }
-      return result;
-    } finally {
-      stopTimer?.();
-      if (abortListener) controller.signal.removeEventListener("abort", abortListener);
+      return await this.executionAccessProof(execution);
+    } catch (error) {
+      if (error instanceof AuthorisationDeniedError) return "authorisation_denied" as const;
+      if (error instanceof AuthorisationStateChangedError) return "stale_authorisation" as const;
+      throw error;
     }
   }
 
-  private modelBudget(execution: ExecutionRecord, signal: AbortSignal): ExecutionModelBudget {
+  private modelBudget(execution: ExecutionRecord, signal: AbortSignal, lease: ExecutionLease): ExecutionModelBudget {
     const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
     const current = () => this.deps.simulationGeneration() === scope.simulationGeneration;
     return {
@@ -245,18 +331,14 @@ export class ExecutionWorker {
         if (!this.deps.codecs.modelCallId.safeParse(modelCallId).success) return "invalid";
         const parsed = this.deps.codecs.allowance.safeParse(input);
         if (!parsed.success) return "invalid";
-        if (!current() || signal.aborted) return "unavailable";
-        let proof: AuthorisationWriteProof;
-        try {
-          proof = await this.executionAccessProof(execution);
-        } catch (error) {
-          if (error instanceof AuthorisationDeniedError) return "authorisation_denied";
-          if (error instanceof AuthorisationStateChangedError) return "stale_authorisation";
-          throw error;
-        }
-        if (!current() || signal.aborted) return "unavailable";
+        if (!current()) return "unavailable";
+        if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
+        const proof = await this.advancementProof(execution);
+        if (typeof proof === "string") return proof;
+        if (!current()) return "unavailable";
+        if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
         return this.deps.repository.reserveModelCall(scope, modelCallId, parsed.data,
-          () => current() && !signal.aborted && this.deps.authorisationCurrent(proof));
+          () => current() && !signal.aborted && this.deps.authorisationCurrent(proof), lease);
       },
       reconcile: async (modelCallId, input) => {
         const parsed = this.deps.codecs.modelResult.safeParse(input);
@@ -278,36 +360,56 @@ export class ExecutionWorker {
     };
   }
 
-  private async failBeforeStart(execution: ExecutionRecord, code: ExecutionFailureCode): Promise<"processed" | "ignored"> {
-    return this.finish(execution, "failed", failure(code));
+  private async rejectUnowned(execution: ExecutionRecord, code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE"): Promise<DeliveryResult> {
+    const result = await this.deps.repository.rejectUnowned({
+      executionId: execution.id, simulationGeneration: execution.simulationGeneration,
+      expectedRevision: execution.revision, occurredAt: this.timestamp()
+    }, failure(code));
+    if (result.status !== "updated") return "ignored";
+    await this.recordTransition(result.execution);
+    return "processed";
   }
 
   private async finish(
     execution: ExecutionRecord,
     status: ExecutionRecord["status"],
-    terminalOutcome: ExecutionTerminalOutcome | null
-  ): Promise<"processed" | "ignored"> {
+    terminalOutcome: ExecutionTerminalOutcome | null,
+    fence: ExecutionLease
+  ): Promise<DeliveryResult> {
+    let authorise: ExecutionWriteGuard | undefined;
+    if (isSuccessfulExecutionAdvance(status)) {
+      const proof = await this.advancementProof(execution);
+      if (typeof proof === "string") return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
+      authorise = (commitTime) => this.deps.authorisationCurrent(proof, commitTime);
+    }
     const result = await this.deps.repository.transition({
       executionId: execution.id,
       simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision,
       status,
       occurredAt: this.timestamp(),
-      terminalOutcome
+      terminalOutcome, fence, ...(authorise ? { authorise } : {})
     });
     if (result.status === "updated") {
       await this.recordTransition(result.execution);
       return "processed";
     }
     if (result.status === "cancellation_pending") {
-      return this.finish(result.execution, "cancelled", { status: "cancelled" });
+      return this.finish(result.execution, "cancelled", { status: "cancelled" }, fence);
+    }
+    if (result.status === "stale_authorisation" && authorise) {
+      return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
+    }
+    if (result.status === "deadline_elapsed") {
+      return this.finish(execution, "failed", failure("EXECUTION_TIMEOUT"), fence);
     }
     if (result.status === "stale") {
       const latest = await this.deps.repository.findById(execution.id);
       if (latest?.status === "running" && latest.cancellationRequestedAt !== null) {
-        return this.finish(latest, "cancelled", { status: "cancelled" });
+        return this.finish(latest, "cancelled", { status: "cancelled" }, fence);
       }
     }
+    if (result.status === "stale_lease" && fence.simulationGeneration === this.deps.simulationGeneration()) return "recoverable";
     return "ignored";
   }
 

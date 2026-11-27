@@ -88,7 +88,7 @@ describe("M3.3 budget reservation authorisation", () => {
     }, {});
     expect(await lifecycle.run()).toBe("processed");
     const { budget: before, ...terminal } = await lifecycle.read();
-    expect(terminal.status).toBe("succeeded");
+    expect(terminal).toMatchObject({ status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" } });
     expect(before.revision).toBe(1);
     expect(await settle()).toBe("reconciled");
     const { budget: after, ...latest } = await lifecycle.read();
@@ -105,7 +105,9 @@ describe("M3.3 budget reservation authorisation", () => {
     const reserve = vi.spyOn(lifecycle.repository, "reserveModelCall");
     expect(await lifecycle.run()).toBe("processed");
     expect(reserve).not.toHaveBeenCalled();
-    expect(await lifecycle.read()).toMatchObject({ status: "succeeded", budget: lifecycle.initial.budget });
+    expect(await lifecycle.read()).toMatchObject({
+      status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" }, budget: lifecycle.initial.budget
+    });
   });
 
   it.each(["revoked", "expired"] as const)("rejects a proof that is %s before the repository mutation", async (change) => {
@@ -121,7 +123,9 @@ describe("M3.3 budget reservation authorisation", () => {
     });
     expect(await lifecycle.run()).toBe("processed");
     expect(reservation).toHaveBeenCalledOnce();
-    expect(await lifecycle.read()).toMatchObject({ status: "succeeded", budget: lifecycle.initial.budget });
+    expect(await lifecycle.read()).toMatchObject({
+      status: "failed", terminalOutcome: { code: "AUTHORIZATION_REVOKED" }, budget: lifecycle.initial.budget
+    });
   });
 });
 

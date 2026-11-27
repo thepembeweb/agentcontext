@@ -42,6 +42,7 @@ export interface DemoRuntimeOptions {
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
   executionScheduler?: ModelScheduler;
+  executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
@@ -215,12 +216,15 @@ async function buildState(
     knowledge: identity.knowledge,
     connectors: compositionConnectors
   });
-  const executionRepository = new InMemoryExecutionRepository();
+  const executionRepository = new InMemoryExecutionRepository({
+    clock: options.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput
+  });
   const executionQueue = new InMemoryExecutionQueue();
   const cancellations = new ExecutionCancellationRegistry();
   const executionHandler = options.executionHandler ?? new ScriptedExecutionHandler();
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
-  const authorisationCurrent = (proof: AuthorisationWriteProof) => identity.isAuthorisationProofCurrent(proof, options.clock);
+  const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
+    identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
   const executionService = new ExecutionService({
     repository: executionRepository,
     queue: executionQueue,
@@ -238,6 +242,8 @@ async function buildState(
     cancellations
   });
   const executionWorker = new ExecutionWorker({
+    workerId: ids.next("execution-worker"),
+    leaseDurationMs: options.executionLeaseDurationMs ?? 30_000,
     repository: executionRepository,
     queue: executionQueue,
     handler: executionHandler,
@@ -334,6 +340,7 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
     const nextGeneration = runtimeGeneration + 1;
     const nextState = await buildState(options, next, repository, nextGeneration, () => runtimeGeneration);
     runtimeGeneration = nextGeneration;
+    state.cancellations.interruptAll();
     state = nextState;
     scenario = next;
   }
