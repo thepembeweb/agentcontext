@@ -10,6 +10,10 @@ export const KnowledgeResponseDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("clarification"), question: z.string().min(1) }).strict()
 ]);
 
+export const SyntheticMetricsOutputDto = z.object({
+  synthetic: z.literal(true), p95Ms: z.number().finite().nonnegative(), minutes: z.number().int().min(1).max(60)
+}).strict();
+
 export const LambdaMetricsInputDto = z.object({
   functionName: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
   minutes: z.number().int().min(1).max(60)

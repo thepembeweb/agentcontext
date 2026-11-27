@@ -18,7 +18,7 @@ import {
   SharedDefinitionScopeDto, SkillDefinitionDto, ToolDefinitionDto
 } from "@agentcontext/contracts/agent-composition";
 import type { AuditEvent, RefineryRecord, RequestedExecutionLimits } from "@agentcontext/domain";
-import type { AccountRecord, AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
+import type { AccountRecord, AuthorisationWriteProof, Clock, CompositionDefinitions, DurableIdentityRepository, DurableIdentityState, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import {
   InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
 } from "@agentcontext/adapters-mock/execution";
@@ -41,6 +41,7 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
+  executionHandlerFactory?: (catalog: CompositionDefinitions) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
@@ -217,11 +218,11 @@ async function buildState(
     connectors: compositionConnectors
   });
   const executionRepository = new InMemoryExecutionRepository({
-    clock: options.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput
+    clock: options.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput, modelResult: executionCodecs.modelResult
   });
   const executionQueue = new InMemoryExecutionQueue();
   const cancellations = new ExecutionCancellationRegistry();
-  const executionHandler = options.executionHandler ?? new ScriptedExecutionHandler();
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository) ?? new ScriptedExecutionHandler();
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
@@ -241,8 +242,8 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const executionWorker = new ExecutionWorker({
-    workerId: ids.next("execution-worker"),
+  const createExecutionWorker = (workerId: string) => new ExecutionWorker({
+    workerId,
     leaseDurationMs: options.executionLeaseDurationMs ?? 30_000,
     repository: executionRepository,
     queue: executionQueue,
@@ -258,6 +259,7 @@ async function buildState(
     cancellations,
     simulationGeneration: currentGeneration
   });
+  const executionWorker = createExecutionWorker(ids.next("execution-worker"));
   const sources = new SourceService({
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
@@ -285,7 +287,7 @@ async function buildState(
   });
   return {
     identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness,
-    compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker,
+    compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     simulationGeneration
   };

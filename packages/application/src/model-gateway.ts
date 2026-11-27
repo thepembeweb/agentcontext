@@ -81,7 +81,7 @@ export class DefaultModelGateway implements ModelGateway {
         const permitted = this.permitAttempt(prepared.providerRequest, provider, budget);
         if ("kind" in permitted) return finish(permitted);
         deadline.check();
-        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget);
+        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard);
         attempts.push(result.metadata);
         deadline.check();
         const { outcome, retryAfterMs } = result;
@@ -159,16 +159,22 @@ export class DefaultModelGateway implements ModelGateway {
 
   private async dispatch(
     provider: ModelProviderAdapter, permitted: { request: ProviderModelRequest; exposure?: ModelExposure },
-    prepared: PreparedCall, deadline: ModelDeadline, attempt: number, budget: RemainingModelBudget
+    prepared: PreparedCall, deadline: ModelDeadline, attempt: number, budget: RemainingModelBudget,
+    dispatchGuard?: ModelCallControls["dispatchGuard"]
   ): Promise<{ outcome: ModelOutcome; metadata: ModelAttemptMetadata; retryAfterMs?: number | undefined }> {
     const startedAt = this.now();
     let outcome: ModelOutcome;
     let usage: ModelUsage | undefined;
     let retryAfterMs: number | undefined;
     try {
-      const raw = await deadline.run(() => provider.invoke(structuredClone(permitted.request), {
-        attempt, timeoutMs: deadline.remainingMs(), signal: deadline.signal
-      }));
+      const raw = await deadline.run(async () => {
+        const guard = dispatchGuard && await dispatchGuard();
+        deadline.check();
+        guard?.();
+        return provider.invoke(structuredClone(permitted.request), {
+          attempt, timeoutMs: deadline.remainingMs(), signal: deadline.signal
+        });
+      });
       const parsed = this.deps.codecs.providerAttempt.safeParse(raw);
       const rawUsage = typeof raw === "object" && raw !== null && "usage" in raw ? raw.usage : undefined;
       const decodedUsage = this.deps.codecs.usage.safeParse(rawUsage);

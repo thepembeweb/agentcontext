@@ -19,7 +19,7 @@ export const ExecutionBudgetDto = z.object({
 export const ModelCallAllowanceDto = ModelLimitsDto.pick({ maxTotalTokens: true, maxCostUsdMicros: true });
 export const ExecutionHandlerResultDto = z.discriminatedUnion("status", [
   z.object({ status: z.literal("succeeded"), summary: z.string().optional() }).strict(),
-  z.object({ status: z.literal("failed") }).strict(),
+  z.object({ status: z.literal("failed"), code: z.enum(ExecutionFailureCodes).optional() }).strict(),
   z.object({ status: z.literal("cancelled") }).strict(),
   z.object({ status: z.literal("waiting-human") }).strict(),
   z.object({ status: z.literal("waiting-tool") }).strict()

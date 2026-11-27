@@ -136,7 +136,7 @@ export const compositionSeed: CompositionSeed = {
     ({ ...composition, id: `${id}-v1`, agentProfileId: id, version: 1, createdBy, createdAt })),
   models: [{
     providerId: base.modelConfiguration.providerId, modelId: base.modelConfiguration.modelId,
-    capabilities: { maxOutputTokens: 4_096, reasoningEfforts: ["low"], generationParameters: [], structuredOutput: true }
+    capabilities: { maxOutputTokens: 4_096, reasoningEfforts: ["low"], generationParameters: [], structuredOutput: true, toolCalling: true }
   }],
   policies: [{ id: "policy-agent-defaults", scope: { type: "organisation", organisationId: demoOrganisationId } }]
 };

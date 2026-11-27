@@ -3,7 +3,7 @@ import { DefaultModelGateway } from "@agentcontext/application";
 import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
 import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } from "@agentcontext/domain";
-import type { Clock, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
+import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
 import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {
@@ -19,10 +19,7 @@ export const modelFixtureSchemas: ModelSchemaRegistry = {
 };
 
 export function createDemoModelCatalog(): InMemoryCompositionRepository {
-  return new InMemoryCompositionRepository({
-    ...compositionSeed,
-    models: compositionSeed.models.map((model) => ({ ...model, capabilities: { ...model.capabilities, toolCalling: true } }))
-  });
+  return new InMemoryCompositionRepository(compositionSeed);
 }
 
 const systemScheduler: ModelScheduler = {
@@ -34,11 +31,12 @@ const systemScheduler: ModelScheduler = {
 
 /** Standalone demo composition root. Every scripted call must be explicitly assigned. */
 export function createScriptedModelGateway(options: {
-  clock: Clock; scheduler?: ModelScheduler; assignments: readonly ScriptedModelAssignment[];
+  clock: Clock; scheduler?: ModelScheduler; catalog?: Pick<CompositionDefinitions, "findModelCapabilities" | "findTool">;
+  assignments: readonly ScriptedModelAssignment[];
 }): ModelGateway {
   const scheduler = options.scheduler ?? systemScheduler;
   return new DefaultModelGateway({
-    clock: options.clock, scheduler, catalog: createDemoModelCatalog(), schemas: modelFixtureSchemas,
+    clock: options.clock, scheduler, catalog: options.catalog ?? createDemoModelCatalog(), schemas: modelFixtureSchemas,
     providers: new Map([["scripted", new ScriptedModelAdapter(options.assignments, scheduler)]]),
     codecs: ModelGatewayCodecs
   });

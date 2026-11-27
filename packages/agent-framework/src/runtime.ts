@@ -1,0 +1,126 @@
+import { Annotation, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
+import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
+import { GraphExecutionError } from "@agentcontext/domain/execution";
+import { RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
+import { ArchetypeDefinitionDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
+import type { CompositionDefinitions, ModelGateway } from "@agentcontext/ports";
+import type { ExecutionHandler, ToolGateway } from "@agentcontext/ports/execution";
+import { ExecutionCheckpointSaver, type GraphBarrier, type GraphRun } from "./checkpoint-saver";
+import { runModelNode } from "./model-node";
+import { runToolNode } from "./tool-node";
+
+const State = Annotation.Root({ data: Annotation<RuntimeGraphState>() });
+const same = (left: VersionedReference, right: VersionedReference) => left.id === right.id && left.version === right.version;
+interface Dependencies {
+  readonly catalog: CompositionDefinitions;
+  readonly model: ModelGateway;
+  readonly tools: ToolGateway;
+  /** Trusted per-invocation defence in addition to the persisted execution step allowance. */
+  readonly recursionCeiling?: number;
+  readonly barrier?: GraphBarrier;
+}
+
+async function resolveContext(run: GraphRun, deps: Dependencies) {
+  const snapshot = run.execution.compositionSnapshot;
+  const graph = registry.find((entry) => same(entry, snapshot.graph) && entry.archetype === snapshot.archetype.id);
+  if (!graph) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
+  const archetype = ArchetypeDefinitionDto.safeParse(await deps.catalog.findArchetype(snapshot.archetype));
+  if (!archetype.success || !same(archetype.data, snapshot.archetype) || !same(archetype.data.graph, graph) ||
+      graph.required.some((cap) => !archetype.data.supportedCapabilities.includes(cap))) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
+  const messages: RuntimeGraphState["messages"] = [];
+  for (const ref of snapshot.skills) {
+    const skill = SkillDefinitionDto.safeParse(await deps.catalog.findSkill(ref));
+    if (!skill.success || !same(skill.data, ref)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+    const scope = skill.data.scope;
+    if (scope.organisationId !== run.execution.organisationId || (scope.type !== "organisation" &&
+        scope.workspaceId !== run.execution.workspaceId) || (scope.type === "user" && scope.ownerId !== run.execution.principalId)) {
+      throw new GraphExecutionError("AUTHORIZATION_REVOKED");
+    }
+    messages.push({ role: "system", text: skill.data.instructions });
+  }
+  messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
+  const tools: VersionedReference[] = [];
+  for (const { tool } of snapshot.tools) {
+    const found = ToolDefinitionDto.safeParse(await deps.catalog.findTool(tool));
+    if (!found.success || !same(found.data, tool)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+    if (found.data.sideEffect === "read-only" && deps.tools.supports(found.data) && deps.tools.selectResource(run.execution, tool) !== null) {
+      tools.push(tool);
+    }
+  }
+  (await run.graphAccess()).check();
+  return { graph, messages, tools };
+}
+
+function rootCheckpointId(map: unknown): unknown {
+  return map && typeof map === "object" && "" in map ? map[""] : undefined;
+}
+
+function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedReference[], saver: ExecutionCheckpointSaver) {
+  const enter = async (state: typeof State.State, parent: unknown) => {
+    await saver.committed(rootCheckpointId(parent));
+    const parsed = RuntimeGraphStateDto.safeParse(state.data);
+    if (!parsed.success || parsed.data.executionId !== run.execution.id || !same(parsed.data.graph, run.execution.compositionSnapshot.graph)) {
+      throw new GraphExecutionError("INVALID_GRAPH_STATE");
+    }
+    if (parsed.data.steps >= run.execution.effectiveLimits.maxSteps) throw new GraphExecutionError("GRAPH_STEP_LIMIT");
+    (await run.graphAccess()).check();
+    return { ...parsed.data, steps: parsed.data.steps + 1 };
+  };
+  return new StateGraph(State)
+    .addNode("initialise", async (state, config) => ({ data: await enter(state, config.configurable?.checkpoint_map) }))
+    .addNode("model", async (state, config) => {
+      const current = await enter(state, config.configurable?.checkpoint_map);
+      return { data: await runModelNode(run, deps.model, current, tools, deps.barrier) };
+    })
+    .addNode("tools", async (state, config) => {
+      const parent = config.configurable?.checkpoint_map;
+      const current = await enter(state, parent);
+      return { data: await runToolNode(run, deps.tools, current, rootCheckpointId(parent), deps.barrier) };
+    })
+    .addNode("finalise", async (state, config) => {
+      const current = await enter(state, config.configurable?.checkpoint_map);
+      return { data: { ...current, edge: null, finished: true } };
+    })
+    .addEdge(START, "initialise").addEdge("initialise", "model")
+    .addConditionalEdges("model", ({ data }) => data.outcome?.kind === "tool-calls" ? "tools" : "finalise")
+    .addEdge("tools", "model").addEdge("finalise", END).compile({ checkpointer: saver });
+}
+
+const registration = (archetype: string, required: CompositionCapability[]) => ({
+  id: "graph-" + archetype, version: 1, archetype, format: 1 as const, required, compile
+});
+const registry = [registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"])];
+
+export class LangGraphExecutionHandler implements ExecutionHandler {
+  constructor(private readonly deps: Dependencies) {
+    const ceiling = deps.recursionCeiling ?? 256;
+    if (!Number.isSafeInteger(ceiling) || ceiling < 1 || ceiling > 256) throw new Error("Invalid graph recursion ceiling");
+  }
+  async execute(run: GraphRun): ReturnType<ExecutionHandler["execute"]> {
+    try {
+      const { graph, messages, tools } = await resolveContext(run, this.deps);
+      const saver = new ExecutionCheckpointSaver(run, this.deps.barrier, true);
+      const compiled = graph.compile(run, this.deps, tools, saver);
+      const initial: RuntimeGraphState = { format: graph.format, executionId: run.execution.id, graph: run.execution.compositionSnapshot.graph,
+        messages, turn: 0, steps: 0, finished: false, edge: null, outcome: null };
+      const final = await compiled.invoke(run.checkpoint ? null : { data: initial }, {
+        configurable: { thread_id: run.execution.id, checkpoint_ns: "" }, durability: "sync",
+        signal: run.signal, recursionLimit: Math.min(this.deps.recursionCeiling ?? 256, run.execution.effectiveLimits.maxSteps + 2)
+      });
+      await this.deps.barrier?.("before-terminal");
+      (await run.graphAccess()).check();
+      const state = RuntimeGraphStateDto.safeParse(final.data);
+      if (!state.success || !state.data.finished || state.data.executionId !== run.execution.id ||
+          !same(state.data.graph, run.execution.compositionSnapshot.graph)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+      const outcome = state.data.outcome;
+      if (outcome?.kind === "text") return { status: "succeeded", summary: outcome.text };
+      if (outcome?.kind === "structured") return { status: "succeeded", summary: JSON.stringify(outcome.value) };
+      throw new GraphExecutionError(outcome?.kind === "refusal" ? "MODEL_REFUSAL" : outcome?.kind === "incomplete" ? "MODEL_INCOMPLETE" :
+        outcome?.kind === "failure" && outcome.code === "budget_exhausted" ? "MODEL_BUDGET_EXHAUSTED" : "MODEL_FAILURE");
+    } catch (error) {
+      if (error instanceof GraphExecutionError) return { status: "failed", code: error.code };
+      if (error instanceof GraphRecursionError) return { status: "failed", code: "GRAPH_STEP_LIMIT" };
+      return { status: "failed", code: "INVALID_GRAPH_STATE" };
+    }
+  }
+}

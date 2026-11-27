@@ -3,6 +3,10 @@ import type {
   ExecutionQueueMessage, ExecutionRecord, ExecutionStatus, ExecutionTerminalOutcome,
   ModelCallAllowance, ModelCallSettlement
 } from "@agentcontext/domain/execution";
+import type { ExecutionGraphAccess } from "./graph-runtime";
+import type { ToolInvocationAuthority } from "./tool-invocation";
+import type { ExecutionFailureCode } from "@agentcontext/domain/execution";
+export * from "./graph-runtime";
 import type { ModelResult } from "@agentcontext/domain";
 import type { ExecutionToolLedger } from "./tool-invocation";
 export * from "./tool-invocation";
@@ -90,6 +94,10 @@ export interface CheckpointRepository {
   listCheckpoints(scope: CheckpointScope, namespace: string): Promise<readonly ExecutionCheckpoint[]>;
 }
 
+export interface ExecutionGraphRepository {
+  graphAccess(authority: ToolInvocationAuthority): ExecutionGraphAccess;
+}
+
 export interface ExecutionModelBudget {
   /** Only "reserved" admits a new logical call. Dispatch requires separate authorisation. */
   reserve(modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation>;
@@ -111,7 +119,7 @@ export interface ExecutionQueue {
 
 export type ExecutionHandlerResult =
   | { readonly status: "succeeded"; readonly summary?: string | undefined }
-  | { readonly status: "failed" }
+  | { readonly status: "failed"; readonly code?: ExecutionFailureCode | undefined }
   | { readonly status: "waiting-human" }
   | { readonly status: "waiting-tool" }
   | { readonly status: "cancelled" };
@@ -125,5 +133,6 @@ export interface ExecutionHandler {
     readonly checkpoint: ExecutionCheckpoint | null;
     readonly persistCheckpoint: (input: ExecutionCheckpointInput) => Promise<CheckpointMutation>;
     readonly toolLedger: ExecutionToolLedger;
+    readonly graphAccess: () => Promise<ExecutionGraphAccess>;
   }): Promise<ExecutionHandlerResult>;
 }
