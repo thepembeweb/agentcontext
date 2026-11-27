@@ -246,6 +246,56 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorsResponse.parse(response.body).data;
   }
+  async listIndependentAwsConfigurations(id: string) {
+    const response = await this.client.listIndependentAwsConfigurations({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listManagedAwsConnectors() {
+    const response = await this.client.listManagedAwsConnectors();
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createManagedAwsConnector(body: z.infer<typeof apiContract.createManagedAwsConnector.body>) {
+    const response = await this.client.createManagedAwsConnector({ body });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectManagedAwsConnector(connectorId: string) {
+    const response = await this.client.inspectManagedAwsConnector({ params: { connectorId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async operateManagedAwsConnector(connectorId: string, body: z.infer<typeof apiContract.operateManagedAwsConnector.body>) {
+    const response = await this.client.operateManagedAwsConnector({ params: { connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async saveAwsWorkspaceShare(connectorId: string, body: z.infer<typeof apiContract.saveAwsWorkspaceShare.body>) {
+    const response = await this.client.saveAwsWorkspaceShare({ params: { connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async discoverAwsConnectors(id: string) {
+    const response = await this.client.discoverAwsConnectors({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createIndependentAwsConnector(id: string, body: z.infer<typeof apiContract.createIndependentAwsConnector.body>) {
+    const response = await this.client.createIndependentAwsConnector({ params: { id }, body });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectIndependentAwsConnector(id: string, connectorId: string) {
+    const response = await this.client.inspectIndependentAwsConnector({ params: { id, connectorId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async operateIndependentAwsConnector(id: string, connectorId: string, body: z.infer<typeof apiContract.operateIndependentAwsConnector.body>) {
+    const response = await this.client.operateIndependentAwsConnector({ params: { id, connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async listOrganisationConnectors() {
     const response = await this.client.listOrganisationConnectors();
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

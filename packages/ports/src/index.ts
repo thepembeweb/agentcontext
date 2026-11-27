@@ -239,6 +239,8 @@ export interface AccessRevision {
   current(): Promise<number>;
 }
 
+export * from "./aws-connector";
+
 export interface Clock {
   now(): Date;
 }

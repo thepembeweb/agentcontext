@@ -1,7 +1,9 @@
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
 import { createDemoRuntime, demoOrganisation } from "@agentcontext/demo-runtime";
-import { metricsScope } from "@agentcontext/demo-runtime/agent-composition";
+import { vi } from "vitest";
+import type { SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
+import { awsAccessProfile } from "@agentcontext/domain";
 import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
 import type { ModelRequest, RequestedExecutionLimits } from "@agentcontext/domain";
 import type { ExecutionHandler } from "@agentcontext/ports/execution";
@@ -63,12 +65,13 @@ export async function fixture(options: {
   if (options.independent) {
     const ws = await state.identity.workspaces.findById(workspace);
     await state.workspaces.update(owner, workspace, { name: ws!.name, description: ws!.description, connectorAccessMode: "independent" });
-    const connectorId = "synthetic-independent-aws";
+    const pending = await state.awsConnectors.create(owner, workspace, { name: "Independent checkout", partition: "aws",
+      accountId: "000000000000", accessProfile: awsAccessProfile, enabledRegions: ["eu-west-1"], authentication: "workspace-role" });
+    const connectorId = pending.id;
+    await state.awsConnectors.operate(owner, workspace, connectorId, { operation: "verify", expectedRevision: pending.accessRevision });
     const prior = await state.compositionRepository.findProfileVersion(agentProfileId, agentProfileId + "-v1");
     if (!prior) throw new Error("Missing fixture profile");
-    state.compositionConnectors.replace({ ...metricsScope,
-      connector: { ...metricsScope.connector, id: connectorId, ownership: { type: "workspace", workspaceId: workspace, organisationId: owner.organisationId } },
-      shares: [], inventory: metricsScope.inventory.map(r => ({ ...r, connectorId })) });
+
     const updated = await state.compositionRepository.appendVersion({ ...prior, id: agentProfileId + "-v2", version: 2,
       tools: prior.tools.map(b => b.connectorId ? { ...b, connectorId } : b),
       connectorBindings: prior.connectorBindings.map(b => ({ ...b, mode: "independent", connectorId })) }, prior.id);
@@ -85,7 +88,17 @@ export async function fixture(options: {
   const record = await state.executionService.create(actor, workspace, { agentProfileId });
   const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
     simulationGeneration: record.simulationGeneration };
-  return { runtime, state, record, actor, adapter, tools: state.toolGateway, requests, runs, scope,
+  // Malformed projections are injected only by fault tests, outside the normal management and runtime APIs.
+  const project = state.awsRepository.scope.bind(state.awsRepository), revision = state.awsRepository.revision.bind(state.awsRepository);
+  const faults = new Map<string, SyntheticConnectorScope>();
+  let changes = 0;
+  function replaceScope(scope: SyntheticConnectorScope) {
+    faults.set(scope.connector.id, structuredClone(scope));
+    changes++;
+    vi.spyOn(state.awsRepository, "scope").mockImplementation(id => faults.get(id) ?? project(id));
+    vi.spyOn(state.awsRepository, "revision").mockImplementation(() => revision() + changes);
+  }
+  return { runtime, state, record, actor, adapter, tools: state.toolGateway, requests, runs, scope, replaceScope,
     process: () => state.executionWorker.processNext(),
     inspect: () => state.executionRepository.findById(record.id),
     history: () => state.executionRepository.listCheckpoints(scope, ""),

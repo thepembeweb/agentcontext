@@ -18,5 +18,6 @@ export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
 export * from "./connector-scope";
+export * from "./aws-connector";
 export * from "./agent-composition";
 export * from "./model-gateway";

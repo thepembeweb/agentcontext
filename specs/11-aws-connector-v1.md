@@ -39,5 +39,7 @@ M7: production threat model, operational security, revocation/rotation, monitori
 - Audit attribution preserved even when AWS role is shared.
 - Production policy and CloudFormation template reviewed and integration-tested in controlled AWS accounts before release.
 
+The [M3.8 simulated AWS connector implementation](../docs/milestone-3/m3.08-simulated-aws-connector.md) documents the offline verification contract, regional inventory, share revisions and protected dispatch evidence.
+
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).

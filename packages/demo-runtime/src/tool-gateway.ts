@@ -1,5 +1,5 @@
 import { ProtectedToolGateway, ToolRegistry, type ToolGatewayDependencies } from "@agentcontext/application/execution";
-import { SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
+import { SyntheticMetricsAdapter, syntheticCheckoutResource } from "@agentcontext/adapters-mock/execution";
 import { ToolArgumentsDto, CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 
@@ -11,7 +11,7 @@ export const metricsRegistration: ExecutableTool = {
   tool: { id: "lambda-metrics", version: 1 },
   inputSchema: { id: "schema-lambda-metrics-input", version: 1 }, outputSchema: { id: "schema-lambda-metrics-output", version: 1 },
   adapterId: "synthetic-checkout-metrics", provider: "aws", capability: "cloudwatch:metrics", capabilities: ["external-read", "monitoring"],
-  resource: { id: "arn:aws:lambda:eu-west-1:000000000000:function:checkout", region: "eu-west-1" },
+  resource: syntheticCheckoutResource,
   accepts: args => args.functionName === "checkout",
   rawOutput: SyntheticMetricsEnvelopeDto,
   project: value => {

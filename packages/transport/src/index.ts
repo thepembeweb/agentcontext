@@ -15,6 +15,8 @@ import { workspaceOperations } from "./operations/workspaces";
 import { governanceOperations } from "./operations/governance";
 import { knowledgeOperations } from "./operations/knowledge";
 import { sourceOperations } from "./operations/sources";
+import { awsOperations } from "./operations/aws-connectors";
+import type { AwsConnectorService } from "@agentcontext/application";
 import { ingestionOperations } from "./operations/ingestion";
 import { refineryOperations } from "./operations/refinery";
 import { publicationOperations } from "./operations/publication";
@@ -57,6 +59,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
+  awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
   retrieval: () => Promise<RetrievalService>;
@@ -70,7 +73,8 @@ export interface TransportDependencies {
 export type Handler = (request: TransportRequest) => Promise<TransportResponse>;
 
 export function operationCoordinatesExecution(operation: Operation): boolean {
-  return operation === "runIngestionJob" || operation === "createRefinementSession" ||
+  return operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
+    operation === "runIngestionJob" || operation === "createRefinementSession" ||
     operation === "answerRefinementQuestion" || operation === "generateRefinementDraft";
 }
 
@@ -123,6 +127,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...retrievalOperations(deps.retrieval, deps.freshness, deps.authentication),
       ...evaluationOperations(deps.evaluation, deps.authentication),
       ...sourceOperations(deps.sources, deps.authentication),
+      ...awsOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;

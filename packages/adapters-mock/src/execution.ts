@@ -19,7 +19,9 @@ import type {
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
 export { SyntheticMetricsAdapter } from "./synthetic-metrics";
 export { InMemoryToolResults } from "./tool-result-store";
-export { SyntheticConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";
+export { ToolConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";
+export { InMemoryAwsConnectors } from "./aws-connectors";
+export { SyntheticAwsProvider, syntheticCheckoutResource } from "./aws-provider";
 export { SyntheticToolOperation } from "./synthetic-tool-operation";
 
 function copy<T>(value: T): T {

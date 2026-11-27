@@ -1519,6 +1519,15 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return revision === null || (Number.isSafeInteger(revision) && revision === this.state.accessRevision);
   }
 
+  currentAccessRevision() { return this.state.accessRevision; }
+
+  commitAwsConnectorEvent(event: AuditEvent, apply: () => void): void {
+    const entry = copyEvent(event);
+    if (!entry.id || this.state.auditEvents.has(entry.id)) throw new Error("Duplicate connector audit event");
+    apply();
+    this.state.auditEvents.set(entry.id, entry);
+  }
+
   private matchesKnowledgeProof(proof: AuthorisationWriteProof, clock: Clock): boolean {
     const now = clock.now().getTime();
     return this.matchesRevision(proof.revision) && Number.isFinite(now) &&
