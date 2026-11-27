@@ -1,6 +1,6 @@
 # Focused implementation package roadmap (M3–M7)
 
-Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/11/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
+Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/15/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
 
 ## M3 — Agent Framework
 
