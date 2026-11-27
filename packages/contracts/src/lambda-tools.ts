@@ -22,6 +22,15 @@ const relative = z.object({ minutes: uint.min(1).max(maxLambdaWindowMinutes) }).
 const window = z.union([absolute, relative]);
 const period = z.union([z.literal(60), z.literal(300), z.literal(900)]);
 const kind = z.enum(lambdaEventKinds);
+const coverage = z.object({
+  expectedMinutes: uint.min(1).max(maxLambdaWindowMinutes),
+  observedMinutes: uint.max(maxLambdaWindowMinutes),
+  complete: z.boolean()
+}).strict();
+function consistentCoverage(value: z.infer<typeof coverage>, expected: number) {
+  return value.expectedMinutes === expected && value.observedMinutes <= expected &&
+    value.complete === (value.observedMinutes === expected);
+}
 
 export const LambdaListInputDto = z.object({ region: region.optional() }).strict()
   .describe("List the eligible pinned Lambda inventory, optionally restricted to one region");
@@ -61,8 +70,7 @@ export const LambdaConfigOutputDto = evidence.extend({ resource: identity, confi
 const point = z.object({ start: utc, value: number.nullable(), observedMinutes: uint.max(15) }).strict();
 export const LambdaMetricsPayloadDto = z.object({
   datapoints: z.array(point).min(1).max(maxLambdaDatapoints),
-  summary: z.object({
-    complete: z.boolean(), expectedMinutes: uint.min(1).max(maxLambdaWindowMinutes), observedMinutes: uint.max(maxLambdaWindowMinutes),
+  summary: coverage.extend({
     value: number.nullable(), invocations: uint, errors: uint, errorRate: number.max(1).nullable()
   }).strict()
 }).strict();
@@ -75,14 +83,13 @@ export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).
   const periodMs = periodSeconds * 1000, minutes = periodSeconds / 60;
   const observed = datapoints.reduce((total, item) => total + item.observedMinutes, 0);
   if (!lambdaStatisticAllowed(metric, statistic) || value.unit !== (metric === "Duration" ? "Milliseconds" : "Count") ||
-      summary.expectedMinutes !== (to - from) / lambdaMinuteMs || summary.observedMinutes !== observed ||
-      summary.complete !== (observed === summary.expectedMinutes) || datapoints.length * periodMs !== to - from || from % periodMs !== 0 ||
+      !consistentCoverage(summary, (to - from) / lambdaMinuteMs) || summary.observedMinutes !== observed ||
+      datapoints.length * periodMs !== to - from || from % periodMs !== 0 ||
       summary.errors > summary.invocations ||
       (observed > 0 && metric === "Invocations" && summary.value !== summary.invocations) ||
       (observed > 0 && metric === "Errors" && summary.value !== summary.errors) || (!observed && (summary.invocations !== 0 || summary.value !== null)) ||
       (metric !== "Duration" && observed > 0 && summary.value === null) ||
       (metric !== "Duration" && summary.value !== null && !Number.isSafeInteger(summary.value)) ||
-      (metric === "Duration" && (summary.value === null) !== (summary.invocations === 0)) ||
       summary.errorRate !== (summary.complete && summary.invocations > 0 ? summary.errors / summary.invocations : null) ||
       datapoints.some((item, index) => Date.parse(item.start) !== from + index * periodMs || item.observedMinutes > minutes ||
         (item.observedMinutes === 0 && item.value !== null) ||
@@ -90,8 +97,17 @@ export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).
     ctx.addIssue({ code: "custom", message: "Inconsistent metric observation" });
   }
   const values = datapoints.flatMap(item => item.value === null ? [] : [item.value]);
-  if ((statistic === "Sum" && summary.value !== (values.length ? values.reduce((a, b) => a + b, 0) : null)) ||
-      (statistic === "Maximum" && summary.value !== (values.length ? Math.max(...values) : null))) {
+  const aggregate = summary.value;
+  if (metric === "Duration" && ((summary.invocations > 0) !== (values.length > 0) || summary.invocations < values.length)) {
+    ctx.addIssue({ code: "custom", message: "Duration observations contradict invocation count" });
+  }
+  const minimum = values.length ? Math.min(...values) : null;
+  const maximum = values.length ? Math.max(...values) : null;
+  const sum = values.reduce((total, current) => total + current, 0);
+  if ((statistic === "Sum" && (aggregate !== (values.length ? sum : null) || !Number.isSafeInteger(sum))) ||
+      (statistic === "Maximum" && aggregate !== maximum) ||
+      (statistic !== "Sum" && statistic !== "Maximum" && (minimum === null || maximum === null ?
+        aggregate !== null : aggregate === null || aggregate < minimum || aggregate > maximum))) {
     ctx.addIssue({ code: "custom", message: "Inconsistent metric aggregate" });
   }
 });
@@ -99,11 +115,22 @@ export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).
 const event = z.object({ eventId: z.string().regex(/^-?\d{1,15}-[a-z-]+$/u), timestamp: utc, category: kind,
   durationMs: number.nullable(), initializationMs: number.nullable(), memoryUsedMb: uint.nullable() }).strict();
 const rawEvent = event.extend({ rawMessage: z.string().max(600) }).strict();
-export const LambdaLogsPayloadDto = z.object({ events: z.array(rawEvent).max(maxLambdaLogEvents), truncated: z.boolean() }).strict();
-export const LambdaLogsOutputDto = evidence.extend({
-  resource: identity, window: absolute, events: z.array(event).max(maxLambdaLogEvents), truncated: z.boolean()
-}).strict().refine(value => value.events.every((item, index) =>
-  item.eventId === `${Date.parse(item.timestamp)}-${item.category}` &&
-  Date.parse(item.timestamp) >= Date.parse(value.window.start) && Date.parse(item.timestamp) < Date.parse(value.window.end) &&
-  (index === 0 || [value.events[index - 1]!.timestamp, value.events[index - 1]!.eventId].join("/") < [item.timestamp, item.eventId].join("/"))));
+const logObservation = z.object({ coverage, truncated: z.boolean() }).strict();
+export const LambdaLogsPayloadDto = logObservation.extend({ events: z.array(rawEvent).max(maxLambdaLogEvents) });
+export const LambdaLogsOutputDto = evidence.merge(logObservation).extend({
+  resource: identity, window: absolute, events: z.array(event).max(maxLambdaLogEvents)
+}).strict().superRefine((value, ctx) => {
+  const start = Date.parse(value.window.start), end = Date.parse(value.window.end);
+  const eventMinutes = new Set(value.events.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs)));
+  if (!consistentCoverage(value.coverage, (end - start) / lambdaMinuteMs) ||
+      eventMinutes.size > value.coverage.observedMinutes || (value.truncated && !value.events.length)) {
+    ctx.addIssue({ code: "custom", path: ["coverage"], message: "Inconsistent log observation coverage" });
+  }
+  if (!value.events.every((item, index) => {
+    const timestamp = Date.parse(item.timestamp);
+    const prior = value.events[index - 1];
+    return item.eventId === `${timestamp}-${item.category}` && timestamp >= start && timestamp < end &&
+      (!prior || prior.timestamp < item.timestamp || (prior.timestamp === item.timestamp && prior.eventId < item.eventId));
+  })) ctx.addIssue({ code: "custom", path: ["events"], message: "Log events must be ordered and inside the requested window" });
+});
 export const LambdaLibraryAcknowledgementDto = z.object({ complete: z.literal(true) }).strict();

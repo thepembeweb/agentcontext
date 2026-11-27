@@ -77,12 +77,12 @@ export function lambdaExecutables(provider: LambdaDataProvider) {
     raw: LambdaLogsPayloadDto,
     project(raw: unknown, request: ToolAdapterRequest) {
       const { window: input, limit, category } = LambdaLogsInputDto.parse(request.arguments);
-      const { events, truncated } = LambdaLogsPayloadDto.parse(raw);
+      const { events, truncated, coverage } = LambdaLogsPayloadDto.parse(raw);
       if (events.length > limit || (truncated && events.length !== limit) || events.some(event => category && event.category !== category)) {
         throw new ToolGatewayError("INVALID_OUTPUT");
       }
       return { ...evidence("logs", request), resource: identity(request.resource.id, request.resource.region),
-        window: anchoredLambdaWindow(input, request.observedAt), truncated,
+        window: anchoredLambdaWindow(input, request.observedAt), truncated, coverage,
         events: events.map(({ eventId, timestamp, category, durationMs, initializationMs, memoryUsedMb }) =>
           ({ eventId, timestamp, category, durationMs, initializationMs, memoryUsedMb })) };
     }

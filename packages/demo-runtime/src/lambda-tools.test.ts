@@ -100,6 +100,24 @@ describe("synthetic Lambda evidence", () => {
       resource: scope.resource, synthetic: true, dataset: "synthetic-lambda-v1", observedAt, unit: "Count" }).success).toBe(true);
   });
 
+  it.each([
+    ["count sum", "Throttles", "Sum"],
+    ["maximum", "ConcurrentExecutions", "Maximum"],
+    ["denominator", "Errors", "Sum"],
+    ["unsafe count", "Invocations", "Sum"]
+  ] as const)("preserves exact %s validation alongside duration bounds", async (fault, metric, statistic) => {
+    const scope = context("cloudwatch:metrics", "order-processing", "us-east-1");
+    const request = { ...query, metric, statistic, window: from("01:00", "01:15") };
+    const payload = await provider.metrics(scope, request);
+    const output = { ...request, ...payload, tool: { id: "lambda-metrics", version: 2 }, resource: scope.resource,
+      synthetic: true, dataset: "synthetic-lambda-v1", observedAt, unit: "Count" };
+    expect(LambdaMetricsV2OutputDto.safeParse(output).success).toBe(true);
+    if (fault === "denominator") output.summary.errorRate = 0;
+    else if (fault === "unsafe count") output.datapoints[0]!.value = Number.MAX_SAFE_INTEGER + 1;
+    else output.summary.value = output.summary.value! + 1;
+    expect(LambdaMetricsV2OutputDto.safeParse(output).success).toBe(false);
+  });
+
   it("distinguishes missing from observed zero and exposes archive concurrency pressure", async () => {
     const scope = context("cloudwatch:metrics", "archive", "us-west-2");
     const invoke = { ...query, metric: "Invocations", statistic: "Sum", window: from("00:55", "01:05") } as const;
@@ -117,13 +135,53 @@ describe("synthetic Lambda evidence", () => {
     expect(anchoredLambdaWindow({ minutes: 15 }, "2026-01-01T01:04:59.000Z", 300)).toEqual(from("00:45", "01:00"));
     const window = from("01:00", "01:15");
     const order = context("cloudwatch:logs", "order-processing", "us-east-1");
-    const actual = LambdaLogsPayloadDto.parse(await provider.logs(order, { window, limit: 2, category: "timeout" }));
+    const actual = LambdaLogsPayloadDto.parse(await provider.logs(order, { window, limit: 2, category: "application-timeout" }));
     expect(actual).toMatchObject({ truncated: true, events: [
-      { timestamp: "2026-01-01T01:00:00.000Z", category: "timeout" }, { timestamp: "2026-01-01T01:05:00.000Z", category: "timeout" }
+      { timestamp: "2026-01-01T01:00:00.000Z", category: "application-timeout" }, { timestamp: "2026-01-01T01:05:00.000Z", category: "application-timeout" }
     ] });
     expect(actual.events[0]?.rawMessage).toContain("DEMO_SECRET_SHAPED_MARKER");
     const archive = context("cloudwatch:logs", "archive", "us-west-2");
-    expect(await provider.logs(archive, { window: from("01:00", "01:10"), limit: 3 })).toEqual({ events: [], truncated: false });
+    expect(await provider.logs(archive, { window: from("01:00", "01:10"), limit: 3 })).toEqual({
+      events: [], truncated: false, coverage: { expectedMinutes: 10, observedMinutes: 10, complete: true }
+    });
+  });
+
+  it.each([
+    ["complete with matching events", "00:00", "00:01", 12, undefined, 1, true, 3, false],
+    ["complete with observed zero", "01:00", "01:10", 12, undefined, 10, true, 0, false],
+    ["entirely missing", "00:45", "01:00", 12, undefined, 0, false, 0, false],
+    ["partial with zero matches", "00:55", "01:05", 12, undefined, 5, false, 0, false],
+    ["complete with a filter excluding all events", "00:00", "00:04", 12, "application-timeout", 4, true, 0, false],
+    ["complete with a limit reached early", "00:00", "00:10", 1, "report", 10, true, 1, true],
+    ["partially observed with a limit reached early", "00:40", "01:05", 1, "report", 10, false, 1, true]
+  ] as const)("reports log coverage for %s", async (_case, start, end, limit, category, observed, complete, count, truncated) => {
+    const scope = context("cloudwatch:logs", "archive", "us-west-2");
+    const window = from(start, end);
+    const request = { window, limit, category };
+    const result = LambdaLogsPayloadDto.parse(await provider.logs(scope, request));
+    expect(result.coverage).toEqual({
+      expectedMinutes: (Date.parse(window.end) - Date.parse(window.start)) / 60_000, observedMinutes: observed, complete
+    });
+    expect(result.events).toHaveLength(count);
+    expect(result.truncated).toBe(truncated);
+    expect(await provider.logs(scope, request)).toEqual(result);
+  });
+
+  it.each([
+    ["observed zero", "01:00", "01:10", 10, true, [null, null]],
+    ["missing", "00:50", "01:00", 0, false, [null, null]],
+    ["partial", "00:40", "00:50", 5, false, [expect.any(Number), null]]
+  ] as const)("preserves %s duration observations", async (_case, start, end, observedMinutes, complete, values) => {
+    const scope = context("cloudwatch:metrics", "archive", "us-west-2");
+    const request = { ...query, window: from(start, end) };
+    const payload = await provider.metrics(scope, request);
+    const { summary, datapoints } = LambdaMetricsV2OutputDto.parse({
+      ...request, ...payload, synthetic: true, dataset: "synthetic-lambda-v1", observedAt,
+      tool: { id: "lambda-metrics", version: 2 }, resource: scope.resource, unit: "Milliseconds"
+    });
+    expect(summary).toMatchObject({ expectedMinutes: 10, observedMinutes, complete });
+    expect(datapoints.map(row => row.value)).toEqual(values);
+    expect(summary.value === null).toBe(summary.invocations === 0);
   });
 
   it("supplies per-resource configuration, explicit gaps and a time-correlated fixture change", async () => {

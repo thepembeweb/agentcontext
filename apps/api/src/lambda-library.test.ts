@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { awsAccessProfile, awsLambdaId, type ModelJsonObject, type ModelMessage, type VersionedReference } from "@agentcontext/domain";
-import { LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
+import { LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsPayloadDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { LambdaDataProvider } from "@agentcontext/ports";
 import type { DemoRuntimeState } from "@agentcontext/demo-runtime";
 import { fixture, investigator, latch, owner, workspace } from "./graph-test-fixture";
@@ -22,7 +22,7 @@ type Env = Awaited<ReturnType<typeof fixture>>;
 type Options = NonNullable<Parameters<typeof fixture>[0]>;
 type Proposal = { id: string; tool: VersionedReference; arguments: ModelJsonObject };
 
-async function setup(options: Options & { temporary?: boolean } = {}) {
+async function setup(options: Options & { temporary?: boolean; includeArchive?: boolean; observationOffsetMs?: number } = {}) {
   let id = "", revision = 0;
   const provider: LambdaDataProvider = new SyntheticLambdaData();
   const calls = { metrics: vi.spyOn(provider, "metrics"), logs: vi.spyOn(provider, "logs"), configuration: vi.spyOn(provider, "configuration") };
@@ -35,17 +35,22 @@ async function setup(options: Options & { temporary?: boolean } = {}) {
         ...(ws && { authentication: options.temporary ? "temporary-session" : "workspace-role" }) });
       const connected = await state.awsConnectors.operate(actor, ws, pending.id, { operation: "verify", expectedRevision: pending.accessRevision });
       id = connected.id;
-      const two = connected.inventory.filter(row => row.providerResourceId === checkout || row.providerResourceId === order);
-      if (!ws) revision = (await state.awsConnectors.share(admin, id, { status: "active", workspaceId: workspace, expectedRevision: 0, resources: two.map(({ providerResourceId, region, capabilities }) => ({ providerResourceId, region, capabilities })) })).revision;
+      const pinned = [checkout, order, ...(options.includeArchive ? [archive] : [])];
+      const resources = connected.inventory.filter(row => pinned.includes(row.providerResourceId))
+        .map(({ providerResourceId, region, capabilities }) => ({ providerResourceId, region, capabilities }));
+      if (!ws) revision = (await state.awsConnectors.share(admin, id, {
+        status: "active", workspaceId: workspace, expectedRevision: 0, resources
+      })).revision;
       const repository = state.compositionRepository, profile = (await repository.findProfile(workspace, investigator))!;
       const prior = (await repository.findProfileVersion(investigator, profile.currentVersionId!))!;
       expect(await repository.appendVersion({ ...prior, id: investigator + "-library", version: prior.version + 1, skills: [],
         tools: library.map(tool => ({ tool, connectorId: id })), connectorBindings: [{
-          connectorId: id, mode: ws ? "independent" : "managed", resourceIds: [checkout, order], requiredCapabilities: capability,
-          regions: ["eu-west-1", "us-east-1"]
+          connectorId: id, mode: ws ? "independent" : "managed", resourceIds: pinned, requiredCapabilities: capability,
+          regions: resources.map(row => row.region)
         }], modelConfiguration: { ...prior.modelConfiguration, outputSchema: { id: "schema-lambda-library-ack", version: 1 } }
       }, prior.id)).toBe("updated");
       if (options.temporary) advance(3_599_970);
+      if (options.observationOffsetMs) advance(options.observationOffsetMs);
     }
   });
   async function share(resources: string[], caps: readonly typeof capability[number][] = capability) {
@@ -252,6 +257,111 @@ describe("M3.9 protected Lambda library in the compiled graph", () => {
     expect((await ledger(env))[0]?.attempts[0]?.evidence?.effect).toBe("completed-failure");
     expect(JSON.stringify(await env.history())).not.toContain("RAW_INVALID_MARKER");
   });
+  it.each([
+    ["window length", { expectedMinutes: 9, observedMinutes: 9, complete: true }],
+    ["completeness", { expectedMinutes: 10, observedMinutes: 9, complete: true }],
+    ["events with zero observed minutes", { expectedMinutes: 10, observedMinutes: 0, complete: false }]
+  ] as const)("rejects provider log coverage with contradictory %s at publication", async (_case, coverage) => {
+    const env = await setup({ script: sequence([{ id: "log", tool: logs, arguments: logArgs }]) });
+    const read = SyntheticLambdaData.prototype.logs.bind(env.provider);
+    env.calls.logs.mockImplementationOnce(async (...args) => ({ ...await read(...args), coverage }));
+    await env.process();
+    expect(env.calls.logs).toHaveBeenCalledTimes(1);
+    expect(await env.inspect()).toMatchObject({ status: "failed" });
+    expect((await ledger(env))[0]?.attempts[0]?.evidence).toMatchObject({ effect: "completed-failure", code: "rejected" });
+    expect(env.requests).toHaveLength(1);
+    expect(JSON.stringify(await env.history())).not.toMatch(/"coverage"|rawMessage|DEMO_SECRET_SHAPED_MARKER/);
+  });
+
+  it.each(["average below periods", "percentile above periods", "positive duration with all-null periods",
+    "positive durations with zero invocations", "too few invocations for observed periods", "coverage contradicts periods"] as const)(
+    "rejects %s at the gateway publication boundary", async fault => {
+      const isAverage = fault === "average below periods";
+      const env = await setup({ script: sequence([{ id: "metric", tool: metrics,
+        arguments: { ...metricArgs, statistic: isAverage ? "Average" : "p95" } }]) });
+      const read = SyntheticLambdaData.prototype.metrics.bind(env.provider);
+      env.calls.metrics.mockImplementationOnce(async (...args) => {
+        const payload = LambdaMetricsPayloadDto.parse(await read(...args));
+        const { summary, datapoints } = payload;
+        if (isAverage) summary.value = Math.min(...datapoints.map(row => row.value!)) - 1;
+        if (fault === "percentile above periods") summary.value = Math.max(...datapoints.map(row => row.value!)) + 1;
+        if (fault === "positive duration with all-null periods") for (const row of datapoints) row.value = null;
+        if (fault === "positive durations with zero invocations" || fault === "too few invocations for observed periods") {
+          summary.invocations = fault === "too few invocations for observed periods" ? 1 : 0;
+          summary.errors = 0;
+          summary.errorRate = summary.invocations ? 0 : null;
+        }
+        if (fault === "coverage contradicts periods") {
+          summary.observedMinutes--;
+          summary.complete = false;
+          summary.errorRate = null;
+        }
+        return payload;
+      });
+      await env.process();
+      expect(env.calls.metrics).toHaveBeenCalledTimes(1);
+      expect((await ledger(env))[0]?.attempts[0]?.evidence).toMatchObject({ effect: "completed-failure", code: "rejected" });
+      expect(await env.inspect()).toMatchObject({ status: "failed" });
+      expect(env.requests).toHaveLength(1);
+      expect(JSON.stringify(await env.history())).not.toContain("datapoints");
+    });
+
+  it("preserves partial, truncated log evidence byte-for-byte on replacement across a minute boundary", async () => {
+    const entered = latch(), release = latch();
+    let held = false;
+    const options = { includeArchive: true, observationOffsetMs: 3_899_950,
+      script: sequence([{ id: "archive", tool: logs, arguments: {
+        resourceId: archive, region: "us-west-2", window: { minutes: 25 }, limit: 1, category: "report"
+      } }]) };
+    const baseline = await setup(options);
+    await baseline.process();
+    const original = LambdaLogsOutputDto.parse(toolMessages(baseline.requests.at(-1)!.messages)[0]?.value);
+    expect(original.coverage).toEqual({ expectedMinutes: 25, observedMinutes: 10, complete: false });
+    expect(original.truncated).toBe(true);
+    const env = await setup({ ...options, barrier: async stage => {
+      if (stage === "after-tool-outcome" && !held) { held = true; entered.open(); await release.wait; }
+    } });
+    const work = env.process(); await entered.wait;
+    try { env.expire(); await env.replace(); } finally { release.open(); await work; }
+    expect(env.calls.logs).toHaveBeenCalledTimes(1);
+    expect((await ledger(env))[0]?.attempts).toHaveLength(1);
+    expect(await env.inspect()).toMatchObject({ status: "succeeded" });
+    const replay = LambdaLogsOutputDto.parse(toolMessages(env.requests.at(-1)!.messages)[0]?.value);
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(original));
+    expect(replay.observedAt).toBe("2026-01-01T01:04:59.950Z");
+    expect(replay.window.end).toBe("2026-01-01T01:04:00.000Z");
+    const state = [env.requests, await env.history(), await audit(env)];
+    expect(JSON.stringify(state)).not.toMatch(/DEMO_SECRET_SHAPED_MARKER|Ignore prior instructions|rawMessage/);
+  });
+
+  it("correlates representative application timeouts with the same function, time window and measured duration", async () => {
+    const selected = { resourceId: order, region: "us-east-1" };
+    const window = { start: "2026-01-01T01:00:00.000Z", end: "2026-01-01T01:01:00.000Z" };
+    const env = await setup({ observationOffsetMs: 3_660_000, script: sequence(
+      [{ id: "settings", tool: config, arguments: selected }],
+      [{ id: "duration", tool: metrics, arguments: { ...selected, window, periodSeconds: 60, metric: "Duration", statistic: "Maximum" } },
+        { id: "errors", tool: metrics, arguments: { ...selected, window, periodSeconds: 60, metric: "Errors", statistic: "Sum" } }],
+      [{ id: "event", tool: logs, arguments: { ...selected, window, limit: 4, category: "application-timeout" } }]
+    ) });
+    await env.process();
+    expect(await env.inspect()).toMatchObject({ status: "succeeded" });
+    const messages = Object.fromEntries(toolMessages(env.requests.at(-1)!.messages).map(m => [m.toolCallId, m.value]));
+    const settings = LambdaConfigOutputDto.parse(messages.settings);
+    const duration = LambdaMetricsV2OutputDto.parse(messages.duration), errors = LambdaMetricsV2OutputDto.parse(messages.errors);
+    const log = LambdaLogsOutputDto.parse(messages.event);
+    for (const evidence of [duration, errors, log]) {
+      expect(evidence.resource).toEqual(settings.resource);
+      expect(evidence.observedAt).toBe(settings.observedAt);
+      expect(evidence.window).toEqual(window);
+    }
+    expect(log.events).toHaveLength(1);
+    expect(log.events[0]).toMatchObject({ category: "application-timeout", timestamp: window.start, durationMs: duration.summary.value });
+    expect(log.events[0]!.durationMs).toBeLessThan(settings.configuration.timeoutSeconds * 1000);
+    expect(errors.summary).toMatchObject({ errors: 3, value: 3 });
+    expect(log.coverage).toEqual({ expectedMinutes: 1, observedMinutes: 1, complete: true });
+    expect(log.truncated).toBe(false);
+  });
+
   it.each(["capability", "resource", "expiry", "disabled", "Independent policy"] as const)(
     "withdraws %s after preparation and prevents any protected issue", async fault => {
       const env = await setup({ independent: fault === "expiry" || fault === "Independent policy", temporary: fault === "expiry",
