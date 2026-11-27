@@ -18,3 +18,4 @@ export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
 export * from "./agent-composition";
+export * from "./model-gateway";

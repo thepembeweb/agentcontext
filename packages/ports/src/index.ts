@@ -5,6 +5,7 @@ import type {
 } from "@agentcontext/domain";
 
 export type * from "./agent-composition";
+export type * from "./model-gateway";
 
 export interface AgentReader {
   listByWorkspace(workspaceId: string): Promise<readonly Agent[]>;
