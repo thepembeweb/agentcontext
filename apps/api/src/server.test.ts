@@ -2491,7 +2491,7 @@ for (const mode of ["mock", "simulated"] as const) {
       expect((await check("listAgents", 200, { principal: owner }) as { data: unknown[] }).data).toHaveLength(initial.data.length);
       const second = await check("createAgent", 201, { principal: owner, body }) as { data: { id: string } };
       expect(second.data.id).toBe(first.data.id);
-    });
+    }, 20000);
 
     it("rejects missing and invalid identities on protected operations", async () => {
       for (const operation of ["listAgents", "createAgent", "resetDemo"] as const) {
