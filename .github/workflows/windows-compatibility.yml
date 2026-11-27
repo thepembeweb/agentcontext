@@ -1,0 +1,26 @@
+name: Windows Compatibility
+
+# Automatic Windows CI is temporarily disabled; run manually when needed.
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Owner bootstrap persistence
+        run: pnpm --filter @agentcontext/api exec vitest run src/bootstrap.test.ts
+      - name: Ingestion and line ending compatibility
+        run: pnpm --filter @agentcontext/application exec vitest run src/ingestion.test.ts
+      - name: Filesystem and architecture boundary checks
+        run: pnpm check:boundaries
