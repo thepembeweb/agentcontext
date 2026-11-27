@@ -250,6 +250,14 @@ export class SourceService {
   }
 
   async listSnapshots(actor: RequestActor, workspaceId: string, id: string): Promise<readonly SourceSnapshot[]> {
+    return (await this.listSnapshotsWithValidity(actor, workspaceId, id)).snapshots;
+  }
+
+  async listSnapshotsWithValidity(actor: RequestActor, workspaceId: string, id: string): Promise<{
+    snapshots: readonly SourceSnapshot[];
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
     await this.knowledgeScope(actor, workspaceId);
     const source = await this.source(workspaceId, id);
     const before = await this.requireSourceRead(actor, workspaceId, source);
@@ -268,8 +276,19 @@ export class SourceService {
     if (!Number.isFinite(now) || now < proof.evaluatedAt || (proof.validUntil !== null && proof.validUntil <= now)) {
       throw new AuthorisationStateChangedError();
     }
-    return snapshots.filter((_item, index) => first.allowed[index] && second.allowed[index] &&
-      (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now));
+    const authorisedIndexes = snapshots.flatMap((_snapshot, index) =>
+      first.allowed[index] && second.allowed[index] &&
+      (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now) ? [index] : []);
+    const authorised = authorisedIndexes.map((index) => snapshots[index]!);
+    const deadlines = [
+      proof.validUntil,
+      ...authorisedIndexes.flatMap((index) => [first.deadlines[index] ?? null, second.deadlines[index] ?? null])
+    ].filter((value): value is number => value !== null);
+    return {
+      snapshots: authorised,
+      accessRevision: proof.revision,
+      validUntil: deadlines.length ? Math.min(...deadlines) : null
+    };
   }
 
   async requireIngestionAccess(actor: RequestActor, workspaceId: string, sourceId: string, origin: KnowledgeSource,

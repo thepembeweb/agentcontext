@@ -186,7 +186,7 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
     workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const freshness = new KnowledgeFreshnessService({ knowledge, publications: identity.publication,
-    refinery: identity.refinery, sources: identity.sources, clock: options.clock });
+    refinery: identity.refinery, sources, clock: options.clock });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit

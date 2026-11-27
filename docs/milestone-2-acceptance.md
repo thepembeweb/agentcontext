@@ -57,7 +57,7 @@
 |---|---|
 | M2-R11 Provenance expiry fencing | Originating grant deadlines now flow through the provenance chain (`SourceService.filterIngestion` → `IngestionService.filterVisibleJobsWithValidity` → `RefineryService.filterDocumentProvenance` → `KnowledgeService.documentProvenanceValidity`) and join the combined reviewer and publisher proofs in `PublicationService.publish`; the store's `matchesKnowledgeProof` enforces the earliest deadline atomically at the publication commit. Unit tests in `publication.test.ts` verify deadline combination and expiry between provenance validation and commit |
 | M2-R12 Multi-resource freshness | Each source persists `currentSnapshotIds` (the snapshot membership of its last successful synchronisation, validated by the store); freshness compares per stable `externalResourceId` and reports `changedResourceIds`, `addedResourceIds` and `removedResourceIds` instead of relying on one latest snapshot hash. Unit test in `freshness.test.ts` plus the end-to-end collection-source HTTP regression "detects changed, added and removed source resources by stable identifier" in both modes |
-| M2-R13 Freshness response authorisation | `KnowledgeFreshnessService.overview` revalidates the access revision, the authorised document set (signature comparison re-evaluating grant expiry and the full provenance chain) and provenance grant deadlines after the asynchronous computation; eligibility changes rerun the calculation and persistent instability fails closed, so metadata from inaccessible source resources is never returned. Unit tests cover rerun, flapping fail-closed and expired provenance grants |
+| M2-R13 Freshness response authorisation | `KnowledgeFreshnessService` obtains snapshots only through `SourceService.listSnapshotsWithValidity`, which applies source and per-snapshot access checks and returns the access revision and earliest applicable grant deadline. Freshness filters published references to that authorised snapshot set, then re-reads and compares the authorised source and snapshot set before returning; changed eligibility reruns and persistent instability fails closed. The focused `freshness.test.ts` regression keeps the published document accessible while a newly acquired source resource becomes inaccessible between calculation and final revalidation, and verifies that its identifiers, timestamp and freshness indicators are absent. Existing tests also cover access-set changes, flapping, and expired originating grants. |
 
 ## Test counts (local, this revision)
 
@@ -65,7 +65,7 @@
 |---|---|
 | `@agentcontext/contracts` unit | 14 passed |
 | `@agentcontext/adapters-mock` unit | 32 passed |
-| `@agentcontext/application` unit | 108 passed |
+| `@agentcontext/application` unit | 110 passed |
 | `@agentcontext/demo-runtime` | 35 passed |
 | `@agentcontext/agent-framework` | 3 passed |
 | `@agentcontext/api` shared HTTP contract (mock + simulated) | 122 passed |

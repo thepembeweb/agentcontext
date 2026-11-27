@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { KnowledgeDocument, KnowledgeSource, Publication, RefineryRecord, SourceSnapshot } from "@agentcontext/domain";
-import type { PublicationDirectory, RefineryDirectory, SourceDirectory } from "@agentcontext/ports";
+import type { PublicationDirectory, RefineryDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
 import { KnowledgeFreshnessService } from "./freshness";
 import type { KnowledgeService } from "./knowledge";
+import type { SourceService } from "./sources";
 import type { RequestActor } from "./workspaces";
 
 const timestamp = "2026-11-25T19:53:57.589Z";
@@ -48,8 +49,13 @@ const source = {
 const record = { session: { id: "session", workspaceId: "ws", sourceSnapshotIds: ["snap-a1", "snap-b1"] },
   ingestionJobId: "job" } as unknown as RefineryRecord;
 
-function service(snapshotsPerCall: readonly (readonly KnowledgeDocument[])[], validUntil: number | null = null) {
+function service(snapshotsPerCall: readonly (readonly KnowledgeDocument[])[], validUntil: number | null = null,
+  sourceOptions: {
+    source?: KnowledgeSource;
+    listSnapshotsWithValidity?: SourceService["listSnapshotsWithValidity"];
+  } = {}) {
   let call = 0;
+  const sourceValue = sourceOptions.source ?? source;
   return new KnowledgeFreshnessService({
     knowledge: {
       retrievalSnapshot: async () => ({
@@ -63,7 +69,11 @@ function service(snapshotsPerCall: readonly (readonly KnowledgeDocument[])[], va
     publications: { listReviews: async () => [], findReview: async () => null,
       listPublications: async () => [publication], listAllPublications: async () => [publication] } as PublicationDirectory,
     refinery: { list: async () => [record], find: async () => record } as RefineryDirectory,
-    sources: { findSource: async () => source, listSnapshots: async () => snapshots } as unknown as SourceDirectory,
+    sources: {
+      getSource: async () => sourceValue,
+      listSnapshotsWithValidity: sourceOptions.listSnapshotsWithValidity ??
+        (async () => ({ snapshots, accessRevision: 7, validUntil: null }))
+    } as Pick<SourceService, "getSource" | "listSnapshotsWithValidity">,
     clock: { now: () => new Date(later) }
   });
 }
@@ -82,6 +92,39 @@ describe("multi-resource source freshness", () => {
     // The globally latest snapshot alone no longer drives the comparison.
     expect(entry?.source?.latestSnapshotId).toBe("snap-c1");
   });
+
+  it("omits a newly acquired snapshot when its resource access is denied", async () => {
+    const secretCapturedAt = "2026-11-25T21:53:57.589Z";
+    const newlyAcquired = snapshot("snap-secret", "resource-secret", "e".repeat(64), secretCapturedAt);
+    const currentSource = { ...source, currentSnapshotIds: ["snap-a2", "snap-b1", newlyAcquired.id] };
+    let read = 0;
+    const authorizedSnapshots = async () => ({
+      // Final authorisation denies the new resource while the published document remains accessible.
+      snapshots: read++ === 0 ? [...snapshots, newlyAcquired] : snapshots,
+      accessRevision: 7,
+      validUntil: null
+    });
+
+    const overview = await service([[document]], null, {
+      source: currentSource,
+      listSnapshotsWithValidity: authorizedSnapshots
+    }).overview(actor, "ws");
+
+    expect(overview).toHaveLength(1);
+    expect(overview[0]?.documentId).toBe(document.id);
+    expect(overview[0]?.source).toMatchObject({
+      latestSnapshotId: "snap-c1",
+      latestSnapshotCapturedAt: later,
+      publishedSnapshotIds: ["snap-a1", "snap-b1"],
+      changedResourceIds: ["resource-a"],
+      addedResourceIds: [],
+      removedResourceIds: [],
+      hasNewerSourceMaterial: true
+    });
+    expect(JSON.stringify(overview[0]?.source)).not.toContain("resource-secret");
+    expect(JSON.stringify(overview[0]?.source)).not.toContain("snap-secret");
+    expect(read).toBe(4);
+  });
 });
 
 describe("freshness response authorisation", () => {
@@ -99,5 +142,12 @@ describe("freshness response authorisation", () => {
     const expired = Date.parse(later) - 1;
     await expect(service([[document]], expired).overview(actor, "ws"))
       .rejects.toBeInstanceOf(AuthorisationStateChangedError);
+  });
+
+  it("fails closed when a source snapshot grant has expired", async () => {
+    const expired = Date.parse(later) - 1;
+    await expect(service([[document]], null, {
+      listSnapshotsWithValidity: async () => ({ snapshots, accessRevision: 7, validUntil: expired })
+    }).overview(actor, "ws")).rejects.toBeInstanceOf(AuthorisationStateChangedError);
   });
 });

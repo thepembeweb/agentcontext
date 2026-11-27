@@ -287,7 +287,7 @@ Import synthetic Confluence source, identify missing timeout rationale, intervie
 - [x] M2-F07: Final acceptance evidence recorded on the pull request.
 - [x] M2-R11: Combine originating provenance grant deadlines into publication-time reviewer and publisher proofs and enforce them atomically at transaction commit.
 - [x] M2-R12: Compare freshness per stable source resource identifier using persisted sync membership; report changed, added and removed resources.
-- [x] M2-R13: Revalidate access revisions, grant expiry and the authorised document set after asynchronous freshness computation; rerun or fail closed without exposing inaccessible source metadata.
+- [x] M2-R13: Read freshness snapshots through the existing source authorisation service; revalidate the authorised source and snapshot set, access revisions and grant expiry after asynchronous computation; rerun or fail closed without exposing inaccessible snapshot metadata.
 - [ ] Run required Linux and Windows hosted CI and obtain independent final approval.
 
 M2-001 through M2-010, the close-out findings M2-F01 through M2-F06 and the

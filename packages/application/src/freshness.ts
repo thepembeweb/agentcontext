@@ -1,10 +1,23 @@
-import type { KnowledgeDocument, KnowledgeDocumentFreshness, Publication, SourceSnapshot } from "@agentcontext/domain";
-import type { Clock, PublicationDirectory, RefineryDirectory, SourceDirectory } from "@agentcontext/ports";
+import type { KnowledgeDocument, KnowledgeDocumentFreshness, KnowledgeSource, Publication, SourceSnapshot } from "@agentcontext/domain";
+import type { Clock, PublicationDirectory, RefineryDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
 import type { KnowledgeService } from "./knowledge";
-import type { RequestActor } from "./workspaces";
+import type { SourceService } from "./sources";
+import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1000;
+
+type SnapshotAuthorisation = Awaited<ReturnType<SourceService["listSnapshotsWithValidity"]>>;
+type SourceAccessCheck = {
+  source: KnowledgeSource;
+  snapshots: readonly SourceSnapshot[];
+  accessRevision: number;
+  validUntil: number | null;
+};
+type SourceFreshnessResult = {
+  freshness: KnowledgeDocumentFreshness["source"];
+  accessCheck: SourceAccessCheck | null;
+};
 
 function latestSnapshot(snapshots: readonly SourceSnapshot[]): SourceSnapshot | null {
   return snapshots.reduce<SourceSnapshot | null>((latest, candidate) =>
@@ -29,6 +42,13 @@ function byResource(snapshots: ReadonlyMap<string, SourceSnapshot>,
   }));
 }
 
+function snapshotSignature(snapshots: readonly SourceSnapshot[]): string {
+  return JSON.stringify(snapshots
+    .map(({ id, externalResourceId, contentHash, capturedAt, metadata }) =>
+      [id, externalResourceId, contentHash, capturedAt, metadata])
+    .sort((left, right) => String(left[0]).localeCompare(String(right[0]))));
+}
+
 /**
  * Deterministic, source-aware freshness over the actor's authorised documents. It compares the
  * last successfully synchronised snapshot of each stable source resource with the snapshots the
@@ -41,7 +61,7 @@ export class KnowledgeFreshnessService {
     knowledge: KnowledgeService;
     publications: PublicationDirectory;
     refinery: RefineryDirectory;
-    sources: SourceDirectory;
+    sources: Pick<SourceService, "getSource" | "listSnapshotsWithValidity">;
     clock: Clock;
   }) {}
 
@@ -71,6 +91,7 @@ export class KnowledgeFreshnessService {
     const intervals = new Map(collections.map((collection) => [collection.id, collection.reviewIntervalDays] as const));
     const now = this.deps.clock.now();
     const overview: KnowledgeDocumentFreshness[] = [];
+    const sourceChecks: SourceAccessCheck[] = [];
     for (const document of initial.documents) {
       const publication = publishedPublication(publications.filter((item) => item.workspaceId === workspaceId), document);
       const publishedAt = publication?.publishedAt ?? null;
@@ -78,6 +99,9 @@ export class KnowledgeFreshnessService {
       const reviewDueAt = publishedAt !== null && reviewIntervalDays !== null
         ? new Date(Date.parse(publishedAt) + reviewIntervalDays * DAY_MILLISECONDS).toISOString()
         : null;
+      const source = await this.sourceFreshness(actor, workspaceId, document, sessions);
+      if (!source) return null;
+      if (source.accessCheck) sourceChecks.push(source.accessCheck);
       overview.push({
         documentId: document.id,
         title: document.title,
@@ -91,18 +115,38 @@ export class KnowledgeFreshnessService {
         reviewIntervalDays,
         reviewDueAt,
         reviewOverdue: reviewDueAt !== null && now.toISOString() >= reviewDueAt,
-        source: await this.sourceFreshness(workspaceId, document, sessions)
+        source: source.freshness
       });
     }
+    const sourceValidityDeadlines: number[] = [];
+    for (const check of sourceChecks) {
+      let currentSource: KnowledgeSource;
+      let currentSnapshots: SnapshotAuthorisation;
+      try {
+        currentSource = await this.deps.sources.getSource(actor, workspaceId, check.source.id);
+        currentSnapshots = await this.deps.sources.listSnapshotsWithValidity(actor, workspaceId, check.source.id);
+      } catch (error) {
+        if (error instanceof PlatformNotFoundError || error instanceof PlatformConflictError) return null;
+        throw error;
+      }
+      if (JSON.stringify(currentSource) !== JSON.stringify(check.source) ||
+          currentSnapshots.accessRevision !== check.accessRevision ||
+          snapshotSignature(currentSnapshots.snapshots) !== snapshotSignature(check.snapshots)) {
+        return null;
+      }
+      if (currentSnapshots.validUntil !== null) sourceValidityDeadlines.push(currentSnapshots.validUntil);
+    }
     // Revalidate protected document and source metadata after the asynchronous reads above: the
-    // access revision, the authorised document set (which re-evaluates grant expiry and the full
-    // source provenance chain for newly acquired snapshots) and any provenance grant deadline.
+    // access revision, authorised document set, source snapshots and all applicable grant deadlines.
     const final = await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
     const after = this.deps.clock.now().getTime();
     if (final.accessRevision !== initial.accessRevision ||
         this.signature(final.documents) !== this.signature(initial.documents) ||
         (initial.validUntil !== null && initial.validUntil <= after) ||
-        (final.validUntil !== null && final.validUntil <= after)) {
+        (final.validUntil !== null && final.validUntil <= after) ||
+        sourceChecks.some((check) => check.accessRevision !== initial.accessRevision ||
+          (check.validUntil !== null && check.validUntil <= after)) ||
+        sourceValidityDeadlines.some((deadline) => deadline <= after)) {
       return null;
     }
     return overview;
@@ -116,20 +160,27 @@ export class KnowledgeFreshnessService {
       .sort((left, right) => String(left[0]).localeCompare(String(right[0]))));
   }
 
-  private async sourceFreshness(workspaceId: string, document: KnowledgeDocument,
+  private async sourceFreshness(actor: RequestActor, workspaceId: string, document: KnowledgeDocument,
     sessions: ReadonlyMap<string, { session: { sourceSnapshotIds: string[] } }>):
-    Promise<KnowledgeDocumentFreshness["source"]> {
-    if (!document.refinerySource) return null;
-    // Provenance authorisation already admitted this document, so its originating source metadata
-    // is visible to the actor through the same chain used for retrieval; the final revalidation in
-    // compute() fails closed if that chain changes while this runs.
-    const source = await this.deps.sources.findSource(workspaceId, document.refinerySource.sourceId);
-    if (!source) return null;
-    const snapshots = await this.deps.sources.listSnapshots(workspaceId, source.id);
+    Promise<SourceFreshnessResult | null> {
+    if (!document.refinerySource) return { freshness: null, accessCheck: null };
+    let source: KnowledgeSource;
+    let snapshotAccess: SnapshotAuthorisation;
+    try {
+      source = await this.deps.sources.getSource(actor, workspaceId, document.refinerySource.sourceId);
+      snapshotAccess = await this.deps.sources.listSnapshotsWithValidity(actor, workspaceId, source.id);
+    } catch (error) {
+      if (error instanceof PlatformNotFoundError) return { freshness: null, accessCheck: null };
+      if (error instanceof PlatformConflictError) return null;
+      throw error;
+    }
+    if (snapshotAccess.validUntil !== null && snapshotAccess.validUntil <= this.deps.clock.now().getTime()) return null;
+    const snapshots = snapshotAccess.snapshots;
     const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot] as const));
-    const publishedSnapshotIds = document.publishedRevisionId !== null
-      ? [...(sessions.get(document.refinerySource.sessionId)?.session.sourceSnapshotIds ?? [])]
+    const referencedSnapshotIds = document.publishedRevisionId !== null
+      ? sessions.get(document.refinerySource.sessionId)?.session.sourceSnapshotIds ?? []
       : [];
+    const publishedSnapshotIds = referencedSnapshotIds.filter((id) => snapshotsById.has(id));
     // Compare by stable resource identifier: each resource's snapshot at the last successful
     // synchronisation against the snapshot the published revision was refined from.
     const published = byResource(snapshotsById, publishedSnapshotIds);
@@ -142,16 +193,24 @@ export class KnowledgeFreshnessService {
     const removedResourceIds = [...published.keys()].filter((resourceId) => !current.has(resourceId)).sort();
     const latest = latestSnapshot(snapshots);
     return {
-      sourceId: source.id,
-      lastSuccessfulSyncAt: source.lastSuccessfulSyncAt,
-      latestSnapshotId: latest?.id ?? null,
-      latestSnapshotCapturedAt: latest?.capturedAt ?? null,
-      publishedSnapshotIds,
-      changedResourceIds,
-      addedResourceIds,
-      removedResourceIds,
-      hasNewerSourceMaterial: publishedSnapshotIds.length > 0 && source.lastSuccessfulSyncAt !== null &&
-        (changedResourceIds.length > 0 || addedResourceIds.length > 0 || removedResourceIds.length > 0)
+      freshness: {
+        sourceId: source.id,
+        lastSuccessfulSyncAt: source.lastSuccessfulSyncAt,
+        latestSnapshotId: latest?.id ?? null,
+        latestSnapshotCapturedAt: latest?.capturedAt ?? null,
+        publishedSnapshotIds,
+        changedResourceIds,
+        addedResourceIds,
+        removedResourceIds,
+        hasNewerSourceMaterial: publishedSnapshotIds.length > 0 && source.lastSuccessfulSyncAt !== null &&
+          (changedResourceIds.length > 0 || addedResourceIds.length > 0 || removedResourceIds.length > 0)
+      },
+      accessCheck: {
+        source,
+        snapshots,
+        accessRevision: snapshotAccess.accessRevision,
+        validUntil: snapshotAccess.validUntil
+      }
     };
   }
 }
