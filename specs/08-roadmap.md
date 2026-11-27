@@ -26,3 +26,6 @@ M3 simulated execution planes, queue/checkpoints/leases/ledger; M4 approval and 
 
 ## Focused implementation packages
 M3–M7 are delivered through the 55 focused assignments in [package roadmap](14-implementation-package-roadmap.md). Package acceptance precedes dependent work; milestone exit gates remain mandatory. M2 unchanged.
+
+## Agent Tasks extension
+M5 includes M5.12–M5.15 for task lifecycle, chat creation, conditional delivery and task/inbox management. M5.11 showcase acceptance follows these packages. M6.11 adds durable task and notification storage and scheduling. See specs 14 and 15; total focused packages: 59.
