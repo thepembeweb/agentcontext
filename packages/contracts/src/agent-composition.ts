@@ -4,7 +4,8 @@ import {
 } from "@agentcontext/domain";
 import type {
   AgentComposition, AgentProfile, AgentProfileVersion, ArchetypeDefinition, CompositionSnapshot,
-  KnowledgeScope, ModelConfiguration, RequestedExecutionLimits, SkillDefinition, ToolDefinition
+  KnowledgeScope, ModelCapabilities, ModelConfiguration, RequestedExecutionLimits, SharedDefinitionScope,
+  SkillDefinition, ToolDefinition
 } from "@agentcontext/domain";
 import { AgentArchetype, AgentStatus } from "./index";
 
@@ -51,9 +52,14 @@ export const ArchetypeDefinitionDto = definition.extend({
 
 const organisationScope = z.object({ organisationId: identifier }).strict();
 const workspaceScope = organisationScope.extend({ workspaceId: identifier }).strict();
+const organisationDefinitionScope = organisationScope.extend({ type: z.literal("organisation") }).strict();
+const workspaceDefinitionScope = workspaceScope.extend({ type: z.literal("workspace") }).strict();
+export const SharedDefinitionScopeDto = z.discriminatedUnion("type", [
+  organisationDefinitionScope, workspaceDefinitionScope
+]) satisfies z.ZodType<SharedDefinitionScope>;
 const skillScope = z.discriminatedUnion("type", [
-  organisationScope.extend({ type: z.literal("organisation") }).strict(),
-  workspaceScope.extend({ type: z.literal("workspace") }).strict(),
+  organisationDefinitionScope,
+  workspaceDefinitionScope,
   workspaceScope.extend({ type: z.literal("user"), ownerId: identifier }).strict()
 ]);
 
@@ -74,6 +80,13 @@ export const ToolDefinitionDto = definition.extend({
   timeoutMs: z.number().int().min(1).max(300_000),
   maxAttempts: z.number().int().min(1).max(10)
 }).strict().superRefine((value, ctx) => {
+  const canWrite = value.capabilities.includes("external-write");
+  if (canWrite && value.sideEffect === "read-only") {
+    ctx.addIssue({ code: "custom", path: ["sideEffect"], message: "External-write tools require a write side-effect classification" });
+  }
+  if (!canWrite && value.sideEffect !== "read-only") {
+    ctx.addIssue({ code: "custom", path: ["capabilities"], message: "Tools with a write side-effect classification must declare external-write" });
+  }
   if (value.sideEffect === "non-idempotent" && value.maxAttempts !== 1) {
     ctx.addIssue({ code: "custom", path: ["maxAttempts"], message: "Non-idempotent tools require a single attempt" });
   }
@@ -85,11 +98,19 @@ export const ToolBindingDto = z.object({
 }).strict();
 
 const maxTokens = z.number().int().min(1).max(10_000_000);
+const reasoningEffort = z.enum(ReasoningEfforts);
+export const ModelCapabilitiesDto = z.object({
+  maxOutputTokens: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  reasoningEfforts: uniqueItems(reasoningEffort, (value) => value),
+  generationParameters: uniqueItems(z.enum(["temperature", "topP"]), (value) => value),
+  structuredOutput: z.boolean()
+}).strict() satisfies z.ZodType<ModelCapabilities>;
+
 export const ModelConfigurationDto = z.object({
   providerId: identifier,
   modelId: z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/),
   maxOutputTokens: maxTokens,
-  reasoningEffort: z.enum(ReasoningEfforts).optional(),
+  reasoningEffort: reasoningEffort.optional(),
   generation: z.object({
     temperature: z.number().finite().min(0).max(2).optional(),
     topP: z.number().finite().gt(0).max(1).optional()

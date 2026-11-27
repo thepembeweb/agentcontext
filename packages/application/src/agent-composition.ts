@@ -1,6 +1,6 @@
 import type {
   AgentComposition, ArchetypeDefinition, CompositionCapability, CompositionSnapshot, ConnectorBinding, KnowledgeScope,
-  Organisation, SkillScope, VersionedReference, Workspace
+  ModelCapabilities, Organisation, SharedDefinitionScope, SkillDefinition, SkillScope, ToolDefinition, VersionedReference, Workspace
 } from "@agentcontext/domain";
 import type {
   CompositionConnectorDirectory, CompositionRepository, KnowledgeDirectory, OrganisationRepository, WorkspaceDirectory
@@ -19,13 +19,20 @@ export class InvalidCompositionError extends PlatformInvalidInputError {
   }
 }
 
-type CompositionParser = {
-  safeParse: (input: unknown) => { success: true; data: AgentComposition } |
+type CompositionParser<T> = {
+  safeParse: (input: unknown) => { success: true; data: T } |
     { success: false; error: { issues: readonly Pick<CompositionIssue, "path" | "message">[] } };
 };
 
 interface ValidatorDependencies {
-  readonly schema: CompositionParser;
+  readonly schema: CompositionParser<AgentComposition>;
+  readonly catalogSchemas: {
+    readonly archetype: CompositionParser<ArchetypeDefinition>;
+    readonly skill: CompositionParser<SkillDefinition>;
+    readonly tool: CompositionParser<ToolDefinition>;
+    readonly modelCapabilities: CompositionParser<ModelCapabilities>;
+    readonly policyScope: CompositionParser<SharedDefinitionScope>;
+  };
   readonly repository: CompositionRepository;
   readonly organisations: OrganisationRepository;
   readonly workspaces: Pick<WorkspaceDirectory, "findById">;
@@ -98,10 +105,19 @@ export class CompositionValidator {
       throw new InvalidCompositionError(parsed.error.issues.map(({ path, message }) => ({ code: "invalid_input", path, message })));
     }
     const composition = parsed.data;
-    const { repository } = this.deps;
+    const { repository, catalogSchemas } = this.deps;
     const issues: CompositionIssue[] = [];
     const issue = (code: CompositionIssue["code"], path: CompositionIssue["path"], message: string) =>
       issues.push({ code, path, message });
+    const parseCatalog = <T>(schema: CompositionParser<T>, value: unknown, path: CompositionIssue["path"]): T | null => {
+      if (value === null) return null;
+      const result = schema.safeParse(value);
+      if (result.success) return result.data;
+      for (const problem of result.error.issues) {
+        issue("invalid_input", [...path, ...problem.path], "Invalid catalog metadata");
+      }
+      return null;
+    };
     const checkSchema = async (reference: VersionedReference | undefined, path: CompositionIssue["path"]) => {
       if (reference !== undefined && !await repository.hasSchema(reference)) {
         issue("missing_reference", path, "Requested schema version is unavailable");
@@ -114,7 +130,8 @@ export class CompositionValidator {
         code: "invalid_scope", path: ["organisationId"], message: "An active organisation is required"
       }]);
     }
-    const archetype = await repository.findArchetype(composition.archetype);
+    const archetype = parseCatalog(catalogSchemas.archetype, await repository.findArchetype(composition.archetype), ["archetype"]);
+    if (issues.length) throw new InvalidCompositionError(issues);
     if (!archetype || !matches(composition.archetype, archetype) || archetype.status !== "active") {
       throw new InvalidCompositionError([{
         code: "missing_reference", path: ["archetype"], message: "Requested archetype version is unavailable"
@@ -139,11 +156,19 @@ export class CompositionValidator {
     }
 
     for (const [index, binding] of composition.tools.entries()) {
-      const definition = await repository.findTool(binding.tool);
       const path = ["tools", index];
-      if (!definition || !matches(binding.tool, definition) || definition.status !== "active") {
+      const entry = await repository.findTool(binding.tool);
+      const definition = parseCatalog(catalogSchemas.tool, entry, [...path, "tool"]);
+      if (!definition) {
+        if (entry === null) issue("missing_reference", [...path, "tool"], "Requested tool version is unavailable");
+        continue;
+      }
+      if (!matches(binding.tool, definition) || definition.status !== "active") {
         issue("missing_reference", [...path, "tool"], "Requested tool version is unavailable");
         continue;
+      }
+      if (definition.capabilities.includes("knowledge") && composition.knowledgeScopes.length === 0) {
+        issue("incompatible", [...path, "tool"], "Knowledge tools require an explicit knowledge scope");
       }
       if (archetype.compatibleTools && !archetype.compatibleTools.some((ref) => matches(ref, binding.tool))) {
         issue("incompatible", [...path, "tool"], "Tool version is incompatible with the archetype");
@@ -165,12 +190,13 @@ export class CompositionValidator {
     }
 
     for (const [index, ref] of composition.skills.entries()) {
-      const definition = await repository.findSkill(ref);
+      const entry = catalogSchemas.skill.safeParse(await repository.findSkill(ref));
       const path = ["skills", index];
-      if (!definition || !matches(ref, definition) || definition.status !== "active") {
+      if (!entry.success || !matches(ref, entry.data) || entry.data.status !== "active") {
         issue("missing_reference", path, "Requested skill version is unavailable");
         continue;
       }
+      const definition = entry.data;
       if (!inScope(definition.scope, workspace) || (definition.scope.type === "user" && definition.scope.ownerId !== actor.principalId)) {
         issue("missing_reference", path, "Requested skill version is unavailable");
         continue;
@@ -194,8 +220,9 @@ export class CompositionValidator {
       }
     }
     for (const [index, policy] of composition.policyReferences.entries()) {
-      const scope = await repository.findPolicyScope(workspace.organisationId, policy.id);
-      if (!scope || !inScope(scope, workspace)) {
+      const entry = await repository.findPolicyScope(workspace.organisationId, policy.id);
+      const scope = parseCatalog(catalogSchemas.policyScope, entry, ["policyReferences", index]);
+      if (entry === null || (scope && !inScope(scope, workspace))) {
         issue("invalid_scope", ["policyReferences", index], "Policy reference is unavailable in this workspace");
       }
     }
@@ -215,10 +242,11 @@ export class CompositionValidator {
 
     const model = composition.modelConfiguration;
     await checkSchema(model.outputSchema, ["modelConfiguration", "outputSchema"]);
-    const support = await repository.findModelCapabilities(model.providerId, model.modelId);
-    if (!support) {
+    const entry = await repository.findModelCapabilities(model.providerId, model.modelId);
+    const support = parseCatalog(catalogSchemas.modelCapabilities, entry, ["modelConfiguration", "modelId"]);
+    if (entry === null) {
       issue("missing_reference", ["modelConfiguration", "modelId"], "Requested provider and model are unavailable");
-    } else {
+    } else if (support) {
       if (model.maxOutputTokens > support.maxOutputTokens) {
         issue("incompatible", ["modelConfiguration", "maxOutputTokens"], "Output budget exceeds model support");
       }

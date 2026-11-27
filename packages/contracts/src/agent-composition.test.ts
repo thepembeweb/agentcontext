@@ -7,6 +7,7 @@ import { AgentDto, CreateAgentInput } from "./index";
 
 const ref = { id: "schema-test", version: 1 };
 const metadata = { ...ref, name: "Test definition", description: "", createdBy: "user-test", createdAt: "2026-01-01T00:00:00Z" };
+const tool = { ...metadata, status: "active", inputSchema: ref, outputSchema: ref, capabilities: [], timeoutMs: 20, maxAttempts: 1 };
 const modelConfiguration = { providerId: "scripted", modelId: "vendor/model", maxOutputTokens: 128 };
 const executionLimits = { maxSteps: 12, maxToolInvocations: 4, maxDurationMs: 8_000, maxRetries: 0 };
 const composition = {
@@ -53,13 +54,20 @@ describe("agent composition DTOs", () => {
   });
 
   it("provides all RFC side-effect classes and bounds tool retry configuration", () => {
-    const tool = { ...metadata, status: "active", inputSchema: ref, outputSchema: ref, capabilities: [], timeoutMs: 20, maxAttempts: 1 };
+    const writeTool = { ...tool, capabilities: ["external-write"] };
     for (const sideEffect of ["read-only", "provider-idempotent", "reconcilable", "non-idempotent"]) {
-      expect(ToolDefinitionDto.safeParse({ ...tool, sideEffect }).success).toBe(true);
+      expect(ToolDefinitionDto.safeParse({ ...(sideEffect === "read-only" ? tool : writeTool), sideEffect }).success).toBe(true);
     }
-    expect(ToolDefinitionDto.safeParse({ ...tool, sideEffect: "non-idempotent", maxAttempts: 2 }).success).toBe(false);
+    expect(ToolDefinitionDto.safeParse({ ...writeTool, sideEffect: "non-idempotent", maxAttempts: 2 }).success).toBe(false);
     expect(ToolDefinitionDto.safeParse({ ...tool, sideEffect: "read-only", timeoutMs: 0 }).success).toBe(false);
     expect(ToolDefinitionDto.safeParse({ ...tool, sideEffect: "read-only", inputSchema: () => ({}) }).success).toBe(false);
+  });
+
+  it("requires write capabilities and write side-effect classes to agree", () => {
+    const readOnlyWrite = ToolDefinitionDto.safeParse({ ...tool, capabilities: ["external-write"], sideEffect: "read-only" });
+    expect(readOnlyWrite).toMatchObject({ success: false, error: { issues: [{ path: ["sideEffect"] }] } });
+    const undeclaredWrite = ToolDefinitionDto.safeParse({ ...tool, capabilities: ["external-read"], sideEffect: "reconcilable" });
+    expect(undeclaredWrite).toMatchObject({ success: false, error: { issues: [{ path: ["capabilities"] }] } });
   });
 
   it("rejects duplicate identities even if different versions are selected", () => {

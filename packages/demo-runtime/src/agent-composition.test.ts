@@ -3,7 +3,7 @@ import { InMemoryCompositionRepository } from "@agentcontext/adapters-mock";
 import { CompositionValidator, type CompositionIssue } from "@agentcontext/application";
 import {
   AgentCompositionDto, AgentProfileDto, AgentProfileVersionDto, ArchetypeDefinitionDto, CompositionSnapshotDto,
-  SkillDefinitionDto, ToolDefinitionDto, VersionedReferenceDto
+  ModelCapabilitiesDto, SharedDefinitionScopeDto, SkillDefinitionDto, ToolDefinitionDto, VersionedReferenceDto
 } from "@agentcontext/contracts/agent-composition";
 import type { AgentComposition, AgentProfileVersion, Workspace } from "@agentcontext/domain";
 import type { CompositionConnectorDirectory, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
@@ -32,7 +32,12 @@ async function setup(overrides: ValidatorOverrides = {}) {
   const { state } = await createDemoRuntime({ clock, hasher, tokens });
   const repository = overrides.repository ?? new InMemoryCompositionRepository(compositionSeed);
   const validator = new CompositionValidator({
-    schema: AgentCompositionDto, repository, organisations: state.identity.organisations,
+    schema: AgentCompositionDto,
+    catalogSchemas: {
+      archetype: ArchetypeDefinitionDto, skill: SkillDefinitionDto, tool: ToolDefinitionDto,
+      modelCapabilities: ModelCapabilitiesDto, policyScope: SharedDefinitionScopeDto
+    },
+    repository, organisations: state.identity.organisations,
     workspaces: state.identity.workspaces, knowledge: state.identity.knowledge, connectors: compositionConnectors, ...overrides
   });
   return { repository, validator, state };
@@ -43,6 +48,44 @@ async function expectIssue(result: Promise<unknown>, code: CompositionIssue["cod
 }
 
 describe("composition fixtures and version pinning", () => {
+  it("requires knowledge scopes for knowledge tools even when the archetype does not require knowledge", async () => {
+    const { validator } = await setup();
+    const workflow = { ...knowledgeAssistantComposition, archetype: { id: "workflow", version: 1 } };
+    await expect(validator.validate(workflow, workspaceId, actor)).resolves.toEqual(workflow);
+    await expectIssue(validator.validate({ ...workflow, knowledgeScopes: [] }, workspaceId, actor),
+      "incompatible", ["tools", 0, "tool"]);
+  });
+
+  it("rejects contradictory tool metadata from the repository before pinning", async () => {
+    const tools = compositionSeed.tools.map((tool) => tool.id === "lambda-list"
+      ? { ...tool, capabilities: ["external-read", "external-write"] as const } : tool);
+    const { validator } = await setup({ repository: new InMemoryCompositionRepository({ ...compositionSeed, tools }) });
+    await expectIssue(validator.pin(profileId, workspaceId, actor), "invalid_input", ["tools", 0, "tool", "sideEffect"]);
+  });
+
+  it("rejects a catalog archetype that requires a capability it does not support", async () => {
+    const archetypes = compositionSeed.archetypes.map((archetype) => archetype.id === "investigator"
+      ? { ...archetype, supportedCapabilities: [] } : archetype);
+    const { validator } = await setup({ repository: new InMemoryCompositionRepository({ ...compositionSeed, archetypes }) });
+    await expectIssue(validator.pin(profileId, workspaceId, actor), "invalid_input", ["archetype", "requiredCapabilities", 0]);
+  });
+
+  it("rejects malformed skills, model capabilities and policy scopes from the catalog", async () => {
+    const repository = new InMemoryCompositionRepository({
+      ...compositionSeed,
+      skills: compositionSeed.skills.map((skill) => ({ ...skill, instructions: " " })),
+      models: compositionSeed.models.map((model) => ({ ...model, capabilities: { ...model.capabilities, maxOutputTokens: NaN } })),
+      policies: compositionSeed.policies.map(({ id, scope }) => ({
+        id, scope: { type: "workspace", organisationId: scope.organisationId, workspaceId: "" }
+      }))
+    });
+    const { validator } = await setup({ repository });
+    const result = validator.pin(profileId, workspaceId, actor);
+    await expectIssue(result, "missing_reference", ["skills", 0]);
+    await expectIssue(result, "invalid_input", ["modelConfiguration", "modelId", "maxOutputTokens"]);
+    await expectIssue(result, "invalid_input", ["policyReferences", 0, "workspaceId"]);
+  });
+
   it("provides valid DTOs for the complete synthetic catalog and profile history", () => {
     expect(compositionSeed.archetypes.map(({ category }) => category)).toEqual(["investigator", "knowledge", "interview", "scout", "workflow"]);
     compositionSeed.archetypes.forEach((item) => expect(ArchetypeDefinitionDto.parse(item)).toEqual(item));
