@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { ExecutionCheckpointSaver, LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { SyntheticMetricsGateway } from "@agentcontext/adapters-mock/execution";
-import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
+import { InMemoryCompositionRepository, ScriptedModelAdapter } from "@agentcontext/adapters-mock";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import { createDemoRuntime, demoOrganisation } from "@agentcontext/demo-runtime";
 import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
 import type { ModelRequest, RequestedExecutionLimits } from "@agentcontext/domain";
 import type { ExecutionHandler } from "@agentcontext/ports/execution";
-import type { ModelGateway } from "@agentcontext/ports";
+import type { ModelGateway, ModelProviderAdapter, ModelScheduler } from "@agentcontext/ports";
 import { simulatedGraphHandler } from "./simulated-graph";
 
 type Run = Parameters<ExecutionHandler["execute"]>[0];
@@ -17,6 +17,7 @@ const workspace = "workspace-platform";
 const owner = { organisationId: demoOrganisation.id, principalId: "user-daniel", requestId: "graph-test" };
 const investigator = "agent-lambda-investigator";
 const knowledge = "agent-knowledge-assistant";
+const scriptedProvider: ModelProviderAdapter = ScriptedModelAdapter.prototype;
 
 function latch() {
   let open!: () => void;
@@ -27,10 +28,11 @@ function latch() {
 async function fixture(options: {
   profile?: string; first?: Scenario; restricted?: boolean; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
   barrier?: (stage: string) => Promise<void>;
+  scheduler?: ModelScheduler;
 } = {}) {
   let elapsed = 0;
   const clock = { now: () => new Date(Date.UTC(2026, 0, 1) + elapsed) };
-  const scheduler = { schedule: () => () => {} };
+  const scheduler = options.scheduler ?? { schedule: () => () => {} };
   const hasher = { hash: async (s: string) => s, verify: async (s: string, hash: string) => s === hash };
   const tools = new SyntheticMetricsGateway(LambdaMetricsInputDto, SyntheticMetricsOutputDto);
   const requests: ModelRequest[] = [];
@@ -70,6 +72,7 @@ async function fixture(options: {
     inspect: () => state.executionRepository.findById(record.id),
     history: () => state.executionRepository.listCheckpoints(scope, ""),
     expire: () => { elapsed += 101; },
+    advance: (ms: number) => { elapsed += ms; },
     revoke: async () => { if (grant) await state.resourceGrants.remove(owner, workspace, grant.id); },
     replace: async () => {
       await state.executionQueue.enqueue({ executionId: record.id, simulationGeneration: record.simulationGeneration });
@@ -79,6 +82,157 @@ async function fixture(options: {
 }
 
 describe("M3.6 compiled graph through the execution worker", () => {
+  it("passes the last millisecond to the provider after reservation, async preparation and dispatch authorisation", async () => {
+    const preparing = latch(), resume = latch();
+    const env = await fixture({ first: "structured", limits: { maxDurationMs: 70 }, barrier: async (stage) => {
+      if (stage === "before-reservation") env.advance(24);
+      if (stage === "after-reservation") env.advance(25);
+      if (stage === "before-provider-issue") env.advance(10);
+    } });
+    const catalog = InMemoryCompositionRepository.prototype;
+    const lookup = catalog.findModelCapabilities;
+    const prepare = vi.spyOn(catalog, "findModelCapabilities").mockImplementationOnce(async function (
+      this: InMemoryCompositionRepository, provider, model
+    ) {
+      preparing.open(); await resume.wait;
+      return lookup.call(this, provider, model);
+    });
+    const provider = vi.spyOn(scriptedProvider, "invoke");
+    const work = env.process();
+    try {
+      await preparing.wait;
+      expect((await env.inspect())?.budget.revision).toBe(1);
+      env.advance(10); resume.open();
+      await work;
+      expect(provider.mock.calls.map(([, controls]) => controls.timeoutMs)).toEqual([1]);
+      expect(await env.inspect()).toMatchObject({ status: "succeeded", budget: { revision: 2 } });
+    } finally { resume.open(); prepare.mockRestore(); provider.mockRestore(); }
+  });
+
+  it.each(["after-reservation", "before-provider-issue"])("denies provider issue at exclusive expiry during %s", async (point) => {
+    const env = await fixture({ limits: { maxDurationMs: 60 }, barrier: async (stage) => {
+      if (stage === point) env.advance(60);
+    } });
+    const provider = vi.spyOn(scriptedProvider, "invoke");
+    try {
+      await env.process();
+      expect(provider).not.toHaveBeenCalled();
+      expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "EXECUTION_TIMEOUT" },
+        budget: { tokens: { consumed: 0, unknownUsage: true } } });
+    } finally { provider.mockRestore(); }
+  });
+
+  it.each(["after-model-commit", "after-tool-outcome"])("replays %s within the original five steps and deadline", async (point) => {
+    const reached = latch(), release = latch();
+    let paused = false;
+    const env = await fixture({ first: "single-tool", limits: { maxDurationMs: 140, maxSteps: 5 }, barrier: async (stage) => {
+      if (stage === point && !paused) { paused = true; reached.open(); await release.wait; }
+    } });
+    const provider = vi.spyOn(scriptedProvider, "invoke");
+    const work = env.process();
+    try {
+      await reached.wait; env.expire(); await env.replace();
+      expect(provider.mock.calls.map(([, controls]) => controls.timeoutMs)).toEqual([140, 39]);
+      expect(env.tools.dispatchCount).toBe(1);
+      expect(await env.inspect()).toMatchObject({ status: "succeeded", workerAttempts: 2, budget: { revision: 4 } });
+      const final = NativeGraphEnvelopeDto.parse((await env.history()).at(-1)!.state);
+      expect(RuntimeGraphStateDto.parse(final.checkpoint.channel_values.data)).toMatchObject({ steps: 5, turn: 2 });
+    } finally { release.open(); await work; provider.mockRestore(); }
+  });
+
+  it("caps provider issue using the repository's last observed time when the clock moves backwards", async () => {
+    const env = await fixture({ first: "structured", limits: { maxDurationMs: 60 }, barrier: async (stage) => {
+      if (stage !== "before-provider-issue") return;
+      env.advance(55);
+      (await env.runs[0]!.graphAccess()).check();
+      env.advance(-30);
+    } });
+    const provider = vi.spyOn(scriptedProvider, "invoke");
+    try {
+      await env.process();
+      expect(provider.mock.calls.map(([, controls]) => controls.timeoutMs)).toEqual([5]);
+      expect(await env.inspect()).toMatchObject({ status: "succeeded" });
+    } finally { provider.mockRestore(); }
+  });
+
+  it("denies synthetic tool issue when its original deadline expires after admission", async () => {
+    const env = await fixture({ first: "single-tool", limits: { maxDurationMs: 60 } });
+    const issue = env.tools.dispatch.bind(env.tools);
+    const deadlines: number[] = [];
+    vi.spyOn(env.tools, "dispatch").mockImplementationOnce((context, request) => issue({
+      ...context, checkAdmission: (...args) => {
+        deadlines.push(context.deadline);
+        env.advance(60);
+        context.checkAdmission(...args);
+      }
+    }, request));
+    await env.process();
+    expect(deadlines).toEqual([Date.parse((await env.inspect())!.startedAt!) + 60]);
+    expect(env.tools.dispatchCount).toBe(0);
+    expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "EXECUTION_TIMEOUT" } });
+  });
+
+  it("bounds two interrupted entries of the same model occurrence before any node write or dispatch", async () => {
+    const started = [latch(), latch()], release = latch();
+    let entries = 0;
+    const env = await fixture({ barrier: async (stage) => {
+      if (stage === "before-reservation") {
+        const entry = started[entries++];
+        if (!entry) throw new Error("Unexpected extra model-node entry");
+        entry.open(); await release.wait;
+      }
+    } });
+    const work = [env.process()];
+    try {
+      await started[0]!.wait;
+      const parent = (await env.history()).at(-1)!;
+      const envelope = NativeGraphEnvelopeDto.parse(parent.state);
+      expect(RuntimeGraphStateDto.parse(envelope.checkpoint.channel_values.data)).toMatchObject({ steps: 1, turn: 0 });
+      env.expire(); work.push(env.replace());
+      await started[1]!.wait;
+      expect(env.runs[1]?.checkpoint?.id).toBe(parent.id);
+      expect((await env.runs[1]!.graphAccess()).pending(parent.id)).toHaveLength(0);
+      env.expire(); await env.replace();
+      expect(await env.inspect()).toMatchObject({ workerAttempts: 3, terminalOutcome: { code: "GRAPH_RECOVERY_LIMIT" },
+        budget: { revision: 0 } });
+      expect((await env.history()).at(-1)?.id).toBe(parent.id);
+      expect(entries).toBe(2);
+    } finally { release.open(); await Promise.all(work); }
+    expect(env.requests).toHaveLength(0);
+    expect(env.tools.dispatchCount).toBe(0);
+    expect(await env.replace()).toBe("ignored");
+  });
+
+  it("settles a correlated response after terminal timeout without publishing output", async () => {
+    const responded = latch(), release = latch(), reconciled = latch();
+    const timers = new Map<() => void, number>();
+    const env = await fixture({ first: "structured", limits: { maxDurationMs: 40 },
+      scheduler: { schedule: (ms, callback) => {
+        timers.set(callback, ms); return () => { timers.delete(callback); };
+      } },
+      barrier: async (stage) => { if (stage === "after-model-response") { responded.open(); await release.wait; } }
+    });
+    const repo = env.state.executionRepository;
+    const settle = repo.reconcileModelCall.bind(repo);
+    vi.spyOn(repo, "reconcileModelCall").mockImplementation(async (...args) => {
+      const result = await settle(...args); reconciled.open(); return result;
+    });
+    const work = env.process();
+    try {
+      await responded.wait;
+      env.advance(40);
+      const deadlines = [...timers].filter(([, delay]) => delay === 40);
+      expect(deadlines).toHaveLength(1);
+      deadlines[0]![0]();
+      await work;
+      const terminal = await env.inspect();
+      expect(terminal).toMatchObject({ terminalOutcome: { status: "failed", code: "EXECUTION_TIMEOUT" }, budget: { revision: 1 } });
+      release.open(); await reconciled.wait;
+      expect(await env.inspect()).toMatchObject({ terminalOutcome: terminal!.terminalOutcome, revision: terminal!.revision,
+        completedAt: terminal!.completedAt, budget: { revision: 2, tokens: { consumed: 10 } } });
+    } finally { release.open(); }
+  });
+
   it.each([knowledge, investigator])("executes the simulated server workload for %s", async (profile) => {
     const env = await fixture({ profile, normalEntry: true });
     await env.process();

@@ -40,16 +40,17 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       reservation === "stale_lease" ? "EXECUTION_LEASE_LOST" : reservation === "insufficient" ? "MODEL_BUDGET_EXHAUSTED" :
         "MODEL_OUTCOME_UNAVAILABLE");
     await barrier?.("after-reservation");
-    (await run.graphAccess()).check();
+    const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
     result = await model.invoke(request.data, {
-      policy: { maxRetries: 0 }, remaining: allowance, signal: run.signal,
+      policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
+      executionDeadlineMs: deadlineMs, signal: run.signal,
       dispatchGuard: async () => {
         try {
           await barrier?.("before-provider-issue");
           const current = await run.graphAccess();
           return () => {
-            try { current.check(); } catch (error) { dispatchError = error; throw error; }
+            try { return current.timeAllowance().remainingMs; } catch (error) { dispatchError = error; throw error; }
           };
         } catch (error) { dispatchError = error; throw error; }
       }

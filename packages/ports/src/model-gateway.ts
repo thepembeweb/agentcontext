@@ -3,8 +3,10 @@ import type {
 } from "@agentcontext/domain";
 
 export interface ModelCallControls {
-  /** Obtain current authority after async preparation, then check synchronously at provider issue. */
-  readonly dispatchGuard?: () => Promise<() => void>;
+  /** Trusted absolute ceiling from the running execution, independent of relative per-call limits. */
+  readonly executionDeadlineMs?: number;
+  /** Check current authority at issue. A numeric return further caps the provider timeout in milliseconds. */
+  readonly dispatchGuard?: () => Promise<() => number | void>;
   readonly policy: ModelLimits;
   readonly remaining: ModelLimits;
   readonly signal?: AbortSignal;

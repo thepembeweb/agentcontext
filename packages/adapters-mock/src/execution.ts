@@ -370,14 +370,19 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const { scope } = authority;
     const check = () => {
       const admission = this.toolAdvancement(authority);
-      if ("execution" in admission && admission.execution) return admission.execution;
+      if ("execution" in admission && admission.execution) return admission;
       throw new GraphExecutionError(admission.status === "stale_authorisation" ? "AUTHORIZATION_REVOKED" :
         admission.status === "stale_lease" ? "EXECUTION_LEASE_LOST" : "EXECUTION_TIMEOUT");
     };
     const chain = () => this.checkpoints.get(scope.executionId)?.get("");
     const key = (id: string) => JSON.stringify([scope.executionId, scope.simulationGeneration, id]);
     return {
-      check,
+      check: () => { check(); },
+      timeAllowance: () => {
+        const { execution, time } = check();
+        const deadlineMs = Date.parse(execution.startedAt!) + execution.effectiveLimits.maxDurationMs;
+        return { deadlineMs, remainingMs: deadlineMs - time };
+      },
       checkAdmission: (receipt, key, tool, resource, hash) => {
         check();
         if (!this.invocationState.isAdmitted(authority, receipt, key, tool, resource, hash)) {
@@ -388,7 +393,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         check();
         if (!this.invocationState.canReadResult(scope, id, ref)) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
       },
-      budget: () => this.view(check()).budget,
+      budget: () => this.view(check().execution).budget,
       checkpoints: () => { check(); return copy(chain()?.history ?? []); },
       checkpoint: (id) => {
         check();
@@ -396,7 +401,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       },
       pending: (id) => { check(); return copy(this.graphWrites.get(key(id)) ?? []); },
       putPending: (id, writes) => {
-        const execution = check();
+        const { execution } = check();
         const history = chain();
         if (!history?.byId.has(id)) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
         const prior = this.graphWrites.get(key(id)) ?? [];
@@ -429,7 +434,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         return copy(stored?.result ?? null);
       },
       completeModel: (id, fingerprint, input) => {
-        const execution = check();
+        const { execution } = check();
         const decoded = this.deps.modelResult.safeParse(input);
         if (!decoded.success) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
         const result = decoded.data;

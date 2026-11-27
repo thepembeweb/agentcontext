@@ -36,6 +36,7 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   INCOMPATIBLE_CHECKPOINT: "The checkpoint format is incompatible with the pinned graph.",
   INVALID_GRAPH_STATE: "The protected graph state or context is invalid.",
   GRAPH_STEP_LIMIT: "The execution reached its graph step limit.",
+  GRAPH_RECOVERY_LIMIT: "The execution exhausted its graph recovery attempts.",
   MODEL_BUDGET_EXHAUSTED: "The execution model allowance is exhausted.",
   MODEL_OUTCOME_UNAVAILABLE: "The logical model outcome cannot be safely replayed.",
   MODEL_FAILURE: "The model could not complete the request.",

@@ -98,6 +98,10 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
   }
   async execute(run: GraphRun): ReturnType<ExecutionHandler["execute"]> {
     try {
+      // Successful claims are charged atomically, even when no node write survives an interruption.
+      if (run.execution.workerAttempts - 1 > run.execution.effectiveLimits.maxRetries) {
+        throw new GraphExecutionError("GRAPH_RECOVERY_LIMIT");
+      }
       const { graph, messages, tools } = await resolveContext(run, this.deps);
       const saver = new ExecutionCheckpointSaver(run, this.deps.barrier, true);
       const compiled = graph.compile(run, this.deps, tools, saver);

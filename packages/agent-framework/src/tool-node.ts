@@ -17,7 +17,7 @@ async function context(run: GraphRun): Promise<ToolGatewayContext> {
   const access = await run.graphAccess();
   return { execution: run.execution, signal: run.signal, check: access.check,
     checkAdmission: access.checkAdmission, checkResult: access.checkResult,
-    deadline: Date.parse(run.execution.startedAt!) + run.execution.effectiveLimits.maxDurationMs };
+    deadline: access.timeAllowance().deadlineMs };
 }
 
 async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier) {

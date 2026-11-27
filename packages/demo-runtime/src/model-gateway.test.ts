@@ -215,15 +215,33 @@ describe("budget and retry enforcement", () => {
   });
 
   it("takes the minimum output and timeout allowance under policy and remaining budget", async () => {
-    const { request, gateway, invoke } = harness("text", { provider: { invoke: async () => ({ outcome: text, usage }) } });
+    const { request, gateway, invoke, timing } = harness("text", { provider: { invoke: async () => ({ outcome: text, usage }) } });
     const limits = { maxOutputTokens: 500, maxTotalTokens: 500, maxCostUsdMicros: 500, timeoutMs: 500 };
     await expect(gateway.invoke({ ...request, limits }, {
+      executionDeadlineMs: timing.now().getTime() + 90,
       policy: { maxOutputTokens: 9, maxCostUsdMicros: 11, timeoutMs: 75 },
       remaining: { maxTotalTokens: 10, timeoutMs: 60 }
     })).resolves.toMatchObject({ outcome: { kind: "text" } });
     expect(invoke.mock.calls[0]?.[0].maxOutputTokens).toBe(2);
     expect(invoke.mock.calls[0]?.[1].timeoutMs).toBe(60);
     expect(invoke.mock.calls[0]?.[0].model.maxOutputTokens).toBe(request.composition.modelConfiguration.maxOutputTokens);
+  });
+
+  it("times out pending dispatch authorisation at the absolute execution deadline and rejects a late grant", async () => {
+    const { request, gateway, invoke, timing } = harness();
+    const reached = deferred<void>(), grant = deferred<() => void>();
+    const running = gateway.invoke(request, {
+      ...controls, executionDeadlineMs: timing.now().getTime() + 23,
+      dispatchGuard: async () => { reached.resolve(); return grant.promise; }
+    });
+    await reached.promise;
+    timing.advance(23);
+    expect(await running).toMatchObject({ outcome: { kind: "failure", code: "timeout" } });
+    const checked = deferred<void>();
+    grant.resolve(() => checked.resolve());
+    await checked.promise;
+    expect(invoke).not.toHaveBeenCalled();
+    expect(timing.pending).toBe(0);
   });
 
   it.each([["rate-limit", 250], ["transient", 100]] as const)("honours %s backoff and reconciles all attempts", async (name, delay) => {

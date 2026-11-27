@@ -14,6 +14,8 @@ export interface GraphPendingWrite {
 /** Worker-owned root namespace. Every method checks scope and authority synchronously at use. */
 export interface ExecutionGraphAccess {
   check(): void;
+  /** Sample the exclusive UTC deadline and remaining duration at the authoritative fence/IAM check. */
+  timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
     resource: ToolInvocationInput["resource"], argumentsHash: string): void;
   checkResult(invocationId: string, resultRef: string): void;
