@@ -12,7 +12,7 @@ const budgetDimension = z.object({
   unknownUsage: z.boolean(), overflow: z.boolean()
 }).strict();
 export const ExecutionBudgetDto = z.object({
-  tokens: budgetDimension, costUsdMicros: budgetDimension, usageOverflow: z.boolean()
+  revision: uint, tokens: budgetDimension, costUsdMicros: budgetDimension, usageOverflow: z.boolean()
 }).strict() satisfies z.ZodType<ExecutionBudgetSnapshot>;
 export const ModelCallAllowanceDto = ModelLimitsDto.pick({ maxTotalTokens: true, maxCostUsdMicros: true });
 export const ExecutionHandlerResultDto = z.discriminatedUnion("status", [

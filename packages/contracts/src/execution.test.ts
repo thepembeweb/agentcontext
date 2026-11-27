@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { executionBudgetSnapshot } from "@agentcontext/domain/execution";
-import { CreateExecutionInputDto, ExecutionQueueMessageDto, ExecutionRecordDto } from "./execution";
+import { CreateExecutionInputDto, ExecutionBudgetDto, ExecutionQueueMessageDto, ExecutionRecordDto } from "./execution";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const record = {
@@ -34,7 +34,7 @@ const record = {
   completedAt: null,
   cancellationRequestedAt: null,
   effectiveLimits: { maxSteps: 10, maxToolInvocations: 5, maxDurationMs: 1_000, maxRetries: 1 },
-  budget: executionBudgetSnapshot({ maxSteps: 10, maxToolInvocations: 5, maxDurationMs: 1_000, maxRetries: 1 }, []),
+  budget: executionBudgetSnapshot({ maxSteps: 10, maxToolInvocations: 5, maxDurationMs: 1_000, maxRetries: 1 }, [], 0),
   workerAttempts: 0,
   correlationId: "correlation-1",
   simulationGeneration: 1,
@@ -45,6 +45,16 @@ const record = {
 describe("execution contracts", () => {
   it("validates a queued execution with its canonical pinned composition", () => {
     expect(ExecutionRecordDto.parse(record)).toEqual(record);
+  });
+
+  it("requires an independent, nonnegative safe-integer budget revision", () => {
+    const { revision: _, ...budget } = record.budget;
+    expect(ExecutionBudgetDto.safeParse(budget).success).toBe(false);
+    for (const revision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(ExecutionBudgetDto.safeParse({ ...budget, revision }).success).toBe(false);
+    }
+    expect(ExecutionBudgetDto.parse({ ...budget, revision: Number.MAX_SAFE_INTEGER }).revision)
+      .toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it("rejects terminal outcome mismatch and unknown fields", () => {

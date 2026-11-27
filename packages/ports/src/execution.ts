@@ -43,7 +43,9 @@ export interface ExecutionRepository {
   listRecoverableQueued(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
   transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult>;
   requestCancellation(command: ExecutionCancellationCommand): Promise<ExecutionMutationResult>;
-  reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation>;
+  /** Check the required IAM guard atomically with admission and budget revision advancement. */
+  reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance,
+    authorise: ExecutionWriteGuard): Promise<ExecutionBudgetMutation>;
   reconcileModelCall(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation>;
 }
 
@@ -54,10 +56,11 @@ export interface ExecutionBudgetScope {
 }
 
 export type ExecutionBudgetMutation =
-  | "reserved" | "reconciled" | "unchanged" | "insufficient" | "conflict" | "invalid" | "unavailable";
+  | "reserved" | "reconciled" | "unchanged" | "insufficient" | "conflict" | "invalid" | "unavailable"
+  | "authorisation_denied" | "stale_authorisation" | "revision_exhausted";
 
 export interface ExecutionModelBudget {
-  /** Only "reserved" allows a new provider dispatch for this logical ID. */
+  /** Only "reserved" admits a new logical call. Dispatch requires separate authorisation. */
   reserve(modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation>;
   reconcile(modelCallId: string, result: ModelResult): Promise<ExecutionBudgetMutation>;
 }

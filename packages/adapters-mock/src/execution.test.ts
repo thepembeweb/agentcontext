@@ -16,7 +16,7 @@ const execution: ExecutionRecord = {
   id: "execution-1", organisationId: "org", workspaceId: "workspace", principalId: "user-1", agentProfileId: "agent",
   compositionSnapshot, status: "queued", createdAt: timestamp, queuedAt: timestamp, startedAt: null, updatedAt: timestamp, completedAt: null,
   cancellationRequestedAt: null, effectiveLimits: compositionSnapshot.executionLimits, correlationId: "correlation-1",
-  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, []), workerAttempts: 0,
+  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, [], 0), workerAttempts: 0,
   simulationGeneration: 1, terminalOutcome: null, revision: 1
 };
 
@@ -59,6 +59,24 @@ describe("in-memory execution adapters", () => {
       executionId: terminal.execution.id, simulationGeneration: 1, expectedRevision: terminal.execution.revision,
       status: "queued", occurredAt: timestamp, terminalOutcome: null
     })).status).toBe("invalid_transition");
+  });
+
+  it("checks the reservation guard before changing the ledger or returning a replay", async () => {
+    const repository = new InMemoryExecutionRepository();
+    const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
+    const allowance = { maxTotalTokens: 1, maxCostUsdMicros: 1 };
+    await repository.create(execution);
+    const claim = await repository.transition({
+      ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp, terminalOutcome: null
+    });
+    if (claim.status !== "updated") throw new Error("Execution was not claimed");
+    expect(await repository.reserveModelCall(scope, "call", allowance, () => false)).toBe("stale_authorisation");
+    expect(await repository.findById(execution.id)).toEqual(claim.execution);
+    expect(await repository.reserveModelCall(scope, "call", allowance, () => true)).toBe("reserved");
+    const reserved = await repository.findById(execution.id);
+    expect(reserved).toMatchObject({ revision: claim.execution.revision, budget: { revision: 1 } });
+    expect(await repository.reserveModelCall(scope, "call", allowance, () => false)).toBe("stale_authorisation");
+    expect(await repository.findById(execution.id)).toEqual(reserved);
   });
 
   it("supports duplicate delivery, retry and acknowledgement", async () => {

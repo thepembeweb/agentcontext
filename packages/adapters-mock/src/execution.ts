@@ -31,9 +31,14 @@ function sameSettlement(left: ModelCallSettlement, right: ModelCallSettlement): 
     });
 }
 
+interface ExecutionAccounting {
+  readonly calls: Map<string, ExecutionModelCall>;
+  revision: number;
+}
+
 export class InMemoryExecutionRepository implements ExecutionRepository {
   private readonly executions = new Map<string, ExecutionRecord>();
-  private readonly modelCalls = new Map<string, Map<string, ExecutionModelCall>>();
+  private readonly accounting = new Map<string, ExecutionAccounting>();
   private readonly starts = new Map<string, string>();
 
   async create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string):
@@ -49,7 +54,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository {
       throw new Error("New executions must begin queued at revision 1");
     }
     this.executions.set(execution.id, copy(execution));
-    this.modelCalls.set(execution.id, new Map());
+    this.accounting.set(execution.id, { calls: new Map(), revision: 0 });
     if (key !== undefined) this.starts.set(key, execution.id);
     return "created";
   }
@@ -117,38 +122,47 @@ export class InMemoryExecutionRepository implements ExecutionRepository {
     return { status: "updated", execution: this.view(updated) };
   }
 
-  async reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation> {
+  async reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance,
+    authorise: ExecutionWriteGuard): Promise<ExecutionBudgetMutation> {
     const execution = this.executions.get(scope.executionId);
-    const calls = this.modelCalls.get(scope.executionId);
-    if (!execution || !calls || execution.simulationGeneration !== scope.simulationGeneration) return "unavailable";
+    const accounting = this.accounting.get(scope.executionId);
+    if (!execution || !accounting || execution.simulationGeneration !== scope.simulationGeneration ||
+        execution.status !== "running" || execution.cancellationRequestedAt !== null) return "unavailable";
+    if (!authorise?.()) return "stale_authorisation";
+    const { calls, revision } = accounting;
     const existing = calls.get(modelCallId);
     if (existing) {
       return existing.allowance.maxTotalTokens === allowance.maxTotalTokens &&
         existing.allowance.maxCostUsdMicros === allowance.maxCostUsdMicros ? "unchanged" : "conflict";
     }
-    if (execution.status !== "running" || execution.cancellationRequestedAt !== null) return "unavailable";
-    if (!canReserveModelCall(executionBudgetSnapshot(execution.effectiveLimits, [...calls.values()]), allowance)) return "insufficient";
+    if (!canReserveModelCall(executionBudgetSnapshot(execution.effectiveLimits, [...calls.values()], revision), allowance)) return "insufficient";
+    if (revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
     calls.set(modelCallId, copy({ modelCallId, allowance, settlement: null }));
+    accounting.revision = revision + 1;
     return "reserved";
   }
 
   async reconcileModelCall(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation> {
     const execution = this.executions.get(scope.executionId);
-    const calls = this.modelCalls.get(scope.executionId);
-    if (!execution || !calls || execution.simulationGeneration !== scope.simulationGeneration) return "unavailable";
+    const accounting = this.accounting.get(scope.executionId);
+    if (!execution || !accounting || execution.simulationGeneration !== scope.simulationGeneration) return "unavailable";
+    const { calls, revision } = accounting;
     const existing = calls.get(modelCallId);
     if (!existing) return "unavailable";
     const valid = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0);
     if (settlement.attempts.some(({ attempt, tokens, costUsdMicros }, index) =>
       attempt !== index + 1 || !valid(tokens) || !valid(costUsdMicros))) return "invalid";
     if (existing.settlement) return sameSettlement(existing.settlement, settlement) ? "unchanged" : "conflict";
+    if (revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
     calls.set(modelCallId, copy({ ...existing, settlement }));
+    accounting.revision = revision + 1;
     return "reconciled";
   }
 
   private view(execution: ExecutionRecord): ExecutionRecord {
-    const calls = this.modelCalls.get(execution.id);
-    return copy({ ...execution, budget: executionBudgetSnapshot(execution.effectiveLimits, calls ? [...calls.values()] : []) });
+    const accounting = this.accounting.get(execution.id);
+    return copy({ ...execution, budget: executionBudgetSnapshot(execution.effectiveLimits,
+      accounting ? [...accounting.calls.values()] : [], accounting?.revision ?? 0) });
   }
 }
 

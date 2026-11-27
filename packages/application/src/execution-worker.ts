@@ -11,7 +11,6 @@ import type {
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
 import { ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
-import type { RequestActor } from "./workspaces";
 
 type HandlerRace =
   | { readonly kind: "result"; readonly result: Awaited<ReturnType<ExecutionHandler["execute"]>> }
@@ -87,13 +86,9 @@ export class ExecutionWorker {
     if (!execution || execution.simulationGeneration !== simulationGeneration) return "ignored";
     if (execution.status !== "queued") return "ignored";
 
-    const actor: RequestActor = {
-      principalId: execution.principalId, organisationId: execution.organisationId, requestId: execution.correlationId
-    };
-    const resource = { id: execution.agentProfileId, workspaceId: execution.workspaceId, type: "agent" as const };
     let claimProof: AuthorisationWriteProof;
     try {
-      claimProof = await this.requireCurrentExecutionAccess(actor, execution, resource);
+      claimProof = await this.requireCurrentExecutionAccess(execution);
     } catch (error) {
       if (error instanceof AuthorisationDeniedError) {
         return this.failBeforeStart(execution, "AUTHORIZATION_REVOKED");
@@ -137,7 +132,7 @@ export class ExecutionWorker {
       try {
         if (controller.signal.aborted) race = { kind: "cancelled" };
         else {
-          const proof = await this.requireCurrentExecutionAccess(actor, latest, resource);
+          const proof = await this.requireCurrentExecutionAccess(latest);
           race = await this.runHandler(latest, controller, proof);
         }
       } catch (error) {
@@ -167,14 +162,16 @@ export class ExecutionWorker {
     }
   }
 
-  private async requireCurrentExecutionAccess(
-    actor: RequestActor,
-    execution: ExecutionRecord,
-    resource: { id: string; workspaceId: string; type: "agent" }
-  ): Promise<AuthorisationWriteProof> {
-    const proof = await this.deps.authorisation.requireForWrite({
-      ...actor, workspaceId: execution.workspaceId, action: "agent:execute", resource
+  private executionAccessProof(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
+    return this.deps.authorisation.requireForWrite({
+      principalId: execution.principalId, organisationId: execution.organisationId, requestId: execution.correlationId,
+      workspaceId: execution.workspaceId, action: "agent:execute",
+      resource: { id: execution.agentProfileId, workspaceId: execution.workspaceId, type: "agent" }
     });
+  }
+
+  private async requireCurrentExecutionAccess(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
+    const proof = await this.executionAccessProof(execution);
     if (!this.deps.authorisationCurrent(proof)) {
       throw new AuthorisationDeniedError({ allowed: false, reasonCode: "AUTHORIZATION_EXPIRED", policyVersion: "m1-v1" });
     }
@@ -248,7 +245,18 @@ export class ExecutionWorker {
         if (!this.deps.codecs.modelCallId.safeParse(modelCallId).success) return "invalid";
         const parsed = this.deps.codecs.allowance.safeParse(input);
         if (!parsed.success) return "invalid";
-        return current() && !signal.aborted ? this.deps.repository.reserveModelCall(scope, modelCallId, parsed.data) : "unavailable";
+        if (!current() || signal.aborted) return "unavailable";
+        let proof: AuthorisationWriteProof;
+        try {
+          proof = await this.executionAccessProof(execution);
+        } catch (error) {
+          if (error instanceof AuthorisationDeniedError) return "authorisation_denied";
+          if (error instanceof AuthorisationStateChangedError) return "stale_authorisation";
+          throw error;
+        }
+        if (!current() || signal.aborted) return "unavailable";
+        return this.deps.repository.reserveModelCall(scope, modelCallId, parsed.data,
+          () => current() && !signal.aborted && this.deps.authorisationCurrent(proof));
       },
       reconcile: async (modelCallId, input) => {
         const parsed = this.deps.codecs.modelResult.safeParse(input);

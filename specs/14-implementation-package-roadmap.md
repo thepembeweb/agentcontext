@@ -8,7 +8,7 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 |---|---|---|---|
 | M3.1 Agent composition contracts | M2 acceptance | Versioned profiles, archetypes, skills, tools and knowledge scopes | Pinned versions and invalid references tested |
 | M3.2 Model Gateway | M3.1 | Structured model calls, scripted adapter, usage, budgets, retry/cancellation | Deterministic tool calls and bounded failures |
-| M3.3 Execution lifecycle | M3.1 | Execution repository, queue, worker and legal transitions | Duplicate delivery and cancellation tested |
+| M3.3 Execution lifecycle | M3.1,M3.2 | Execution repository, queue, worker and legal transitions | Duplicate delivery and cancellation tested |
 | M3.4 Checkpoints and leases | M3.3 | LangGraph-compatible checkpoint port, leases and fencing | Worker replacement resumes; stale commits rejected |
 | M3.5 Tool invocation ledger | M3.4 | Stable invocation IDs, argument hashes, intent/outcome and replay | Completed results reused; unknown outcomes classified |
 | M3.6 LangGraph runtime | M3.2–M3.5 | Actual graph, routing, context and bounded loops; gateway port | Real graph recovery and scripted tool calls |
@@ -21,7 +21,7 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 | M3.13 Agent execution experience | M3.6,M3.10,M3.11 | Chat, ordered streaming/replay, history, cancellation and basic traces | Reconnect and revocation tests; mock labelled replay if needed |
 | M3.14 Integration and acceptance | M3.1–M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
 
-M3.3 uses the accepted M3.1 composition and M3.2 Model Gateway contracts. See [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, accounting guarantees, test evidence and limitations.
+M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contracts for usage evidence. The lifecycle remains provider-independent. See [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, accounting guarantees, test evidence and limitations.
 
 ## M4 — Governance
 

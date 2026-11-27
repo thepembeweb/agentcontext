@@ -39,7 +39,7 @@ const initial: ExecutionRecord = {
   completedAt: null,
   cancellationRequestedAt: null,
   effectiveLimits: compositionSnapshot.executionLimits,
-  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, []),
+  budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, [], 0),
   workerAttempts: 0,
   correlationId: "correlation-1",
   simulationGeneration: 1,

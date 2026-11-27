@@ -112,7 +112,7 @@ export class ExecutionService {
       completedAt: null,
       cancellationRequestedAt: null,
       effectiveLimits,
-      budget: executionBudgetSnapshot(effectiveLimits, []),
+      budget: executionBudgetSnapshot(effectiveLimits, [], 0),
       workerAttempts: 0,
       correlationId: this.deps.ids.next("correlation"),
       simulationGeneration,

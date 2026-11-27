@@ -30,6 +30,7 @@ export interface ExecutionBudgetDimension {
 }
 
 export interface ExecutionBudgetSnapshot {
+  readonly revision: number;
   readonly tokens: ExecutionBudgetDimension;
   readonly costUsdMicros: ExecutionBudgetDimension;
   readonly usageOverflow: boolean;
@@ -74,15 +75,15 @@ function summarise(
 }
 
 export function executionBudgetSnapshot(
-  limits: RequestedExecutionLimits, calls: readonly ExecutionModelCall[]
+  limits: RequestedExecutionLimits, calls: readonly ExecutionModelCall[], revision: number
 ): ExecutionBudgetSnapshot {
   const tokens = summarise(calls, limits.maxTotalTokens ?? null, "maxTotalTokens", "tokens");
   const costUsdMicros = summarise(calls, limits.maxCostUsdMicros ?? null, "maxCostUsdMicros", "costUsdMicros");
   const usageOverflow = calls.some(({ settlement }) => settlement?.failure === "usage_overflow");
   if (tokens.overflow || costUsdMicros.overflow || usageOverflow) {
-    return { tokens: { ...tokens, available: 0 }, costUsdMicros: { ...costUsdMicros, available: 0 }, usageOverflow };
+    return { revision, tokens: { ...tokens, available: 0 }, costUsdMicros: { ...costUsdMicros, available: 0 }, usageOverflow };
   }
-  return { tokens, costUsdMicros, usageOverflow };
+  return { revision, tokens, costUsdMicros, usageOverflow };
 }
 
 export function canReserveModelCall(budget: ExecutionBudgetSnapshot, allowance: ModelCallAllowance): boolean {
