@@ -1,7 +1,9 @@
 import {
   CheckpointNamespaceDto, CreateExecutionInputDto, ExecutionCheckpointDto, ExecutionCheckpointInputDto,
-  ExecutionHandlerResultDto, ExecutionQueueMessageDto, ExecutionRecordDto, ModelCallAllowanceDto
+  ExecutionHandlerResultDto, ExecutionQueueMessageDto, ExecutionRecordDto, ModelCallAllowanceDto,
+  ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIdDto, ToolInvocationInputDto, ToolOutcomeEvidenceDto
 } from "@agentcontext/contracts/execution";
+import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { ModelCallIdDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
 import type { ModelScheduler } from "@agentcontext/ports";
 
@@ -9,7 +11,11 @@ export const executionCodecs = {
   create: CreateExecutionInputDto, record: ExecutionRecordDto,
   message: ExecutionQueueMessageDto, handlerResult: ExecutionHandlerResultDto,
   modelCallId: ModelCallIdDto, allowance: ModelCallAllowanceDto, modelResult: ModelResultDto,
-  checkpointNamespace: CheckpointNamespaceDto, checkpoint: ExecutionCheckpointDto, checkpointInput: ExecutionCheckpointInputDto
+  checkpointNamespace: CheckpointNamespaceDto, checkpoint: ExecutionCheckpointDto, checkpointInput: ExecutionCheckpointInputDto,
+  toolLedger: {
+    intentInput: ToolInvocationInputDto, invocationId: ToolInvocationIdDto, tool: ToolDefinitionDto, receipt: ToolAttemptReceiptDto,
+    outcome: ToolAttemptOutcomeDto, evidence: ToolOutcomeEvidenceDto
+  }
 };
 
 export const systemExecutionScheduler: ModelScheduler = {

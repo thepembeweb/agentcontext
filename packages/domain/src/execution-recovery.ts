@@ -1,5 +1,6 @@
 import type { VersionedReference } from "./agent-composition";
 import type { ModelJson } from "./model-gateway";
+import type { ToolInvocationResultLink } from "./tool-invocation";
 
 export interface ExecutionScope {
   readonly executionId: string;
@@ -33,6 +34,7 @@ export interface ExecutionCheckpointInput {
   readonly formatVersion: typeof executionCheckpointFormat;
   readonly graph: VersionedReference;
   readonly state: ModelJson;
+  readonly invocationResults?: readonly ToolInvocationResultLink[] | undefined;
   readonly pendingWrites: readonly {
     readonly taskId: string;
     readonly index: number;

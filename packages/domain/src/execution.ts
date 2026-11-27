@@ -2,13 +2,14 @@ import type { CompositionSnapshot, RequestedExecutionLimits } from "./agent-comp
 import type { ExecutionBudgetSnapshot } from "./execution-budget";
 export * from "./execution-budget";
 export * from "./execution-recovery";
+export * from "./tool-invocation";
 
 export const ExecutionStatuses = [
   "queued", "running", "waiting-human", "waiting-tool", "succeeded", "failed", "cancelled"
 ] as const;
 export const ExecutionFailureCodes = [
   "AGENT_UNAVAILABLE", "AUTHORIZATION_REVOKED", "EXECUTION_TIMEOUT", "HANDLER_FAILED", "EXECUTION_FAILED",
-  "CHECKPOINT_REQUIRED", "RECOVERY_UNSETTLED_USAGE"
+  "CHECKPOINT_REQUIRED", "RECOVERY_UNSETTLED_USAGE", "UNRESOLVED_TOOL_INVOCATION"
 ] as const;
 
 export type ExecutionStatus = (typeof ExecutionStatuses)[number];
