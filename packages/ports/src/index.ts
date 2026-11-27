@@ -4,6 +4,8 @@ import type {
   EvaluationDataset, EvaluationRun
 } from "@agentcontext/domain";
 
+export type * from "./agent-composition";
+
 export interface AgentReader {
   listByWorkspace(workspaceId: string): Promise<readonly Agent[]>;
 }
