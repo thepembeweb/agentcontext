@@ -39,6 +39,30 @@ export class RefineryService {
     return records.filter((record) => visible.has(record.ingestionJobId) && refreshed.has(record.ingestionJobId));
   }
 
+  async filterDocumentProvenance(actor: RequestActor, workspaceId: string, documents: readonly KnowledgeDocument[]): Promise<{
+    documents: readonly KnowledgeDocument[];
+    accessRevision: number;
+  }> {
+    const derived = documents.filter((document) => document.refinerySource !== null);
+    if (derived.length === 0) {
+      return { documents, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId) };
+    }
+
+    const sessions = new Set(derived.map((document) => document.refinerySource?.sessionId));
+    const records = (await this.deps.reader.list(workspaceId)).filter((record) =>
+      record.session.workspaceId === workspaceId && sessions.has(record.session.id));
+    const visibleJobs = await this.deps.ingestion.filterVisibleJobs(actor, workspaceId,
+      records.map((record) => record.ingestionJobId));
+    const visibleJobsById = new Map(visibleJobs.map((job) => [job.id, job]));
+    const jobsBySession = new Map(records.flatMap((record) => {
+      const job = visibleJobsById.get(record.ingestionJobId);
+      return job?.workspaceId === workspaceId ? [[record.session.id, job] as const] : [];
+    }));
+    const allowed = documents.filter((document) => document.refinerySource === null ||
+      jobsBySession.get(document.refinerySource.sessionId)?.sourceId === document.refinerySource.sourceId);
+    return { documents: allowed, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId) };
+  }
+
   async get(actor: RequestActor, workspaceId: string, id: string): Promise<RefineryRecord> {
     const record = await this.record(workspaceId, id);
     await this.deps.ingestion.get(actor, workspaceId, record.ingestionJobId);

@@ -19,6 +19,36 @@ const tokens: SessionTokenProvider = {
 };
 
 describe("shared demo runtime", () => {
+  const publishDocument = async (runtime: Awaited<ReturnType<typeof createDemoRuntime>>, documentId: string,
+    author: { principalId: string; organisationId: string; requestId: string },
+    reviewer: { principalId: string; organisationId: string; requestId: string }) => {
+    const document = await runtime.state.knowledge.getDocument(author, "workspace-engineering", documentId);
+    if (!document.currentDraftRevisionId) throw new Error("Missing draft revision");
+    const resources = [
+      { resourceType: "knowledge-document" as const, resourceId: document.id },
+      { resourceType: "knowledge-collection" as const, resourceId: document.collectionId },
+      ...(document.refinerySource ? [{ resourceType: "knowledge-source" as const, resourceId: document.refinerySource.sourceId }] : [])
+    ];
+    for (const resource of resources) {
+      await runtime.state.resourceGrants.add(author, "workspace-engineering", {
+        ...resource, subjectType: "user", subjectId: reviewer.principalId, actions: ["knowledge:publish"],
+        effect: "allow", expiresAt: null
+      });
+    }
+    const review = await runtime.state.publication.submit(author, "workspace-engineering", documentId, document.currentDraftRevisionId);
+    const approved = await runtime.state.publication.approve(reviewer, "workspace-engineering", review.id, review.version);
+    await runtime.state.publication.publish(author, "workspace-engineering", approved.id, approved.version);
+  };
+
+  const createManualDocument = async (runtime: Awaited<ReturnType<typeof createDemoRuntime>>,
+    author: { principalId: string; organisationId: string; requestId: string }, title: string, slug: string, markdown: string) => {
+    const collection = await runtime.state.knowledge.createCollection(author, "workspace-engineering",
+      { name: `${title} collection`, description: "", tags: [] });
+    return runtime.state.knowledge.createDocument(author, "workspace-engineering", {
+      collectionId: collection.id, title, slug, description: "", tags: [], markdown, changeSummary: "Initial publication"
+    });
+  };
+
   it("allows twenty members to use one installation only in explicitly shared workspaces", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
     const admin = { principalId: "user-olivia", organisationId: demoOrganisation.id, requestId: "request" };
@@ -149,6 +179,187 @@ describe("shared demo runtime", () => {
     expect(await runtime.state.refinery.get(maya, "workspace-engineering", refinery.session.id)).toMatchObject({ session: { id: refinery.session.id } });
     await share([first.id, second.id], 3, "revoked");
     expect(await runtime.state.sources.listSources(maya, "workspace-engineering")).toEqual([]);
+  });
+
+  it("revalidates managed-source provenance during retrieval and keeps manual knowledge accessible", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const maya = { principalId: "user-maya", organisationId: demoOrganisation.id, requestId: "request" };
+    const sam = { ...maya, principalId: "user-sam" };
+    const admin = { ...maya, principalId: "user-olivia" };
+    const connector = await runtime.state.sources.createOrganisationConnector(admin,
+      { name: "Managed retrieval source", provider: "confluence", configuration: { accountLabel: "" } });
+    const page = connector.resources.find((resource) => resource.providerResourceId === "page-checkout-architecture");
+    if (!page) throw new Error("Missing synthetic Confluence page");
+    await runtime.state.sources.saveOrganisationShare(admin, connector.id,
+      { workspaceId: "workspace-engineering", resourceIds: [page.id], status: "active", expectedRevision: null });
+    const source = await runtime.state.sources.createSource(maya, "workspace-engineering", {
+      name: "Checkout page", type: "confluence", connectorId: connector.id,
+      configuration: { space: null, pageUrl: null, pageId: page.providerResourceId, includeChildren: false }
+    });
+    const sync = await runtime.state.sources.syncSource(maya, "workspace-engineering", source.id);
+    if (!sync.job) throw new Error("Missing ingestion job");
+    await runtime.runIngestion("workspace-engineering", sync.job.id, async () => maya);
+    const session = await runtime.runRefinery("workspace-engineering", async () => maya, (service, actor) =>
+      service.prepareCreate(actor, "workspace-engineering", {
+        ingestionJobId: sync.job!.id, title: "Checkout sourced architecture", objective: "Checkout timeout design"
+      }));
+    const generated = await runtime.runRefinery("workspace-engineering", async () => maya, (service, actor) =>
+      service.prepareGenerate(actor, "workspace-engineering", session.session.id, session.version));
+    const reviewed = await runtime.state.refinery.review(maya, "workspace-engineering", generated.session.id, generated.version);
+    const collection = await runtime.state.knowledge.createCollection(maya, "workspace-engineering",
+      { name: "Sourced architecture", description: "", tags: [] });
+    const derived = await runtime.state.refinery.convert(maya, "workspace-engineering", reviewed.session.id, {
+      collectionId: collection.id, title: "Sourced checkout architecture", slug: "sourced-checkout-architecture",
+      description: "", tags: [], changeSummary: "Refined source content", expectedVersion: reviewed.version
+    });
+    await publishDocument(runtime, derived.id, maya, sam);
+
+    const manual = await createManualDocument(runtime, maya, "Manual deployment handbook", "manual-deployment-handbook",
+      "# Manual deployment handbook\n\nManually authored operational guidance for stable deployments.");
+    await publishDocument(runtime, manual.id, maya, sam);
+    const publishedDerived = await runtime.state.identity.knowledge.findDocument("workspace-engineering", derived.id);
+    const initial = await runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "checkout architecture", strategy: "lexical", topK: 10 });
+    const derivedResult = initial.find((result) => result.documentId === derived.id &&
+      result.citation.revisionId === publishedDerived?.publishedRevisionId);
+    expect(derivedResult).toBeDefined();
+    if (!derivedResult) throw new Error("Missing published Refinery result");
+    await expect(runtime.state.retrieval.getCitation(maya, "workspace-engineering", derived.id,
+      derivedResult.revisionId, derivedResult.chunkId)).resolves.toEqual(derivedResult.citation);
+    expect((await runtime.state.retrieval.accessibleReferenceIds(maya, "workspace-engineering")).documentIds.has(derived.id)).toBe(true);
+
+    const listChunks = runtime.state.identity.retrieval.listChunks.bind(runtime.state.identity.retrieval);
+    let revoked = false;
+    runtime.state.identity.retrieval.listChunks = async (workspaceId) => {
+      const chunks = await listChunks(workspaceId);
+      if (!revoked) {
+        revoked = true;
+        await runtime.state.sources.saveOrganisationShare(admin, connector.id,
+          { workspaceId: "workspace-engineering", resourceIds: [page.id], status: "revoked", expectedRevision: 1 });
+      }
+      return chunks;
+    };
+    await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "checkout architecture", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+
+    const manualResults = await runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "manually authored operational guidance", strategy: "lexical", topK: 10 });
+    expect(manualResults.some((result) => result.documentId === manual.id)).toBe(true);
+    expect(manualResults.some((result) => result.documentId === derived.id)).toBe(false);
+    await expect(runtime.state.retrieval.getCitation(maya, "workspace-engineering", derived.id,
+      derivedResult.revisionId, derivedResult.chunkId)).rejects.toThrow("Citation not found");
+    const manualResult = manualResults.find((result) => result.documentId === manual.id);
+    if (!manualResult) throw new Error("Missing manually authored result");
+    await expect(runtime.state.retrieval.getCitation(maya, "workspace-engineering", manual.id,
+      manualResult.revisionId, manualResult.chunkId)).resolves.toEqual(manualResult.citation);
+    expect((await runtime.state.retrieval.accessibleReferenceIds(maya, "workspace-engineering")).documentIds.has(derived.id)).toBe(false);
+  });
+
+  it("fences an in-flight retrieval when an expiring resource denial changes access state", async () => {
+    let now = new Date("2026-01-02T00:00:00.000Z");
+    const mutableClock = { now: () => new Date(now) };
+    const runtime = await createDemoRuntime({ clock: mutableClock, hasher, tokens });
+    const maya = { principalId: "user-maya", organisationId: demoOrganisation.id, requestId: "request" };
+    const sam = { ...maya, principalId: "user-sam" };
+    const document = await createManualDocument(runtime, maya, "Expiring grant guide", "expiring-grant-guide",
+      "# Expiring grant guide\n\nA deterministic retrieval grant expiry scenario.");
+    await publishDocument(runtime, document.id, maya, sam);
+
+    const listChunks = runtime.state.identity.retrieval.listChunks.bind(runtime.state.identity.retrieval);
+    let changed = false;
+    runtime.state.identity.retrieval.listChunks = async (workspaceId) => {
+      const chunks = await listChunks(workspaceId);
+      if (!changed) {
+        changed = true;
+        const expiresAt = new Date(now.getTime() + 1000).toISOString();
+        await runtime.state.resourceGrants.add(maya, "workspace-engineering", {
+          resourceType: "knowledge-document", resourceId: document.id, subjectType: "user", subjectId: sam.principalId,
+          actions: ["knowledge:read"], effect: "deny", expiresAt
+        });
+        now = new Date(now.getTime() + 2000);
+      }
+      return chunks;
+    };
+    await expect(runtime.state.retrieval.search(sam, "workspace-engineering",
+      { query: "deterministic retrieval grant expiry", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+
+    const results = await runtime.state.retrieval.search(sam, "workspace-engineering",
+      { query: "deterministic retrieval grant expiry", strategy: "lexical", topK: 10 });
+    expect(results.some((result) => result.documentId === document.id)).toBe(true);
+  });
+
+  it("rechecks the organisation Independent-connector restriction before returning refinery citations", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const maya = { principalId: "user-maya", organisationId: demoOrganisation.id, requestId: "request" };
+    const admin = { ...maya, principalId: "user-olivia" };
+    const connector = await runtime.state.sources.createConnector(maya, "workspace-checkout",
+      { name: "Independent retrieval source", provider: "github", configuration: { accountLabel: "" } });
+    const source = await runtime.state.sources.createSource(maya, "workspace-checkout", {
+      name: "Checkout repository", type: "git", connectorId: connector.id,
+      configuration: { repository: "repo-checkout", branch: "main", directory: "", filePaths: [], extensions: [] }
+    });
+    const sync = await runtime.state.sources.syncSource(maya, "workspace-checkout", source.id);
+    if (!sync.job) throw new Error("Missing ingestion job");
+    await runtime.runIngestion("workspace-checkout", sync.job.id, async () => maya);
+    const session = await runtime.runRefinery("workspace-checkout", async () => maya, (service, actor) =>
+      service.prepareCreate(actor, "workspace-checkout", {
+        ingestionJobId: sync.job!.id, title: "Independent checkout notes", objective: "checkout retry timeout"
+      }));
+    const generated = await runtime.runRefinery("workspace-checkout", async () => maya, (service, actor) =>
+      service.prepareGenerate(actor, "workspace-checkout", session.session.id, session.version));
+    const reviewed = await runtime.state.refinery.review(maya, "workspace-checkout", generated.session.id, generated.version);
+    const collection = await runtime.state.identity.knowledge.findCollection("workspace-checkout", "collection-checkout");
+    if (!collection) throw new Error("Missing checkout collection");
+    const document = await runtime.state.refinery.convert(maya, "workspace-checkout", reviewed.session.id, {
+      collectionId: collection.id, title: "Independent checkout notes", slug: "independent-checkout-notes",
+      description: "", tags: [], changeSummary: "Refined source content", expectedVersion: reviewed.version
+    });
+    if (!document.currentDraftRevisionId) throw new Error("Missing draft revision");
+    const review = await runtime.state.publication.submit(maya, "workspace-checkout", document.id, document.currentDraftRevisionId);
+    const approved = await runtime.state.publication.approve(maya, "workspace-checkout", review.id, review.version);
+    await runtime.state.publication.publish(maya, "workspace-checkout", approved.id, approved.version);
+
+    const listChunks = runtime.state.identity.retrieval.listChunks.bind(runtime.state.identity.retrieval);
+    let restricted = false;
+    runtime.state.identity.retrieval.listChunks = async (workspaceId) => {
+      const chunks = await listChunks(workspaceId);
+      if (!restricted) {
+        restricted = true;
+        await runtime.state.governance.updateConnectorPolicy(admin,
+          { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
+      }
+      return chunks;
+    };
+    await expect(runtime.state.retrieval.search(maya, "workspace-checkout",
+      { query: "checkout retry timeout", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+    await expect(runtime.state.retrieval.search(maya, "workspace-checkout",
+      { query: "checkout retry timeout", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
+  });
+
+  it("revalidates publication eligibility after ranking", async () => {
+    const runtime = await createDemoRuntime({ clock, hasher, tokens });
+    const maya = { principalId: "user-maya", organisationId: demoOrganisation.id, requestId: "request" };
+    const sam = { ...maya, principalId: "user-sam" };
+    const document = await createManualDocument(runtime, maya, "Publication eligibility guide", "publication-eligibility-guide",
+      "# Publication eligibility guide\n\nA searchable publication eligibility regression.");
+    await publishDocument(runtime, document.id, maya, sam);
+    const publication = (await runtime.state.identity.publication.listPublications("workspace-engineering", document.id))[0];
+    if (!publication) throw new Error("Missing indexed publication");
+
+    const listChunks = runtime.state.identity.retrieval.listChunks.bind(runtime.state.identity.retrieval);
+    let archived = false;
+    runtime.state.identity.retrieval.listChunks = async (workspaceId) => {
+      const chunks = await listChunks(workspaceId);
+      if (!archived) {
+        archived = true;
+        await runtime.state.publication.archive(maya, "workspace-engineering", document.id, publication.id);
+      }
+      return chunks;
+    };
+    await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "searchable publication eligibility", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+    await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "searchable publication eligibility", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
   });
 
   it("fences an in-flight refinement after a managed share is revoked", async () => {

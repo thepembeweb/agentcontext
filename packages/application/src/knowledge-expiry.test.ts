@@ -77,7 +77,10 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     saveDocument: (...args) => { markStarted(); return store.saveDocument(...args); },
     archiveDocument: (...args) => { markStarted(); return store.archiveDocument(...args); }
   };
-  const service = new KnowledgeService({ reader: store.knowledge, transactions, authorisation, clock, ids: new SequentialIdGenerator(), audit });
+  const service = new KnowledgeService({ reader: store.knowledge, transactions, authorisation, clock, ids: new SequentialIdGenerator(), audit,
+    provenance: { filterDocumentProvenance: async (_actor, _workspaceId, documents) => ({
+      documents, accessRevision: await store.access.current()
+    }) } });
   return { store, actor, service, authorisation, started, setTime: (next: number) => { time = next; },
     pausePromotion: (gate: Promise<void>) => { promotionGate = gate; } };
 }

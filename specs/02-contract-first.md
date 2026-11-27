@@ -35,7 +35,10 @@ Zod schemas are canonical wire definitions; infer TypeScript types. Use ts-rest 
 | GET | /workspaces/:id/approvals | pending approvals |
 | POST | /approvals/:id/decision | approve/deny |
 | GET | /workspaces/:id/audit-events | audit |
-| GET, POST | /workspaces/:id/evaluations | evaluation runs |
+| GET, POST | /workspaces/:id/evaluations/datasets | immutable evaluation datasets |
+| PUT | /workspaces/:id/evaluations/datasets/:datasetId | create a new immutable dataset version |
+| GET | /workspaces/:id/evaluations/datasets/:datasetId/versions | inspect accessible dataset versions |
+| GET, POST | /workspaces/:id/evaluations/runs | version-pinned runs and run history |
 | GET | /evaluations/:id | results |
 
 Inventory is a target, not a requirement to implement all routes in milestone 0. Define each route before its feature. All resource IDs resolved server-side to workspace and checked against principal. Error envelope `{code,message,requestId,details?}`; 400 invalid, 401 unauthenticated, 403 forbidden, 404 missing/concealed, 409 conflict, 429 rate limited, 503 unavailable. Mutations use revision checks where concurrent edits matter; execution start and approval support idempotency. Never trust caller-supplied identity.

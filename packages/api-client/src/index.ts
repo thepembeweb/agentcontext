@@ -16,7 +16,8 @@ import {
   IngestionJobResponse, IngestionJobsResponse, IngestionOutputResponse,
   RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryConversionInput, RefineryResponse, RefineriesResponse,
   PublicationResponse, PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
-  EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
+  KnowledgeCitationResponse,
+  EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse, EvaluationDatasetUpdateInput,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
 } from "@agentcontext/contracts";
@@ -167,7 +168,12 @@ export class AgentContextApiClient {
   async searchKnowledge(id: string, input: z.infer<typeof RetrievalInput>) {
     const response = await this.client.searchKnowledge({ params: { id }, body: input });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
-    return RetrievalResponse.parse(response.body).data;
+    return RetrievalResponse.parse(response.body);
+  }
+  async getCitation(id: string, documentId: string, revisionId: string, chunkId: string) {
+    const response = await this.client.getCitation({ params: { id, documentId, revisionId, chunkId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeCitationResponse.parse(response.body).data;
   }
   async listEvaluationDatasets(id: string) {
     const response = await this.client.listEvaluationDatasets({ params: { id } });
@@ -177,6 +183,16 @@ export class AgentContextApiClient {
   async createEvaluationDataset(id: string, input: z.infer<typeof EvaluationDatasetInput>) {
     const response = await this.client.createEvaluationDataset({ params: { id }, body: input });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationDatasetResponse.parse(response.body).data;
+  }
+  async listEvaluationDatasetVersions(id: string, datasetId: string) {
+    const response = await this.client.listEvaluationDatasetVersions({ params: { id, datasetId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return EvaluationDatasetsResponse.parse(response.body).data;
+  }
+  async updateEvaluationDataset(id: string, datasetId: string, input: z.infer<typeof EvaluationDatasetUpdateInput>) {
+    const response = await this.client.updateEvaluationDataset({ params: { id, datasetId }, body: input });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return EvaluationDatasetResponse.parse(response.body).data;
   }
   async listEvaluationRuns(id: string) {

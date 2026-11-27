@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   ClaimDto, ConnectorDto, EvaluationDatasetDto, EvaluationRunDto, EvidenceDto, IngestionJobDto,
   KnowledgeChunkDto, KnowledgeSourceDto, PublicationDto, QuickNoteDto, RefinementSessionDto,
-  RetrievalResultDto, SourceSnapshotDto
+  EvaluationDatasetUpdateInput, EvaluationRunInput, KnowledgeCitationResponse,
+  RetrievalInput, RetrievalResponse, RetrievalResultDto, SourceSnapshotDto
 } from "./knowledge-resources";
 
 const time = "2026-01-01T00:00:00.000Z";
@@ -20,6 +21,17 @@ const citation = {
 const metrics = { precisionAtK: 1, recallAtK: 0.5, hitRateAtK: 1, reciprocalRank: 1, ndcgAtK: 0.8 };
 
 describe("remaining knowledge resource DTOs", () => {
+  it("requires immutable dataset update versions and explicit run version pins", () => {
+    const dataset = { name: "Dataset", description: "", cases: [{
+      query: "query", relevanceLabels: [], expectedCitationRevisionIds: [],
+      expectedEvidenceAvailability: "insufficient", principalId: "user"
+    }] };
+    expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 1 }).success).toBe(true);
+    expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 0 }).success).toBe(false);
+    expect(EvaluationRunInput.safeParse({ datasetId: "dataset", datasetVersion: 2, strategy: "lexical", topK: 10 }).success).toBe(true);
+    expect(EvaluationRunInput.safeParse({ datasetId: "dataset", strategy: "lexical", topK: 10 }).success).toBe(false);
+  });
+
   it("accepts scoped, synthetic records for the foundation models", () => {
     const records = [
       [QuickNoteDto, { ...common, ...authored, title: "Investigate retries", content: "Unverified", tags: [], status: "active", version: 1 }],
@@ -107,5 +119,27 @@ describe("remaining knowledge resource DTOs", () => {
     expect(EvaluationRunDto.safeParse({ ...run, datasetVersion: 0 }).success).toBe(false);
     expect(IngestionJobDto.safeParse({ ...common, sourceId: "source", snapshotIds: [], status: "queued", currentStage: "queued",
       attempt: 1, progress: 101, error: null, createdAt: time, startedAt: null, completedAt: null }).success).toBe(false);
+  });
+
+  it("validates retrieval filters, sufficiency diagnostics, and exact citation responses", () => {
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, collectionIds: ["collection"],
+      tags: ["checkout", "payments"], rerank: true
+    }).success).toBe(true);
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, collectionIds: ["collection"], rerank: "true"
+    }).success).toBe(false);
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, unknownFilter: "private"
+    }).success).toBe(false);
+    expect(RetrievalResponse.safeParse({
+      data: [], evidenceSufficiency: { status: "insufficient", supportingChunkCount: 0 },
+      diagnostics: {
+        authorizedDocumentCount: 0, eligibleChunkCount: 0, matchedChunkCount: 0, returnedResultCount: 0,
+        filtersApplied: false, rerankingApplied: false
+      }
+    }).success).toBe(true);
+    expect(KnowledgeCitationResponse.safeParse({ data: citation }).success).toBe(true);
+    expect(KnowledgeCitationResponse.safeParse({ data: { ...citation, revisionId: undefined } }).success).toBe(false);
   });
 });

@@ -10,7 +10,15 @@ export function retrievalOperations(service: () => Promise<RetrievalService>, au
       const params = apiContract.searchKnowledge.pathParams.safeParse(request.params);
       const body = apiContract.searchKnowledge.body.safeParse(parseBody(request.body));
       if (!params.success || !body.success) return invalid();
-      return { status: 200, body: { data: await (await service()).search(user, params.data.id, body.data) } };
+      return { status: 200, body: await (await service()).searchWithDiagnostics(user, params.data.id, body.data) };
+    },
+    getCitation: async (request) => {
+      const user = await actor(request, await authentication(), false);
+      const params = apiContract.getCitation.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      const citation = await (await service()).getCitation(user, params.data.id, params.data.documentId,
+        params.data.revisionId, params.data.chunkId);
+      return { status: 200, body: { data: citation } };
     }
-  } satisfies Record<"searchKnowledge", Handler>;
+  } satisfies Record<"searchKnowledge" | "getCitation", Handler>;
 }

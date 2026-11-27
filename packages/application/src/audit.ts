@@ -19,7 +19,7 @@ export type AuditAction =
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
-  | "evaluation:dataset:create" | "evaluation:run";
+  | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run";
 
 export interface AuditInput {
   organisationId: string;

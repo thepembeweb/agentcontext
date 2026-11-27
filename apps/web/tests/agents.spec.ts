@@ -257,7 +257,7 @@ test("shows live governance data and planned navigation", async ({ page }) => {
   await page.getByRole("button", { name: "Collections" }).click();
   await expect(page.getByText("Select a knowledge workspace.")).toBeVisible();
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Knowledge", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Knowledge Workspace", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Governance", exact: true }).click();

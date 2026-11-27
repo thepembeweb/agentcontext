@@ -1,5 +1,36 @@
 import { expect, test } from "@playwright/test";
+import { RetrievalResponse } from "@agentcontext/contracts";
 import { waitForAppReady } from "./readiness";
+
+test("shows knowledge freshness and the authorized seeded graph", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await waitForAppReady(page, testInfo.project.name);
+  await page.getByLabel("Email").fill("maya@example.test");
+  await page.getByLabel("Password", { exact: true }).fill("Synthetic-demo-password-2026!");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Knowledge", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Knowledge Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Source freshness" })).toBeVisible();
+  await expect(page.getByText("Checkout Architecture", { exact: true })).toBeVisible();
+  await expect(page.getByText("Not published", { exact: true })).toBeVisible();
+  for (const journey of [
+    "Managed enterprise:", "Independent developer:", "Organisation publication restriction:",
+    "Connector revocation:", "Indexing failure and retry:"
+  ]) {
+    await expect(page.getByText(journey, { exact: false })).toBeVisible();
+  }
+
+  await page.getByRole("button", { name: "Graph Explorer", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Knowledge Graph Explorer" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /Authorized knowledge graph/ })).toBeVisible();
+  await page.getByLabel("Inspect node").selectOption({ label: "document: Checkout Architecture" });
+  await expect(page.getByRole("heading", { name: "Checkout Architecture" })).toBeVisible();
+  await expect(page.getByText("Type: document · revision revision-checkout-1")).toBeVisible();
+  await expect(page.locator("li").filter({ hasText: "tagged with" })).toContainText("checkout");
+  await page.getByLabel("Filter graph").fill("no matching knowledge");
+  await expect(page.getByText("No accessible graph nodes match this filter.")).toBeVisible();
+});
 
 test("submits, approves, publishes and archives a document revision", async ({ page }, testInfo) => {
   await page.goto("/");
@@ -23,17 +54,43 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   await expect(page.getByRole("button", { name: "Archive publication" })).toBeEnabled();
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await page.getByLabel("Query").fill("publication");
+  await page.getByLabel("Collections").selectOption({ label: "Publication browser collection" });
+  const searchResponsePromise = page.waitForResponse((response) =>
+    response.url().includes("/api/v1/workspaces/workspace-checkout/search") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Search", exact: true }).last().click();
+  const searchResponse = await searchResponsePromise;
+  const searchData = RetrievalResponse.parse(await searchResponse.json());
+  const targetDocumentId = searchData.data[0]?.documentId;
+  if (!targetDocumentId) throw new Error("Published browser document was not returned by search");
   await expect(page.getByText(/Revision .* · chunk chunk-/)).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Evidence sufficient");
+  await page.getByRole("button", { name: "Resolve exact citation" }).click();
+  await expect(page.getByText(/Citation revalidated for revision/)).toBeVisible();
   await page.getByRole("button", { name: "Knowledge Evaluations", exact: true }).click();
   await page.getByLabel("Dataset name").fill("Browser evaluation");
   await page.getByLabel("Query", { exact: true }).fill("publication");
+  await page.getByLabel("Relevant document ID (optional)").fill(targetDocumentId);
   await page.getByRole("button", { name: "Add case" }).click();
   await page.getByRole("button", { name: "Create dataset" }).click();
-  await page.getByRole("combobox", { name: "Dataset", exact: true }).selectOption({ label: "Browser evaluation (v1)" });
+  await page.getByRole("button", { name: "Create next version" }).click();
+  await page.getByRole("button", { name: "Remove case" }).click();
+  await page.getByLabel("Query", { exact: true }).fill("publication revision");
+  await page.getByLabel("Relevant document ID (optional)").fill(targetDocumentId);
+  await page.getByRole("button", { name: "Add case" }).click();
+  await page.getByRole("button", { name: "Save as new version" }).click();
+  await page.getByRole("combobox", { name: "Dataset", exact: true }).selectOption({ label: "Browser evaluation (latest v2)" });
+  await page.getByRole("combobox", { name: "Inspect/run version", exact: true }).selectOption("1");
+  await expect(page.getByText("publication · user-maya · sufficient")).toBeVisible();
+  await page.getByRole("combobox", { name: "Inspect/run version", exact: true }).selectOption("2");
   await page.getByRole("combobox", { name: "Strategy", exact: true }).selectOption("hybrid");
   await page.getByRole("button", { name: "Run evaluation" }).click();
-  await expect(page.getByText(/Precision .+ Recall /).first()).toBeVisible();
+  await page.getByRole("button", { name: "Compare all strategies" }).click();
+  await expect(page.getByRole("heading", { name: "Strategy comparison · selected dataset version and top K" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "lexical", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "vector", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "hybrid", exact: true }).first()).toBeVisible();
+  await expect(page.locator("tbody tr").first().locator("td").last()).toHaveText("0.18");
+  await expect(page.getByText(/Precision@k .+ Recall@k /).first()).toBeVisible();
   await page.getByRole("button", { name: "Collections", exact: true }).click();
 });
 
@@ -71,6 +128,12 @@ test("manages simulated connectors and source access", async ({ page }, testInfo
   await expect(page.getByRole("heading", { name: "Candidate claims (unverified)" })).toBeVisible();
   await page.getByRole("button", { name: "Synchronize saved source" }).click();
   await expect(page.getByText("Source unchanged; no new snapshot or job.")).toBeVisible();
+  await page.getByRole("button", { name: "Knowledge", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Source freshness" })).toBeVisible();
+  await expect(page.getByText("Browser source", { exact: false })).toBeVisible();
+  await expect(page.getByText(/Last successful sync/)).toBeVisible();
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await page.getByRole("button", { name: /Browser source \(confluence/ }).click();
   await page.getByLabel("Source name").fill("Updated source");
   await page.getByRole("button", { name: "Update source" }).click();
   await expect(page.getByRole("heading", { name: "Edit source: Updated source" })).toBeVisible();

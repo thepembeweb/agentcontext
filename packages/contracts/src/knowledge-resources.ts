@@ -7,7 +7,7 @@ import {
 import type {
   Claim, EvaluationCase, EvaluationDataset, EvaluationRun, Evidence, IngestionJob, KnowledgeChunk,
   ConnectorResource, ConnectorWorkspaceShare, IngestionOutput, KnowledgeCitation, KnowledgeSource, PublicConnector, Publication, PublicationReview, QuickNote, RefinementSession, RefineryRecord,
-  RetrievalMetrics, RetrievalResult, SourceSelection, SourceSnapshot
+  RetrievalDiagnostics, RetrievalEvidenceSufficiency, RetrievalMetrics, RetrievalResult, RetrievalSearchResponse, SourceSelection, SourceSnapshot
 } from "@agentcontext/domain";
 import { DocumentRevisionDto } from "./knowledge";
 import { PublicationPolicyDto } from "./identity";
@@ -277,11 +277,29 @@ export const RetrievalResultDto = z.object({
 export const RetrievalInput = z.object({
   query: z.string().trim().min(1).max(10000),
   strategy: z.enum(RetrievalStrategies).default("lexical"),
-  topK: z.number().int().min(1).max(100).default(10)
+  topK: z.number().int().min(1).max(100).default(10),
+  collectionIds: z.array(id).max(50).optional(),
+  tags: z.array(z.string().trim().min(1).max(50)).max(50).optional(),
+  rerank: z.boolean().optional()
 }).strict();
+export const RetrievalEvidenceSufficiencyDto = z.object({
+  status: z.enum(["sufficient", "insufficient"]),
+  supportingChunkCount: z.number().int().nonnegative()
+}).strict() satisfies z.ZodType<RetrievalEvidenceSufficiency>;
+export const RetrievalDiagnosticsDto = z.object({
+  authorizedDocumentCount: z.number().int().nonnegative(),
+  eligibleChunkCount: z.number().int().nonnegative(),
+  matchedChunkCount: z.number().int().nonnegative(),
+  returnedResultCount: z.number().int().nonnegative(),
+  filtersApplied: z.boolean(),
+  rerankingApplied: z.boolean()
+}).strict() satisfies z.ZodType<RetrievalDiagnostics>;
 export const RetrievalResponse = z.object({
-  data: z.array(RetrievalResultDto)
-}).strict();
+  data: z.array(RetrievalResultDto),
+  evidenceSufficiency: RetrievalEvidenceSufficiencyDto,
+  diagnostics: RetrievalDiagnosticsDto
+}).strict() satisfies z.ZodType<RetrievalSearchResponse>;
+export const KnowledgeCitationResponse = z.object({ data: KnowledgeCitationDto }).strict();
 
 export const EvaluationCaseDto = z.object({
   id, query: z.string().trim().min(1).max(10000),
@@ -313,8 +331,12 @@ export const EvaluationCaseInput = EvaluationCaseDto.omit({ id: true }).strict()
 export const EvaluationDatasetInput = z.object({
   name: title, description: shortText, cases: z.array(EvaluationCaseInput).min(1).max(100)
 }).strict();
+export const EvaluationDatasetUpdateInput = EvaluationDatasetInput.extend({
+  expectedVersion: z.number().int().positive()
+}).strict();
+export const EvaluationDatasetVersionParams = z.object({ id, datasetId: id }).strict();
 export const EvaluationRunInput = z.object({
-  datasetId: id, strategy: z.enum(RetrievalStrategies).default("lexical"),
+  datasetId: id, datasetVersion: z.number().int().positive(), strategy: z.enum(RetrievalStrategies).default("lexical"),
   topK: z.number().int().min(1).max(100).default(10)
 }).strict();
 export const EvaluationDatasetResponse = z.object({ data: EvaluationDatasetDto }).strict();

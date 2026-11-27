@@ -170,19 +170,19 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, clock: options.clock, ids, audit
   });
   const agentService = new AgentService(agents, identity.workspaces, authorisation, ids, identity, audit);
-  const knowledge = new KnowledgeService({
-    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit
-  });
-  const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
-    authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
-    clock: options.clock, ids, audit });
   const sources = new SourceService({
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
   const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
-  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge });
+  const knowledge = new KnowledgeService({
+    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit, provenance: refinery
+  });
+  const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
+    authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
+    clock: options.clock, ids, audit });
+  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
     workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const users = new UserService({

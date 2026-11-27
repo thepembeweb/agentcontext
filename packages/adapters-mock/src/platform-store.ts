@@ -145,9 +145,14 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   readonly evaluation: EvaluationDirectory = {
     listDatasets: async (workspaceId) => [...this.state.evaluationDatasets.values()]
+      .map((versions) => versions[versions.length - 1])
+      .filter((dataset): dataset is EvaluationDataset => dataset?.workspaceId === workspaceId)
+      .map((dataset) => structuredClone(dataset)),
+    listDatasetVersions: async (workspaceId, datasetId) => (this.state.evaluationDatasets.get(datasetId) ?? [])
       .filter((dataset) => dataset.workspaceId === workspaceId).map((dataset) => structuredClone(dataset)),
-    findDataset: async (workspaceId, datasetId) => {
-      const dataset = this.state.evaluationDatasets.get(datasetId);
+    findDataset: async (workspaceId, datasetId, version) => {
+      const versions = this.state.evaluationDatasets.get(datasetId) ?? [];
+      const dataset = version === undefined ? versions[versions.length - 1] : versions.find((item) => item.version === version);
       return dataset?.workspaceId === workspaceId ? structuredClone(dataset) : null;
     },
     listRuns: async (workspaceId) => [...this.state.evaluationRuns.values()]
@@ -172,17 +177,61 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           !data.dataset.createdBy || !Number.isFinite(Date.parse(data.dataset.createdAt))) {
         throw new Error("Invalid evaluation dataset");
       }
-      if (this.state.evaluationDatasets.has(data.dataset.id) ||
-          [...this.state.evaluationDatasets.values()].some((item) =>
-            item.workspaceId === workspace.id && item.name.toLowerCase() === name.toLowerCase())) return "conflict";
+      const nameTaken = [...this.state.evaluationDatasets.values()].some((versions) => {
+        const latest = versions[versions.length - 1];
+        return latest !== undefined && latest.workspaceId === workspace.id &&
+          latest.name.toLowerCase() === name.toLowerCase();
+      });
+      if (this.state.evaluationDatasets.has(data.dataset.id) || nameTaken) return "conflict";
       this.validateAudit(data.audit, workspace);
       if (data.audit.action !== "evaluation:dataset:create" || data.audit.resourceType !== "evaluation-dataset" ||
           data.audit.resourceId !== data.dataset.id || data.audit.outcome !== "success") {
         throw new Error("Invalid evaluation dataset audit");
       }
-      this.state.evaluationDatasets.set(data.dataset.id, data.dataset);
+      this.state.evaluationDatasets.set(data.dataset.id, [data.dataset]);
       this.state.auditEvents.set(data.audit.id, data.audit);
       return "created";
+    });
+  }
+
+  async updateEvaluationDataset(previous: EvaluationDataset, updated: EvaluationDataset, audit: AuditEvent,
+    proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    const data = structuredClone({ previous, updated, audit, proof });
+    return this.state.write(() => {
+      if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
+      const workspace = this.state.workspaces.get(data.updated.workspaceId);
+      if (!workspace) return "not_found";
+      if (workspace.status !== "active") return "archived";
+      if (workspace.type !== "knowledge" || data.previous.workspaceId !== workspace.id ||
+          data.updated.workspaceId !== workspace.id) return "conflict";
+      const versions = this.state.evaluationDatasets.get(data.previous.id);
+      const latest = versions?.[versions.length - 1];
+      if (!versions || !latest || JSON.stringify(latest) !== JSON.stringify(data.previous) ||
+          data.updated.id !== data.previous.id || data.updated.version !== data.previous.version + 1) return "conflict";
+      const name = data.updated.name;
+      if (!name || name !== name.trim() || name.length > 200 || data.updated.description.length > 1000 ||
+          data.updated.cases.length === 0 || data.updated.cases.length > 1000 ||
+          new Set(data.updated.cases.map((item) => item.id)).size !== data.updated.cases.length ||
+          data.updated.cases.some((item) => !item.id || !item.query.trim() || !item.principalId) ||
+          !data.updated.createdBy || !Number.isFinite(Date.parse(data.updated.createdAt))) {
+        throw new Error("Invalid evaluation dataset version");
+      }
+      const nameTaken = [...this.state.evaluationDatasets.entries()].some(([id, entries]) => {
+        const current = entries[entries.length - 1];
+        return id !== data.updated.id && current !== undefined && current.workspaceId === workspace.id &&
+          current.name.toLowerCase() === name.toLowerCase();
+      });
+      if (nameTaken) return "conflict";
+      this.validateAudit(data.audit, workspace);
+      if (data.audit.action !== "evaluation:dataset:update" || data.audit.resourceType !== "evaluation-dataset" ||
+          data.audit.resourceId !== data.updated.id || data.audit.outcome !== "success" ||
+          data.audit.metadata.datasetId !== data.updated.id ||
+          data.audit.metadata.datasetVersion !== data.updated.version) {
+        throw new Error("Invalid evaluation dataset update audit");
+      }
+      versions.push(data.updated);
+      this.state.auditEvents.set(data.audit.id, data.audit);
+      return "updated";
     });
   }
 
@@ -194,8 +243,9 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const workspace = this.state.workspaces.get(data.run.workspaceId);
       if (!workspace) return "not_found";
       if (workspace.status !== "active") return "archived";
-      if (workspace.type !== "knowledge" ||
-          JSON.stringify(this.state.evaluationDatasets.get(data.dataset.id)) !== JSON.stringify(data.dataset) ||
+      const datasetVersion = (this.state.evaluationDatasets.get(data.dataset.id) ?? [])
+        .find((item) => item.version === data.dataset.version);
+      if (workspace.type !== "knowledge" || JSON.stringify(datasetVersion) !== JSON.stringify(data.dataset) ||
           this.state.evaluationRuns.has(data.run.id)) return "conflict";
       const metrics = data.run.results.flatMap((result) => Object.values(result.metrics))
         .concat(data.run.aggregateMetrics ? Object.values(data.run.aggregateMetrics) : []);

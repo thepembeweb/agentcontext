@@ -12,12 +12,25 @@ export class IngestionService {
   }) {}
 
   async list(actor: RequestActor, workspaceId: string): Promise<readonly IngestionJob[]> {
-    const jobs = await this.deps.reader.listJobs(workspaceId);
+    return this.filterJobs(actor, workspaceId, await this.deps.reader.listJobs(workspaceId));
+  }
+
+  async filterVisibleJobs(actor: RequestActor, workspaceId: string, jobIds: readonly string[]): Promise<readonly IngestionJob[]> {
+    const selected = new Set(jobIds);
+    const jobs = (await this.deps.reader.listJobs(workspaceId)).filter((job) => selected.has(job.id));
+    return this.filterJobs(actor, workspaceId, jobs);
+  }
+
+  private async filterJobs(actor: RequestActor, workspaceId: string, jobs: readonly IngestionJob[]): Promise<readonly IngestionJob[]> {
     const origins = await Promise.all(jobs.map((job) => this.deps.reader.findJobSource(workspaceId, job.id)));
     const visible = await this.deps.sources.filterIngestion(actor, workspaceId, jobs.map((job, index) => ({
       sourceId: job.sourceId, origin: origins[index] ?? null, snapshotIds: job.snapshotIds
     })));
     return jobs.filter((_job, index) => visible[index]);
+  }
+
+  async currentAccessRevision(actor: RequestActor, workspaceId: string): Promise<number> {
+    return this.deps.sources.currentAccessRevision(actor, workspaceId);
   }
 
   async get(actor: RequestActor, workspaceId: string, id: string): Promise<IngestionJob> {

@@ -15,6 +15,8 @@ const ResourceAccessPanel = lazy(() => import("./governance").then((module) => (
 const UsersPanel = lazy(() => import("./governance").then((module) => ({ default: module.UsersPanel })));
 const WorkspacesPanel = lazy(() => import("./governance").then((module) => ({ default: module.WorkspacesPanel })));
 const CollectionsPanel = lazy(() => import("./knowledge").then((module) => ({ default: module.CollectionsPanel })));
+const KnowledgeOverviewPanel = lazy(() => import("./knowledge-workspace").then((module) => ({ default: module.KnowledgeOverviewPanel })));
+const KnowledgeGraphPanel = lazy(() => import("./knowledge-workspace").then((module) => ({ default: module.KnowledgeGraphPanel })));
 const QuickNotesPanel = lazy(() => import("./quick-notes").then((module) => ({ default: module.QuickNotesPanel })));
 const SourceManagementPanel = lazy(() => import("./source-management").then((module) => ({ default: module.SourceManagementPanel })));
 const RefineryPanel = lazy(() => import("./refinery").then((module) => ({ default: module.RefineryPanel })));
@@ -36,14 +38,14 @@ function createRealm() {
 
 const navigation = [
   { heading: "Platform", items: ["Overview"] },
-  { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations"] },
+  { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
   { heading: "Agents", items: ["Agents", "Agent Catalog", "My Agents", "Executions", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
   { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Policies", "Approvals", "Evaluations", "Audit logs", "Usage"] },
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Knowledge Evaluations"]);
+  "Knowledge Evaluations", "Graph Explorer"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -174,7 +176,8 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         <Suspense fallback={<p>Loading workspace panel...</p>}>
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
           workspace={workspace} user={currentUser} navigate={setActive} />}
-        {active === "Knowledge" && <section><h2>Knowledge</h2><p>Select a knowledge workspace to manage Markdown drafts, Quick Notes, simulated sources and published search.</p></section>}
+        {active === "Knowledge" && <KnowledgeOverviewPanel client={client} workspace={workspace} navigate={setActive} />}
+        {active === "Graph Explorer" && <KnowledgeGraphPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Collections" && <CollectionsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Sources" && <SourceManagementPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}

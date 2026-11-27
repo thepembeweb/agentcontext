@@ -24,7 +24,9 @@ import {
   PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, SubmitPublicationReviewInput,
   PublicationReviewVersionInput, PublicationChangeRequestInput, PublicationResponse,
   RetrievalInput, RetrievalResponse,
+  KnowledgeCitationResponse,
   EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
+  EvaluationDatasetUpdateInput, EvaluationDatasetVersionParams,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse
 } from "./knowledge-resources";
 
@@ -88,6 +90,9 @@ export const IngestionJobParams = WorkspaceParams.extend({ jobId: z.string().min
 export const RefineryParams = WorkspaceParams.extend({ sessionId: z.string().min(1).max(128) }).strict();
 export const PublicationReviewParams = WorkspaceParams.extend({ reviewId: z.string().min(1).max(128) }).strict();
 export const PublicationParams = DocumentParams.extend({ publicationId: z.string().min(1).max(128) }).strict();
+export const CitationParams = DocumentParams.extend({
+  revisionId: z.string().min(1).max(128), chunkId: z.string().min(1).max(128)
+}).strict();
 
 export type Agent = z.infer<typeof AgentDto>;
 export type CreateAgentInputType = z.infer<typeof CreateAgentInput>;
@@ -105,6 +110,11 @@ const publicationContract = c.router({
     body: RetrievalInput, responses: { 200: RetrievalResponse, ...knowledgeErrors },
     summary: "Retrieve published knowledge with citations"
   },
+  getCitation: {
+    method: "GET", path: "/api/v1/workspaces/:id/documents/:documentId/revisions/:revisionId/chunks/:chunkId/citation",
+    pathParams: CitationParams, responses: { 200: KnowledgeCitationResponse, ...knowledgeErrors },
+    summary: "Retrieve an exact published citation subject to current access"
+  },
   listEvaluationDatasets: {
     method: "GET", path: "/api/v1/workspaces/:id/evaluations/datasets", pathParams: WorkspaceParams,
     responses: { 200: EvaluationDatasetsResponse, ...knowledgeErrors }, summary: "List evaluation datasets"
@@ -113,6 +123,17 @@ const publicationContract = c.router({
     method: "POST", path: "/api/v1/workspaces/:id/evaluations/datasets", pathParams: WorkspaceParams,
     body: EvaluationDatasetInput, responses: { 201: EvaluationDatasetResponse, ...knowledgeErrors },
     summary: "Create an immutable evaluation dataset"
+  },
+  listEvaluationDatasetVersions: {
+    method: "GET", path: "/api/v1/workspaces/:id/evaluations/datasets/:datasetId/versions",
+    pathParams: EvaluationDatasetVersionParams, responses: { 200: EvaluationDatasetsResponse, ...knowledgeErrors },
+    summary: "List accessible immutable evaluation dataset versions"
+  },
+  updateEvaluationDataset: {
+    method: "PUT", path: "/api/v1/workspaces/:id/evaluations/datasets/:datasetId",
+    pathParams: EvaluationDatasetVersionParams, body: EvaluationDatasetUpdateInput,
+    responses: { 200: EvaluationDatasetResponse, ...knowledgeErrors },
+    summary: "Create a new immutable version of an evaluation dataset"
   },
   listEvaluationRuns: {
     method: "GET", path: "/api/v1/workspaces/:id/evaluations/runs", pathParams: WorkspaceParams,

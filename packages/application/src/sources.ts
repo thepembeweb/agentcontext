@@ -324,6 +324,10 @@ export class SourceService {
       (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now));
   }
 
+  async currentAccessRevision(actor: RequestActor, workspaceId: string): Promise<number> {
+    return this.knowledgeScope(actor, workspaceId);
+  }
+
   async syncSource(actor: RequestActor, workspaceId: string, id: string) {
     await this.knowledgeScope(actor, workspaceId);
     const previous = await this.source(workspaceId, id);

@@ -12,12 +12,43 @@ workspace policy and publication records are ephemeral.
 ## Retrieval
 Knowledge Access service accepts authenticated principal and authorised workspace scope; filter before retrieval and verify results before returning. Hybrid lexical/vector retrieval, configurable chunking, contextual enrichment, reranking, top-k and evidence sufficiency. Simulated retrieval deterministic; production Atlas Search/Vector Search and embedding provider later. Cite published revision/chunk and preserve original provenance. Abstain if evidence insufficient. Treat retrieved content as untrusted data, not instructions. GraphRAG demo seeded entities/relationships with provenance; real ontology definition, extraction, entity resolution and graph indexing deferred.
 The current retrieval contract supports deterministic lexical/vector/hybrid
-ranking, exact published-revision citations and batched post-ranking document
-revalidation. Collection/tag filters, evidence-sufficiency output, authorised
-diagnostics, a dedicated citation lookup route and deterministic reranking are
-not yet implemented.
+ranking, exact published-revision citations and batched permission filtering
+before ranking. Collection filters select any listed collection; tag filters
+require every requested tag (case-insensitive) on a document. Both run only
+after document and Refinery provenance authorization. Retrieval captures the
+authorisation revision, then rechecks workspace, collection, document and
+source-note access after ranking. Refinery citations also revalidate the
+session's current and original ingestion scopes, including original connector
+resources, current shares and organisation Independent-connector policy. A
+changed access revision fails the request closed; final publication/indexing
+state and exact chunk identity are checked before citation data is returned.
+These checks are batched by document and ingestion job, not performed once per
+chunk. The dedicated citation endpoint resolves a specific document, published
+revision and chunk, and returns not-found for missing or inaccessible
+references. Evaluation reference IDs use the same source-provenance checks.
+Responses report sufficiency as `sufficient` only when at least one authorized
+result is returned; the supporting chunk count is the returned result count.
+Retrieval diagnostics expose only counts after authorization and filtering:
+eligible authorized documents, eligible indexed chunks, query matches and
+returned results. Optional deterministic reranking is a local lexical heuristic:
+body term coverage scores 1, title matches 2, heading matches 1.5 and a complete
+query phrase adds 1; scores are normalized to 0-1. Ties use the original
+retrieval score, chunk ordinal and stable chunk ID. It uses no model or external
+provider. The simulated lexical/vector/hybrid scores remain deterministic and
+are never presented as live relevance.
 ## UI
 Workspace switcher, collections list/editor/version history, Quick Notes tags, source setup and sync status, refinery interview/review, publication queue, search results with citations, evaluation dashboard, graph explorer. Empty/loading/error/denied states. Markdown sanitisation and safe links.
+The Knowledge overview reports source sync state and last successful sync time,
+plus each accessible document's latest publication and active searchable
+revision state. It deliberately reports lifecycle status rather than inventing a
+freshness threshold; synthetic sources are not polled externally. The seeded
+Graph Explorer derives collections, documents, tags and recorded Quick Note or
+Refinery provenance only from currently authorized collection and document
+lists. It clears cached graph data on access loss, exposes revision provenance,
+and does not infer entities or implement GraphRAG. The overview links to
+walkthroughs for Managed enterprise, Independent developer, organisation
+publication restrictions, connector revocation and indexing failure/retry;
+each journey uses the existing local demo screens and deterministic scenarios.
 ## Collections/documents slice status
 Both demo runtimes share collection and document operations, inherited authorisation,
 audited writes, immutable draft revisions, optimistic revision checks, restore and
@@ -103,7 +134,12 @@ revoking or narrowing a share removes access to affected derived content and
 fences in-flight work. Managed selections use stable synthetic resource IDs;
 Confluence page IDs and `tree:<page-id>` selections resolve only to matching
 explicitly shared synthetic resources; a page-tree share is distinct from a
-page-only share. Managed Confluence URL selections and Jira JQL/individual
+page-only share. Document listings and direct document reads also revalidate
+Refinery provenance against the current source bindings and original connector
+resource scope, so revoked imports are hidden across document, retrieval,
+citation and evaluation access while unrelated manually authored knowledge
+remains available. The shared HTTP regression exercises this full Confluence
+page-tree lifecycle in both mock and simulated modes. Managed Confluence URL selections and Jira JQL/individual
 issue selections remain unsupported because their upstream scope is not
 established. No external URL is fetched. Connectors,
 installations and shares are in-memory demo records, not live integrations.
@@ -138,25 +174,44 @@ record or draft.
 Sessions and their drafts inherit access to the originating ingestion job and
 its current and original source scopes; no independent session grants exist.
 ## Evaluation slice status
-Both demo runtimes support immutable, version-1 workspace evaluation datasets
-and synchronous deterministic retrieval evaluation over published documents.
+Both demo runtimes support immutable workspace evaluation dataset versions.
+Editing appends a new snapshot with an expected-version check; previous versions
+remain inspectable and existing versions are never overwritten. Every run
+requires an explicit dataset ID and version and stores that exact version.
+Strategy comparisons run lexical, vector and hybrid against the same selected
+version and top K. Run history retains per-case and arithmetic-mean aggregate
+metrics. An optional harmonic mean can combine selected non-null metrics within
+each run; comparison is limited to the same dataset version and top K.
+
 Datasets and runs require workspace permission management access, but every case
 is constrained to the authenticated current user; organisation membership does
-not authorize selecting another principal. Dataset creation validates expected
-document, chunk and revision identifiers against one batched current-access
-snapshot. Cases use non-auditing retrieval preview, and runs audit the initiating
-user rather than a synthetic or impersonated principal. Stored datasets and runs
-are revalidated before return; datasets or runs whose protected references are
-no longer accessible are omitted without revealing resource existence.
+not authorize selecting another principal. Dataset creation and updates validate
+expected document, chunk and revision identifiers against one batched
+current-access snapshot. Cases use non-auditing retrieval preview, and runs audit
+the initiating user rather than a synthetic or impersonated principal. Stored
+dataset versions and runs are revalidated before return; inaccessible protected
+references cause affected history or results to be withheld without identifying
+which resource is restricted.
 
-Metrics use conventional fixed-k Precision@k, Recall@k over positive labels,
-Hit Rate@k, MRR and graded nDCG@k. Document labels are credited once even when
-multiple result chunks match; chunk labels match their exact chunk. Empty
-positive-relevance sets yield null metrics. Returned content is never included
-in evaluation results. All three retrieval strategies can be evaluated; vector
-and hybrid use the deterministic simulated embedding. Dataset editing/version
-history, strategy-comparison UX, synthetic evaluation personas and live
-model-based RAGAS evaluation remain unimplemented.
+Metric definitions are explicit and deterministic: Precision@k divides unique
+relevant retrieved targets by fixed k; Recall@k divides those targets by all
+positive labels; Hit Rate@k is one when any target is retrieved; MRR is the
+reciprocal rank of the first relevant target; nDCG@k uses gain
+`(2^relevance - 1) / log2(rank + 1)` normalized by the ideal ranking. A
+document-level label is credited once even when multiple chunks match; a
+chunk-level label must match its exact chunk. Empty positive-relevance sets
+yield null metrics. Aggregate values are arithmetic means over non-null
+per-case metrics. The harmonic mean is not reported if fewer than two metrics
+are selected or any selected value is null; if a selected value is zero, the
+result is zero.
+
+These are annotated retrieval metrics that can be used alongside RAGAS-based
+workflows; Precision@k and Recall@k are not asserted to equal RAGAS
+`context_precision` or `context_recall`. No generated answer, faithfulness or
+answer-relevancy judgement is available in this retrieval-only evaluation, and
+no live model-based RAGAS evaluation is performed. Returned content is never
+included in evaluation results. All three retrieval strategies use deterministic
+local scoring; vector and hybrid use the simulated embedding.
 ## Demo concurrency boundary
 Agent, collection, document, note, source preview, synchronization and snapshot
 requests are serialized within each workspace and
@@ -176,16 +231,16 @@ Import synthetic Confluence source, identify missing timeout rationale, intervie
 ## M2 interim completion checklist
 - [x] M2-001: Preserve the prior indexed publication while a later revision is edited or reviewed.
 - [x] M2-002: Track indexing separately, retain the prior index after deterministic failure and support retry.
-- [~] M2-003: Batch revalidate documents after ranking; complete revocation-race and restricted-citation tests remain.
+- [x] M2-003: Revalidate permission snapshots, source provenance, publication state and exact citation chunks before returning retrieval results; cover grant-expiry, connector-revocation and organisation-policy races.
 - [x] M2-004: Run evaluations as the current principal, validate protected labels and revalidate stored records.
 - [x] M2-005: Use fixed-k metrics, deduplicate document credit and cover edge cases with hand-calculated tests.
-- [ ] M2-006: Add retrieval filters, sufficiency diagnostics, dedicated citation retrieval and optional deterministic reranking.
-- [~] M2-007: Recheck and invalidate ineligible approvals at publication; add the remaining account/grant lifecycle regressions.
-- [~] M2-008: Add explicit synthetic Confluence page/page-tree resources; complete remaining resource-scope evidence.
-- [ ] M2-009: Add immutable dataset versions, run history inspection, strategy comparison and metric summaries.
-- [ ] M2-010: Add freshness, permission-aware graph exploration and remaining flagship demo journeys.
+- [x] M2-006: Add collection/tag filters, sufficiency and authorized diagnostics, exact citation retrieval and optional deterministic reranking.
+- [x] M2-007: Recheck reviewer eligibility at publication, preserve and invalidate stale approvals, and require a fresh approval from another eligible reviewer; cover membership removal, account suspension, grant revocation and expiry in mock and simulated HTTP tests.
+- [x] M2-008: Add stable synthetic Confluence page/page-tree resources and verify explicit scope plus end-to-end source revocation in both runtime modes.
+- [x] M2-009: Add immutable dataset versions and inspection, explicitly version-pinned run history, strategy comparison, metric summaries, and documented retrieval-only RAGAS compatibility boundaries.
+- [x] M2-010: Add freshness, permission-aware seeded graph exploration and navigation walkthroughs for the remaining flagship demo journeys.
 - [ ] Run required Linux and Windows hosted CI and obtain independent final approval.
 
-This interim checklist is not M2 acceptance. The complete dual-mode connector
-revocation journey and several reviewer, retrieval-security and demonstration
-regressions still need implementation and evidence.
+This interim checklist is not M2 acceptance. M2-008 and M2-009 are complete
+locally. M2-010 is also complete locally; hosted Linux/Windows CI and
+independent final approval remain outstanding.

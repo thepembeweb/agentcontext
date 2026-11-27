@@ -22,7 +22,7 @@ export class IdentityState {
   readonly publicationReviews = new Map<string, PublicationReview>();
   readonly publications = new Map<string, Publication>();
   readonly chunks = new Map<string, KnowledgeChunk>();
-  readonly evaluationDatasets = new Map<string, EvaluationDataset>();
+  readonly evaluationDatasets = new Map<string, EvaluationDataset[]>();
   readonly evaluationRuns = new Map<string, EvaluationRun>();
   readonly quickNotes = new Map<string, QuickNote>();
   readonly connectors = new Map<string, Connector>();

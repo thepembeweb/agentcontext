@@ -318,6 +318,23 @@ export interface RetrievalResult {
   rank: number;
   citation: KnowledgeCitation;
 }
+export interface RetrievalEvidenceSufficiency {
+  status: "sufficient" | "insufficient";
+  supportingChunkCount: number;
+}
+export interface RetrievalDiagnostics {
+  authorizedDocumentCount: number;
+  eligibleChunkCount: number;
+  matchedChunkCount: number;
+  returnedResultCount: number;
+  filtersApplied: boolean;
+  rerankingApplied: boolean;
+}
+export interface RetrievalSearchResponse {
+  data: RetrievalResult[];
+  evidenceSufficiency: RetrievalEvidenceSufficiency;
+  diagnostics: RetrievalDiagnostics;
+}
 
 export interface EvaluationCase {
   id: string;
