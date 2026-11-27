@@ -2,6 +2,8 @@ import {
   ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type AuditEvent, type ConnectorAccessMode, type OrganisationRole, type Permission, type PublicationPolicy, type UserStatus, type WorkspaceRole, type WorkspaceType
 } from "@agentcontext/domain";
+import { ExecutionStatuses } from "@agentcontext/domain/execution";
+import type { ExecutionStatus } from "@agentcontext/domain/execution";
 import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/ports";
 
 export type AuditAction =
@@ -19,7 +21,8 @@ export type AuditAction =
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
-  | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run";
+  | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
+  | "execution:create" | "execution:transition" | "execution:cancel";
 
 export interface AuditInput {
   organisationId: string;
@@ -28,7 +31,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run";
+    | "evaluation-dataset" | "evaluation-run" | "execution";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
@@ -42,7 +45,7 @@ export interface AuditInput {
     connectorShareStatus?: "active" | "revoked"; connectorShareRevision?: number; connectorShareResourceCount?: number;
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
-    datasetId?: string; datasetVersion?: number;
+    datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
   };
 }
 
@@ -147,6 +150,14 @@ export class AuditService {
     if (input.metadata?.datasetVersion !== undefined) {
       if (!Number.isSafeInteger(input.metadata.datasetVersion) || input.metadata.datasetVersion < 1) throw new Error("Invalid evaluation audit version");
       metadata.datasetVersion = input.metadata.datasetVersion;
+    }
+    if (input.metadata?.executionStatus !== undefined) {
+      if (!ExecutionStatuses.some((status) => status === input.metadata?.executionStatus)) throw new Error("Invalid execution audit status");
+      metadata.executionStatus = input.metadata.executionStatus;
+    }
+    if (input.metadata?.correlationId !== undefined) {
+      if (!input.metadata.correlationId || input.metadata.correlationId.length > 128) throw new Error("Invalid execution correlation ID");
+      metadata.correlationId = input.metadata.correlationId;
     }
     return {
       id: this.ids.next("audit"),

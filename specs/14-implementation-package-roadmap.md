@@ -1,6 +1,6 @@
 # Focused implementation package roadmap (M3–M7)
 
-Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/15/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. All packages initially planned, not implemented.
+Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/15/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. Implementation status and acceptance evidence are maintained in package documentation and PRs.
 
 ## M3 — Agent Framework
 
@@ -20,6 +20,8 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 | M3.12 Agent Workspace management | M3.1,M3.7,M3.8 | Catalog, profiles, skills, tools, bindings and configuration UI | Role-scoped management journeys |
 | M3.13 Agent execution experience | M3.6,M3.10,M3.11 | Chat, ordered streaming/replay, history, cancellation and basic traces | Reconnect and revocation tests; mock labelled replay if needed |
 | M3.14 Integration and acceptance | M3.1–M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
+
+M3.3 is implemented on the accepted M3.1 baseline; see [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, guarantees, test evidence and limitations.
 
 ## M4 — Governance
 

@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./openapi": "./src/openapi.ts",
-    "./agent-composition": "./src/agent-composition.ts"
+    "./agent-composition": "./src/agent-composition.ts",
+    "./execution": "./src/execution.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
