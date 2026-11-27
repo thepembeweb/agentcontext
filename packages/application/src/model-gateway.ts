@@ -242,16 +242,20 @@ export class DefaultModelGateway implements ModelGateway {
     const { organisationId, workspaceId, agentProfileId, agentProfileVersionId, agentProfileVersion, modelConfiguration } = request.composition;
     const completedAt = this.now();
     const observed = attempts.flatMap((attempt) => attempt.usage ? [attempt.usage] : []);
-    const usageComplete = attempts.length > 0 && observed.length === attempts.length;
-    const usage = sumUsage(observed, usageComplete);
+    const allAttemptsReportedUsage = attempts.length > 0 && observed.length === attempts.length;
+    const aggregate = sumUsage(observed, allAttemptsReportedUsage);
     const metadata = { modelCallId: request.modelCallId, executionId: request.executionId, organisationId, workspaceId,
       agentProfileId, agentProfileVersionId, agentProfileVersion, providerId: modelConfiguration.providerId,
       modelId: modelConfiguration.modelId, startedAt: new Date(startedAt).toISOString(), completedAt: new Date(completedAt).toISOString(),
       latencyMs: Math.max(0, completedAt - startedAt) };
-    const result = this.deps.codecs.result.safeParse({ outcome, metadata, attempts, usage, usageComplete });
+    const resolvedOutcome = aggregate.kind === "overflow" ? failure("usage_overflow") : outcome;
+    const result = this.deps.codecs.result.safeParse({
+      outcome: resolvedOutcome, metadata, attempts,
+      ...(aggregate.kind === "ok" && aggregate.usage !== undefined ? { usage: aggregate.usage } : {}),
+      usageComplete: aggregate.kind === "ok" && allAttemptsReportedUsage
+    });
     if (result.success) return structuredClone(result.data);
-    // A call-wide sum can overflow even when each attempt is individually valid.
-    return structuredClone({ outcome: outcome.kind === "failure" ? outcome : failure("invalid_provider_response"),
+    return structuredClone({ outcome: resolvedOutcome.kind === "failure" ? resolvedOutcome : failure("invalid_provider_response"),
       metadata, attempts, usageComplete: false });
   }
 

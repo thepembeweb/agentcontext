@@ -16,27 +16,37 @@ export function outputAllowance(ceiling: number, budget: RemainingModelBudget, e
   return allowed;
 }
 
-export function sumUsage(entries: readonly ModelUsage[], complete: boolean): ModelUsageTotal | undefined {
+const optionalUsageFields = ["cachedInputTokens", "reasoningTokens", "costUsdMicros"] as const;
+const usageFields = ["inputTokens", "outputTokens", "totalTokens", ...optionalUsageFields] as const;
+
+export function sumUsage(entries: readonly ModelUsage[], complete: boolean):
+  { kind: "ok"; usage?: ModelUsageTotal } | { kind: "overflow" } {
   const first = entries[0];
-  if (!first) return undefined;
-  const sum = (field: "inputTokens" | "outputTokens" | "totalTokens") =>
-    entries.reduce((total, entry) => total + entry[field], 0);
-  const optional = (field: "cachedInputTokens" | "reasoningTokens" | "costUsdMicros") => {
-    if (!complete) return undefined;
-    let total = 0;
-    for (const entry of entries) {
-      if (entry[field] === undefined) return undefined;
-      total += entry[field];
+  if (!first) return { kind: "ok" };
+  const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, costUsdMicros: 0 };
+  const missing = new Set<(typeof usageFields)[number]>();
+  for (const entry of entries) {
+    for (const field of usageFields) {
+      const amount = entry[field];
+      if (amount === undefined) {
+        missing.add(field);
+        continue;
+      }
+      // Attempt usage is validated as non-negative safe integers before aggregation.
+      if (amount > Number.MAX_SAFE_INTEGER - totals[field]) return { kind: "overflow" };
+      totals[field] += amount;
     }
-    return total;
-  };
+  }
+  const optional = (field: (typeof optionalUsageFields)[number]) =>
+    complete && !missing.has(field) ? totals[field] : undefined;
   return {
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    totalTokens: sum("totalTokens"),
-    cachedInputTokens: optional("cachedInputTokens"),
-    reasoningTokens: optional("reasoningTokens"),
-    costUsdMicros: optional("costUsdMicros"),
-    provenance: entries.every((entry) => entry.provenance === first.provenance) ? first.provenance : "mixed"
+    kind: "ok",
+    usage: {
+      ...totals,
+      cachedInputTokens: optional("cachedInputTokens"),
+      reasoningTokens: optional("reasoningTokens"),
+      costUsdMicros: optional("costUsdMicros"),
+      provenance: entries.every((entry) => entry.provenance === first.provenance) ? first.provenance : "mixed"
+    }
   };
 }

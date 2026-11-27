@@ -301,6 +301,73 @@ describe("budget and retry enforcement", () => {
   });
 });
 
+describe("call-wide usage overflow", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const reported = (inputTokens: number, outputTokens: number, costUsdMicros: number): ModelUsage => ({
+    inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, costUsdMicros, provenance: "provider-reported"
+  });
+
+  async function completeAfterRetries(entries: readonly (ModelUsage | undefined)[]) {
+    const { gateway, request, timing, invoke } = harness("transient", { provider: {
+      async invoke(_request, { attempt }) {
+        const outcome = attempt < entries.length ? { kind: "failure", code: "transient_provider_failure" } : text;
+        return { outcome, usage: entries[attempt - 1] };
+      }
+    } });
+    const composition = {
+      ...request.composition,
+      executionLimits: { ...request.composition.executionLimits, maxTotalTokens: undefined, maxRetries: entries.length - 1 }
+    };
+    const running = gateway.invoke({ ...request, composition }, controls);
+    for (let retry = 0; retry < entries.length - 1; retry++) {
+      const delay = 100 * 2 ** retry;
+      await timing.scheduled(delay);
+      timing.advance(delay);
+    }
+    const result = await running;
+    expect(invoke).toHaveBeenCalledTimes(entries.length);
+    expect(timing.pending).toBe(0);
+    return result;
+  }
+
+  it.each([
+    ["input and total tokens", reported(max, 0, 0), reported(1, 0, 0)],
+    ["total tokens alone", reported(max - 1, 1, 0), reported(0, 1, 0)],
+    ["cost in USD microdollars", reported(2, 1, max), reported(2, 1, 1)]
+  ] as const)("returns a typed failure when %s overflow across attempts", async (_field, first, second) => {
+    const result = await completeAfterRetries([first, second]);
+    expect(result.outcome).toEqual({ kind: "failure", code: "usage_overflow" });
+    expect(result.usage).toBeUndefined();
+    expect(result.usageComplete).toBe(false);
+    expect(result.attempts).toMatchObject([
+      { attempt: 1, errorCode: "transient_provider_failure", usage: first },
+      { attempt: 2, finishReason: "text", usage: second }
+    ]);
+    expect(ModelResultDto.parse(JSON.parse(JSON.stringify(result))).outcome).toEqual(result.outcome);
+  });
+
+  it("preserves exactly representable totals at the safe-integer boundary", async () => {
+    const first = { ...reported(max - 1, 0, max - 1), cachedInputTokens: max - 1, reasoningTokens: 0 };
+    const second = { ...reported(0, 1, 1), cachedInputTokens: 0, reasoningTokens: 1 };
+    await expect(completeAfterRetries([first, second])).resolves.toMatchObject({
+      outcome: text, usageComplete: true, usage: {
+        inputTokens: max - 1, outputTokens: 1, totalTokens: max,
+        cachedInputTokens: max - 1, reasoningTokens: 1, costUsdMicros: max, provenance: "provider-reported"
+      }
+    });
+  });
+
+  it("rejects a known cost overflow even when a later attempt omits usage", async () => {
+    const first = reported(2, 1, max);
+    const second = reported(2, 1, 1);
+    const result = await completeAfterRetries([first, second, undefined]);
+    expect(result.outcome).toEqual({ kind: "failure", code: "usage_overflow" });
+    expect(result.usage).toBeUndefined();
+    expect(result.usageComplete).toBe(false);
+    expect(result.attempts.map((attempt) => attempt.usage)).toEqual([first, second, undefined]);
+  });
+});
+
 describe("logical deadline and cancellation", () => {
   it("rejects a pre-cancelled request and removes the caller listener when a call completes", async () => {
     const { request, gateway, timing, invoke } = harness();

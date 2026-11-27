@@ -80,7 +80,7 @@ export type ModelUsageTotal = Omit<ModelUsage, "provenance"> & { readonly proven
 export const ProviderFailureCodes = ["rate_limited", "transient_provider_failure", "permanent_provider_failure", "provider_unavailable"] as const;
 export const ModelFailureCodes = [
   ...ProviderFailureCodes, "invalid_request", "unsupported_model_configuration", "invalid_provider_response",
-  "invalid_structured_output", "timeout", "cancelled", "budget_exhausted", "usage_unavailable"
+  "invalid_structured_output", "timeout", "cancelled", "budget_exhausted", "usage_unavailable", "usage_overflow"
 ] as const;
 export type ModelFailureCode = (typeof ModelFailureCodes)[number];
 
@@ -130,6 +130,6 @@ export interface ModelResult {
   readonly metadata?: ModelCallMetadata | undefined;
   readonly attempts: readonly ModelAttemptMetadata[];
   readonly usage?: ModelUsageTotal | undefined;
-  /** True when every started attempt reported valid token usage. */
+  /** True when every started attempt reported valid token usage and aggregation succeeded. */
   readonly usageComplete: boolean;
 }
