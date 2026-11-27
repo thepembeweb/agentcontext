@@ -119,7 +119,15 @@ export class PublicationService {
           if (!provenance.documents.some((item) => item.id === document.id)) {
             reviewerEligible = false;
           } else {
-            proof = this.combine(publisherProof, reviewProof);
+            // The reviewer's originating grant deadline joins the combined proof, so provenance
+            // expiry between this validation and the transaction is enforced at commit.
+            const reviewerValidity = await this.deps.knowledge.documentProvenanceValidity(reviewer, workspaceId, document);
+            if (reviewerValidity.accessRevision !== reviewProof.revision) throw new AuthorisationStateChangedError();
+            if (!reviewerValidity.accessible) {
+              reviewerEligible = false;
+            } else {
+              proof = this.combine(publisherProof, reviewProof, this.provenanceProof(reviewerValidity, reviewProof.evaluatedAt));
+            }
           }
         } catch (error) {
           if (!(error instanceof PlatformConflictError)) throw error;
@@ -138,6 +146,12 @@ export class PublicationService {
         "publication:approval:invalidate", freshPublisherProof, invalidated);
       throw new PlatformConflictError("Reviewer eligibility changed; revision returned to awaiting review");
     }
+    // The publisher's originating provenance deadline is combined too, so an expiring grant behind
+    // the document's source chain is enforced atomically when the publication commits.
+    const publisherValidity = await this.deps.knowledge.documentProvenanceValidity(actor, workspaceId, document);
+    if (publisherValidity.accessRevision !== publisherProof.revision) throw new AuthorisationStateChangedError();
+    if (!publisherValidity.accessible) throw new PlatformConflictError("Access to the originating source changed; reload");
+    proof = this.combine(proof, this.provenanceProof(publisherValidity, publisherProof.evaluatedAt));
     const now = this.deps.clock.now().toISOString();
     const publication: Publication = { id: this.deps.ids.next("publication"), workspaceId, documentId: document.id,
       revisionId: review.revisionId, approvedBy: approval.reviewerId, publishedBy: actor.principalId, publishedAt: now,
@@ -219,6 +233,11 @@ export class PublicationService {
     const deadlines = proofs.map((proof) => proof.validUntil).filter((value): value is number => value !== null);
     return { revision: first.revision, evaluatedAt: Math.max(...proofs.map((proof) => proof.evaluatedAt)),
       validUntil: deadlines.length ? Math.min(...deadlines) : null };
+  }
+
+  private provenanceProof(validity: { accessRevision: number; validUntil: number | null },
+    evaluatedAt: number): AuthorisationWriteProof {
+    return { revision: validity.accessRevision, evaluatedAt, validUntil: validity.validUntil };
   }
 
   private async effectivePolicy(document: KnowledgeDocument) {

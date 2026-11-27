@@ -1899,6 +1899,82 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(overdueOverview.find((entry) => entry.documentId === derived.id)).toMatchObject({ reviewOverdue: true });
     });
 
+    it("detects changed, added and removed source resources by stable identifier", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const material = (await check("createCollection", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Source material", description: "", tags: []
+      }) }) as { data: { id: string } }).data;
+      const createMaterial = async (title: string, slug: string, markdown: string) =>
+        (await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+          collectionId: material.id, title, slug, description: "", tags: [], markdown, changeSummary: "Created"
+        }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      const alpha = await createMaterial("Alpha guidance", "alpha-guidance", "# Alpha\n\nThe alpha procedure is documented here.");
+      const beta = await createMaterial("Beta guidance", "beta-guidance", "# Beta\n\nThe beta procedure is documented here.");
+      const source = (await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Material collection", type: "collection", connectorId: null, configuration: { collectionId: material.id }
+      }) }) as { data: { id: string } }).data;
+      const sync = (await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.id, body: "{}" }) as
+        { data: { job: { id: string } } }).data;
+      await check("runIngestionJob", 200, { ...maya, ...ctx, jobId: sync.job.id, body: "{}" });
+      type Refinery = { session: { id: string; questions: { id: string }[] }; version: number };
+      const refinement = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.job.id, title: "Material findings", objective: "material guidance"
+      }) }) as { data: Refinery }).data;
+      const refinementContext = { ...ctx, sessionId: refinement.session.id };
+      const answered = (await check("answerRefinementQuestion", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        questionId: refinement.session.questions[0]!.id, text: "Both procedures are reviewed monthly.",
+        expectedVersion: refinement.version
+      }) }) as { data: Refinery }).data;
+      const generated = (await check("generateRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: answered.version
+      }) }) as { data: Refinery }).data;
+      const reviewed = (await check("reviewRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: generated.version
+      }) }) as { data: Refinery }).data;
+      const target = (await check("createCollection", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Material guidance", description: "", tags: []
+      }) }) as { data: { id: string } }).data;
+      const derived = (await check("convertRefinementSession", 201, { ...maya, ...refinementContext, body: JSON.stringify({
+        collectionId: target.id, title: "Material derived guidance", slug: "material-derived-guidance",
+        description: "", tags: [], changeSummary: "Convert material evidence", expectedVersion: reviewed.version
+      }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      const review = (await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: derived.id,
+        body: JSON.stringify({ expectedRevisionId: derived.currentDraftRevisionId }) }) as { data: { id: string } }).data;
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 2 }) });
+
+      type Entry = { documentId: string; source: { publishedSnapshotIds: string[]; changedResourceIds: string[];
+        addedResourceIds: string[]; removedResourceIds: string[]; hasNewerSourceMaterial: boolean } | null };
+      const initial = (await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as { data: Entry[] }).data
+        .find((entry) => entry.documentId === derived.id);
+      if (!initial?.source) throw new Error("Derived document is missing source freshness");
+      expect(initial.source.publishedSnapshotIds).toHaveLength(2);
+      expect(initial.source).toMatchObject({
+        changedResourceIds: [], addedResourceIds: [], removedResourceIds: [], hasNewerSourceMaterial: false
+      });
+
+      // Change alpha, add gamma and remove beta, then re-synchronise.
+      await check("saveDocument", 200, { ...maya, ...ctx, documentId: alpha.id, body: JSON.stringify({
+        title: "Alpha guidance", slug: "alpha-guidance", description: "", tags: [],
+        markdown: "# Alpha\n\nThe alpha procedure changed upstream.", changeSummary: "Changed",
+        expectedRevisionId: alpha.currentDraftRevisionId
+      }) });
+      const gamma = await createMaterial("Gamma guidance", "gamma-guidance", "# Gamma\n\nThe gamma procedure is new.");
+      await check("archiveDocument", 200, { ...maya, ...ctx, documentId: beta.id, body: JSON.stringify({
+        expectedRevisionId: beta.currentDraftRevisionId
+      }) });
+      await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.id, body: "{}" });
+      const updated = (await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as { data: Entry[] }).data
+        .find((entry) => entry.documentId === derived.id);
+      if (!updated?.source) throw new Error("Derived document lost source freshness");
+      expect(updated.source).toMatchObject({
+        changedResourceIds: [alpha.id], addedResourceIds: [gamma.id], removedResourceIds: [beta.id],
+        hasNewerSourceMaterial: true
+      });
+    });
+
     it("filters failed jobs by their original connector after the source changes", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
       const maya = await login("maya@example.test");

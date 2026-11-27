@@ -16,17 +16,34 @@ export class IngestionService {
   }
 
   async filterVisibleJobs(actor: RequestActor, workspaceId: string, jobIds: readonly string[]): Promise<readonly IngestionJob[]> {
+    return (await this.filterVisibleJobsWithValidity(actor, workspaceId, jobIds)).map((entry) => entry.job);
+  }
+
+  /** Visible jobs with the earliest originating grant deadline backing each job's provenance chain. */
+  async filterVisibleJobsWithValidity(actor: RequestActor, workspaceId: string, jobIds: readonly string[]): Promise<readonly {
+    job: IngestionJob; validUntil: number | null;
+  }[]> {
     const selected = new Set(jobIds);
     const jobs = (await this.deps.reader.listJobs(workspaceId)).filter((job) => selected.has(job.id));
-    return this.filterJobs(actor, workspaceId, jobs);
+    const results = await this.evaluateJobs(actor, workspaceId, jobs);
+    return jobs.flatMap((job, index) => {
+      const result = results[index];
+      return result?.visible ? [{ job, validUntil: result.validUntil }] : [];
+    });
   }
 
   private async filterJobs(actor: RequestActor, workspaceId: string, jobs: readonly IngestionJob[]): Promise<readonly IngestionJob[]> {
+    const results = await this.evaluateJobs(actor, workspaceId, jobs);
+    return jobs.filter((_job, index) => results[index]?.visible);
+  }
+
+  private async evaluateJobs(actor: RequestActor, workspaceId: string, jobs: readonly IngestionJob[]): Promise<readonly {
+    visible: boolean; validUntil: number | null;
+  }[]> {
     const origins = await Promise.all(jobs.map((job) => this.deps.reader.findJobSource(workspaceId, job.id)));
-    const visible = await this.deps.sources.filterIngestion(actor, workspaceId, jobs.map((job, index) => ({
+    return this.deps.sources.filterIngestion(actor, workspaceId, jobs.map((job, index) => ({
       sourceId: job.sourceId, origin: origins[index] ?? null, snapshotIds: job.snapshotIds
     })));
-    return jobs.filter((_job, index) => visible[index]);
   }
 
   async currentAccessRevision(actor: RequestActor, workspaceId: string): Promise<number> {

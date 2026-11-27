@@ -22,7 +22,7 @@ export class KnowledgeService {
     clock: Clock; ids: IdGenerator; audit: AuditService;
     provenance: {
       filterDocumentProvenance(actor: RequestActor, workspaceId: string, documents: readonly KnowledgeDocument[]): Promise<{
-        documents: readonly KnowledgeDocument[]; accessRevision: number;
+        documents: readonly KnowledgeDocument[]; accessRevision: number; validUntil: number | null;
       }>;
     };
   }) {}
@@ -157,6 +157,7 @@ export class KnowledgeService {
   async retrievalSnapshot(actor: RequestActor, workspaceId: string): Promise<{
     documents: readonly KnowledgeDocument[];
     accessRevision: number;
+    validUntil: number | null;
   }> {
     const scopeRevision = await this.scope(actor, workspaceId);
     const snapshot = await this.accessibleDocumentSnapshot(actor, workspaceId);
@@ -176,13 +177,32 @@ export class KnowledgeService {
   async previewAccessibleDocumentSnapshot(actor: RequestActor, workspaceId: string): Promise<{
     documents: readonly KnowledgeDocument[];
     accessRevision: number;
+    validUntil: number | null;
   }> {
     return this.accessibleDocumentSnapshot(actor, workspaceId);
+  }
+
+  /**
+   * Targeted provenance authorisation for one document, reporting the earliest applicable
+   * originating grant deadline so publication-time proofs can enforce provenance expiry at commit.
+   */
+  async documentProvenanceValidity(actor: RequestActor, workspaceId: string, document: KnowledgeDocument): Promise<{
+    accessible: boolean;
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
+    const checked = await this.deps.provenance.filterDocumentProvenance(actor, workspaceId, [document]);
+    return {
+      accessible: checked.documents.some((item) => item.id === document.id),
+      accessRevision: checked.accessRevision,
+      validUntil: checked.validUntil
+    };
   }
 
   private async accessibleDocumentSnapshot(actor: RequestActor, workspaceId: string): Promise<{
     documents: readonly KnowledgeDocument[];
     accessRevision: number;
+    validUntil: number | null;
   }> {
     const items = await this.deps.reader.listDocuments(workspaceId);
     const collections = await this.deps.reader.listCollections(workspaceId);
@@ -193,7 +213,8 @@ export class KnowledgeService {
     const checked = await this.filterWithRevision(actor, workspaceId, valid, valid.map((item) => this.documentScope(item)));
     const provenanceChecked = await this.deps.provenance.filterDocumentProvenance(actor, workspaceId, checked.items);
     if (provenanceChecked.accessRevision !== checked.revision) throw new AuthorisationStateChangedError();
-    return { documents: provenanceChecked.documents, accessRevision: provenanceChecked.accessRevision };
+    return { documents: provenanceChecked.documents, accessRevision: provenanceChecked.accessRevision,
+      validUntil: provenanceChecked.validUntil };
   }
 
   async getDocument(actor: RequestActor, workspaceId: string, documentId: string): Promise<KnowledgeDocument> {

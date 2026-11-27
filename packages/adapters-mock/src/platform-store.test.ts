@@ -181,7 +181,7 @@ describe("in-memory platform transactions", () => {
     expect(await store.createConnector(connector, audit("connector-create", "knowledge"), proof(access), clock)).toBe("created");
     const source = { id: "source", workspaceId: "knowledge", name: "Source", type: "confluence" as const,
       connectorId: connector.id, configuration: { pageUrl: "https://example.test", space: null, pageId: null, includeChildren: false },
-      syncStatus: "not-synced" as const, lastSyncedAt: null, lastSuccessfulSyncAt: null,
+      syncStatus: "not-synced" as const, lastSyncedAt: null, lastSuccessfulSyncAt: null, currentSnapshotIds: [],
       createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
     expect(await store.createSource(source, audit("source-create", "knowledge"), proof(access), clock)).toBe("created");
     const snapshot = { id: "snapshot", workspaceId: "knowledge", sourceId: source.id, externalResourceId: "external",
@@ -191,7 +191,8 @@ describe("in-memory platform transactions", () => {
     const job = { id: "job", workspaceId: "knowledge", sourceId: source.id, snapshotIds: [snapshot.id], status: "queued" as const,
       currentStage: "queued" as const, attempt: 1, progress: 0, error: null, createdAt: timestamp, startedAt: null, completedAt: null };
     const commit = { previous: source, updated: { ...source, syncStatus: "succeeded" as const, lastSyncedAt: timestamp,
-      lastSuccessfulSyncAt: timestamp }, connector, documents: [], notes: [], expectedSnapshotIds: [], snapshots: [snapshot], job,
+      lastSuccessfulSyncAt: timestamp, currentSnapshotIds: [snapshot.id] }, connector, documents: [], notes: [],
+      expectedSnapshotIds: [], snapshots: [snapshot], job,
       audit: audit("sync", "knowledge"), proof: proof(access) };
     expect(await store.commitSourceSync({ ...commit, proof: { ...proof(access), validUntil: Date.parse(timestamp) } }, clock))
       .toBe("stale_authorisation");

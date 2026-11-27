@@ -63,6 +63,8 @@ export type KnowledgeSource = SourceSelection & {
   syncStatus: (typeof SourceSyncStatuses)[number];
   lastSyncedAt: string | null;
   lastSuccessfulSyncAt: string | null;
+  /** Snapshot ids of every resource present at the last successful synchronisation. */
+  currentSnapshotIds: string[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -383,7 +385,13 @@ export interface KnowledgeFreshnessSource {
   latestSnapshotCapturedAt: string | null;
   /** Source snapshots the published revision was refined from. */
   publishedSnapshotIds: string[];
-  /** The latest known snapshot content differs from every snapshot used by the published revision. */
+  /** Stable resource identifiers whose latest synchronised content differs from the published snapshot. */
+  changedResourceIds: string[];
+  /** Stable resource identifiers present at the last successful sync but absent from the published snapshots. */
+  addedResourceIds: string[];
+  /** Stable resource identifiers in the published snapshots but absent from the last successful sync. */
+  removedResourceIds: string[];
+  /** Any resource was changed, added or removed relative to the published snapshots. */
   hasNewerSourceMaterial: boolean;
 }
 

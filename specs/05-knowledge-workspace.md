@@ -59,11 +59,19 @@ plus each accessible document's latest publication and active searchable
 revision state. A dedicated freshness endpoint extends this per document with
 the publication timestamp, indexing state, newer unpublished drafts, an
 optional per-collection review interval with its deterministic due date, and —
-for Refinery-derived documents — the latest known source snapshot compared by
-content hash against the snapshots the published revision was refined from.
-Source changes, unpublished edits and indexing failures are reported as
-distinct signals, all computed from locally synchronised snapshots and the
-injected clock; synthetic sources are not polled externally. When newer source
+for Refinery-derived documents — a per-resource comparison keyed by stable
+external resource identifier. Each source persists the snapshot membership of
+its last successful synchronisation; the freshness response reports changed
+(content hash differs), added and removed resources relative to the snapshots
+the published revision was refined from, where the simulated source model
+supports each transition. Source changes, unpublished edits and indexing
+failures are reported as distinct signals, all computed from locally
+synchronised snapshots and the injected clock; synthetic sources are not
+polled externally. The complete freshness response is revalidated against the
+current access revision, grant expiry and authorised document set after the
+asynchronous computation; eligibility changes rerun the calculation and
+persistent instability fails closed so no inaccessible source metadata is
+returned. When newer source
 material exists, the overview offers authorised members a path into a new
 refinement session from the latest ingestion. The seeded
 Graph Explorer derives collections, documents, tags and recorded Quick Note or
@@ -277,8 +285,12 @@ Import synthetic Confluence source, identify missing timeout rationale, intervie
 - [x] M2-F05: Extend the Knowledge overview with deterministic source-aware freshness (snapshots, syncs, publication time, review interval, drafts, indexing) and a path to refine newer source material.
 - [x] M2-F06: Rename retrieval evidence reporting to evidence availability; semantic sufficiency is deferred to the M3 Knowledge Assistant.
 - [x] M2-F07: Final acceptance evidence recorded on the pull request.
+- [x] M2-R11: Combine originating provenance grant deadlines into publication-time reviewer and publisher proofs and enforce them atomically at transaction commit.
+- [x] M2-R12: Compare freshness per stable source resource identifier using persisted sync membership; report changed, added and removed resources.
+- [x] M2-R13: Revalidate access revisions, grant expiry and the authorised document set after asynchronous freshness computation; rerun or fail closed without exposing inaccessible source metadata.
 - [ ] Run required Linux and Windows hosted CI and obtain independent final approval.
 
-M2-001 through M2-010 and the close-out findings M2-F01 through M2-F06 are
-complete locally in both runtime modes. Hosted Linux/Windows CI evidence and
-independent final approval remain outstanding before merge.
+M2-001 through M2-010, the close-out findings M2-F01 through M2-F06 and the
+residual hardening findings M2-R11 through M2-R13 are complete locally in both
+runtime modes. Hosted Linux/Windows CI evidence and independent final approval
+remain outstanding before merge.

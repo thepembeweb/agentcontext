@@ -63,7 +63,7 @@ describe("retrieval diagnostics consistency under mid-flight eligibility changes
     } as unknown as KnowledgeService;
     const refinery = {
       filterDocumentProvenance: async (_actor: RequestActor, _workspaceId: string,
-        documents: readonly KnowledgeDocument[]) => ({ documents, accessRevision: 7 })
+        documents: readonly KnowledgeDocument[]) => ({ documents, accessRevision: 7, validUntil: null })
     } as unknown as RefineryService;
     return new RetrievalService({
       chunks: { listChunks: async () => [chunk] },

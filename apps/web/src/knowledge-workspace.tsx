@@ -168,7 +168,11 @@ export function KnowledgeOverviewPanel({ client, workspace, navigate }: {
               {entry.source.latestSnapshotId ?? "none"}
               {entry.source.hasNewerSourceMaterial
                 ? " · newer source material than the published revision"
-                : " · published revision matches the latest known snapshot"}</span>}
+                : " · published revision matches the latest known snapshots"}</span>}
+            {entry.source?.hasNewerSourceMaterial && <span>
+              {entry.source.changedResourceIds.length > 0 && `Changed resources: ${entry.source.changedResourceIds.join(", ")}. `}
+              {entry.source.addedResourceIds.length > 0 && `Added resources: ${entry.source.addedResourceIds.join(", ")}. `}
+              {entry.source.removedResourceIds.length > 0 && `Removed resources: ${entry.source.removedResourceIds.join(", ")}.`}</span>}
             {entry.source?.hasNewerSourceMaterial && <button type="button" className="quiet"
               onClick={() => navigate("Knowledge Refinery")}>Start a refinement session from the newer source</button>}
           </li>)}</ul>

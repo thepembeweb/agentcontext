@@ -11,7 +11,7 @@ const common = { id: "resource", workspaceId: "workspace" };
 const authored = { createdBy: "user", createdAt: time, updatedAt: time };
 const source = {
   ...common, ...authored, name: "Checkout page", syncStatus: "not-synced",
-  lastSyncedAt: null, lastSuccessfulSyncAt: null, type: "confluence", connectorId: "connector",
+  lastSyncedAt: null, lastSuccessfulSyncAt: null, currentSnapshotIds: [], type: "confluence", connectorId: "connector",
   configuration: { pageId: "page", pageUrl: null, space: null, includeChildren: false }
 };
 const citation = {

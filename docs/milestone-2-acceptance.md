@@ -51,16 +51,24 @@
 | M2-F06 evidence availability semantics | `evidenceSufficiency` renamed to `evidenceAvailability` (`available`/`unavailable`) across domain, contracts, OpenAPI, services, UI, docs and tests; documented as not a semantic sufficiency judgement (deferred to M3) |
 | M2-F07 final acceptance evidence | This document, reconciled spec status in `specs/05-knowledge-workspace.md`, updated [contract parity](./contract-parity.md) and the pull request description with final commit and CI links |
 
+## Residual hardening findings (M2-R11 … M2-R13)
+
+| Finding | Resolution evidence |
+|---|---|
+| M2-R11 Provenance expiry fencing | Originating grant deadlines now flow through the provenance chain (`SourceService.filterIngestion` → `IngestionService.filterVisibleJobsWithValidity` → `RefineryService.filterDocumentProvenance` → `KnowledgeService.documentProvenanceValidity`) and join the combined reviewer and publisher proofs in `PublicationService.publish`; the store's `matchesKnowledgeProof` enforces the earliest deadline atomically at the publication commit. Unit tests in `publication.test.ts` verify deadline combination and expiry between provenance validation and commit |
+| M2-R12 Multi-resource freshness | Each source persists `currentSnapshotIds` (the snapshot membership of its last successful synchronisation, validated by the store); freshness compares per stable `externalResourceId` and reports `changedResourceIds`, `addedResourceIds` and `removedResourceIds` instead of relying on one latest snapshot hash. Unit test in `freshness.test.ts` plus the end-to-end collection-source HTTP regression "detects changed, added and removed source resources by stable identifier" in both modes |
+| M2-R13 Freshness response authorisation | `KnowledgeFreshnessService.overview` revalidates the access revision, the authorised document set (signature comparison re-evaluating grant expiry and the full provenance chain) and provenance grant deadlines after the asynchronous computation; eligibility changes rerun the calculation and persistent instability fails closed, so metadata from inaccessible source resources is never returned. Unit tests cover rerun, flapping fail-closed and expired provenance grants |
+
 ## Test counts (local, this revision)
 
 | Suite | Count |
 |---|---|
 | `@agentcontext/contracts` unit | 14 passed |
 | `@agentcontext/adapters-mock` unit | 32 passed |
-| `@agentcontext/application` unit | 101 passed |
+| `@agentcontext/application` unit | 108 passed |
 | `@agentcontext/demo-runtime` | 35 passed |
 | `@agentcontext/agent-framework` | 3 passed |
-| `@agentcontext/api` shared HTTP contract (mock + simulated) | 120 passed |
+| `@agentcontext/api` shared HTTP contract (mock + simulated) | 122 passed |
 | Playwright mock project | 30 passed, 2 skipped |
 | Playwright simulated project | 31 passed, 1 skipped |
 

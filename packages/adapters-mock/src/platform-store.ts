@@ -591,6 +591,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           commit.job.snapshotIds.some((id) => ![...existing, ...commit.snapshots.map((item) => item.id)].includes(id)))) {
         throw new Error("Invalid ingestion job");
       }
+      if (new Set(commit.updated.currentSnapshotIds).size !== commit.updated.currentSnapshotIds.length ||
+          commit.updated.currentSnapshotIds.some((id) =>
+            ![...existing, ...commit.snapshots.map((item) => item.id)].includes(id))) {
+        throw new Error("Invalid source snapshot membership");
+      }
       this.validateAudit(commit.audit, workspace);
       if (!this.matchesKnowledgeProof(commit.proof, clock)) return "stale_authorisation";
       this.state.sources.set(commit.updated.id, commit.updated);
@@ -639,7 +644,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
               before.credentialReference !== next.credentialReference || before.status === "disabled"))) return "conflict";
       } else {
         if (before && ("provider" in before || next.type !== before.type || next.syncStatus !== before.syncStatus ||
-            next.lastSyncedAt !== before.lastSyncedAt || next.lastSuccessfulSyncAt !== before.lastSuccessfulSyncAt)) return "conflict";
+            next.lastSyncedAt !== before.lastSyncedAt || next.lastSuccessfulSyncAt !== before.lastSuccessfulSyncAt ||
+            JSON.stringify(next.currentSnapshotIds) !== JSON.stringify(before.currentSnapshotIds))) return "conflict";
         if (next.type === "collection") {
           if (this.state.collections.get(next.configuration.collectionId)?.workspaceId !== next.workspaceId) return "not_found";
         } else if (next.type === "quick-notes") {

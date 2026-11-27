@@ -42,25 +42,36 @@ export class RefineryService {
   async filterDocumentProvenance(actor: RequestActor, workspaceId: string, documents: readonly KnowledgeDocument[]): Promise<{
     documents: readonly KnowledgeDocument[];
     accessRevision: number;
+    validUntil: number | null;
   }> {
     const derived = documents.filter((document) => document.refinerySource !== null);
     if (derived.length === 0) {
-      return { documents, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId) };
+      return { documents, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId), validUntil: null };
     }
 
     const sessions = new Set(derived.map((document) => document.refinerySource?.sessionId));
     const records = (await this.deps.reader.list(workspaceId)).filter((record) =>
       record.session.workspaceId === workspaceId && sessions.has(record.session.id));
-    const visibleJobs = await this.deps.ingestion.filterVisibleJobs(actor, workspaceId,
+    const visibleJobs = await this.deps.ingestion.filterVisibleJobsWithValidity(actor, workspaceId,
       records.map((record) => record.ingestionJobId));
-    const visibleJobsById = new Map(visibleJobs.map((job) => [job.id, job]));
+    const visibleJobsById = new Map(visibleJobs.map((entry) => [entry.job.id, entry]));
     const jobsBySession = new Map(records.flatMap((record) => {
-      const job = visibleJobsById.get(record.ingestionJobId);
-      return job?.workspaceId === workspaceId ? [[record.session.id, job] as const] : [];
+      const entry = visibleJobsById.get(record.ingestionJobId);
+      return entry?.job.workspaceId === workspaceId ? [[record.session.id, entry] as const] : [];
     }));
     const allowed = documents.filter((document) => document.refinerySource === null ||
-      jobsBySession.get(document.refinerySource.sessionId)?.sourceId === document.refinerySource.sourceId);
-    return { documents: allowed, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId) };
+      jobsBySession.get(document.refinerySource.sessionId)?.job.sourceId === document.refinerySource.sourceId);
+    // The earliest originating grant deadline among retained derived documents, so provenance
+    // expiry participates in downstream authorisation proofs.
+    const deadlines = allowed.flatMap((document) => {
+      const entry = document.refinerySource ? jobsBySession.get(document.refinerySource.sessionId) : undefined;
+      return entry && entry.validUntil !== null ? [entry.validUntil] : [];
+    });
+    return {
+      documents: allowed,
+      accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId),
+      validUntil: deadlines.length ? Math.min(...deadlines) : null
+    };
   }
 
   async get(actor: RequestActor, workspaceId: string, id: string): Promise<RefineryRecord> {

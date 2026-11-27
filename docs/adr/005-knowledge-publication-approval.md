@@ -35,8 +35,11 @@ source-note restrictions and — for Refinery-derived documents — the Refinery
 session, its original ingestion job, the original source selection and
 snapshots, the connector resource scope, current workspace shares and the
 organisation connector policy, reusing the same provenance authorisation used
-for retrieval. Grant expiry is handled through proof validity deadlines and
-policy changes through access-revision fencing. When policy tightening or a
+for retrieval. Grant expiry is handled through proof validity deadlines:
+expiring grants anywhere in the originating provenance chain contribute their
+deadlines to the combined reviewer and publisher proofs, which the store
+enforces atomically when the publication transaction commits. Policy changes
+are fenced through access revisions. When policy tightening or a
 reviewer becoming ineligible invalidates
 an unpublished approval, preserve and invalidate the approval, return the
 revision to awaiting review, and require a new eligible approval. Later policy

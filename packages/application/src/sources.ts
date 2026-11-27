@@ -213,7 +213,8 @@ export class SourceService {
     const related = await this.requireRelated(actor, workspaceId, input);
     const now = this.deps.clock.now().toISOString();
     const item: KnowledgeSource = { ...input, id: this.deps.ids.next("source"), workspaceId, name: input.name.trim(),
-      syncStatus: "not-synced", lastSyncedAt: null, lastSuccessfulSyncAt: null, createdBy: actor.principalId, createdAt: now, updatedAt: now };
+      syncStatus: "not-synced", lastSyncedAt: null, lastSuccessfulSyncAt: null, currentSnapshotIds: [],
+      createdBy: actor.principalId, createdAt: now, updatedAt: now };
     this.check(await this.deps.transactions.createSource(item, this.event(actor, workspaceId, "knowledge-source:create", "knowledge-source", item.id),
       this.combine(create, ...related), this.deps.clock), "created");
     return item;
@@ -228,6 +229,7 @@ export class SourceService {
     const related = await this.requireRelated(actor, workspaceId, input);
     const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.syncStatus,
       lastSyncedAt: previous.lastSyncedAt, lastSuccessfulSyncAt: previous.lastSuccessfulSyncAt,
+      currentSnapshotIds: [...previous.currentSnapshotIds],
       createdBy: previous.createdBy, createdAt: previous.createdAt, updatedAt: this.deps.clock.now().toISOString() };
     this.check(await this.deps.transactions.updateSource(previous, item,
       this.event(actor, workspaceId, "knowledge-source:update", "knowledge-source", id), this.combine(update, ...read, ...related), this.deps.clock), "updated");
@@ -299,7 +301,9 @@ export class SourceService {
   }
 
   async filterIngestion(actor: RequestActor, workspaceId: string,
-    entries: readonly { sourceId: string; origin: KnowledgeSource | null; snapshotIds: readonly string[] }[]): Promise<boolean[]> {
+    entries: readonly { sourceId: string; origin: KnowledgeSource | null; snapshotIds: readonly string[] }[]): Promise<readonly {
+      visible: boolean; validUntil: number | null;
+    }[]> {
     await this.knowledgeScope(actor, workspaceId);
     const groups = await Promise.all(entries.map(async (entry) => {
       const current = await this.deps.reader.findSource(workspaceId, entry.sourceId);
@@ -320,8 +324,15 @@ export class SourceService {
     if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
     const now = this.deps.clock.now().getTime();
     if (!Number.isFinite(now)) throw new AuthorisationStateChangedError();
-    return entries.map((_entry, index) => !!first.allowed[index] && !!second.allowed[index] &&
-      (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now));
+    return entries.map((_entry, index) => {
+      const visible = !!first.allowed[index] && !!second.allowed[index] &&
+        (second.deadlines[index] === null || (second.deadlines[index] ?? 0) > now);
+      // Propagate the earliest originating grant deadline so provenance expiry can be enforced
+      // atomically by downstream authorisation proofs at transaction commit.
+      const deadlines = [first.deadlines[index] ?? null, second.deadlines[index] ?? null]
+        .filter((value): value is number => value !== null);
+      return { visible, validUntil: visible && deadlines.length ? Math.min(...deadlines) : null };
+    });
   }
 
   async currentAccessRevision(actor: RequestActor, workspaceId: string): Promise<number> {
@@ -373,7 +384,11 @@ export class SourceService {
       createdAt: now, startedAt: failed ? now : null, completedAt: failed ? now : null
     } : null;
     const updated: KnowledgeSource = { ...previous, syncStatus: failed ? "failed" : "succeeded", lastSyncedAt: now,
-      lastSuccessfulSyncAt: failed ? previous.lastSuccessfulSyncAt : now, updatedAt: now };
+      lastSuccessfulSyncAt: failed ? previous.lastSuccessfulSyncAt : now,
+      // Membership of the last successful synchronisation by stable resource; a failed or partial
+      // sync keeps the previous complete membership.
+      currentSnapshotIds: failed ? [...previous.currentSnapshotIds] : currentSnapshots.map((snapshot) => snapshot.id),
+      updatedAt: now };
     this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: acquired.documents,
       notes: acquired.notes, expectedSnapshotIds: existing.map((item) => item.id), snapshots, job,
       audit: this.syncEvent(actor, workspaceId, id, failed ? "failure" : "success"),

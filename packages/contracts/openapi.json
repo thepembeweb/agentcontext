@@ -1272,6 +1272,33 @@
                                 },
                                 "maxItems": 1000
                               },
+                              "changedResourceIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
+                              },
+                              "addedResourceIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
+                              },
+                              "removedResourceIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
+                              },
                               "hasNewerSourceMaterial": {
                                 "type": "boolean"
                               }
@@ -1282,6 +1309,9 @@
                               "latestSnapshotId",
                               "latestSnapshotCapturedAt",
                               "publishedSnapshotIds",
+                              "changedResourceIds",
+                              "addedResourceIds",
+                              "removedResourceIds",
                               "hasNewerSourceMaterial"
                             ],
                             "additionalProperties": false,
@@ -16194,6 +16224,15 @@
                                 "format": "date-time",
                                 "nullable": true
                               },
+                              "currentSnapshotIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
+                              },
                               "createdBy": {
                                 "type": "string",
                                 "minLength": 1,
@@ -16240,6 +16279,7 @@
                               "syncStatus",
                               "lastSyncedAt",
                               "lastSuccessfulSyncAt",
+                              "currentSnapshotIds",
                               "createdBy",
                               "createdAt",
                               "updatedAt",
@@ -16285,6 +16325,15 @@
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true
+                              },
+                              "currentSnapshotIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
                               },
                               "createdBy": {
                                 "type": "string",
@@ -16336,6 +16385,7 @@
                               "syncStatus",
                               "lastSyncedAt",
                               "lastSuccessfulSyncAt",
+                              "currentSnapshotIds",
                               "createdBy",
                               "createdAt",
                               "updatedAt",
@@ -16381,6 +16431,15 @@
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true
+                              },
+                              "currentSnapshotIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
                               },
                               "createdBy": {
                                 "type": "string",
@@ -16447,6 +16506,7 @@
                               "syncStatus",
                               "lastSyncedAt",
                               "lastSuccessfulSyncAt",
+                              "currentSnapshotIds",
                               "createdBy",
                               "createdAt",
                               "updatedAt",
@@ -16492,6 +16552,15 @@
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true
+                              },
+                              "currentSnapshotIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
                               },
                               "createdBy": {
                                 "type": "string",
@@ -16559,6 +16628,7 @@
                               "syncStatus",
                               "lastSyncedAt",
                               "lastSuccessfulSyncAt",
+                              "currentSnapshotIds",
                               "createdBy",
                               "createdAt",
                               "updatedAt",
@@ -16604,6 +16674,15 @@
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true
+                              },
+                              "currentSnapshotIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "maxItems": 1000
                               },
                               "createdBy": {
                                 "type": "string",
@@ -16680,6 +16759,7 @@
                               "syncStatus",
                               "lastSyncedAt",
                               "lastSuccessfulSyncAt",
+                              "currentSnapshotIds",
                               "createdBy",
                               "createdAt",
                               "updatedAt",
@@ -17415,6 +17495,15 @@
                               "format": "date-time",
                               "nullable": true
                             },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
+                            },
                             "createdBy": {
                               "type": "string",
                               "minLength": 1,
@@ -17461,6 +17550,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -17506,6 +17596,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -17557,6 +17656,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -17602,6 +17702,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -17668,6 +17777,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -17713,6 +17823,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -17780,6 +17899,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -17825,6 +17945,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -17901,6 +18030,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -18351,6 +18481,15 @@
                               "format": "date-time",
                               "nullable": true
                             },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
+                            },
                             "createdBy": {
                               "type": "string",
                               "minLength": 1,
@@ -18397,6 +18536,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -18442,6 +18582,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -18493,6 +18642,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -18538,6 +18688,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -18604,6 +18763,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -18649,6 +18809,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -18716,6 +18885,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -18761,6 +18931,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -18837,6 +19016,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -19581,6 +19761,15 @@
                               "format": "date-time",
                               "nullable": true
                             },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
+                            },
                             "createdBy": {
                               "type": "string",
                               "minLength": 1,
@@ -19627,6 +19816,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -19672,6 +19862,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -19723,6 +19922,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -19768,6 +19968,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -19834,6 +20043,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -19879,6 +20089,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -19946,6 +20165,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -19991,6 +20211,15 @@
                               "type": "string",
                               "format": "date-time",
                               "nullable": true
+                            },
+                            "currentSnapshotIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "maxItems": 1000
                             },
                             "createdBy": {
                               "type": "string",
@@ -20067,6 +20296,7 @@
                             "syncStatus",
                             "lastSyncedAt",
                             "lastSuccessfulSyncAt",
+                            "currentSnapshotIds",
                             "createdBy",
                             "createdAt",
                             "updatedAt",
@@ -21309,6 +21539,15 @@
                                   "format": "date-time",
                                   "nullable": true
                                 },
+                                "currentSnapshotIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "maxItems": 1000
+                                },
                                 "createdBy": {
                                   "type": "string",
                                   "minLength": 1,
@@ -21355,6 +21594,7 @@
                                 "syncStatus",
                                 "lastSyncedAt",
                                 "lastSuccessfulSyncAt",
+                                "currentSnapshotIds",
                                 "createdBy",
                                 "createdAt",
                                 "updatedAt",
@@ -21400,6 +21640,15 @@
                                   "type": "string",
                                   "format": "date-time",
                                   "nullable": true
+                                },
+                                "currentSnapshotIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "maxItems": 1000
                                 },
                                 "createdBy": {
                                   "type": "string",
@@ -21451,6 +21700,7 @@
                                 "syncStatus",
                                 "lastSyncedAt",
                                 "lastSuccessfulSyncAt",
+                                "currentSnapshotIds",
                                 "createdBy",
                                 "createdAt",
                                 "updatedAt",
@@ -21496,6 +21746,15 @@
                                   "type": "string",
                                   "format": "date-time",
                                   "nullable": true
+                                },
+                                "currentSnapshotIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "maxItems": 1000
                                 },
                                 "createdBy": {
                                   "type": "string",
@@ -21562,6 +21821,7 @@
                                 "syncStatus",
                                 "lastSyncedAt",
                                 "lastSuccessfulSyncAt",
+                                "currentSnapshotIds",
                                 "createdBy",
                                 "createdAt",
                                 "updatedAt",
@@ -21607,6 +21867,15 @@
                                   "type": "string",
                                   "format": "date-time",
                                   "nullable": true
+                                },
+                                "currentSnapshotIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "maxItems": 1000
                                 },
                                 "createdBy": {
                                   "type": "string",
@@ -21674,6 +21943,7 @@
                                 "syncStatus",
                                 "lastSyncedAt",
                                 "lastSuccessfulSyncAt",
+                                "currentSnapshotIds",
                                 "createdBy",
                                 "createdAt",
                                 "updatedAt",
@@ -21719,6 +21989,15 @@
                                   "type": "string",
                                   "format": "date-time",
                                   "nullable": true
+                                },
+                                "currentSnapshotIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "maxItems": 1000
                                 },
                                 "createdBy": {
                                   "type": "string",
@@ -21795,6 +22074,7 @@
                                 "syncStatus",
                                 "lastSyncedAt",
                                 "lastSuccessfulSyncAt",
+                                "currentSnapshotIds",
                                 "createdBy",
                                 "createdAt",
                                 "updatedAt",

@@ -60,6 +60,7 @@ export const QuickNotesResponse = z.object({ data: z.array(QuickNoteDto) }).stri
 const sourceCommon = {
   id, workspaceId: id, name: title, syncStatus: z.enum(SourceSyncStatuses),
   lastSyncedAt: timestamp.nullable(), lastSuccessfulSyncAt: timestamp.nullable(),
+  currentSnapshotIds: ids,
   createdBy: id, createdAt: timestamp, updatedAt: timestamp
 };
 const sourceVariants = [
@@ -96,7 +97,7 @@ function validateSourceSelection(source: SourceSelection, ctx: z.RefinementCtx) 
 export const KnowledgeSourceDto = z.discriminatedUnion("type", sourceVariants).superRefine(validateSourceSelection) satisfies z.ZodType<KnowledgeSource>;
 
 const sourceServerFields = { id: true, workspaceId: true, syncStatus: true, lastSyncedAt: true,
-  lastSuccessfulSyncAt: true, createdBy: true, createdAt: true, updatedAt: true } as const;
+  lastSuccessfulSyncAt: true, currentSnapshotIds: true, createdBy: true, createdAt: true, updatedAt: true } as const;
 export const KnowledgeSourceInput = z.discriminatedUnion("type", [
   sourceVariants[0].omit(sourceServerFields), sourceVariants[1].omit(sourceServerFields),
   sourceVariants[2].omit(sourceServerFields), sourceVariants[3].omit(sourceServerFields),
@@ -351,6 +352,9 @@ export const KnowledgeFreshnessSourceDto = z.object({
   latestSnapshotId: id.nullable(),
   latestSnapshotCapturedAt: timestamp.nullable(),
   publishedSnapshotIds: ids,
+  changedResourceIds: ids,
+  addedResourceIds: ids,
+  removedResourceIds: ids,
   hasNewerSourceMaterial: z.boolean()
 }).strict();
 export const KnowledgeDocumentFreshnessDto = z.object({
