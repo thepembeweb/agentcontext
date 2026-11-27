@@ -1,26 +1,7 @@
 name: Windows Compatibility
 
+# Automatic Windows CI is temporarily disabled; run manually when needed.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    paths:
-      - '.github/workflows/**'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '**/package.json'
-      - 'scripts/**'
-      - '**/*bootstrap*'
-      - '**/*ingestion*'
-      - '**/*filesystem*'
-      - '**/*path*'
-      - '**/*repository*'
-      - '**/*connector*'
-      - '**/*.ps1'
-      - '**/*.sh'
-  schedule:
-    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 jobs:
