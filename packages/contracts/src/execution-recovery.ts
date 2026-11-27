@@ -58,20 +58,27 @@ function isCheckpointJson(input: unknown): input is ModelJson {
   }
 }
 
-const checkpointJson = z.custom<ModelJson>(isCheckpointJson, "Expected bounded JSON data without credential fields");
+export const CheckpointJsonDto = z.custom<ModelJson>(isCheckpointJson, "Expected bounded JSON data without credential fields");
+export const ToolInvocationIdDto = z.string().regex(/^[a-f0-9]{64}$/u);
+export const ToolAttemptIdDto = z.string().regex(/^[a-f0-9]{64}:a[1-9]\d{0,15}$/u);
+export const ToolInvocationResultLinkDto = z.object({ invocationId: ToolInvocationIdDto, attemptId: ToolAttemptIdDto }).strict();
 const checkpointInput = {
   id, namespace: CheckpointNamespaceDto, parentId: id.nullable(),
-  formatVersion: z.literal(executionCheckpointFormat), graph: VersionedReferenceDto, state: checkpointJson,
+  formatVersion: z.literal(executionCheckpointFormat), graph: VersionedReferenceDto, state: CheckpointJsonDto,
+  // The repository decides whether a parent has successes that require links.
+  invocationResults: z.array(ToolInvocationResultLinkDto).max(256).optional(),
   pendingWrites: z.array(z.object({
     taskId: id, index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-    channel: z.string().min(1).max(256).refine((name) => !containsCredentialName(name)), value: checkpointJson
+    channel: z.string().min(1).max(256).refine((name) => !containsCredentialName(name)), value: CheckpointJsonDto
   }).strict()).max(256)
 };
 
 function validCheckpoint(input: ExecutionCheckpointInput): boolean {
-  return isCheckpointJson([input.state, input.pendingWrites]) &&
+  const links = input.invocationResults ?? [];
+  return new Set(links.map(({ invocationId }) => invocationId)).size === links.length &&
+    isCheckpointJson([input.state, input.pendingWrites, links]) &&
     new Set(input.pendingWrites.map(({ taskId, index }) => JSON.stringify([taskId, index]))).size === input.pendingWrites.length &&
-    JSON.stringify([input.state, input.pendingWrites]).length <= 256_000;
+    JSON.stringify([input.state, input.pendingWrites, links]).length <= 256_000;
 }
 
 export const ExecutionCheckpointInputDto = z.object(checkpointInput).strict()

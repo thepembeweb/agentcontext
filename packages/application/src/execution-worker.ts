@@ -9,12 +9,13 @@ import type {
 } from "@agentcontext/ports";
 import type {
   CheckpointRepository, ExecutionHandler, ExecutionHandlerResult, ExecutionLeaseRepository, ExecutionModelBudget, ExecutionQueue,
-  ExecutionQueueDelivery, ExecutionRepository, ExecutionWriteGuard
+  ExecutionQueueDelivery, ExecutionRepository, ExecutionWriteGuard, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
-import { ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
+import { assertTerminalInvocationClassification, ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
 import { monitorLease } from "./execution-lease-monitor";
+import { executionToolLedger, type ToolLedgerCodecs } from "./tool-invocation";
 
 const leaseLost = Symbol("execution lease lost");
 const deadlineElapsed = Symbol("execution deadline elapsed");
@@ -37,7 +38,8 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   HANDLER_FAILED: "Execution failed unexpectedly.",
   EXECUTION_FAILED: "The simulated execution failed.",
   CHECKPOINT_REQUIRED: "Interrupted execution has no compatible checkpoint.",
-  RECOVERY_UNSETTLED_USAGE: "Interrupted execution has an unsettled model reservation."
+  RECOVERY_UNSETTLED_USAGE: "Interrupted execution has an unsettled model reservation.",
+  UNRESOLVED_TOOL_INVOCATION: "Execution has an unresolved tool invocation."
 };
 
 function failure<Code extends ExecutionFailureCode>(code: Code): { status: "failed"; code: Code; message: string } {
@@ -73,7 +75,7 @@ function interruption(signal: AbortSignal): HandlerRace {
 
 export class ExecutionWorker {
   constructor(private readonly deps: {
-    repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository;
+    repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository & { toolInvocations: ToolInvocationRepository };
     workerId: string;
     leaseDurationMs: number;
     queue: ExecutionQueue;
@@ -94,6 +96,7 @@ export class ExecutionWorker {
       allowance: ExecutionDecoder<ModelCallAllowance>;
       modelResult: ExecutionDecoder<ModelResult>;
       checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
+      toolLedger: ToolLedgerCodecs;
     };
   }) {
     if (!Number.isSafeInteger(deps.leaseDurationMs) || deps.leaseDurationMs < 2 || deps.leaseDurationMs > maxExecutionLeaseMs) {
@@ -290,7 +293,13 @@ export class ExecutionWorker {
         const result = this.deps.codecs.handlerResult.safeParse(await this.deps.handler.execute({
           execution: structuredClone(execution), signal, lease: structuredClone(lease), checkpoint,
           budget: this.modelBudget(execution, signal, lease),
-          persistCheckpoint: (input) => this.persistCheckpoint(execution, signal, lease, input)
+          persistCheckpoint: (input) => this.persistCheckpoint(execution, signal, lease, input),
+          toolLedger: executionToolLedger({
+            execution, lease, signal, repository: this.deps.repository.toolInvocations, codecs: this.deps.codecs.toolLedger,
+            compositions: this.deps.compositions, proof: () => this.advancementProof(execution),
+            current: (generation) => generation === this.deps.simulationGeneration(),
+            proofCurrent: (proof, time) => this.deps.authorisationCurrent(proof, time)
+          })
         }));
         return result.success ? { kind: "result", result: result.data } : { kind: "handler-failed" };
       });
@@ -365,6 +374,7 @@ export class ExecutionWorker {
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision, occurredAt: this.timestamp()
     }, failure(code));
+    assertTerminalInvocationClassification(result);
     if (result.status !== "updated") return "ignored";
     await this.recordTransition(result.execution);
     return "processed";
@@ -390,6 +400,7 @@ export class ExecutionWorker {
       occurredAt: this.timestamp(),
       terminalOutcome, fence, ...(authorise ? { authorise } : {})
     });
+    assertTerminalInvocationClassification(result);
     if (result.status === "updated") {
       await this.recordTransition(result.execution);
       return "processed";
@@ -402,6 +413,9 @@ export class ExecutionWorker {
     }
     if (result.status === "deadline_elapsed") {
       return this.finish(execution, "failed", failure("EXECUTION_TIMEOUT"), fence);
+    }
+    if (result.status === "invocation_unresolved") {
+      return this.finish(execution, "failed", failure("UNRESOLVED_TOOL_INVOCATION"), fence);
     }
     if (result.status === "stale") {
       const latest = await this.deps.repository.findById(execution.id);

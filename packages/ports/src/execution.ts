@@ -4,6 +4,8 @@ import type {
   ModelCallAllowance, ModelCallSettlement
 } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
+import type { ExecutionToolLedger } from "./tool-invocation";
+export * from "./tool-invocation";
 
 /** Check the IAM revision and exclusive expiry synchronously, using the commit timestamp when supplied. */
 export type ExecutionWriteGuard = (commitTime?: number) => boolean;
@@ -36,6 +38,9 @@ export type ExecutionMutationResult =
   | { readonly status: "stale_authorisation" }
   | { readonly status: "stale_lease" }
   | { readonly status: "deadline_elapsed" }
+  | { readonly status: "invocation_unresolved" }
+  | { readonly status: "revision_exhausted" }
+  | { readonly status: "invocation_classification_failed" }
   | { readonly status: "invalid_transition" }
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
@@ -73,7 +78,8 @@ export interface ExecutionLeaseRepository {
   isLeaseCurrent(fence: ExecutionFence): Promise<boolean>;
 }
 
-export type CheckpointMutation = "persisted" | "unchanged" | "conflict" | "invalid" | "incompatible" |
+export type CheckpointMutation = "persisted" | "unchanged" | "conflict" | "invalid" | "incompatible" | "invocation_unresolved" |
+  "invocation_links_required" |
   "unavailable" | "stale_lease" | "authorisation_denied" | "stale_authorisation" | "sequence_exhausted";
 
 export interface CheckpointRepository {
@@ -118,5 +124,6 @@ export interface ExecutionHandler {
     readonly lease: ExecutionLease;
     readonly checkpoint: ExecutionCheckpoint | null;
     readonly persistCheckpoint: (input: ExecutionCheckpointInput) => Promise<CheckpointMutation>;
+    readonly toolLedger: ExecutionToolLedger;
   }): Promise<ExecutionHandlerResult>;
 }

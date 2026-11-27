@@ -4,6 +4,7 @@ import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/dom
 import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
 import { ModelLimitsDto } from "./model-gateway";
 export * from "./execution-recovery";
+export * from "./tool-invocation";
 
 const identifier = z.string().min(1).max(128);
 const timestamp = z.string().datetime();
