@@ -16,16 +16,31 @@ function latch() {
 async function fixture() {
   let now = Date.UTC(2026, 0, 1), ids = 0;
   const delays: number[] = [];
+  const timers = new Map<() => void, number>();
+  const firstBackoff = latch(), secondBackoff = latch();
+  function tick(ms: number) {
+    now += ms;
+    for (const [run, due] of timers) {
+      if (now >= due) { timers.delete(run); run(); }
+    }
+  }
   const hasher = { hash: async (s: string) => s, verify: async (s: string, hash: string) => s === hash };
   const runtime = await createDemoRuntime({ clock: { now: () => new Date(now) }, hasher, tokens: { ...hasher, issue: async () => { throw new Error("Unused session issuer"); } },
     syntheticExternalId: () => "synthetic-trust-" + ++ids,
-    executionScheduler: { schedule(ms, cb) { delays.push(ms); now += ms; queueMicrotask(cb); return () => {}; } } });
+    executionScheduler: { schedule(ms, cb) {
+      timers.set(cb, now + ms);
+      delays.push(ms);
+      if (ms === 25) firstBackoff.open();
+      if (ms === 50) secondBackoff.open();
+      return () => { timers.delete(cb); };
+    } } });
+  delays.length = 0;
   const state = runtime.state, service = state.awsConnectors, provider = state.awsProvider, store = state.awsRepository;
   const create = () => service.create(admin, null, settings);
   const verify = (id: string) => service.operate(admin, null, id, { operation: "verify", expectedRevision: store.get(id)!.accessRevision });
   const change = (id: string, operation: string) => service.operate(admin, null, id, { operation, expectedRevision: store.get(id)!.accessRevision });
   const independent = () => state.workspaces.update(owner, ws, { name: "Independent operations", description: "", connectorAccessMode: "independent" });
-  return { runtime, state, service, provider, store, delays, create, verify, change, independent, advance: (ms: number) => { now += ms; } };
+  return { runtime, state, service, provider, store, delays, timers, tick, firstBackoff, secondBackoff, setTime: (time: number) => { now = time; }, create, verify, change, independent, advance: (ms: number) => { now += ms; } };
 }
 
 describe("M3.8 simulated AWS configuration and verification", () => {
@@ -68,8 +83,8 @@ describe("M3.8 simulated AWS configuration and verification", () => {
   ] as const)("refuses %s identity before regional probing", async (reason, override) => {
     const { create, provider, verify, service } = await fixture(), pending = await create();
     const original = provider.identity.bind(provider), scan = vi.spyOn(provider, "inspectRegion");
-    vi.spyOn(provider, "identity").mockImplementationOnce(async config => {
-      const res = await original(config);
+    vi.spyOn(provider, "identity").mockImplementationOnce(async (config, signal) => {
+      const res = await original(config, signal);
       return res.ok ? { ok: true, value: { ...res.value, ...override } as AwsConnectionIdentity } : res;
     });
     expect(await verify(pending.id)).toMatchObject({ status: "disconnected", verificationReason: reason, inventory: [] });
@@ -85,11 +100,13 @@ describe("M3.8 simulated AWS configuration and verification", () => {
       expect(await verify(r.id)).toMatchObject({ status: "disconnected", verificationReason: reason, inventory: [] });
     });
   it("recovers from propagation within the same verification and records optional denied probes", async () => {
-    const { create, provider, verify, delays } = await fixture(), r = await create();
+    const { create, provider, verify, delays, firstBackoff, tick } = await fixture(), r = await create();
     provider.script(r.id, [{ stage: "identity", kind: "propagation" },
       { stage: "region", region: "us-east-1", kind: "insufficient-permissions", capability: "cloudwatch:logs" }]);
-    const verified = await verify(r.id);
-    expect(delays).toEqual([25]);
+    const work = verify(r.id);
+    await firstBackoff.wait; tick(25);
+    const verified = await work;
+    expect(delays).toEqual([5000, 25]);
     expect(verified.status).toBe("connected");
     expect(verified.probes).toContainEqual(expect.objectContaining({ region: "us-east-1", capability: "cloudwatch:logs", outcome: "insufficient_permissions" }));
     expect(verified.inventory.filter(r => r.region === "us-east-1").every(r => !r.capabilities.includes("cloudwatch:logs"))).toBe(true);
@@ -101,11 +118,14 @@ describe("M3.8 simulated AWS configuration and verification", () => {
   });
 
   it("bounds retryable propagation to three attempts, preserving configuration for manual retry", async () => {
-    const { provider, create, delays, verify } = await fixture(), r = await create();
+    const { provider, create, delays, verify, firstBackoff, secondBackoff, tick } = await fixture(), r = await create();
     const identity = vi.spyOn(provider, "identity").mockResolvedValue({ ok: false, reason: "PROPAGATION_DELAY" });
-    expect(await verify(r.id)).toMatchObject({ status: "disconnected", verificationReason: "PROPAGATION_DELAY" });
+    const work = verify(r.id);
+    await firstBackoff.wait; tick(25);
+    await secondBackoff.wait; tick(50);
+    expect(await work).toMatchObject({ status: "disconnected", verificationReason: "PROPAGATION_DELAY" });
     expect(identity).toHaveBeenCalledTimes(3);
-    expect(delays).toEqual([25, 50]);
+    expect(delays).toEqual([5000, 25, 50]);
     identity.mockRestore();
     expect(await verify(r.id)).toMatchObject({ id: r.id, status: "connected", setup: r.setup, configurationRevision: 1 });
   });
@@ -114,8 +134,8 @@ describe("M3.8 simulated AWS configuration and verification", () => {
     "constrains verified regional inventory on %s", async fault => {
       const { create, provider, verify } = await fixture(), r = await create();
       const inspect = provider.inspectRegion.bind(provider);
-      vi.spyOn(provider, "inspectRegion").mockImplementation(async (id, region) => {
-        const result = await inspect(id, region);
+      vi.spyOn(provider, "inspectRegion").mockImplementation(async (id, region, signal) => {
+        const result = await inspect(id, region, signal);
         if (!result.ok || region !== "us-east-1") return result;
         const scan = result.value;
         if (fault === "unsupported region") return { ok: false, reason: "UNSUPPORTED_REGION" };
@@ -143,7 +163,7 @@ describe("M3.8 simulated AWS configuration and verification", () => {
       const entered = latch(), resume = latch();
       if (fault === "disable before identity") {
         const identity = provider.identity.bind(provider);
-        vi.spyOn(provider, "identity").mockImplementationOnce(async config => { entered.open(); await resume.wait; return identity(config); });
+        vi.spyOn(provider, "identity").mockImplementationOnce(async (config, signal) => { entered.open(); await resume.wait; return identity(config, signal); });
       } else {
         const inspect = provider.inspectRegion.bind(provider);
         vi.spyOn(provider, "inspectRegion").mockImplementationOnce(async (...args) => { entered.open(); await resume.wait; return inspect(...args); });
@@ -177,6 +197,216 @@ describe("M3.8 simulated AWS configuration and verification", () => {
     active = await verify(r.id);
     expect(active.inventory.map(r => r.region)).toEqual(["us-west-2"]);
     expect(active.probes.every(p => p.configurationRevision === 2)).toBe(true);
+  });
+});
+
+describe("bounded AWS verification", () => {
+  it.each(["identity", "region"] as const)("stops waiting for a never-settling %s provider and cancels its signal", async stage => {
+    const env = await fixture(), r = await env.create(), entered = latch();
+    let signal: AbortSignal | undefined;
+    const hang = (s: AbortSignal) => { signal = s; entered.open(); return new Promise<never>(() => {}); };
+    if (stage === "identity") vi.spyOn(env.provider, "identity").mockImplementationOnce((_r, s) => hang(s));
+    else vi.spyOn(env.provider, "inspectRegion").mockImplementationOnce((_id, _region, s) => hang(s));
+    const work = env.verify(r.id); await entered.wait;
+    env.tick(4999); expect(signal?.aborted).toBe(false);
+    env.tick(1);
+    expect(await work).toMatchObject({ status: "disconnected", verificationReason: "VERIFICATION_TIMEOUT",
+      setup: r.setup, configurationRevision: 1, accessRevision: 3, inventory: [], probes: [] });
+    expect(signal?.aborted).toBe(true);
+    expect(env.timers.size).toBe(0);
+    expect(await env.verify(r.id)).toMatchObject({ id: r.id, status: "connected", setup: r.setup });
+  });
+
+  it.each(["identity", "region"] as const)("ignores delayed %s observations after a newer verification succeeds", async stage => {
+    const env = await fixture(), r = await env.create(), entered = latch(), late = latch(), returned = latch();
+    const stall = async <T>(value: T) => { entered.open(); await late.wait; returned.open(); return value; };
+    if (stage === "identity") {
+      const read = env.provider.identity.bind(env.provider);
+      vi.spyOn(env.provider, "identity").mockImplementationOnce(async (...args) => stall(await read(...args)));
+    } else {
+      const read = env.provider.inspectRegion.bind(env.provider);
+      vi.spyOn(env.provider, "inspectRegion").mockImplementationOnce(async (...args) => stall(await read(...args)));
+    }
+    const work = env.verify(r.id); await entered.wait; env.tick(5000);
+    expect((await work).verificationReason).toBe("VERIFICATION_TIMEOUT");
+    await env.verify(r.id);
+    const newer = env.store.get(r.id), regionCalls = vi.spyOn(env.provider, "inspectRegion");
+    regionCalls.mockClear();
+    late.open(); await returned.wait;
+    expect(env.store.get(r.id)).toEqual(newer);
+    expect(newer?.status).toBe("connected");
+    expect(regionCalls).not.toHaveBeenCalled();
+  });
+
+  it("bounds IAM preparation before claiming or issuing provider work", async () => {
+    const env = await fixture(), r = await env.create(), entered = latch(), release = latch();
+    const iam = env.state.authorisation, read = iam.requireForWrite.bind(iam);
+    vi.spyOn(iam, "requireForWrite").mockImplementationOnce(async req => { entered.open(); await release.wait; return read(req); });
+    const identity = vi.spyOn(env.provider, "identity");
+    const work = env.verify(r.id); await entered.wait; env.tick(5000);
+    try { await expect(work).rejects.toThrow("VERIFICATION_TIMEOUT"); } finally { release.open(); }
+    expect(env.store.get(r.id)).toMatchObject({ status: "pending_setup", accessRevision: 1 });
+    expect(identity).not.toHaveBeenCalled();
+    expect(env.timers.size).toBe(0);
+  });
+
+  it("subtracts completed IAM preparation from the provider allowance", async () => {
+    const env = await fixture(), r = await env.create(), iam = env.state.authorisation;
+    const read = iam.requireForWrite.bind(iam);
+    vi.spyOn(iam, "requireForWrite").mockImplementationOnce(async req => { const proof = await read(req); env.advance(4500); return proof; });
+    const observe = env.provider.identity.bind(env.provider);
+    vi.spyOn(env.provider, "identity").mockImplementationOnce(async (...args) => {
+      const identity = await observe(...args); env.advance(500); return identity;
+    });
+    const scan = vi.spyOn(env.provider, "inspectRegion");
+    expect(await env.verify(r.id)).toMatchObject({ status: "disconnected", verificationReason: "VERIFICATION_TIMEOUT" });
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it.each(["during backoff", "delay cannot fit"] as const)("keeps the original deadline when %s", async fault => {
+    const env = await fixture(), r = await env.create();
+    const read = vi.spyOn(env.provider, "identity").mockImplementationOnce(async () => {
+      env.advance(fault === "during backoff" ? 4950 : 4980);
+      return { ok: false, reason: "PROPAGATION_DELAY" };
+    });
+    const work = env.verify(r.id);
+    if (fault === "during backoff") { await env.firstBackoff.wait; env.tick(50); }
+    expect(await work).toMatchObject({ status: "disconnected", verificationReason: "VERIFICATION_TIMEOUT" });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(env.delays).toEqual(fault === "during backoff" ? [5000, 25] : [5000]);
+    expect(env.timers.size).toBe(0);
+  });
+
+  it.each([[2499, "connected"], [2500, "disconnected"]] as const)("charges two regional probes to one deadline at %i ms each", async (ms, status) => {
+    const env = await fixture(), r = await env.create(), read = env.provider.inspectRegion.bind(env.provider);
+    const regions = vi.spyOn(env.provider, "inspectRegion").mockImplementation(async (...args) => {
+      const result = await read(...args); env.advance(ms); return result;
+    });
+    expect(await env.verify(r.id)).toMatchObject({ status, verificationReason: status === "connected" ? "VERIFIED" : "VERIFICATION_TIMEOUT" });
+    expect(regions).toHaveBeenCalledTimes(2);
+    expect(env.delays).toEqual([5000]);
+    expect(env.timers.size).toBe(0);
+  });
+
+  it("requires audited, authorised recovery if activation and cleanup audit persistence both fail", async () => {
+    const env = await fixture(), r = await env.create(), identity = env.state.identity;
+    const persist = identity.commitAwsConnectorEvent.bind(identity);
+    const audit = vi.spyOn(identity, "commitAwsConnectorEvent").mockImplementation((event, apply) => {
+      if (["VERIFIED", "VERIFICATION_INTERRUPTED"].includes(String(event.metadata.reasonCode))) throw new Error("Audit unavailable");
+      return persist(event, apply);
+    });
+    await expect(env.verify(r.id)).rejects.toThrow("Audit unavailable");
+    expect(env.store.get(r.id)).toMatchObject({ status: "verifying", accessRevision: 2, inventory: [] });
+    expect(env.store.scope(r.id)?.inventory).toEqual([]);
+    expect(env.timers.size).toBe(0);
+    audit.mockRestore();
+    await expect(env.service.operate(editor, null, r.id, { operation: "disconnect", expectedRevision: 2 })).rejects.toThrow();
+    await expect(env.service.operate(admin, null, r.id, { operation: "disconnect", expectedRevision: 1 })).rejects.toThrow("STALE_ACCESS_REVISION");
+    expect(await env.change(r.id, "disconnect")).toMatchObject({ status: "disconnected", accessRevision: 3 });
+    expect(await env.verify(r.id)).toMatchObject({ id: r.id, setup: r.setup, status: "connected", accessRevision: 5 });
+    const events = (await identity.audit.listByOrganisation(admin.organisationId)).filter(e => e.resourceId === r.id);
+    expect(events.filter(e => e.metadata.reasonCode === "VERIFIED")).toHaveLength(1);
+    expect(events.filter(e => e.metadata.reasonCode === "DISCONNECT")).toHaveLength(1);
+  });
+});
+
+async function sessionFixture() {
+  const env = await fixture();
+  await env.independent();
+  const r = await env.service.create(owner, ws, { ...settings, authentication: "temporary-session" });
+  const verify = () => env.service.operate(owner, ws, r.id, { operation: "verify", expectedRevision: env.store.get(r.id)!.accessRevision });
+  return { ...env, r, verify };
+}
+
+describe("authoritative AWS session expiry", () => {
+  it("expires once at equality, rejects clock rollback and permits only explicit renewal of the session", async () => {
+    const env = await sessionFixture(), id = env.r.id;
+    const verified = await env.verify(), before = env.store.revision();
+    env.advance(3_599_999);
+    expect(env.store.scope(id)?.connector.status).toBe("active");
+    env.advance(1);
+    expect(env.store.get(id)).toMatchObject({ status: "disconnected", verificationReason: "EXPIRED", accessRevision: verified.accessRevision + 1 });
+    env.advance(-1_000);
+    expect(env.store.revision()).toBe(before + 1);
+    expect(env.store.scope(id)?.inventory).toEqual([]);
+    expect(await env.service.discover(owner, ws)).toEqual([]);
+    await expect(env.verify()).rejects.toThrow("EXPIRED_CONNECTION");
+    await env.service.operate(owner, ws, id, { operation: "configure", expectedRevision: verified.accessRevision + 1,
+      settings: { name: "Renewed", enabledRegions: ["eu-west-1"] } });
+    expect(env.store.scope(id)?.inventory).toEqual([]);
+    expect(await env.verify()).toMatchObject({ status: "connected", id, configurationRevision: 2 });
+  });
+
+  it.each(["expiry", "verification deadline", "IAM", "revision exhaustion"] as const)(
+    "rejects activation when %s changes inside audit preparation", async fault => {
+      const env = await sessionFixture(), id = env.r.id, identity = env.state.identity;
+      env.advance(3_599_990);
+      const persist = identity.commitAwsConnectorEvent.bind(identity), check = identity.isAuthorisationProofCurrent.bind(identity);
+      let deny = false;
+      vi.spyOn(identity, "isAuthorisationProofCurrent").mockImplementation((...args) => !deny && check(...args));
+      vi.spyOn(identity, "commitAwsConnectorEvent").mockImplementation((event, apply) => {
+        if (event.metadata.reasonCode === "VERIFIED") {
+          if (fault === "expiry") env.advance(10);
+          if (fault === "verification deadline") env.advance(5000);
+          if (fault === "IAM") deny = true;
+          if (fault === "revision exhaustion") Reflect.set(env.store, "version", Number.MAX_SAFE_INTEGER);
+        }
+        return persist(event, apply);
+      });
+      const work = env.verify();
+      if (fault === "IAM" || fault === "revision exhaustion") await expect(work).rejects.toThrow(fault === "IAM" ? "STALE_AUTHORITY" : "REVISION_EXHAUSTED");
+      else expect(await work).toMatchObject({ status: "disconnected", verificationReason: fault === "expiry" ? "EXPIRED" : "VERIFICATION_TIMEOUT" });
+      expect(env.store.get(id)).toMatchObject({ status: fault === "revision exhaustion" ? "verifying" : "disconnected",
+        accessRevision: fault === "revision exhaustion" ? 2 : 3, inventory: [] });
+      expect((await identity.audit.listByOrganisation(admin.organisationId)).some(e => e.resourceId === id && e.metadata.reasonCode === "VERIFIED")).toBe(false);
+    });
+
+  it("rejects a delayed region after observing expiry during a claim, even after the clock rolls back", async () => {
+    const env = await sessionFixture(), id = env.r.id, entered = latch(), release = latch();
+    env.advance(3_599_980);
+    const read = env.provider.inspectRegion.bind(env.provider);
+    vi.spyOn(env.provider, "inspectRegion").mockImplementationOnce(async (...args) => {
+      const result = await read(...args); entered.open(); await release.wait; return result;
+    });
+    const work = env.verify(); await entered.wait;
+    env.advance(20); expect(env.store.get(id)?.status).toBe("verifying");
+    env.advance(-15); release.open();
+    expect(await work).toMatchObject({ status: "disconnected", verificationReason: "EXPIRED", inventory: [] });
+    expect(env.store.scope(id)?.inventory).toEqual([]);
+  });
+
+  it("checks the actual claim revision after synchronous audit preparation", async () => {
+    const env = await sessionFixture(), id = env.r.id;
+    const persist = env.state.identity.commitAwsConnectorEvent.bind(env.state.identity);
+    vi.spyOn(env.state.identity, "commitAwsConnectorEvent").mockImplementation((event, apply) => {
+      if (event.metadata.reasonCode === "VERIFIED") {
+        const claim = env.store.get(id)!;
+        expect(env.store.save({ ...claim, status: "disabled", accessRevision: claim.accessRevision + 1 },
+          claim.accessRevision, () => true, { ...event, id: event.id + "-disable", action: "connector:disable",
+            metadata: { reasonCode: "DISABLE" } })).toBeNull();
+      }
+      return persist(event, apply);
+    });
+    await expect(env.verify()).rejects.toThrow("STALE_VERIFICATION");
+    expect(env.store.get(id)).toMatchObject({ status: "disabled", accessRevision: 3, inventory: [] });
+    expect((await env.state.identity.audit.listByOrganisation(admin.organisationId)).some(e =>
+      e.resourceId === id && e.metadata.reasonCode === "VERIFIED")).toBe(false);
+  });
+
+  it("rejects invalid clock samples and fails closed on expiry revision exhaustion", async () => {
+    const env = await sessionFixture(), id = env.r.id;
+    await env.verify();
+    const initial = Date.UTC(2026, 0, 1), version = Reflect.get(env.store, "version");
+    env.setTime(NaN);
+    expect(() => env.store.scope(id)).toThrow("Invalid connector clock");
+    env.setTime(initial + 3_600_000);
+    Reflect.set(env.store, "version", Number.MAX_SAFE_INTEGER);
+    expect(() => env.store.scope(id)).toThrow("Connector revision exhausted");
+    env.setTime(initial);
+    expect(() => env.store.get(id)).toThrow("Connector revision exhausted");
+    Reflect.set(env.store, "version", version);
+    expect(env.store.get(id)).toMatchObject({ status: "disconnected", accessRevision: 4 });
+    expect(env.store.scope(seed)?.connector.status).toBe("active");
   });
 });
 

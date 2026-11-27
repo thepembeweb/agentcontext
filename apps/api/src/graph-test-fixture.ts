@@ -28,6 +28,7 @@ export async function fixture(options: {
   barrier?: (stage: string) => Promise<void>;
   scheduler?: ModelScheduler;
   independent?: boolean;
+  sessionRemainingMs?: number;
 
 } = {}) {
   let elapsed = 0;
@@ -66,7 +67,7 @@ export async function fixture(options: {
     const ws = await state.identity.workspaces.findById(workspace);
     await state.workspaces.update(owner, workspace, { name: ws!.name, description: ws!.description, connectorAccessMode: "independent" });
     const pending = await state.awsConnectors.create(owner, workspace, { name: "Independent checkout", partition: "aws",
-      accountId: "000000000000", accessProfile: awsAccessProfile, enabledRegions: ["eu-west-1"], authentication: "workspace-role" });
+      accountId: "000000000000", accessProfile: awsAccessProfile, enabledRegions: ["eu-west-1"], authentication: options.sessionRemainingMs === undefined ? "workspace-role" : "temporary-session" });
     const connectorId = pending.id;
     await state.awsConnectors.operate(owner, workspace, connectorId, { operation: "verify", expectedRevision: pending.accessRevision });
     const prior = await state.compositionRepository.findProfileVersion(agentProfileId, agentProfileId + "-v1");
@@ -76,6 +77,7 @@ export async function fixture(options: {
       tools: prior.tools.map(b => b.connectorId ? { ...b, connectorId } : b),
       connectorBindings: prior.connectorBindings.map(b => ({ ...b, mode: "independent", connectorId })) }, prior.id);
     if (updated !== "updated") throw new Error("Failed to pin Independent fixture");
+    if (options.sessionRemainingMs !== undefined) elapsed += 3_600_000 - options.sessionRemainingMs;
   }
   const grant = options.restricted && await state.resourceGrants.add(owner, workspace, {
     resourceId: agentProfileId, resourceType: "agent", subjectType: "user", subjectId: actor.principalId,

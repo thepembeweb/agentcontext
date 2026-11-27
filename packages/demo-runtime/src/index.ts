@@ -110,9 +110,9 @@ async function buildState(
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
   let initialising = true;
   const generationCurrent = () => initialising || simulationGeneration === currentGeneration();
-  const awsProvider = new SyntheticAwsProvider(options.clock);
-  const awsRepository = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
+  const awsRepository: InMemoryAwsConnectors = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
     record => awsProvider.provision(record), () => identity.currentAccessRevision());
+  const awsProvider = new SyntheticAwsProvider(awsRepository.clock);
   const compositionConnectors: ToolConnectorDirectory = new ToolConnectorDirectory({
     get: id => awsRepository.scope(id), revision: () => awsRepository.revision()
   }, identity.sources);
@@ -257,7 +257,7 @@ async function buildState(
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
   let seedConnectorId = scenario !== "new-organisation";
-  const awsConnectors = new AwsConnectorService({ repository: awsRepository, provider: awsProvider, clock: options.clock,
+  const awsConnectors = new AwsConnectorService({ repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
     iam: authorisation, current: authorisationCurrent, generationCurrent, workspaces: identity.workspaces, organisations: identity.organisations,
     scheduler: options.executionScheduler ?? systemExecutionScheduler, audit, externalId: options.syntheticExternalId ?? (() => crypto.randomUUID()),
     nextId: () => {

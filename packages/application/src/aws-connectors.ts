@@ -1,8 +1,9 @@
 import { awsAccessProfile, awsRoleArn, awsScopeIncluded, awsVisibleResources, matchesConnectorOwner,
   type AwsConfiguration, type AwsDiscovery, type AwsOperation, type AwsSettings, type AwsShare, type AwsShareChange } from "@agentcontext/domain";
-import type { AuthorisationService, AuthorisationWriteProof, AwsConnectorRepository, ModelScheduler, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
+import type { AuthorisationService, AuthorisationWriteProof, AwsConnectorRepository, AwsWriteFailure, ModelScheduler, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationDeniedError } from "./authorisation";
 import type { AuditAction, AuditService } from "./audit";
+import { ModelDeadline, ModelInterrupted } from "./model-deadline";
 import { verifyAws, type AwsVerificationDependencies } from "./aws-verification";
 import type { ExecutionDecoder } from "./execution-service";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
@@ -10,7 +11,7 @@ import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError
 interface Dependencies extends AwsVerificationDependencies {
   repository: AwsConnectorRepository;
   iam: AuthorisationService;
-  current(proof: AuthorisationWriteProof): boolean;
+  current(proof: AuthorisationWriteProof, commitTime: number): boolean;
   generationCurrent(): boolean;
   nextId(): string;
   externalId(): string;
@@ -22,6 +23,10 @@ interface Dependencies extends AwsVerificationDependencies {
   independentInput: ExecutionDecoder<AwsSettings & { authentication: "temporary-session" | "workspace-role" }>;
   operationInput: ExecutionDecoder<AwsOperation>;
   shareInput: ExecutionDecoder<AwsShareChange>;
+}
+const verificationTimeoutMs = 5_000;
+class ConnectorWriteConflict extends PlatformConflictError {
+  constructor(readonly reason: AwsWriteFailure) { super(reason); }
 }
 const unavailable = () => new PlatformNotFoundError("Connector unavailable");
 const conflict = (reason: string) => new PlatformConflictError(reason);
@@ -41,7 +46,7 @@ export class AwsConnectorService {
 
   private guard(proof: AuthorisationWriteProof) {
     if (!this.deps.generationCurrent()) throw conflict("PREVIOUS_GENERATION");
-    if (!this.deps.current(proof)) throw conflict("STALE_AUTHORITY");
+    if (!this.deps.current(proof, this.deps.clock.now().getTime())) throw conflict("STALE_AUTHORITY");
   }
   private summary(r: AwsConfiguration, policyBlocked = false) {
     return { id: r.id, name: r.name, ownership: r.ownership, status: r.status, accessRevision: r.accessRevision,
@@ -76,14 +81,14 @@ export class AwsConnectorService {
     return { r, proof };
   }
   private save(actor: RequestActor, record: AwsConfiguration, expected: number, proof: AuthorisationWriteProof,
-    action: AuditAction, reasonCode: string, workspaceId?: string, share?: AwsShare) {
+    action: AuditAction, reasonCode: string, { share, deadlineMs }: { share?: AwsShare; deadlineMs?: number } = {}) {
     const event = this.deps.audit.createEvent({ ...actor, actorId: actor.principalId, resourceType: "connector", resourceId: record.id,
-      workspaceId: workspaceId ?? (record.ownership.type === "workspace" ? record.ownership.workspaceId : null),
+      workspaceId: share?.workspaceId ?? (record.ownership.type === "workspace" ? record.ownership.workspaceId : null),
       outcome: action === "connector:test" && record.status !== "verifying" && record.status !== "connected" ? "failure" : "success",
       action, metadata: { reasonCode, connectorAccessRevision: record.accessRevision,
         ...(share && { connectorShareStatus: share.status, connectorShareRevision: share.revision }) } });
-    const error = this.deps.repository.save(record, expected, () => this.deps.current(proof), event);
-    if (error) throw conflict(error);
+    const error = this.deps.repository.save(record, expected, now => this.deps.current(proof, now), event, deadlineMs);
+    if (error) throw new ConnectorWriteConflict(error);
     return record;
   }
   private view(r: AwsConfiguration, policyBlocked = false) {
@@ -132,54 +137,80 @@ export class AwsConnectorService {
   }
   async operate(actor: RequestActor, ws: string | null, id: string, input: unknown) {
     const command = parse(this.deps.operationInput, input);
+    if (command.operation === "verify") {
+      const expiresAt = this.deps.clock.now().getTime() + verificationTimeoutMs;
+      if (!Number.isFinite(expiresAt)) throw conflict("INVALID_CLOCK");
+      const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, expiresAt, undefined);
+      try {
+        const { r, proof } = await deadline.run(() => this.target(actor, ws, id));
+        if (r.accessRevision !== command.expectedRevision) throw conflict("STALE_ACCESS_REVISION");
+        return await this.verify(actor, r, proof, deadline);
+      } catch (error) {
+        if (error instanceof ModelInterrupted) throw conflict("VERIFICATION_TIMEOUT");
+        throw error;
+      } finally { deadline.dispose(); }
+    }
     const { r, proof } = await this.target(actor, ws, id, command.operation === "disable");
     if (r.accessRevision !== command.expectedRevision) throw conflict("STALE_ACCESS_REVISION");
     const base = { ...r, updatedAt: this.deps.clock.now().toISOString(), accessRevision: r.accessRevision + 1 };
-    if (command.operation === "verify") return this.verify(actor, r, proof);
     if (command.operation === "reactivate" && r.status !== "disabled" || command.operation === "configure" && r.status === "disabled" ||
-        command.operation === "disconnect" && r.status !== "connected" || command.operation === "disable" && r.status === "disabled") {
+        command.operation === "disconnect" && r.status !== "connected" && r.status !== "verifying" || command.operation === "disable" && r.status === "disabled") {
       throw conflict("INVALID_TRANSITION");
     }
     const next: AwsConfiguration = command.operation === "configure" ? { ...base, ...command.settings,
-      status: "pending_setup", configurationRevision: r.configurationRevision + 1 } :
+      status: "pending_setup", sessionExpiresAt: null, verificationReason: null, configurationRevision: r.configurationRevision + 1 } :
       { ...base, status: command.operation === "disable" ? "disabled" : command.operation === "disconnect" ? "disconnected" : "pending_setup" };
     return this.view(this.save(actor, next, r.accessRevision, proof, command.operation === "disable" ? "connector:disable" : "connector:update",
       command.operation.toUpperCase()));
   }
-  private async verify(actor: RequestActor, r: AwsConfiguration, proof: AuthorisationWriteProof) {
+  private async verify(actor: RequestActor, r: AwsConfiguration, proof: AuthorisationWriteProof, deadline: ModelDeadline) {
     if (r.status === "disabled" || r.status === "verifying") throw conflict("INVALID_TRANSITION");
+    if (r.authentication === "temporary-session" && r.verificationReason === "EXPIRED") throw conflict("EXPIRED_CONNECTION");
+    deadline.check();
     const pending = this.save(actor, { ...r, status: "verifying", accessRevision: r.accessRevision + 1,
-      updatedAt: this.deps.clock.now().toISOString() }, r.accessRevision, proof, "connector:test", "VERIFICATION_STARTED");
-    try { return await this.completeVerification(actor, pending, proof); }
+      updatedAt: this.deps.clock.now().toISOString() }, r.accessRevision, proof, "connector:test", "VERIFICATION_STARTED", { deadlineMs: deadline.expiresAt });
+    try { return await this.completeVerification(actor, pending, proof, deadline); }
     catch (error) {
-      // Once the initiating proof lapses, only release this exact verification claim into an ineligible state.
-      if (this.deps.generationCurrent() && this.deps.repository.get(r.id)?.accessRevision === pending.accessRevision) {
-        const failed = { ...pending, status: "disconnected" as const, verificationReason: "DISCONNECTED" as const,
-          updatedAt: this.deps.clock.now().toISOString(), accessRevision: pending.accessRevision + 1 };
-        const event = this.deps.audit.createEvent({ ...actor, actorId: actor.principalId, resourceType: "connector", resourceId: r.id,
-          workspaceId: r.ownership.type === "workspace" ? r.ownership.workspaceId : null, outcome: "failure",
-          action: "connector:test", metadata: { reasonCode: "VERIFICATION_INTERRUPTED", connectorAccessRevision: failed.accessRevision } });
-        this.deps.repository.save(failed, pending.accessRevision, () => true, event);
-      }
-      throw error;
+      if (!this.deps.generationCurrent()) throw conflict("PREVIOUS_GENERATION");
+      if (this.deps.repository.get(r.id)?.accessRevision !== pending.accessRevision) throw conflict("STALE_VERIFICATION");
+      const reason = error instanceof ModelInterrupted || (error instanceof ConnectorWriteConflict && error.reason === "VERIFICATION_TIMEOUT") ?
+        "VERIFICATION_TIMEOUT" : error instanceof ConnectorWriteConflict && error.reason === "EXPIRED_CONNECTION" ? "EXPIRED" : "DISCONNECTED";
+      const now = this.deps.clock.now().toISOString();
+      const failed = { ...pending, status: "disconnected" as const, verificationReason: reason,
+        inventory: [], probes: [], lastVerifiedAt: now, updatedAt: now, accessRevision: pending.accessRevision + 1 } satisfies AwsConfiguration;
+      const event = this.deps.audit.createEvent({ ...actor, actorId: actor.principalId, resourceType: "connector", resourceId: r.id,
+        workspaceId: r.ownership.type === "workspace" ? r.ownership.workspaceId : null, outcome: "failure",
+        action: "connector:test", metadata: { reasonCode: reason === "DISCONNECTED" ? "VERIFICATION_INTERRUPTED" : reason,
+          connectorAccessRevision: failed.accessRevision } });
+      // An expired initiator may only release its own exact claim into an ineligible state.
+      const failure = this.deps.repository.save(failed, pending.accessRevision, () => true, event);
+      if (failure) throw new ConnectorWriteConflict(failure);
+      if (reason === "DISCONNECTED") throw error;
+      this.guard(proof);
+      return this.view(failed);
     }
   }
-  private async completeVerification(actor: RequestActor, pending: AwsConfiguration, proof: AuthorisationWriteProof) {
+  private async completeVerification(actor: RequestActor, pending: AwsConfiguration, proof: AuthorisationWriteProof,
+    deadline: ModelDeadline) {
     const check = () => {
-      this.guard(proof);
+      if (!this.deps.generationCurrent()) throw conflict("PREVIOUS_GENERATION");
       if (this.deps.repository.get(pending.id)?.accessRevision !== pending.accessRevision) throw conflict("STALE_VERIFICATION");
+      this.guard(proof);
+      deadline.check();
     };
     let result: Awaited<ReturnType<typeof verifyAws>>;
     for (let attempt = 1; ; attempt++) {
-      try { result = await verifyAws(pending, this.deps, check); }
+      try { result = await verifyAws(pending, this.deps, check, deadline); }
       catch (err) {
         check();
-        if (err instanceof PlatformConflictError) throw err;
+        if (err instanceof PlatformConflictError || err instanceof ModelInterrupted) throw err;
         result = { reason: "INVALID_RESPONSE", probes: [], inventory: [], expiresAt: null };
       }
       check();
       if (result.reason !== "PROPAGATION_DELAY" || attempt >= 3) break;
-      await new Promise<void>(resolve => this.deps.scheduler.schedule(25 * attempt, resolve));
+      const delay = 25 * attempt;
+      if (delay >= deadline.check()) throw new ModelInterrupted("timeout");
+      await deadline.wait(delay);
     }
     const now = this.deps.clock.now();
     const reason = result.expiresAt !== null && now.getTime() >= result.expiresAt ? "EXPIRED" : result.reason;
@@ -187,7 +218,8 @@ export class AwsConnectorService {
       "insufficient_permissions" : "disconnected";
     return this.view(this.save(actor, { ...pending, status, verificationReason: reason, updatedAt: now.toISOString(),
       lastVerifiedAt: now.toISOString(), probes: result.probes, inventory: status === "connected" ? result.inventory : [],
-      sessionExpiresAt: result.expiresAt, accessRevision: pending.accessRevision + 1 }, pending.accessRevision, proof, "connector:test", reason));
+      sessionExpiresAt: result.expiresAt ?? (pending.authentication === "temporary-session" ? pending.sessionExpiresAt : null),
+      accessRevision: pending.accessRevision + 1 }, pending.accessRevision, proof, "connector:test", reason, { deadlineMs: deadline.expiresAt }));
   }
   async share(actor: RequestActor, id: string, input: unknown) {
     const proof = await this.management(actor, null);
@@ -209,7 +241,7 @@ export class AwsConnectorService {
       status: change.status, createdAt: prev?.createdAt ?? now, updatedAt: now, revision: change.expectedRevision + 1 };
     if (!Number.isSafeInteger(share.revision)) throw conflict("REVISION_EXHAUSTED");
     this.save(actor, { ...r, updatedAt: now, accessRevision: r.accessRevision + 1, shares: [...r.shares.filter(s => s.id !== share.id), share] },
-      r.accessRevision, proof, "connector:share:update", change.status === "revoked" ? "SHARE_REVOKED" : prev ? "SHARE_UPDATED" : "SHARE_CREATED", workspace.id, share);
+      r.accessRevision, proof, "connector:share:update", change.status === "revoked" ? "SHARE_REVOKED" : prev ? "SHARE_UPDATED" : "SHARE_CREATED", { share });
     return share;
   }
   async discover(actor: RequestActor, ws: string): Promise<AwsDiscovery[]> {

@@ -7,7 +7,7 @@ export const awsStates = ["pending_setup", "verifying", "connected", "insufficie
 export const awsProbeOutcomes = ["verified", "unavailable", "insufficient_permissions", "retryable", "unsupported", "unverified"] as const;
 export const awsVerificationReasons = ["VERIFIED", "WRONG_ACCOUNT", "WRONG_ROLE", "EXTERNAL_ID_MISMATCH", "WRONG_OWNER",
   "UNSUPPORTED_PARTITION", "WRONG_PROFILE", "UNSUPPORTED_REGION", "INSUFFICIENT_PERMISSIONS", "UNAVAILABLE",
-  "UNSUPPORTED_CAPABILITY", "UNVERIFIED", "PROPAGATION_DELAY", "EXPIRED", "DISCONNECTED", "INVALID_RESPONSE"] as const;
+  "UNSUPPORTED_CAPABILITY", "UNVERIFIED", "PROPAGATION_DELAY", "VERIFICATION_TIMEOUT", "EXPIRED", "DISCONNECTED", "INVALID_RESPONSE"] as const;
 export type AwsRegion = typeof awsRegions[number];
 export type AwsCapability = typeof awsReadCapabilities[number];
 export type AwsStatus = typeof awsStates[number];

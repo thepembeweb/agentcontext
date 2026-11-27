@@ -1,5 +1,6 @@
 import { awsLambdaId, awsReadCapabilities, type AwsConfiguration, type AwsProbe, type AwsReason, type AwsResource } from "@agentcontext/domain";
 import type { AwsConnectionIdentity, AwsProviderResult, AwsRegionalObservation, AwsVerificationProvider, Clock } from "@agentcontext/ports";
+import type { ModelDeadline } from "./model-deadline";
 import type { ExecutionDecoder } from "./execution-service";
 
 const probeReasons: Record<AwsProbe["outcome"], AwsReason> = {
@@ -13,11 +14,14 @@ export interface AwsVerificationDependencies {
   identityResult: ExecutionDecoder<AwsProviderResult<AwsConnectionIdentity>>;
   regionalResult: ExecutionDecoder<AwsProviderResult<AwsRegionalObservation>>;
 }
-export async function verifyAws(config: AwsConfiguration, deps: AwsVerificationDependencies, check: () => void) {
+export async function verifyAws(config: AwsConfiguration, deps: AwsVerificationDependencies, check: () => void, deadline: ModelDeadline) {
   const probes: AwsProbe[] = [], inventory: AwsResource[] = [];
   const result = (reason: AwsReason, expiresAt: number | null = null) => ({ reason, probes, inventory, expiresAt });
-  check();
-  const identity = deps.identityResult.safeParse(await deps.provider.identity(structuredClone(config)));
+  const request = structuredClone(config);
+  const identity = deps.identityResult.safeParse(await deadline.run(() => {
+    check();
+    return deps.provider.identity(request, deadline.signal);
+  }));
   check();
   if (!identity.success) return result("INVALID_RESPONSE");
   if (!identity.data.ok) return result(identity.data.reason);
@@ -31,13 +35,18 @@ export async function verifyAws(config: AwsConfiguration, deps: AwsVerificationD
   if (value.roleArn !== config.expectedRoleArn) return result("WRONG_ROLE");
   if (config.authentication === "managed-role" && !value.externalIdAccepted) return result("EXTERNAL_ID_MISMATCH");
   if (config.authentication === "temporary-session" && value.expiresAt === null) return result("INVALID_RESPONSE");
-  const expiresAt = value.expiresAt;
+  const expiresAt = config.authentication === "temporary-session" && value.expiresAt !== null ?
+    Math.min(value.expiresAt, config.sessionExpiresAt ?? value.expiresAt) : value.expiresAt;
   const expired = () => expiresAt !== null && deps.clock.now().getTime() >= expiresAt;
-  if (expired()) return result("EXPIRED");
+  if (expired()) return result("EXPIRED", expiresAt);
   let requiredFailure: AwsReason | null = null;
   for (const region of config.enabledRegions) {
-    const response = deps.regionalResult.safeParse(await deps.provider.inspectRegion(config.id, region));
+    const response = deps.regionalResult.safeParse(await deadline.run(() => {
+      check();
+      return deps.provider.inspectRegion(config.id, region, deadline.signal);
+    }));
     check();
+    if (expired()) return result("EXPIRED", expiresAt);
     if (!response.success) return result("INVALID_RESPONSE");
     if (!response.data.ok) return result(response.data.reason);
     const scan = response.data.value;
@@ -61,5 +70,5 @@ export async function verifyAws(config: AwsConfiguration, deps: AwsVerificationD
       if (capabilities.length) inventory.push({ ...r, capabilities, provider: "aws", kind: "lambda-function", inventoryRevision: config.accessRevision + 1 });
     }
   }
-  return result(expired() ? "EXPIRED" : requiredFailure ?? "VERIFIED", value.expiresAt);
+  return result(expired() ? "EXPIRED" : requiredFailure ?? "VERIFIED", expiresAt);
 }

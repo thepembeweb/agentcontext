@@ -98,4 +98,45 @@ describe("M3.8 AWS lifecycle through the protected graph", () => {
     expect(await env.history()).toEqual(before);
     expect(await env.inspect()).toEqual(record);
   });
+
+  it("denies issue at exclusive session expiry while the worker's lease and deadline are still current", async () => {
+    const env = await fixture({ first: "single-tool", independent: true, sessionRemainingMs: 40 });
+    const prepare = env.adapter.prepare.bind(env.adapter);
+    vi.spyOn(env.adapter, "prepare").mockImplementationOnce(async (...args) => {
+      const operation = await prepare(...args);
+      env.advance(40);
+      return operation;
+    });
+    await env.process();
+    expect(env.adapter.dispatchCount).toBe(0);
+    expect((await env.inspect())?.status).toBe("failed");
+    expect(await env.state.awsConnectors.discover(owner, workspace)).toEqual([]);
+    await expect(env.state.compositionValidator.pin(env.record.agentProfileId, workspace, owner)).rejects.toThrow();
+  });
+
+  it("denies protected replay on replacement after session expiry and preserves the original ledger outcome", async () => {
+    const entered = latch(), release = latch();
+    const env = await fixture({ first: "single-tool", independent: true, sessionRemainingMs: 100,
+      barrier: async stage => { if (stage === "after-tool-outcome") { entered.open(); await release.wait; } } });
+    const work = env.process(); await entered.wait;
+    try { env.expire(); await env.replace(); } finally { release.open(); await work; }
+    expect(env.requests).toHaveLength(1);
+    expect(env.adapter.dispatchCount).toBe(1);
+    expect((await env.inspect())?.status).toBe("failed");
+    expect((await env.state.executionRepository.toolInvocations.listInvocations(env.scope))[0]?.status).toBe("succeeded");
+  });
+
+  it("denies historical checkpoint disclosure after expiry and rollback without altering stored content", async () => {
+    const env = await fixture({ first: "single-tool", independent: true, sessionRemainingMs: 20 });
+    await env.process();
+    const read = () => env.state.executionService.listCheckpoints(owner, workspace, env.record.id);
+    const before = await read();
+    expect(JSON.stringify(before)).toContain("p95Ms");
+    env.advance(20);
+    await expect(read()).rejects.toThrow("Execution not found");
+    env.advance(-10);
+    await expect(read()).rejects.toThrow("Execution not found");
+    expect(await env.history()).toEqual(before);
+    expect((await env.inspect())?.status).toBe("succeeded");
+  });
 });

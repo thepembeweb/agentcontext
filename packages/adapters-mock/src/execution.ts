@@ -17,6 +17,7 @@ import type {
   ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
+import { observedClock } from "./observed-clock";
 export { SyntheticMetricsAdapter } from "./synthetic-metrics";
 export { InMemoryToolResults } from "./tool-result-store";
 export { ToolConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";
@@ -84,7 +85,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   private readonly checkpoints = new Map<string, Map<string, CheckpointChain>>();
   private readonly graphWrites = new Map<string, GraphPendingWrite[]>();
   private readonly modelOutcomes = new Map<string, { fingerprint: string; result: ModelResult }>();
-  private observedTime = Number.NEGATIVE_INFINITY;
+  private readonly clock: Clock;
 
   constructor(private readonly deps: {
     clock: Clock;
@@ -94,6 +95,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     syntheticWriteEffects?: boolean;
   }) {
+    this.clock = observedClock(deps.clock);
     this.invocationState = new InMemoryToolInvocationRepository({
       execution: (scope) => this.inCheckpointScope(scope),
       checkpointHead: (scope, namespace) => this.checkpoints.get(scope.executionId)?.get(namespace)?.history.at(-1)?.id ?? null,
@@ -502,10 +504,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   }
 
   private now(): number {
-    const time = this.deps.clock.now().getTime();
-    if (!Number.isFinite(time)) return Number.NaN;
-    this.observedTime = Math.max(this.observedTime, time);
-    return this.observedTime;
+    return this.clock.now().getTime();
   }
 
   private expiry(now: number, duration: number): string | null {

@@ -1,17 +1,21 @@
 import { awsTransitions, awsVisibleResources, type AuditEvent, type AwsConfiguration } from "@agentcontext/domain";
-import type { AwsConnectorRepository, Clock } from "@agentcontext/ports";
+import type { AwsConnectorRepository, AwsWriteFailure, Clock } from "@agentcontext/ports";
 import type { SyntheticConnectorScope } from "./tool-connectors";
+
+import { observedClock } from "./observed-clock";
 
 export class InMemoryAwsConnectors implements AwsConnectorRepository {
   private version = 0;
   private readonly records = new Map<string, AwsConfiguration>();
   private readonly shareRevisions = new Map<string, AwsConfiguration["shares"]>();
-  constructor(private readonly clock: Clock, private readonly generationCurrent: () => boolean,
-    private readonly audited: (event: AuditEvent, apply: () => void) => void,
-    private readonly provision: (record: AwsConfiguration) => void, private readonly policyRevision: () => number) {}
+  readonly clock: Clock;
+  constructor(clock: Clock, private readonly generationCurrent: () => boolean,
+    private readonly audited: (event: AuditEvent, apply: () => AwsWriteFailure | null) => AwsWriteFailure | null,
+    private readonly provision: (record: AwsConfiguration) => void, private readonly policyRevision: () => number) {
+    this.clock = observedClock(clock);
+  }
 
-  private expire() {
-    const now = this.clock.now().getTime();
+  private expire(now = this.clock.now().getTime()) {
     if (!Number.isFinite(now)) throw new Error("Invalid connector clock");
     const expired = [...this.records.values()].filter(r => r.status === "connected" && r.sessionExpiresAt !== null && now >= r.sessionExpiresAt);
     if (expired.length && (!Number.isSafeInteger(this.version + this.policyRevision() + expired.length) ||
@@ -43,22 +47,26 @@ export class InMemoryAwsConnectors implements AwsConnectorRepository {
   }
   shareHistory(id: string) { return this.generationCurrent() ? structuredClone(this.shareRevisions.get(id) ?? []) : []; }
 
-  save(record: AwsConfiguration, expected: number, current: () => boolean, event: AuditEvent): ReturnType<AwsConnectorRepository["save"]> {
-    if (!this.generationCurrent()) return "PREVIOUS_GENERATION";
-    this.expire();
-    if (!current()) return "STALE_AUTHORITY";
-    const previous = this.records.get(record.id);
-    if ((previous?.accessRevision ?? 0) !== expected || record.accessRevision !== expected + 1) return "STALE_ACCESS_REVISION";
-    if (![record.accessRevision, record.configurationRevision, this.version + this.policyRevision() + 1].every(Number.isSafeInteger)) return "REVISION_EXHAUSTED";
-    if (record.status === "connected" && record.sessionExpiresAt !== null && this.clock.now().getTime() >= record.sessionExpiresAt) return "EXPIRED_CONNECTION";
-    if ((!previous && record.status !== "pending_setup") ||
-        (previous && previous.status !== record.status && !awsTransitions[previous.status].includes(record.status))) return "INVALID_TRANSITION";
-    if (record.status !== "disabled" && record.ownership.type === "organisation" && [...this.records.values()].some(r =>
-      r.id !== record.id && r.status !== "disabled" && r.ownership.type === "organisation" &&
-      r.ownership.organisationId === record.ownership.organisationId && r.accountId === record.accountId &&
-      r.accessProfile === record.accessProfile)) return "DUPLICATE_CONNECTOR";
+  save(record: AwsConfiguration, expected: number, current: (now: number) => boolean, event: AuditEvent,
+    deadlineMs?: number): AwsWriteFailure | null {
     const detached = structuredClone(record);
-    this.audited(event, () => {
+    return this.audited(event, () => {
+      if (!this.generationCurrent()) return "PREVIOUS_GENERATION";
+      const previous = this.records.get(detached.id);
+      if ((!previous && detached.status !== "pending_setup") || (previous && previous.status !== detached.status &&
+          !awsTransitions[previous.status].includes(detached.status))) return "INVALID_TRANSITION";
+      if (detached.status !== "disabled" && detached.ownership.type === "organisation" && [...this.records.values()].some(r =>
+        r.id !== detached.id && r.status !== "disabled" && r.ownership.type === "organisation" &&
+        r.ownership.organisationId === detached.ownership.organisationId && r.accountId === detached.accountId &&
+        r.accessProfile === detached.accessProfile)) return "DUPLICATE_CONNECTOR";
+      // Finish preparation before sampling the authority used by the synchronous commit.
+      const now = this.clock.now().getTime();
+      this.expire(now);
+      if (!current(now)) return "STALE_AUTHORITY";
+      if ((this.records.get(detached.id)?.accessRevision ?? 0) !== expected || detached.accessRevision !== expected + 1) return "STALE_ACCESS_REVISION";
+      if (![detached.accessRevision, detached.configurationRevision, this.version + this.policyRevision() + 1].every(Number.isSafeInteger)) return "REVISION_EXHAUSTED";
+      if (deadlineMs !== undefined && now >= deadlineMs) return "VERIFICATION_TIMEOUT";
+      if (detached.status === "connected" && detached.sessionExpiresAt !== null && now >= detached.sessionExpiresAt) return "EXPIRED_CONNECTION";
       if (!previous || (previous.configurationRevision !== detached.configurationRevision && detached.authentication === "temporary-session")) {
         this.provision(structuredClone(detached));
       }
@@ -68,8 +76,8 @@ export class InMemoryAwsConnectors implements AwsConnectorRepository {
       }
       this.records.set(detached.id, detached);
       this.version++;
+      return null;
     });
-    return null;
   }
   scope(id: string): SyntheticConnectorScope | undefined {
     const r = this.get(id);

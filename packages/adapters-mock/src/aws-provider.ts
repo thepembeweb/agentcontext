@@ -39,7 +39,8 @@ export class SyntheticAwsProvider implements AwsVerificationProvider {
       externalIdAccepted: true, expiresAt: config.authentication === "temporary-session" ? this.clock.now().getTime() + 3_600_000 : null
     } });
   }
-  async identity(config: AwsConfiguration): ReturnType<AwsVerificationProvider["identity"]> {
+  async identity(config: AwsConfiguration, signal: AbortSignal): ReturnType<AwsVerificationProvider["identity"]> {
+    signal.throwIfAborted();
     const installation = this.installations.get(config.id);
     if (!installation) return { ok: false, reason: "DISCONNECTED" };
     const value = { ...structuredClone(installation.identity), externalIdAccepted: installation.trustedExternalId === config.externalId };
@@ -57,7 +58,8 @@ export class SyntheticAwsProvider implements AwsVerificationProvider {
     }
     return { ok: true, value };
   }
-  async inspectRegion(connectorId: string, region: AwsRegion): ReturnType<AwsVerificationProvider["inspectRegion"]> {
+  async inspectRegion(connectorId: string, region: AwsRegion, signal: AbortSignal): ReturnType<AwsVerificationProvider["inspectRegion"]> {
+    signal.throwIfAborted();
     const installation = this.installations.get(connectorId);
     if (!installation) return { ok: false, reason: "DISCONNECTED" };
     const { accountId } = installation.identity;

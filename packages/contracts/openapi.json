@@ -1214,6 +1214,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -1269,6 +1270,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
@@ -2121,6 +2123,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -2176,6 +2179,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
@@ -3118,6 +3122,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -3173,6 +3178,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
@@ -5152,6 +5158,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -5207,6 +5214,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
@@ -6068,6 +6076,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -6123,6 +6132,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
@@ -7074,6 +7084,7 @@
                             "UNSUPPORTED_CAPABILITY",
                             "UNVERIFIED",
                             "PROPAGATION_DELAY",
+                            "VERIFICATION_TIMEOUT",
                             "EXPIRED",
                             "DISCONNECTED",
                             "INVALID_RESPONSE"
@@ -7129,6 +7140,7 @@
                                   "UNSUPPORTED_CAPABILITY",
                                   "UNVERIFIED",
                                   "PROPAGATION_DELAY",
+                                  "VERIFICATION_TIMEOUT",
                                   "EXPIRED",
                                   "DISCONNECTED",
                                   "INVALID_RESPONSE"
