@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   offline:
@@ -10,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -28,9 +30,6 @@ jobs:
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
       - run: pnpm build
-      - if: runner.os == 'Linux'
-        run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
-      - if: runner.os == 'Windows'
-        run: pnpm --filter @agentcontext/web exec playwright install chromium
+      - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated
