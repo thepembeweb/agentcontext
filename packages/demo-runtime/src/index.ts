@@ -1,18 +1,33 @@
 import {
-  InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
+  InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
+  AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
+  PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
+  EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
+import {
+  ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
+} from "@agentcontext/application/execution";
 import {
   AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
-import type { AuditEvent, RefineryRecord } from "@agentcontext/domain";
-import type { AccountRecord, Clock, DurableIdentityRepository, DurableIdentityState, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
+import {
+  AgentCompositionDto, ArchetypeDefinitionDto, ModelCapabilitiesDto, RequestedExecutionLimitsDto,
+  SharedDefinitionScopeDto, SkillDefinitionDto, ToolDefinitionDto
+} from "@agentcontext/contracts/agent-composition";
+import type { AuditEvent, RefineryRecord, RequestedExecutionLimits } from "@agentcontext/domain";
+import type { AccountRecord, AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
+import {
+  InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
+} from "@agentcontext/adapters-mock/execution";
+import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
+import { compositionConnectors, compositionSeed } from "./agent-composition";
+import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
 export * from "./browser-security";
 export * from "./fixtures";
@@ -25,6 +40,9 @@ export interface DemoRuntimeOptions {
   clock: Clock;
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
+  executionHandler?: ExecutionHandler;
+  executionScheduler?: ModelScheduler;
+  executionCeilings?: RequestedExecutionLimits;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
   refineryWorkflow?: (transition: () => Promise<RefineryRecord>) => Promise<RefineryRecord>;
@@ -66,7 +84,18 @@ function seedEvent(id: string, workspaceId: string, resourceType: string, resour
   });
 }
 
-async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdType, repository: DurableIdentityRepository) {
+const defaultExecutionCeilings: RequestedExecutionLimits = {
+  maxSteps: 100, maxToolInvocations: 100, maxDurationMs: 60_000, maxRetries: 3,
+  maxTotalTokens: 100_000, maxCostUsdMicros: 10_000_000
+};
+
+async function buildState(
+  options: DemoRuntimeOptions,
+  scenario: DemoScenarioIdType,
+  repository: DurableIdentityRepository,
+  simulationGeneration: number,
+  currentGeneration: () => number
+) {
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot });
   if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
@@ -170,6 +199,59 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, clock: options.clock, ids, audit
   });
   const agentService = new AgentService(agents, identity.workspaces, authorisation, ids, identity, audit);
+  const compositionRepository = new InMemoryCompositionRepository(compositionSeed);
+  const compositionValidator = new CompositionValidator({
+    schema: AgentCompositionDto,
+    catalogSchemas: {
+      archetype: ArchetypeDefinitionDto,
+      skill: SkillDefinitionDto,
+      tool: ToolDefinitionDto,
+      modelCapabilities: ModelCapabilitiesDto,
+      policyScope: SharedDefinitionScopeDto
+    },
+    repository: compositionRepository,
+    organisations: identity.organisations,
+    workspaces: identity.workspaces,
+    knowledge: identity.knowledge,
+    connectors: compositionConnectors
+  });
+  const executionRepository = new InMemoryExecutionRepository();
+  const executionQueue = new InMemoryExecutionQueue();
+  const cancellations = new ExecutionCancellationRegistry();
+  const executionHandler = options.executionHandler ?? new ScriptedExecutionHandler();
+  const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
+  const authorisationCurrent = (proof: AuthorisationWriteProof) => identity.isAuthorisationProofCurrent(proof, options.clock);
+  const executionService = new ExecutionService({
+    repository: executionRepository,
+    queue: executionQueue,
+    compositions: compositionRepository,
+    validator: compositionValidator,
+    agents,
+    authorisation,
+    authorisationCurrent,
+    codecs: executionCodecs,
+    clock: options.clock,
+    ids,
+    audit,
+    executionCeilings,
+    simulationGeneration: currentGeneration,
+    cancellations
+  });
+  const executionWorker = new ExecutionWorker({
+    repository: executionRepository,
+    queue: executionQueue,
+    handler: executionHandler,
+    authorisation,
+    authorisationCurrent,
+    codecs: executionCodecs,
+    agents,
+    compositions: compositionRepository,
+    clock: options.clock,
+    scheduler: options.executionScheduler ?? systemExecutionScheduler,
+    audit,
+    cancellations,
+    simulationGeneration: currentGeneration
+  });
   const sources = new SourceService({
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
@@ -195,7 +277,12 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
-  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
+  return {
+    identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness,
+    compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker,
+    executionHandler, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
+    simulationGeneration
+  };
 }
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;
@@ -222,7 +309,8 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
     save: async (snapshot: DurableIdentityState) => { memorySnapshot = structuredClone(snapshot); }
   };
   let scenario: DemoScenarioIdType = "healthy";
-  let state = await buildState(options, scenario, repository);
+  let runtimeGeneration = 1;
+  let state = await buildState(options, scenario, repository, runtimeGeneration, () => runtimeGeneration);
   let exclusiveTail: Promise<void> = Promise.resolve();
   const workspaceTails = new Map<string, Promise<void>>();
   async function run<T>(operation: () => Promise<T>, workspaceId?: string): Promise<T> {
@@ -243,7 +331,9 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
     }
   }
   async function load(next: DemoScenarioIdType): Promise<void> {
-    const nextState = await buildState(options, next, repository);
+    const nextGeneration = runtimeGeneration + 1;
+    const nextState = await buildState(options, next, repository, nextGeneration, () => runtimeGeneration);
+    runtimeGeneration = nextGeneration;
     state = nextState;
     scenario = next;
   }
