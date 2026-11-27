@@ -45,6 +45,8 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   TOOL_BUDGET_EXHAUSTED: "The tool invocation budget is exhausted.",
   TOOL_OUTCOME_UNKNOWN: "The tool effect is unknown.",
   TOOL_RETRY_EXHAUSTED: "The tool retry allowance is exhausted.",
+  TOOL_TIMEOUT: "The tool deadline elapsed.",
+  TOOL_ACCESS_DENIED: "Current tool access was denied.",
   INVALID_TOOL_RESPONSE: "The synthetic tool request or response is invalid.",
   CHECKPOINT_PERSISTENCE_FAILED: "The graph checkpoint could not be persisted.",
   EXECUTION_LEASE_LOST: "The execution lease is no longer current.",
@@ -98,6 +100,7 @@ export class ExecutionWorker {
     handler: ExecutionHandler;
     authorisation: AuthorisationService;
     authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+    protectedContentCurrent?: (execution: ExecutionRecord, time: number) => boolean;
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
@@ -245,6 +248,7 @@ export class ExecutionWorker {
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       organisationId: execution.organisationId, workspaceId: execution.workspaceId
     };
+    if (!this.contentCurrent(execution)) return "TOOL_ACCESS_DENIED" as const;
     const checkpoint = await this.deps.repository.latestCheckpoint(scope, "");
     if (checkpoint) {
       const parsed = this.deps.codecs.checkpoint.safeParse(checkpoint);
@@ -258,6 +262,10 @@ export class ExecutionWorker {
     if (recovering && !checkpoint) return "CHECKPOINT_REQUIRED" as const;
     if (recovering && await this.deps.repository.hasUnsettledModelCalls(lease)) return "RECOVERY_UNSETTLED_USAGE" as const;
     return { proof, checkpoint };
+  }
+
+  private contentCurrent(execution: ExecutionRecord, time = this.deps.clock.now().getTime()) {
+    return this.deps.protectedContentCurrent?.(execution, time) ?? true;
   }
 
   private executionAccessProof(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
@@ -306,6 +314,7 @@ export class ExecutionWorker {
           return { kind: "authorisation-revoked" };
         }
         if (this.remainingDuration(execution) <= 0) return { kind: "timeout" };
+        if (!this.contentCurrent(execution)) return { kind: "result", result: { status: "failed", code: "TOOL_ACCESS_DENIED" } };
         const result = this.deps.codecs.handlerResult.safeParse(await this.deps.handler.execute({
           execution: structuredClone(execution), signal, lease: structuredClone(lease), checkpoint,
           budget: this.modelBudget(execution, signal, lease),
@@ -316,14 +325,14 @@ export class ExecutionWorker {
             return this.deps.repository.graphAccess({
               scope: { executionId: execution.id, simulationGeneration: execution.simulationGeneration,
                 organisationId: execution.organisationId, workspaceId: execution.workspaceId },
-              fence: lease, authorise: (time) => !signal.aborted && this.deps.authorisationCurrent(proof, time)
+              fence: lease, authorise: (time) => !signal.aborted && this.deps.authorisationCurrent(proof, time) && this.contentCurrent(execution, time)
             });
           },
           toolLedger: executionToolLedger({
             execution, lease, signal, repository: this.deps.repository.toolInvocations, codecs: this.deps.codecs.toolLedger,
             compositions: this.deps.compositions, proof: () => this.advancementProof(execution),
             current: (generation) => generation === this.deps.simulationGeneration(),
-            proofCurrent: (proof, time) => this.deps.authorisationCurrent(proof, time)
+            proofCurrent: (proof, time) => this.deps.authorisationCurrent(proof, time) && this.contentCurrent(execution, time)
           })
         }));
         return result.success ? { kind: "result", result: result.data } : { kind: "handler-failed" };
@@ -344,7 +353,7 @@ export class ExecutionWorker {
     if (!current()) return "unavailable";
     if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
     return this.deps.repository.persistCheckpoint(scope, input, lease,
-      (time) => current() && !signal.aborted && this.deps.authorisationCurrent(proof, time));
+      (time) => current() && !signal.aborted && this.deps.authorisationCurrent(proof, time) && this.contentCurrent(execution, time));
   }
 
   private async advancementProof(execution: ExecutionRecord) {
@@ -372,7 +381,7 @@ export class ExecutionWorker {
         if (!current()) return "unavailable";
         if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
         return this.deps.repository.reserveModelCall(scope, modelCallId, parsed.data,
-          () => current() && !signal.aborted && this.deps.authorisationCurrent(proof), lease);
+          time => current() && !signal.aborted && this.deps.authorisationCurrent(proof, time) && this.contentCurrent(execution, time), lease);
       },
       reconcile: async (modelCallId, input) => {
         const parsed = this.deps.codecs.modelResult.safeParse(input);
@@ -415,7 +424,7 @@ export class ExecutionWorker {
     if (isSuccessfulExecutionAdvance(status)) {
       const proof = await this.advancementProof(execution);
       if (typeof proof === "string") return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
-      authorise = (commitTime) => this.deps.authorisationCurrent(proof, commitTime);
+      authorise = (commitTime) => this.deps.authorisationCurrent(proof, commitTime) && this.contentCurrent(execution, commitTime);
     }
     const result = await this.deps.repository.transition({
       executionId: execution.id,

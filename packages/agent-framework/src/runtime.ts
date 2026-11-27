@@ -7,7 +7,7 @@ import type { CompositionDefinitions, ModelGateway } from "@agentcontext/ports";
 import type { ExecutionHandler, ToolGateway } from "@agentcontext/ports/execution";
 import { ExecutionCheckpointSaver, type GraphBarrier, type GraphRun } from "./checkpoint-saver";
 import { runModelNode } from "./model-node";
-import { runToolNode } from "./tool-node";
+import { runToolNode, toolContext } from "./tool-node";
 
 const State = Annotation.Root({ data: Annotation<RuntimeGraphState>() });
 const same = (left: VersionedReference, right: VersionedReference) => left.id === right.id && left.version === right.version;
@@ -43,7 +43,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   for (const { tool } of snapshot.tools) {
     const found = ToolDefinitionDto.safeParse(await deps.catalog.findTool(tool));
     if (!found.success || !same(found.data, tool)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
-    if (found.data.sideEffect === "read-only" && deps.tools.supports(found.data) && deps.tools.selectResource(run.execution, tool) !== null) {
+    if (found.data.sideEffect === "read-only" && deps.tools.supports(found.data) && await deps.tools.eligible(await toolContext(run), tool)) {
       tools.push(tool);
     }
   }
@@ -117,6 +117,9 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       if (!state.success || !state.data.finished || state.data.executionId !== run.execution.id ||
           !same(state.data.graph, run.execution.compositionSnapshot.graph)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       const outcome = state.data.outcome;
+      if ((outcome?.kind === "text" || outcome?.kind === "structured") && state.data.messages.some(message => message.role === "tool")) {
+        return { status: "succeeded", summary: "Execution completed with protected tool evidence." };
+      }
       if (outcome?.kind === "text") return { status: "succeeded", summary: outcome.text };
       if (outcome?.kind === "structured") return { status: "succeeded", summary: JSON.stringify(outcome.value) };
       throw new GraphExecutionError(outcome?.kind === "refusal" ? "MODEL_REFUSAL" : outcome?.kind === "incomplete" ? "MODEL_INCOMPLETE" :

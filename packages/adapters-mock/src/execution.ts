@@ -17,7 +17,9 @@ import type {
   ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
-export { SyntheticMetricsGateway } from "./synthetic-tool-gateway";
+export { SyntheticMetricsAdapter } from "./synthetic-metrics";
+export { InMemoryToolResults } from "./tool-result-store";
+export { SyntheticConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";
 export { SyntheticToolOperation } from "./synthetic-tool-operation";
 
 function copy<T>(value: T): T {
@@ -64,6 +66,13 @@ interface CheckpointChain {
 
 export class InMemoryExecutionRepository implements ExecutionRepository, ExecutionLeaseRepository, CheckpointRepository {
   private readonly invocationState: InMemoryToolInvocationRepository;
+  private readonly graphScopes = new WeakMap<ExecutionGraphAccess, () => ExecutionRecord>();
+
+  resolveToolExecution(access: ExecutionGraphAccess): ExecutionRecord {
+    const resolve = this.graphScopes.get(access);
+    if (!resolve) throw new GraphExecutionError("TOOL_ACCESS_DENIED");
+    return resolve();
+  }
 
   get toolInvocations(): ToolInvocationRepository { return this.invocationState; }
   private readonly executions = new Map<string, ExecutionRecord>();
@@ -376,7 +385,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     };
     const chain = () => this.checkpoints.get(scope.executionId)?.get("");
     const key = (id: string) => JSON.stringify([scope.executionId, scope.simulationGeneration, id]);
-    return {
+    const access: ExecutionGraphAccess = {
       check: () => { check(); },
       timeAllowance: () => {
         const { execution, time } = check();
@@ -384,10 +393,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         return { deadlineMs, remainingMs: deadlineMs - time };
       },
       checkAdmission: (receipt, key, tool, resource, hash) => {
-        check();
-        if (!this.invocationState.isAdmitted(authority, receipt, key, tool, resource, hash)) {
-          throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
-        }
+        const { time } = check();
+        const start = this.invocationState.admissionStart(authority, receipt, key, tool, resource, hash);
+        if (start === null) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+        return { firstAdmissionMs: start, nowMs: time };
       },
       checkResult: (id, ref) => {
         check();
@@ -469,6 +478,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         this.modelOutcomes.set(key(id), entry);
       }
     };
+    this.graphScopes.set(access, () => this.view(check().execution));
+    return Object.freeze(access);
   }
 
   private storeTransition(updated: ExecutionRecord, finalCheck?: () => ExecutionMutationResult | null,

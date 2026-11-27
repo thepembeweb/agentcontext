@@ -7,6 +7,7 @@ import type { ExecutionGraphAccess } from "./graph-runtime";
 import type { ToolInvocationAuthority } from "./tool-invocation";
 import type { ExecutionFailureCode } from "@agentcontext/domain/execution";
 export * from "./graph-runtime";
+export * from "./tool-gateway";
 import type { ModelResult } from "@agentcontext/domain";
 import type { ExecutionToolLedger } from "./tool-invocation";
 export * from "./tool-invocation";

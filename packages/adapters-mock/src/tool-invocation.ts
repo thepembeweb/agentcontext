@@ -7,6 +7,8 @@ import type {
   ToolInvocationAuthority, ToolInvocationRejection, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 
+import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
+
 type Entry = { record: ToolInvocationRecord; resultRef: string | null; late: Map<string, ToolOutcomeEvidence> };
 type Accounting = { entries: Map<string, Entry>; attempts: number; retries: number };
 type Advance = { execution: ExecutionRecord; time: number } | { status: ToolInvocationRejection };
@@ -70,14 +72,16 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     syntheticWriteEffects?: boolean;
   }) {}
 
-  isAdmitted(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, operationKey: string,
-    tool: ToolInvocationIntent["tool"], resource: ToolInvocationIntent["resource"], hash: string): boolean {
+  admissionStart(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, operationKey: string,
+    tool: ToolInvocationIntent["tool"], resource: ToolInvocationIntent["resource"], hash: string): number | null {
     const entry = this.entry(authority.scope, receipt.invocationId);
     const attempt = entry?.record.attempts.at(-1);
-    return !!entry && !!attempt && entry.record.status === "running" && entry.record.effect === "read-only" &&
-      entry.record.tool.id === tool.id && entry.record.tool.version === tool.version && entry.record.argumentsHash === hash &&
-      entry.record.resource?.id === resource?.id && entry.record.resource?.region === resource?.region &&
-      entry.record.idempotencyKey === operationKey && sameFence(authority.fence, receipt.fence) && sameReceipt(attempt, receipt);
+    if (!entry || !attempt || entry.record.status !== "running" || entry.record.effect !== "read-only" ||
+        entry.record.tool.id !== tool.id || entry.record.tool.version !== tool.version ||
+        entry.record.resource?.id !== resource?.id || entry.record.resource?.region !== resource?.region ||
+        entry.record.idempotencyKey !== operationKey || !sameFence(authority.fence, receipt.fence) || !sameReceipt(attempt, receipt)) return null;
+    if (entry.record.argumentsHash !== hash) throw new ToolGatewayError("ARGUMENT_HASH");
+    return Date.parse(entry.record.attempts[0]!.admittedAt);
   }
 
   canReadResult(scope: CheckpointScope, invocationId: string, resultRef: string): boolean {
@@ -215,9 +219,17 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     if (!entry || !attempt) return "unavailable";
     if (!sameReceipt(attempt, receipt)) return "conflict";
     const evidence = operationalEvidence(value);
-    if (attempt.evidence && attempt.evidence.effect !== "unknown" && !sameEvidence(attempt.evidence, evidence)) return "conflict";
     const previous = entry.late.get(attempt.attemptId);
-    if (previous) return sameEvidence(previous, evidence) ? "unchanged" : "conflict";
+    for (const observation of [attempt.evidence, previous]) {
+      if (!observation || observation.effect === "unknown") continue;
+      if (evidence.effect === "unknown") return "unchanged";
+      if (observation.effect !== evidence.effect ||
+          ("code" in observation && "code" in evidence && observation.code !== evidence.code) ||
+          (observation.externalRef !== undefined && evidence.externalRef !== undefined &&
+            observation.externalRef !== evidence.externalRef)) return "conflict";
+    }
+    if (previous && (evidence.effect === "unknown" || (previous.effect !== "unknown" &&
+        (evidence.externalRef === undefined || previous.externalRef === evidence.externalRef)))) return "unchanged";
     entry.late.set(attempt.attemptId, evidence);
     return "retained";
   }

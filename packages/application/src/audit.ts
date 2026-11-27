@@ -22,7 +22,8 @@ export type AuditAction =
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
-  | "execution:create" | "execution:transition" | "execution:cancel";
+  | "execution:create" | "execution:transition" | "execution:cancel"
+  | "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve";
 
 export interface AuditInput {
   organisationId: string;
@@ -31,7 +32,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run" | "execution";
+    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
@@ -46,6 +47,7 @@ export interface AuditInput {
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
+    invocationId?: string; attemptId?: string; toolVersion?: number;
   };
 }
 
@@ -154,6 +156,17 @@ export class AuditService {
     if (input.metadata?.executionStatus !== undefined) {
       if (!ExecutionStatuses.some((status) => status === input.metadata?.executionStatus)) throw new Error("Invalid execution audit status");
       metadata.executionStatus = input.metadata.executionStatus;
+    }
+    for (const key of ["invocationId", "attemptId"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!(key === "invocationId" ? /^[a-f0-9]{64}$/u : /^[a-f0-9]{64}:a[1-9][0-9]*$/u).test(value)) throw new Error("Invalid tool correlation");
+        metadata[key] = value;
+      }
+    }
+    if (input.metadata?.toolVersion !== undefined) {
+      if (!Number.isSafeInteger(input.metadata.toolVersion) || input.metadata.toolVersion < 1) throw new Error("Invalid tool version");
+      metadata.toolVersion = input.metadata.toolVersion;
     }
     if (input.metadata?.correlationId !== undefined) {
       if (!input.metadata.correlationId || input.metadata.correlationId.length > 128) throw new Error("Invalid execution correlation ID");

@@ -390,8 +390,19 @@ describe("M3.5 worker interruption and evidence", () => {
         expect(await stale.recordOutcome(interrupted.receipt, interrupted.revision, completed)).not.toBe("recorded");
         expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed", resultRef: "synthetic:secret" })).toBe("invalid");
         if (stage === "lost-outcome") {
+          const read = () => env.ledger.findLateEvidence(scope(execution), interrupted.receipt!.invocationId, interrupted.receipt!.attemptId);
+          const unknown = { effect: "unknown", code: "unobserved" } as const;
+          expect(await stale.retainLateEvidence(interrupted.receipt, unknown)).toBe("retained");
+          expect(await read()).toEqual(unknown);
+          expect(await stale.retainLateEvidence(interrupted.receipt, unknown)).toBe("unchanged");
+          expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed" })).toBe("retained");
+          expect(await read()).toEqual({ effect: "completed" });
           expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed", externalRef: "synthetic:late" })).toBe("retained");
           expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed", externalRef: "synthetic:late" })).toBe("unchanged");
+          expect(await stale.retainLateEvidence(interrupted.receipt, unknown)).toBe("unchanged");
+          expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "not-executed", code: "rejected" })).toBe("conflict");
+          expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed", externalRef: "synthetic:different" })).toBe("conflict");
+          expect(await stale.retainLateEvidence(interrupted.receipt, { effect: "completed" })).toBe("unchanged");
           expect(await env.ledger.findLateEvidence(scope(execution), interrupted.receipt.invocationId, interrupted.receipt.attemptId))
             .toEqual({ effect: "completed", externalRef: "synthetic:late" });
           expect(await env.ledger.findInvocation(scope(execution), interrupted.receipt.invocationId)).toEqual(stored);
@@ -552,12 +563,15 @@ describe("M3.5 authority and accounting fences", () => {
     const { toolLedger: ledger } = await begin.promise;
     const created = intent(await ledger.ensureIntent(input));
     const dispatched = admission(await ledger.admitAttempt(created.invocationId, created.revision));
+    expect(await ledger.retainLateEvidence(dispatched.receipt, { effect: "unknown", code: "unobserved" })).toBe("retained");
     await env.runtime.reset();
     expect(await work).toBe("ignored");
     const current = await env.start();
     expect(current.id).toBe(first.id);
     expect(await ledger.recordOutcome(dispatched.receipt, dispatched.revision, completed)).toBe("unavailable");
     expect(await ledger.retainLateEvidence(dispatched.receipt, { effect: "completed" })).toBe("unavailable");
+    expect(await env.runtime.state.executionRepository.toolInvocations.findLateEvidence(scope(current),
+      dispatched.receipt.invocationId, dispatched.receipt.attemptId)).toBeNull();
     expect(await env.runtime.state.executionRepository.toolInvocations.invocationBudget(scope(current)))
       .toMatchObject({ logicalInvocations: 0, dispatchAttempts: 0 });
     done.resolve();

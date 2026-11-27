@@ -20,10 +20,11 @@ const inputFields = {
   proposal: z.object({ modelCallId: ModelCallIdDto, proposalId: ModelCallIdDto }).strict().optional(),
   resource: z.object({ id: z.string().min(1).max(1024), region: id.optional() }).strict().optional()
 };
+export const ToolArgumentsDto = ModelJsonObjectDto.refine((value) =>
+  CheckpointJsonDto.safeParse(value).success && JSON.stringify(value).length <= 65_536);
 export const ToolInvocationInputDto = z.object({
   ...inputFields,
-  arguments: ModelJsonObjectDto.refine((value) =>
-    CheckpointJsonDto.safeParse(value).success && JSON.stringify(value).length <= 65_536)
+  arguments: ToolArgumentsDto
 }).strict() satisfies z.ZodType<ToolInvocationInput>;
 
 const externalRef = reference.optional();

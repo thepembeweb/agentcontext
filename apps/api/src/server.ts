@@ -20,7 +20,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     try {
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
-        executionHandlerFactory: (catalog) => simulatedGraphHandler(clock, catalog),
+        executionHandlerFactory: (catalog, tools) => simulatedGraphHandler(clock, catalog, tools),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})

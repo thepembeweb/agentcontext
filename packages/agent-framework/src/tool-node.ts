@@ -1,5 +1,6 @@
 import { GraphExecutionError, type ToolInvocationInput, type ToolInvocationResultLink } from "@agentcontext/domain/execution";
 import { CheckpointJsonDto, ToolAttemptOutcomeDto } from "@agentcontext/contracts/execution";
+import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import type { ToolGateway, ToolGatewayContext } from "@agentcontext/ports/execution";
 import type { GraphRun, GraphBarrier } from "./checkpoint-saver";
@@ -13,11 +14,9 @@ function rejected(code: string): never {
       "INVALID_TOOL_RESPONSE");
 }
 
-async function context(run: GraphRun): Promise<ToolGatewayContext> {
+export async function toolContext(run: GraphRun): Promise<ToolGatewayContext> {
   const access = await run.graphAccess();
-  return { execution: run.execution, signal: run.signal, check: access.check,
-    checkAdmission: access.checkAdmission, checkResult: access.checkResult,
-    deadline: access.timeAllowance().deadlineMs };
+  return { access, signal: run.signal, retainLate: run.toolLedger.retainLateEvidence };
 }
 
 async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier) {
@@ -31,7 +30,7 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     if (recovery.status === "replay") {
       const attempt = recovery.record.attempts.at(-1);
       if (!attempt || attempt.evidence?.effect !== "completed") return rejected("invalid");
-      const value = gateway.retrieve(await context(run), recovery.record.invocationId, recovery.resultRef);
+      const value = await gateway.retrieve(await toolContext(run), recovery.record.invocationId, recovery.resultRef);
       if (!CheckpointJsonDto.safeParse(value).success) return rejected("invalid");
       return { value, link: { invocationId: recovery.record.invocationId, attemptId: attempt.attemptId } };
     }
@@ -41,8 +40,8 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     if (admitted.status !== "admitted") return rejected(admitted.status);
     const { receipt } = admitted;
     await barrier?.("after-admission");
-    const current = await context(run);
-    current.check();
+    const current = await toolContext(run);
+    current.access.check();
     let outcome;
     try {
       const raw = await gateway.dispatch(current, { ...input, resource: input.resource, receipt, idempotencyKey: admitted.idempotencyKey });
@@ -53,6 +52,10 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
         return rejected("invalid");
       }
     } catch (error) {
+      if (error instanceof ToolGatewayError) {
+        const result = await run.toolLedger.recordOutcome(receipt, admitted.revision, error.evidence);
+        if (result !== "recorded" && result !== "unchanged") await run.toolLedger.retainLateEvidence(receipt, error.evidence);
+      }
       if (error instanceof GraphExecutionError) throw error;
       outcome = { effect: "unknown", code: "unobserved" } as const;
     }

@@ -1,85 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { ExecutionCheckpointSaver, LangGraphExecutionHandler } from "@agentcontext/agent-framework";
-import { SyntheticMetricsGateway } from "@agentcontext/adapters-mock/execution";
+import { ExecutionCheckpointSaver } from "@agentcontext/agent-framework";
 import { InMemoryCompositionRepository, ScriptedModelAdapter } from "@agentcontext/adapters-mock";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
-import { LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
-import { createDemoRuntime, demoOrganisation } from "@agentcontext/demo-runtime";
-import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
-import type { ModelRequest, RequestedExecutionLimits } from "@agentcontext/domain";
-import type { ExecutionHandler } from "@agentcontext/ports/execution";
-import type { ModelGateway, ModelProviderAdapter, ModelScheduler } from "@agentcontext/ports";
+import { canonicalJson, sha256 } from "@agentcontext/domain";
+import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
+import type { ModelProviderAdapter } from "@agentcontext/ports";
 import { simulatedGraphHandler } from "./simulated-graph";
+import { fixture, latch, knowledge, investigator, owner, workspace } from "./graph-test-fixture";
 
-type Run = Parameters<ExecutionHandler["execute"]>[0];
-type Scenario = Parameters<typeof demoModelScenario>[0];
-const workspace = "workspace-platform";
-const owner = { organisationId: demoOrganisation.id, principalId: "user-daniel", requestId: "graph-test" };
-const investigator = "agent-lambda-investigator";
-const knowledge = "agent-knowledge-assistant";
 const scriptedProvider: ModelProviderAdapter = ScriptedModelAdapter.prototype;
-
-function latch() {
-  let open!: () => void;
-  const wait = new Promise<void>((resolve) => { open = resolve; });
-  return { open, wait };
-}
-
-async function fixture(options: {
-  profile?: string; first?: Scenario; restricted?: boolean; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
-  barrier?: (stage: string) => Promise<void>;
-  scheduler?: ModelScheduler;
-} = {}) {
-  let elapsed = 0;
-  const clock = { now: () => new Date(Date.UTC(2026, 0, 1) + elapsed) };
-  const scheduler = options.scheduler ?? { schedule: () => () => {} };
-  const hasher = { hash: async (s: string) => s, verify: async (s: string, hash: string) => s === hash };
-  const tools = new SyntheticMetricsGateway(LambdaMetricsInputDto, SyntheticMetricsOutputDto);
-  const requests: ModelRequest[] = [];
-  const runs: Run[] = [];
-  const model: ModelGateway = { invoke: (request, controls) => {
-    requests.push(request);
-    const scenario = request.modelCallId === "turn-1" ? options.first ?? "multiple-tools" : "structured";
-    const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
-    return createScriptedModelGateway({ clock, scheduler, assignments: [assignment] }).invoke(request, controls);
-  } };
-  const runtime = await createDemoRuntime({
-    clock, hasher, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
-    executionScheduler: scheduler, executionLeaseDurationMs: 100,
-    executionCeilings: { maxSteps: 12, maxToolInvocations: 8, maxDurationMs: 1000, maxRetries: 1,
-      maxTotalTokens: 4000, maxCostUsdMicros: 10000, ...options.limits },
-    executionHandlerFactory: (catalog) => {
-      const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, scheduler) :
-        new LangGraphExecutionHandler({ model, tools, catalog, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
-      return { execute: (run) => { runs.push(run); return handler.execute(run); } };
-    }
-  });
-  const state = runtime.state;
-  const actor = options.restricted ? { ...owner, principalId: "user-jordan" } : owner;
-  const agentProfileId = options.profile ?? investigator;
-  if (agentProfileId === knowledge) {
-    await state.identity.seedAgent({ id: knowledge, workspaceId: workspace, name: "Synthetic knowledge fixture", archetype: "knowledge", status: "active" });
-  }
-  const grant = options.restricted && await state.resourceGrants.add(owner, workspace, {
-    resourceId: agentProfileId, resourceType: "agent", subjectType: "user", subjectId: actor.principalId,
-    effect: "allow", actions: ["agent:execute"], expiresAt: null
-  });
-  const record = await state.executionService.create(actor, workspace, { agentProfileId });
-  const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
-    simulationGeneration: record.simulationGeneration };
-  return { runtime, state, record, tools, requests, runs, scope,
-    process: () => state.executionWorker.processNext(),
-    inspect: () => state.executionRepository.findById(record.id),
-    history: () => state.executionRepository.listCheckpoints(scope, ""),
-    expire: () => { elapsed += 101; },
-    advance: (ms: number) => { elapsed += ms; },
-    revoke: async () => { if (grant) await state.resourceGrants.remove(owner, workspace, grant.id); },
-    replace: async () => {
-      await state.executionQueue.enqueue({ executionId: record.id, simulationGeneration: record.simulationGeneration });
-      return state.createExecutionWorker("replacement").processNext();
-    }
-  };
-}
 
 describe("M3.6 compiled graph through the execution worker", () => {
   it("passes the last millisecond to the provider after reservation, async preparation and dispatch authorisation", async () => {
@@ -133,7 +62,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     try {
       await reached.wait; env.expire(); await env.replace();
       expect(provider.mock.calls.map(([, controls]) => controls.timeoutMs)).toEqual([140, 39]);
-      expect(env.tools.dispatchCount).toBe(1);
+      expect(env.adapter.dispatchCount).toBe(1);
       expect(await env.inspect()).toMatchObject({ status: "succeeded", workerAttempts: 2, budget: { revision: 4 } });
       const final = NativeGraphEnvelopeDto.parse((await env.history()).at(-1)!.state);
       expect(RuntimeGraphStateDto.parse(final.checkpoint.channel_values.data)).toMatchObject({ steps: 5, turn: 2 });
@@ -159,16 +88,18 @@ describe("M3.6 compiled graph through the execution worker", () => {
     const env = await fixture({ first: "single-tool", limits: { maxDurationMs: 60 } });
     const issue = env.tools.dispatch.bind(env.tools);
     const deadlines: number[] = [];
-    vi.spyOn(env.tools, "dispatch").mockImplementationOnce((context, request) => issue({
-      ...context, checkAdmission: (...args) => {
-        deadlines.push(context.deadline);
-        env.advance(60);
-        context.checkAdmission(...args);
-      }
-    }, request));
+    vi.spyOn(env.tools, "dispatch").mockImplementationOnce((context, request) => {
+      deadlines.push(context.access.timeAllowance().deadlineMs);
+      return issue(context, request);
+    });
+    const prepare = env.adapter.prepare.bind(env.adapter);
+    vi.spyOn(env.adapter, "prepare").mockImplementationOnce(async request => {
+      env.advance(60);
+      return prepare(request);
+    });
     await env.process();
     expect(deadlines).toEqual([Date.parse((await env.inspect())!.startedAt!) + 60]);
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
     expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "EXECUTION_TIMEOUT" } });
   });
 
@@ -199,7 +130,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
       expect(entries).toBe(2);
     } finally { release.open(); await Promise.all(work); }
     expect(env.requests).toHaveLength(0);
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
     expect(await env.replace()).toBe("ignored");
   });
 
@@ -244,7 +175,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     const env = await fixture();
     await env.process();
     expect(await env.inspect()).toMatchObject({ terminalOutcome: { status: "succeeded" }, budget: { revision: 4, tokens: { consumed: 20 } } });
-    expect(env.tools.dispatchCount).toBe(2);
+    expect(env.adapter.dispatchCount).toBe(2);
     expect(env.requests.map((r) => r.modelCallId)).toEqual(["turn-1", "turn-2"]);
     const request = env.requests[1]!;
     expect(request.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool", "tool"]);
@@ -295,7 +226,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
       expect(await env.replace()).toBe("processed");
       expect(await env.inspect()).toMatchObject({ status: "succeeded", workerAttempts: 2, budget: { revision: 4 } });
       expect(env.requests.map((request) => request.modelCallId)).toEqual(["turn-1", "turn-2"]);
-      expect(env.tools.dispatchCount).toBe(point === "after-tool-effect" ? 2 : 1);
+      expect(env.adapter.dispatchCount).toBe(point === "after-tool-effect" ? 2 : 1);
       expect((await env.history()).at(-1)?.fencingToken).toBe(point === "before-terminal" ? 1 : 2);
     } finally { release.open(); await first; }
   });
@@ -330,7 +261,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
       await work;
       expect(await env.inspect()).toMatchObject({ terminalOutcome: { status: "failed", code: "AUTHORIZATION_REVOKED" } });
       if (point === "after-reservation" || point === "before-provider-issue") expect(dispatch).not.toHaveBeenCalled();
-      if (point === "after-admission") expect(env.tools.dispatchCount).toBe(0);
+      if (point === "after-admission") expect(env.adapter.dispatchCount).toBe(0);
     } finally { dispatch.mockRestore(); release.open(); }
   });
 
@@ -347,7 +278,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
       env.expire();
       await env.replace();
       expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "GRAPH_STEP_LIMIT" }, budget: { revision: 4 } });
-      expect(env.tools.dispatchCount).toBe(2);
+      expect(env.adapter.dispatchCount).toBe(2);
       expect((await env.history()).flatMap((c) => c.invocationResults ?? [])).toHaveLength(2);
     } finally { release.open(); await work; }
   });
@@ -413,7 +344,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     }));
     await env.process();
     expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "INVALID_TOOL_RESPONSE" } });
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
   });
 
   it("stops a malformed tool response and retains uncertain-effect evidence", async () => {
@@ -427,7 +358,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
 
   it("rejects an unknown graph identity or version without substituting another factory", async () => {
     const env = await fixture();
-    const handler = simulatedGraphHandler({ now: () => new Date(0) }, env.state.compositionRepository);
+    const handler = simulatedGraphHandler({ now: () => new Date(0) }, env.state.compositionRepository, env.tools);
     await env.process();
     const input = env.runs[0]!;
     for (const graph of [{ id: "unknown", version: 1 }, { id: "graph-investigator", version: 2 }]) {
@@ -450,7 +381,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
       const ledger = await env.state.executionRepository.toolInvocations.listInvocations(env.scope);
       expect(ledger.map((entry) => entry.occurrence.ordinal)).toEqual([0, 1]);
       expect(issue.mock.calls.map(([, req]) => req.idempotencyKey)).toEqual(ledger.map((entry) => entry.idempotencyKey));
-      expect(env.tools.dispatchCount).toBe(2);
+      expect(env.adapter.dispatchCount).toBe(2);
     } finally { release.open(); await work; }
   });
 
@@ -463,7 +394,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     const access = await env.runs[0]!.graphAccess();
     try {
       const [entry] = await env.state.executionRepository.toolInvocations.listInvocations(env.scope);
-      const id = entry!.invocationId, ref = "synthetic:" + entry!.attempts[0]!.attemptId;
+      const id = entry!.invocationId, ref = "tool:" + entry!.attempts[0]!.attemptId;
       access.checkResult(id, ref);
       expect(() => access.checkResult(id, ref + "other")).toThrow();
       await env.revoke();
@@ -485,7 +416,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     });
     await env.process();
     expect(env.requests[0]?.tools).toEqual([]);
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
     expect(await env.inspect()).toMatchObject({ status: "failed" });
   });
 
@@ -493,7 +424,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     const env = await fixture({ recursionCeiling: 2 });
     await env.process();
     expect(await env.inspect()).toMatchObject({ terminalOutcome: { code: "GRAPH_STEP_LIMIT" } });
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
   });
 
   it("requires a current receipt and lease even after a synthetic operation has been scheduled", async () => {
@@ -510,26 +441,22 @@ describe("M3.6 compiled graph through the execution worker", () => {
       env.expire(); await env.replace();
       expect(await env.inspect()).toMatchObject({ status: "succeeded" });
     } finally { release.open(); await work; }
-    expect(env.tools.dispatchCount).toBe(1);
+    expect(env.adapter.dispatchCount).toBe(1);
     expect((await env.state.executionRepository.toolInvocations.listInvocations(env.scope))[0]?.attempts).toHaveLength(2);
   });
 
   it("prevents duplicate or conflicting model outcome replacement and keeps the budget revision stable", async () => {
     const reached = latch(), release = latch();
     const env = await fixture({ barrier: async (stage) => { if (stage === "after-model-commit") { reached.open(); await release.wait; } } });
-    const repo = env.state.executionRepository;
-    const graphAccess = repo.graphAccess.bind(repo);
-    let captures: Parameters<ReturnType<typeof graphAccess>["completeModel"]> | undefined;
-    vi.spyOn(repo, "graphAccess").mockImplementation((authority) => {
-      const access = graphAccess(authority);
-      return { ...access, completeModel: (...args) => { captures = args; access.completeModel(...args); } };
-    });
     const work = env.process(); await reached.wait;
     try {
-      if (!captures) throw new Error("Expected committed outcome");
-      const [id, fingerprint, result] = captures;
+      const request = env.requests[0]!;
+      const fingerprint = await sha256(canonicalJson(CheckpointJsonDto.parse(JSON.parse(JSON.stringify(request)))));
+      const id = request.modelCallId;
       const access = await env.runs[0]!.graphAccess();
-      access.completeModel(...captures);
+      const result = access.modelOutcome(id, fingerprint);
+      if (!result) throw new Error("Expected committed outcome");
+      access.completeModel(id, fingerprint, result);
       expect(access.modelOutcome(id, fingerprint)).toEqual(result);
       expect(() => access.modelOutcome(id, "0".repeat(64))).toThrow();
       expect(() => access.completeModel(id, fingerprint, { ...result, outcome: { kind: "refusal" } })).toThrow();
@@ -570,7 +497,7 @@ describe("M3.6 compiled graph through the execution worker", () => {
     release.open();
     await work;
     expect(await env.inspect()).toMatchObject({ status: "cancelled" });
-    expect(env.tools.dispatchCount).toBe(0);
+    expect(env.adapter.dispatchCount).toBe(0);
   });
 
   it("round trips scoped native tuples, metadata and pending writes in their task ordering", async () => {

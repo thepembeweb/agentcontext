@@ -65,6 +65,7 @@ interface ExecutionServiceDependencies {
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
   readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+  readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
     readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
@@ -172,6 +173,7 @@ export class ExecutionService {
     if (!initial.decision.allowed) throw new ExecutionNotFoundError();
     const current = await this.deps.repository.findById(executionId);
     if (!current || current.workspaceId !== workspaceId || current.organisationId !== actor.organisationId ||
+        current.agentProfileId !== execution.agentProfileId || current.simulationGeneration !== execution.simulationGeneration ||
         current.simulationGeneration !== this.deps.simulationGeneration()) {
       throw new ExecutionNotFoundError();
     }
@@ -179,7 +181,7 @@ export class ExecutionService {
     if (!final.decision.allowed) throw new ExecutionNotFoundError();
     if (initial.revision !== final.revision) throw new ExecutionConflictError("Access changed; retry the request");
     const now = this.deps.clock.now().getTime();
-    if (!Number.isFinite(now) || (final.validUntil !== null && now >= final.validUntil)) {
+    if (current.simulationGeneration !== this.deps.simulationGeneration() || !this.deps.authorisationCurrent(final, now)) {
       throw new ExecutionNotFoundError();
     }
     return this.readRecord(current);
@@ -197,10 +199,25 @@ export class ExecutionService {
     const checkpoints = history.map((item) => {
       const decoded = this.deps.codecs.checkpoint.safeParse(item);
       if (!decoded.success) throw new Error("Invalid execution checkpoint");
-      return decoded.data;
+      const checkpoint = decoded.data;
+      if (checkpoint.executionId !== executionId || checkpoint.threadId !== executionId || checkpoint.namespace !== parsed.data ||
+          checkpoint.workspaceId !== workspaceId || checkpoint.organisationId !== execution.organisationId ||
+          checkpoint.simulationGeneration !== execution.simulationGeneration) throw new ExecutionNotFoundError();
+      return checkpoint;
     });
-    const current = await this.get(actor, workspaceId, executionId);
-    if (current.simulationGeneration !== execution.simulationGeneration) throw new ExecutionNotFoundError();
+    const current = await this.deps.repository.findById(executionId);
+    if (!current || current.id !== executionId || current.principalId !== actor.principalId ||
+        current.workspaceId !== workspaceId || current.organisationId !== actor.organisationId ||
+        current.agentProfileId !== execution.agentProfileId || current.simulationGeneration !== execution.simulationGeneration) {
+      throw new ExecutionNotFoundError();
+    }
+    const access = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:read",
+      resource: { type: "agent", id: execution.agentProfileId, workspaceId } });
+    const now = this.deps.clock.now().getTime();
+    if (execution.simulationGeneration !== this.deps.simulationGeneration() || !access.decision.allowed ||
+        !this.deps.authorisationCurrent(access, now) || !this.deps.protectedContentCurrent(execution, now)) {
+      throw new ExecutionNotFoundError();
+    }
     return checkpoints;
   }
 
