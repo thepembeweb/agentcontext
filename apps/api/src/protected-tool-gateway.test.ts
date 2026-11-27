@@ -167,6 +167,99 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
     } finally { release.open(); }
   });
 
+  it("keeps confirmed completion when the adapter returns at exclusive expiry before the timer fires", async () => {
+    const env = await fixture({ first: "single-tool" });
+    timeoutFixture(env, 38);
+    const prepare = env.adapter.prepare.bind(env.adapter);
+    vi.spyOn(env.adapter, "prepare").mockImplementationOnce(async request => {
+      const issue = await prepare(request);
+      return async (ms, signal) => {
+        const value = await issue(ms, signal);
+        env.advance(ms);
+        return value;
+      };
+    });
+    await env.process();
+    const row = (await ledger(env))[0]!;
+    expect(row.status).toBe("outcome-unknown");
+    expect(await env.state.executionRepository.toolInvocations.findLateEvidence(env.scope,
+      row.invocationId, row.attempts[0]!.attemptId)).toEqual({ effect: "completed" });
+    expect((await env.inspect())?.terminalOutcome).toMatchObject({ code: "TOOL_TIMEOUT" });
+    expect(env.requests).toHaveLength(1);
+  });
+
+  it("preserves a completed failure when publication expires after an in-time adapter response", async () => {
+    const env = await fixture({ first: "single-tool" });
+    timeoutFixture(env, 38);
+    const audit = env.state.audit.record.bind(env.state.audit);
+    vi.spyOn(env.state.audit, "record").mockImplementation(async event => {
+      if (event.action === "tool:result" && event.outcome === "success") env.advance(38);
+      return audit(event);
+    });
+    await env.process();
+    const row = (await ledger(env))[0]!;
+    expect(row.attempts[0]?.evidence).toEqual({ effect: "completed-failure", code: "rejected" });
+    expect(await env.state.executionRepository.toolInvocations.findLateEvidence(env.scope,
+      row.invocationId, row.attempts[0]!.attemptId)).toBeNull();
+    expect(env.requests).toHaveLength(1);
+  });
+
+  it.each(["cancellation", "lease loss", "execution timeout"] as const)(
+    "refines the original attempt's stored observation after %s without changing terminal accounting", async interruption => {
+      const timers = new Map<() => void, number>();
+      const env = await fixture({ first: "single-tool", limits: { maxDurationMs: interruption === "execution timeout" ? 60 : 1000 },
+        scheduler: { schedule(ms, cb) { timers.set(cb, ms); return () => { timers.delete(cb); }; } } });
+      const issued = latch(), release = latch(), unknown = latch(), confirmed = latch();
+      const repo = env.state.executionRepository.toolInvocations;
+      const retain = repo.retainLateEvidence.bind(repo);
+      vi.spyOn(repo, "retainLateEvidence").mockImplementation(async (...args) => {
+        const result = await retain(...args);
+        if (args[2].effect === "unknown") unknown.open();
+        if (args[2].effect === "completed") confirmed.open();
+        return result;
+      });
+      const prepare = env.adapter.prepare.bind(env.adapter);
+      vi.spyOn(env.adapter, "prepare").mockImplementationOnce(async request => {
+        const op = await prepare(request);
+        return async (ms, signal) => {
+          const value = await op(ms, signal);
+          issued.open(); await release.wait;
+          return value;
+        };
+      });
+      const work = env.process();
+      await issued.wait;
+      try {
+        if (interruption === "cancellation") await env.state.executionService.cancel(owner, workspace, env.record.id);
+        else {
+          const delay = interruption === "lease loss" ? 100 : 60;
+          env.advance(delay);
+          // The worker's lease expiry and execution deadline are scheduled before tool dispatch.
+          const timer = [...timers].find(([, ms]) => ms === delay);
+          expect(timer).toBeDefined(); timer![0]();
+        }
+        await work;
+        await unknown.wait;
+        const first = (await ledger(env))[0]!.attempts[0]!;
+        const evidence = () => repo.findLateEvidence(env.scope, first.invocationId, first.attemptId);
+        expect(await evidence()).toMatchObject({ effect: "unknown" });
+        if (interruption === "lease loss") await env.replace();
+        const execution = await env.inspect(), rows = await ledger(env), budget = await repo.invocationBudget(env.scope);
+        const history = await env.history();
+        expect(execution?.terminalOutcome).toMatchObject(interruption === "lease loss" ? { status: "succeeded" } :
+          interruption === "cancellation" ? { status: "cancelled" } : { status: "failed", code: "EXECUTION_TIMEOUT" });
+        expect(rows[0]?.attempts[0]?.evidence?.effect).toBe("unknown");
+        if (interruption === "lease loss") expect(rows[0]?.attempts[1]?.evidence?.effect).toBe("completed");
+        release.open(); await confirmed.wait;
+        expect(await evidence()).toEqual({ effect: "completed" });
+        expect(await env.inspect()).toEqual(execution);
+        expect(await ledger(env)).toEqual(rows);
+        expect(await repo.invocationBudget(env.scope)).toEqual(budget);
+        expect(await env.history()).toEqual(history);
+        expect(env.adapter.dispatchCount).toBe(interruption === "lease loss" ? 2 : 1);
+      } finally { release.open(); }
+    });
+
   it("stores only schema-validated allowlisted fields and audits safe correlations", async () => {
     const env = await fixture({ first: "single-tool" });
     const marker = "synthetic-private-provider-detail";
@@ -302,6 +395,85 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
     });
     await env.process();
     expect((await env.inspect())?.status).toBe("succeeded");
+  });
+
+  describe("historical checkpoint disclosure", () => {
+    const history = (env: Env, actor = env.actor, scope = workspace) =>
+      env.state.executionService.listCheckpoints(actor, scope, env.record.id);
+
+    it("returns eligible tool-derived checkpoints only to the initiator in the execution scope", async () => {
+      const env = await fixture({ first: "single-tool" });
+      await env.process();
+      const records = await history(env);
+      expect(JSON.stringify(records)).toContain("p95Ms");
+      expect(records).toEqual(await env.history());
+      const editor = { ...env.actor, principalId: "user-alex" };
+      expect((await env.state.executionService.get(editor, workspace, env.record.id)).id).toBe(env.record.id);
+      await expect(history(env, editor)).rejects.toThrow("Execution not found");
+      await expect(history(env, env.actor, "workspace-cloud")).rejects.toThrow("Execution not found");
+      await expect(history(env, { ...env.actor, organisationId: "other" })).rejects.toThrow("Execution not found");
+    });
+
+    it.each(["tool", "connector", "share", "resource", "capability", "Independent policy"] as const)(
+      "withholds checkpoint content after losing %s access and preserves metadata and history", async change => {
+        const env = await fixture({ first: "single-tool", independent: change === "Independent policy" });
+        await env.process();
+        const stored = await history(env);
+        expect(JSON.stringify(stored)).toContain("p95Ms");
+        if (change === "tool" || change === "connector") await deny(env, change);
+        if (change === "share") revokeShare(env);
+        if (change === "resource") env.state.compositionConnectors.replace({ ...metricsScope, inventory: [] });
+        if (change === "capability") env.state.compositionConnectors.replace({ ...metricsScope,
+          inventory: metricsScope.inventory.map(resource => ({ ...resource, capabilities: ["read"] })) });
+        if (change === "Independent policy") await env.state.governance.updateConnectorPolicy(admin,
+          { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
+        await expect(history(env)).rejects.toThrow("Execution not found");
+        expect(await env.history()).toEqual(stored);
+        const service = env.state.executionService;
+        const record = await service.get(env.actor, workspace, env.record.id);
+        expect(record.status).toBe("succeeded");
+        expect(await service.list(env.actor, workspace)).toContainEqual(record);
+        expect(JSON.stringify(record)).not.toContain("p95Ms");
+      });
+
+    it("withholds history when agent-read changes after the final IAM evaluation", async () => {
+      const env = await fixture({ first: "structured" });
+      await env.process();
+      const repo = env.state.executionRepository, read = repo.listCheckpoints.bind(repo);
+      vi.spyOn(repo, "listCheckpoints").mockImplementationOnce(async (...args) => {
+        const rows = await read(...args);
+        const iam = env.state.authorisation, evaluate = iam.evaluateWithValidity.bind(iam);
+        vi.spyOn(iam, "evaluateWithValidity").mockImplementationOnce(async request => {
+          const proof = await evaluate(request);
+          await env.state.resourceGrants.add(owner, workspace, { resourceType: "agent", resourceId: env.record.agentProfileId,
+            actions: ["agent:read"], effect: "deny", subjectType: "user", subjectId: env.actor.principalId, expiresAt: null });
+          return proof;
+        });
+        return rows;
+      });
+      await expect(history(env)).rejects.toThrow("Execution not found");
+    });
+
+    it.each(["grant expiry", "share revocation", "runtime reset"] as const)(
+      "rechecks %s after an asynchronous checkpoint read", async change => {
+        const env = await fixture({ first: "single-tool", restricted: true, grantDuration: 70 });
+        await env.process();
+        expect(JSON.stringify(await history(env))).toContain("p95Ms");
+        const repo = env.state.executionRepository, read = repo.listCheckpoints.bind(repo);
+        const loaded = latch(), release = latch();
+        vi.spyOn(repo, "listCheckpoints").mockImplementationOnce(async (...args) => {
+          const rows = await read(...args);
+          loaded.open(); await release.wait; return rows;
+        });
+        const response = history(env);
+        await loaded.wait;
+        try {
+          if (change === "grant expiry") env.advance(70);
+          if (change === "share revocation") revokeShare(env);
+          if (change === "runtime reset") await env.runtime.reset();
+        } finally { release.open(); }
+        await expect(response).rejects.toThrow("Execution not found");
+      });
   });
 
   const managedDenials: [string, (s: SyntheticConnectorScope) => SyntheticConnectorScope][] = [

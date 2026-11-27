@@ -39,6 +39,7 @@ export interface ToolInvocationRepository {
   recordOutcome(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, expectedRevision: number,
     outcome: ToolAttemptOutcome): Promise<ToolOutcomeResult>;
   recoverInvocation(authority: ToolInvocationAuthority, intent: ToolInvocationIntent, expectedRevision: number): Promise<ToolReplayResult>;
+  /** Refine the receipt's operational observation without changing its authoritative outcome or accounting. */
   retainLateEvidence(scope: CheckpointScope, receipt: ToolAttemptReceipt, evidence: ToolOutcomeEvidence): Promise<ToolEvidenceResult>;
   findLateEvidence(scope: CheckpointScope, invocationId: string, attemptId: string): Promise<ToolOutcomeEvidence | null>;
 }

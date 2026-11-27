@@ -106,15 +106,17 @@ export class ProtectedToolGateway implements ToolGateway {
 
   async dispatch(context: ToolGatewayContext, request: Dispatch): Promise<ToolAttemptOutcome> {
     const e = this.deps.execution(context.access);
-    let issued = false, returned = false;
+    let issued = false, adapterReturned = false, responseAccepted = false;
     let deadline: ModelDeadline | undefined;
-    let timedOut = false;
+    let interrupted = false;
+    let receipt = request.receipt;
     try {
       const checked = this.deps.codecs.args.safeParse(request.arguments);
       if (!checked.success) throw new ToolGatewayError("INVALID_ARGUMENTS");
       const args = structuredClone(checked.data);
-      const { tool, resource, receipt, idempotencyKey } = structuredClone({
-        tool: request.tool, resource: request.resource, receipt: request.receipt, idempotencyKey: request.idempotencyKey });
+      receipt = structuredClone(receipt);
+      const { tool, resource, idempotencyKey } = structuredClone({
+        tool: request.tool, resource: request.resource, idempotencyKey: request.idempotencyKey });
       const revision = this.deps.catalog.toolAccessRevision();
       const def = this.definition(tool);
       const { entry, input, output, adapter } = this.deps.registry.resolve(def);
@@ -153,10 +155,11 @@ export class ProtectedToolGateway implements ToolGateway {
         const response = issue(timeoutMs, timer.signal);
         void this.audit(e, "tool:issue", "success", tool, "ISSUED", receipt).catch(() => {});
         const value = await response;
-        returned = true;
-        if (timedOut || timer.signal.aborted) await context.retainLate(receipt, { effect: "completed" });
+        adapterReturned = true;
+        if (interrupted) await context.retainLate(receipt, { effect: "completed" });
         return value;
       });
+      responseAccepted = true;
       const bounded = this.deps.codecs.bounded.safeParse(raw);
       if (!bounded.success || JSON.stringify(raw).length > 65_536) throw new ToolGatewayError("INVALID_OUTPUT");
       const decoded = entry.rawOutput.safeParse(bounded.data);
@@ -172,19 +175,22 @@ export class ProtectedToolGateway implements ToolGateway {
         attemptId: receipt.attemptId, value: value.data });
       return { effect: "completed", resultRef: ref };
     } catch (err) {
-      timedOut = true;
+      interrupted = err instanceof ModelInterrupted;
       const reason: ToolRejection = err instanceof ToolGatewayError ? err.reason : err instanceof ModelInterrupted ?
         (err.code === "cancelled" ? "TOOL_CANCELLED" : "TOOL_TIMEOUT") :
         err instanceof GraphExecutionError ? "INVALID_RECEIPT" : issued ? "UNKNOWN_OUTCOME" : "AUDIT_UNAVAILABLE";
-      const evidence: ToolAttemptOutcome = returned ? { effect: "completed-failure", code: "rejected" } :
+      // An interruption can win the deadline race even after the adapter has returned.
+      // Keep observed completion separate from the interrupted attempt's publishable outcome.
+      if (interrupted && adapterReturned && !responseAccepted) await context.retainLate(receipt, { effect: "completed" });
+      const evidence: ToolAttemptOutcome = responseAccepted ? { effect: "completed-failure", code: "rejected" } :
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
       const auditReason = err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) ? err.code : reason;
       await this.audit(e, issued ? "tool:result" : "tool:dispatch", issued ? "failure" : "denied",
-        request.tool, auditReason, request.receipt).catch(() => {});
+        request.tool, auditReason, receipt).catch(() => {});
       if (err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) &&
           (err.code === "EXECUTION_TIMEOUT" || err.code === "EXECUTION_LEASE_LOST" || err.code === "AUTHORIZATION_REVOKED")) {
-        await context.retainLate(request.receipt, returned ? { effect: "completed" } : evidence);
+        await context.retainLate(receipt, adapterReturned ? { effect: "completed" } : evidence);
         throw err;
       }
       throw new ToolGatewayError(reason, evidence);

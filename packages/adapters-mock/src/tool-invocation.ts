@@ -219,9 +219,17 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     if (!entry || !attempt) return "unavailable";
     if (!sameReceipt(attempt, receipt)) return "conflict";
     const evidence = operationalEvidence(value);
-    if (attempt.evidence && attempt.evidence.effect !== "unknown" && !sameEvidence(attempt.evidence, evidence)) return "conflict";
     const previous = entry.late.get(attempt.attemptId);
-    if (previous) return sameEvidence(previous, evidence) ? "unchanged" : "conflict";
+    for (const observation of [attempt.evidence, previous]) {
+      if (!observation || observation.effect === "unknown") continue;
+      if (evidence.effect === "unknown") return "unchanged";
+      if (observation.effect !== evidence.effect ||
+          ("code" in observation && "code" in evidence && observation.code !== evidence.code) ||
+          (observation.externalRef !== undefined && evidence.externalRef !== undefined &&
+            observation.externalRef !== evidence.externalRef)) return "conflict";
+    }
+    if (previous && (evidence.effect === "unknown" || (previous.effect !== "unknown" &&
+        (evidence.externalRef === undefined || previous.externalRef === evidence.externalRef)))) return "unchanged";
     entry.late.set(attempt.attemptId, evidence);
     return "retained";
   }

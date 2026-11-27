@@ -252,6 +252,7 @@ async function buildState(
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter);
   const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? new ScriptedExecutionHandler();
   const executionService = new ExecutionService({
+    protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
     repository: executionRepository,
     queue: executionQueue,
     compositions: compositionRepository,
