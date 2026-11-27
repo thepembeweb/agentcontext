@@ -6,6 +6,7 @@ import type { AccountRecord, Clock } from "@agentcontext/ports";
 import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 import { openIdentityStore } from "./bootstrap";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
+import { simulatedGraphHandler } from "./simulated-graph";
 import { runRefineryGraph } from "@agentcontext/agent-framework";
 
 const demoHasher = new ScryptPasswordHasher();
@@ -19,6 +20,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     try {
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
+        executionHandlerFactory: (catalog) => simulatedGraphHandler(clock, catalog),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})

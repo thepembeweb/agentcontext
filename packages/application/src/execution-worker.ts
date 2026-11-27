@@ -2,13 +2,13 @@ import type {
   ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFailureCode, ExecutionLease, ExecutionQueueMessage, ExecutionRecord,
   ExecutionTerminalOutcome, ModelCallAllowance
 } from "@agentcontext/domain/execution";
-import { isSuccessfulExecutionAdvance, maxExecutionLeaseMs } from "@agentcontext/domain/execution";
+import { GraphExecutionError, isSuccessfulExecutionAdvance, maxExecutionLeaseMs } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, ModelScheduler
 } from "@agentcontext/ports";
 import type {
-  CheckpointRepository, ExecutionHandler, ExecutionHandlerResult, ExecutionLeaseRepository, ExecutionModelBudget, ExecutionQueue,
+  ExecutionGraphRepository, CheckpointRepository, ExecutionHandler, ExecutionHandlerResult, ExecutionLeaseRepository, ExecutionModelBudget, ExecutionQueue,
   ExecutionQueueDelivery, ExecutionRepository, ExecutionWriteGuard, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
@@ -32,6 +32,22 @@ type HandlerRace =
 export type ExecutionWorkerResult = "idle" | "processed" | "ignored";
 
 const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
+  UNSUPPORTED_GRAPH: "The pinned graph or its required capabilities are unavailable.",
+  INCOMPATIBLE_CHECKPOINT: "The checkpoint format is incompatible with the pinned graph.",
+  INVALID_GRAPH_STATE: "The protected graph state or context is invalid.",
+  GRAPH_STEP_LIMIT: "The execution reached its graph step limit.",
+  GRAPH_RECOVERY_LIMIT: "The execution exhausted its graph recovery attempts.",
+  MODEL_BUDGET_EXHAUSTED: "The execution model allowance is exhausted.",
+  MODEL_OUTCOME_UNAVAILABLE: "The logical model outcome cannot be safely replayed.",
+  MODEL_FAILURE: "The model could not complete the request.",
+  MODEL_REFUSAL: "The model declined the request.",
+  MODEL_INCOMPLETE: "The model returned an incomplete response.",
+  TOOL_BUDGET_EXHAUSTED: "The tool invocation budget is exhausted.",
+  TOOL_OUTCOME_UNKNOWN: "The tool effect is unknown.",
+  TOOL_RETRY_EXHAUSTED: "The tool retry allowance is exhausted.",
+  INVALID_TOOL_RESPONSE: "The synthetic tool request or response is invalid.",
+  CHECKPOINT_PERSISTENCE_FAILED: "The graph checkpoint could not be persisted.",
+  EXECUTION_LEASE_LOST: "The execution lease is no longer current.",
   AGENT_UNAVAILABLE: "The agent is no longer available for new executions.",
   AUTHORIZATION_REVOKED: "Current access no longer permits execution.",
   EXECUTION_TIMEOUT: "Execution exceeded its configured duration limit.",
@@ -75,7 +91,7 @@ function interruption(signal: AbortSignal): HandlerRace {
 
 export class ExecutionWorker {
   constructor(private readonly deps: {
-    repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository & { toolInvocations: ToolInvocationRepository };
+    repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository & ExecutionGraphRepository & { toolInvocations: ToolInvocationRepository };
     workerId: string;
     leaseDurationMs: number;
     queue: ExecutionQueue;
@@ -210,7 +226,7 @@ export class ExecutionWorker {
       if (race.kind === "cancelled" || race.result.status === "cancelled" || current.cancellationRequestedAt !== null) {
         return await this.finish(current, "cancelled", { status: "cancelled" }, lease);
       }
-      if (race.result.status === "failed") return await this.finish(current, "failed", failure("EXECUTION_FAILED"), lease);
+      if (race.result.status === "failed") return await this.finish(current, "failed", failure(race.result.code ?? "EXECUTION_FAILED"), lease);
       if (race.result.status === "waiting-human" || race.result.status === "waiting-tool") {
         return await this.finish(current, race.result.status, null, lease);
       }
@@ -294,6 +310,15 @@ export class ExecutionWorker {
           execution: structuredClone(execution), signal, lease: structuredClone(lease), checkpoint,
           budget: this.modelBudget(execution, signal, lease),
           persistCheckpoint: (input) => this.persistCheckpoint(execution, signal, lease, input),
+          graphAccess: async () => {
+            const proof = await this.advancementProof(execution);
+            if (typeof proof === "string") throw new GraphExecutionError("AUTHORIZATION_REVOKED");
+            return this.deps.repository.graphAccess({
+              scope: { executionId: execution.id, simulationGeneration: execution.simulationGeneration,
+                organisationId: execution.organisationId, workspaceId: execution.workspaceId },
+              fence: lease, authorise: (time) => !signal.aborted && this.deps.authorisationCurrent(proof, time)
+            });
+          },
           toolLedger: executionToolLedger({
             execution, lease, signal, repository: this.deps.repository.toolInvocations, codecs: this.deps.codecs.toolLedger,
             compositions: this.deps.compositions, proof: () => this.advancementProof(execution),
@@ -319,7 +344,7 @@ export class ExecutionWorker {
     if (!current()) return "unavailable";
     if (signal.aborted) return signal.reason === leaseLost ? "stale_lease" : "unavailable";
     return this.deps.repository.persistCheckpoint(scope, input, lease,
-      () => current() && !signal.aborted && this.deps.authorisationCurrent(proof));
+      (time) => current() && !signal.aborted && this.deps.authorisationCurrent(proof, time));
   }
 
   private async advancementProof(execution: ExecutionRecord) {

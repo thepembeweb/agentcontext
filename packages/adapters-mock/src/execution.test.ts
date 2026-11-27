@@ -24,7 +24,7 @@ const authorise = () => true;
 function repositoryFixture(clock = { now: () => new Date(timestamp) }) {
   let nextId = 0;
   return new InMemoryExecutionRepository({
-    clock, generation: () => 1,
+    clock, generation: () => 1, modelResult: { safeParse: () => ({ success: false }) },
     ids: { next: (prefix) => `${prefix}-${++nextId}` }, checkpoint: { safeParse: () => ({ success: false }) }
   });
 }

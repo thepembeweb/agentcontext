@@ -60,6 +60,9 @@ export class DefaultModelGateway implements ModelGateway {
     const finish = (outcome: ModelOutcome) => this.finish(request, startedAt, attempts, outcome);
     if (!policy.success || !remaining.success) return finish(failure("invalid_request"));
     if (controls.signal?.aborted) return finish(failure("cancelled"));
+    if (controls.executionDeadlineMs !== undefined && !Number.isSafeInteger(controls.executionDeadlineMs)) {
+      return finish(failure("invalid_request"));
+    }
 
     const { modelConfiguration: model, executionLimits: pinned } = request.composition;
     const minimum = (field: keyof ModelLimits, ceiling = Infinity) =>
@@ -72,7 +75,8 @@ export class DefaultModelGateway implements ModelGateway {
 
     const provider = this.deps.providers.get(model.providerId);
     if (!provider) return finish(failure("provider_unavailable"));
-    const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, startedAt + duration, controls.signal);
+    const expiresAt = Math.min(startedAt + duration, controls.executionDeadlineMs ?? Infinity);
+    const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, expiresAt, controls.signal);
     try {
       const prepared = await deadline.run(() => this.prepare(request, ceiling));
       if ("kind" in prepared) return finish(prepared);
@@ -81,7 +85,7 @@ export class DefaultModelGateway implements ModelGateway {
         const permitted = this.permitAttempt(prepared.providerRequest, provider, budget);
         if ("kind" in permitted) return finish(permitted);
         deadline.check();
-        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget);
+        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard);
         attempts.push(result.metadata);
         deadline.check();
         const { outcome, retryAfterMs } = result;
@@ -159,16 +163,21 @@ export class DefaultModelGateway implements ModelGateway {
 
   private async dispatch(
     provider: ModelProviderAdapter, permitted: { request: ProviderModelRequest; exposure?: ModelExposure },
-    prepared: PreparedCall, deadline: ModelDeadline, attempt: number, budget: RemainingModelBudget
+    prepared: PreparedCall, deadline: ModelDeadline, attempt: number, budget: RemainingModelBudget,
+    dispatchGuard?: ModelCallControls["dispatchGuard"]
   ): Promise<{ outcome: ModelOutcome; metadata: ModelAttemptMetadata; retryAfterMs?: number | undefined }> {
     const startedAt = this.now();
     let outcome: ModelOutcome;
     let usage: ModelUsage | undefined;
     let retryAfterMs: number | undefined;
     try {
-      const raw = await deadline.run(() => provider.invoke(structuredClone(permitted.request), {
-        attempt, timeoutMs: deadline.remainingMs(), signal: deadline.signal
-      }));
+      const raw = await deadline.run(async () => {
+        const request = structuredClone(permitted.request);
+        const guard = dispatchGuard && await dispatchGuard();
+        const executionRemainingMs = guard?.();
+        const timeoutMs = deadline.check(executionRemainingMs ?? Infinity);
+        return provider.invoke(request, { attempt, timeoutMs, signal: deadline.signal });
+      });
       const parsed = this.deps.codecs.providerAttempt.safeParse(raw);
       const rawUsage = typeof raw === "object" && raw !== null && "usage" in raw ? raw.usage : undefined;
       const decodedUsage = this.deps.codecs.usage.safeParse(rawUsage);

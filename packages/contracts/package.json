@@ -9,6 +9,7 @@
     "./agent-composition": "./src/agent-composition.ts",
     "./model-gateway": "./src/model-gateway.ts",
     "./model-gateway-fixtures": "./src/model-gateway-fixtures.ts",
+    "./graph-runtime": "./src/graph-runtime.ts",
     "./execution": "./src/execution.ts"
   },
   "scripts": {

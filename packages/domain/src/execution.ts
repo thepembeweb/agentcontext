@@ -9,11 +9,31 @@ export const ExecutionStatuses = [
 ] as const;
 export const ExecutionFailureCodes = [
   "AGENT_UNAVAILABLE", "AUTHORIZATION_REVOKED", "EXECUTION_TIMEOUT", "HANDLER_FAILED", "EXECUTION_FAILED",
-  "CHECKPOINT_REQUIRED", "RECOVERY_UNSETTLED_USAGE", "UNRESOLVED_TOOL_INVOCATION"
+  "CHECKPOINT_REQUIRED", "RECOVERY_UNSETTLED_USAGE", "UNRESOLVED_TOOL_INVOCATION",
+  "UNSUPPORTED_GRAPH",
+  "INCOMPATIBLE_CHECKPOINT",
+  "INVALID_GRAPH_STATE",
+  "GRAPH_STEP_LIMIT",
+  "GRAPH_RECOVERY_LIMIT",
+  "MODEL_BUDGET_EXHAUSTED",
+  "MODEL_OUTCOME_UNAVAILABLE",
+  "MODEL_FAILURE",
+  "MODEL_REFUSAL",
+  "MODEL_INCOMPLETE",
+  "TOOL_BUDGET_EXHAUSTED",
+  "TOOL_OUTCOME_UNKNOWN",
+  "TOOL_RETRY_EXHAUSTED",
+  "INVALID_TOOL_RESPONSE",
+  "CHECKPOINT_PERSISTENCE_FAILED",
+  "EXECUTION_LEASE_LOST"
 ] as const;
 
 export type ExecutionStatus = (typeof ExecutionStatuses)[number];
 export type ExecutionFailureCode = (typeof ExecutionFailureCodes)[number];
+
+export class GraphExecutionError extends Error {
+  constructor(readonly code: ExecutionFailureCode) { super(code); }
+}
 
 export function isSuccessfulExecutionAdvance(status: ExecutionStatus): boolean {
   return status === "succeeded" || status === "waiting-human" || status === "waiting-tool";

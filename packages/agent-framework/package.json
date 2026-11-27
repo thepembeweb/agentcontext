@@ -13,6 +13,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agentcontext/contracts": "workspace:*",
+    "@agentcontext/domain": "workspace:*",
+    "@agentcontext/ports": "workspace:*",
+    "@langchain/langgraph-checkpoint": "1.2.3",
     "@langchain/langgraph": "1.0.1"
   },
   "devDependencies": {

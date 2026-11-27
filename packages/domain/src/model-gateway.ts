@@ -3,6 +3,18 @@ import type { CompositionSnapshot, ModelConfiguration, VersionedReference } from
 export type ModelJson = null | boolean | number | string | readonly ModelJson[] | ModelJsonObject;
 export interface ModelJsonObject { readonly [key: string]: ModelJson }
 
+export function canonicalJson(value: ModelJson): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  return "{" + Object.entries(value).sort(([a], [b]) => a < b ? -1 : Number(a !== b))
+    .map(([key, item]) => JSON.stringify(key) + ":" + canonicalJson(item)).join(",") + "}";
+}
+
+export async function sha256(value: string): Promise<string> {
+  const bytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export interface ModelToolCall {
   readonly id: string;
   readonly tool: VersionedReference;

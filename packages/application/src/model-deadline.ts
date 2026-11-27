@@ -35,9 +35,11 @@ export class ModelDeadline {
   get signal(): AbortSignal { return this.controller.signal; }
   remainingMs(): number { return this.expiresAt - this.clock.now().getTime(); }
 
-  check(): void {
-    if (this.remainingMs() <= 0) this.stop("timeout");
+  check(issueCeilingMs = Infinity): number {
+    const remaining = Math.min(this.remainingMs(), issueCeilingMs);
+    if (!(remaining > 0)) this.stop("timeout");
     if (this.interruption) throw this.interruption;
+    return remaining;
   }
 
   async run<T>(work: () => Promise<T>): Promise<T> {

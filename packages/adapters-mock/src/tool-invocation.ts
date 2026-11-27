@@ -70,6 +70,21 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     syntheticWriteEffects?: boolean;
   }) {}
 
+  isAdmitted(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, operationKey: string,
+    tool: ToolInvocationIntent["tool"], resource: ToolInvocationIntent["resource"], hash: string): boolean {
+    const entry = this.entry(authority.scope, receipt.invocationId);
+    const attempt = entry?.record.attempts.at(-1);
+    return !!entry && !!attempt && entry.record.status === "running" && entry.record.effect === "read-only" &&
+      entry.record.tool.id === tool.id && entry.record.tool.version === tool.version && entry.record.argumentsHash === hash &&
+      entry.record.resource?.id === resource?.id && entry.record.resource?.region === resource?.region &&
+      entry.record.idempotencyKey === operationKey && sameFence(authority.fence, receipt.fence) && sameReceipt(attempt, receipt);
+  }
+
+  canReadResult(scope: CheckpointScope, invocationId: string, resultRef: string): boolean {
+    const entry = this.entry(scope, invocationId);
+    return entry?.record.status === "succeeded" && entry.resultRef === resultRef;
+  }
+
   async ensureIntent(authority: ToolInvocationAuthority, intent: ToolInvocationIntent): ReturnType<ToolInvocationRepository["ensureIntent"]> {
     const execution = this.deps.execution(authority.scope);
     if (!execution) return { status: "unavailable" };

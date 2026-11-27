@@ -420,7 +420,7 @@ describe("M3.5 worker interruption and evidence", () => {
       let ordinal = 0;
       const repo = new InMemoryExecutionRepository({
         clock: env.clock, ids: { next: (prefix) => `${prefix}-${++ordinal}` },
-        generation: () => execution.simulationGeneration, checkpoint: executionCodecs.checkpointInput, syntheticWriteEffects: synthetic
+        generation: () => execution.simulationGeneration, checkpoint: executionCodecs.checkpointInput, modelResult: executionCodecs.modelResult, syntheticWriteEffects: synthetic
       });
       await repo.create(execution);
       return repo;

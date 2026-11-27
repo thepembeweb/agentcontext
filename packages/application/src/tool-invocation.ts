@@ -1,4 +1,4 @@
-import type { ModelJson, ToolDefinition } from "@agentcontext/domain";
+import { canonicalJson, sha256, type ToolDefinition } from "@agentcontext/domain";
 import {
   toolArgumentsHashAlgorithm, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
   type ToolInvocationInput, type ToolInvocationIntent, type ToolOutcomeEvidence
@@ -14,18 +14,6 @@ export interface ToolLedgerCodecs {
   readonly receipt: ExecutionDecoder<ToolAttemptReceipt>;
   readonly outcome: ExecutionDecoder<ToolAttemptOutcome>;
   readonly evidence: ExecutionDecoder<ToolOutcomeEvidence>;
-}
-
-function canonicalJson(value: ModelJson): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
-  return "{" + Object.entries(value).sort(([a], [b]) => a < b ? -1 : Number(a !== b))
-    .map(([key, item]) => JSON.stringify(key) + ":" + canonicalJson(item)).join(",") + "}";
-}
-
-async function sha256(value: string): Promise<string> {
-  const bytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function validRevision(revision: number): boolean {

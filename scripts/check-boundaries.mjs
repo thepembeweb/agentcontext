@@ -26,7 +26,7 @@ const allowedDependencies = {
     "@agentcontext/domain",
     "@agentcontext/ports"
   ],
-  "@agentcontext/agent-framework": [],
+  "@agentcontext/agent-framework": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api-client": ["@agentcontext/contracts"],
   "@agentcontext/application": [
     "@agentcontext/domain",

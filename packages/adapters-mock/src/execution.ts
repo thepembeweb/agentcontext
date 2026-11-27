@@ -4,22 +4,31 @@ import type {
   ModelCallAllowance, ModelCallSettlement
 } from "@agentcontext/domain/execution";
 import {
-  canReserveModelCall, claimExecutionRecord, executionBudgetSnapshot, executionCheckpointFormat, ExecutionCancellationPendingError,
+  GraphExecutionError, canReserveModelCall, claimExecutionRecord, executionBudgetSnapshot, executionCheckpointFormat, ExecutionCancellationPendingError,
   InvalidExecutionTransitionError, isSuccessfulExecutionAdvance, maxExecutionLeaseMs, nextExecutionRevision,
   nextFencingToken, transitionExecutionRecord
 } from "@agentcontext/domain/execution";
+import type { ModelResult } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type {
-  CheckpointMutation, CheckpointRepository, ExecutionLeaseRepository,
+  ExecutionGraphAccess, GraphPendingWrite, CheckpointMutation, CheckpointRepository, ExecutionLeaseRepository,
   ExecutionCancellationCommand, ExecutionHandler, ExecutionHandlerResult, ExecutionMutationResult,
   ExecutionBudgetMutation, ExecutionBudgetScope, ExecutionQueue, ExecutionQueueDelivery,
   ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
+export { SyntheticMetricsGateway } from "./synthetic-tool-gateway";
 export { SyntheticToolOperation } from "./synthetic-tool-operation";
 
 function copy<T>(value: T): T {
   return structuredClone(value);
+}
+
+function canonicalContent(data: unknown): string {
+  return JSON.stringify(data, (_key, value: unknown) =>
+      value !== null && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : Number(left !== right)))
+        : value);
 }
 
 function sameOutcome(left: ExecutionTerminalOutcome | null, right: ExecutionTerminalOutcome | null): boolean {
@@ -62,12 +71,15 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   private readonly starts = new Map<string, string>();
   private readonly leases = new Map<string, LeaseState>();
   private readonly checkpoints = new Map<string, Map<string, CheckpointChain>>();
+  private readonly graphWrites = new Map<string, GraphPendingWrite[]>();
+  private readonly modelOutcomes = new Map<string, { fingerprint: string; result: ModelResult }>();
   private observedTime = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly deps: {
     clock: Clock;
     ids: IdGenerator;
     generation: () => number;
+    modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     syntheticWriteEffects?: boolean;
   }) {
@@ -220,13 +232,17 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const commitTime = this.now();
     if (!this.owns(scope, fence, commitTime)) return "stale_lease";
     if (this.deadlineElapsed(execution, commitTime)) return "unavailable";
-    if (!authorise()) return "stale_authorisation";
+    if (!authorise(commitTime)) return "stale_authorisation";
     calls.set(modelCallId, reservation);
     accounting.revision = revision + 1;
     return "reserved";
   }
 
   async reconcileModelCall(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation> {
+    return this.settle(scope, modelCallId, settlement);
+  }
+
+  private settle(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): ExecutionBudgetMutation {
     const execution = this.executions.get(scope.executionId);
     const accounting = this.accounting.get(scope.executionId);
     if (!execution || !accounting || !this.matchesGeneration(execution, scope)) return "unavailable";
@@ -309,10 +325,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (data.graph.id !== graph.id || data.graph.version !== graph.version) return "incompatible";
     const namespaces = this.checkpoints.get(execution.id) ?? new Map<string, CheckpointChain>();
     const chain: CheckpointChain = namespaces.get(data.namespace) ?? { history: [], byId: new Map() };
-    const content = JSON.stringify(data, (_key, value: unknown) =>
-      value !== null && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : Number(left !== right)))
-        : value);
+    const content = canonicalContent(data);
     const existing = chain.byId.get(data.id);
     if (existing) return existing.content === content ? "unchanged" : "conflict";
     if (data.parentId !== (chain.history.at(-1)?.id ?? null)) return "conflict";
@@ -324,7 +337,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const commitTime = this.now();
     if (!this.owns(scope, fence, commitTime)) return "stale_lease";
     if (this.deadlineElapsed(execution, commitTime)) return "unavailable";
-    if (!authorise()) return "stale_authorisation";
+    if (!authorise(commitTime)) return "stale_authorisation";
     const record: ExecutionCheckpoint = {
       ...contentRecord, executionId: execution.id, organisationId: execution.organisationId, workspaceId: execution.workspaceId,
       simulationGeneration: execution.simulationGeneration, sequence, threadId: execution.id, createdAt: new Date(commitTime).toISOString(),
@@ -350,6 +363,112 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
 
   async listCheckpoints(scope: CheckpointScope, namespace: string): Promise<readonly ExecutionCheckpoint[]> {
     return this.inCheckpointScope(scope) ? copy(this.checkpoints.get(scope.executionId)?.get(namespace)?.history ?? []) : [];
+  }
+
+  /** Capabilities hold a proof and fence, never cached authorisation. All mutations below are synchronous. */
+  graphAccess(authority: ToolInvocationAuthority): ExecutionGraphAccess {
+    const { scope } = authority;
+    const check = () => {
+      const admission = this.toolAdvancement(authority);
+      if ("execution" in admission && admission.execution) return admission;
+      throw new GraphExecutionError(admission.status === "stale_authorisation" ? "AUTHORIZATION_REVOKED" :
+        admission.status === "stale_lease" ? "EXECUTION_LEASE_LOST" : "EXECUTION_TIMEOUT");
+    };
+    const chain = () => this.checkpoints.get(scope.executionId)?.get("");
+    const key = (id: string) => JSON.stringify([scope.executionId, scope.simulationGeneration, id]);
+    return {
+      check: () => { check(); },
+      timeAllowance: () => {
+        const { execution, time } = check();
+        const deadlineMs = Date.parse(execution.startedAt!) + execution.effectiveLimits.maxDurationMs;
+        return { deadlineMs, remainingMs: deadlineMs - time };
+      },
+      checkAdmission: (receipt, key, tool, resource, hash) => {
+        check();
+        if (!this.invocationState.isAdmitted(authority, receipt, key, tool, resource, hash)) {
+          throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+        }
+      },
+      checkResult: (id, ref) => {
+        check();
+        if (!this.invocationState.canReadResult(scope, id, ref)) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+      },
+      budget: () => this.view(check().execution).budget,
+      checkpoints: () => { check(); return copy(chain()?.history ?? []); },
+      checkpoint: (id) => {
+        check();
+        return copy(id === undefined ? chain()?.history.at(-1) ?? null : chain()?.byId.get(id)?.record ?? null);
+      },
+      pending: (id) => { check(); return copy(this.graphWrites.get(key(id)) ?? []); },
+      putPending: (id, writes) => {
+        const { execution } = check();
+        const history = chain();
+        if (!history?.byId.has(id)) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+        const prior = this.graphWrites.get(key(id)) ?? [];
+        const staged = [...prior];
+        for (const write of writes) {
+          if (!Number.isSafeInteger(write.index) || write.index < -4 || write.index >= 256 ||
+              !write.taskId || write.taskId.length > 128 || write.taskPath.length > 512 || !write.channel || write.channel.length > 256) {
+            throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+          }
+          const index = staged.findIndex((row) => row.taskId === write.taskId && row.index === write.index);
+          if (index >= 0 && canonicalContent(staged[index]) === canonicalContent(write)) continue;
+          if (history.history.at(-1)?.id !== id || (index >= 0 && write.index >= 0)) {
+            throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+          }
+          if (index >= 0) staged[index] = copy(write);
+          else staged.push(copy(write));
+        }
+        if (staged.length > 256 || !this.deps.checkpoint.safeParse({
+          id, namespace: "", parentId: null, formatVersion: 1, graph: execution.compositionSnapshot.graph,
+          state: staged, pendingWrites: []
+        }).success) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+        check();
+        this.graphWrites.set(key(id), staged);
+      },
+      modelOutcome: (id, fingerprint) => {
+        check();
+        const stored = this.modelOutcomes.get(key(id));
+        if (stored && stored.fingerprint !== fingerprint) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        if (!stored && this.accounting.get(scope.executionId)?.calls.has(id)) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        return copy(stored?.result ?? null);
+      },
+      completeModel: (id, fingerprint, input) => {
+        const { execution } = check();
+        const decoded = this.deps.modelResult.safeParse(input);
+        if (!decoded.success) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        const result = decoded.data;
+        if (!this.deps.checkpoint.safeParse({ id, namespace: "", parentId: null, formatVersion: 1,
+          graph: execution.compositionSnapshot.graph, state: result, pendingWrites: [] }).success) {
+          throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        }
+        const meta = result.metadata;
+        const pinned = execution.compositionSnapshot;
+        if (!/^[0-9a-f]{64}$/u.test(fingerprint) || !meta || meta.modelCallId !== id || meta.executionId !== execution.id ||
+            meta.workspaceId !== scope.workspaceId || meta.organisationId !== scope.organisationId ||
+            meta.agentProfileId !== execution.agentProfileId || meta.agentProfileVersionId !== pinned.agentProfileVersionId ||
+            meta.agentProfileVersion !== pinned.agentProfileVersion || meta.providerId !== pinned.modelConfiguration.providerId ||
+            meta.modelId !== pinned.modelConfiguration.modelId) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        const stored = this.modelOutcomes.get(key(id));
+        const entry = copy({ fingerprint, result });
+        if (stored) {
+          if (canonicalContent(stored) !== canonicalContent(entry)) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+          return;
+        }
+        // A settled accounting row by itself cannot authenticate a newly supplied response.
+        const reservation = this.accounting.get(execution.id)?.calls.get(id);
+        if (!reservation || reservation.settlement) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        const settlement = {
+          failure: result.outcome.kind === "failure" ? result.outcome.code : null,
+          attempts: result.attempts.map(({ attempt, usage }) => ({
+            attempt, tokens: usage?.totalTokens ?? null, costUsdMicros: usage?.costUsdMicros ?? null
+          }))
+        };
+        check();
+        if (this.settle(scope, id, settlement) !== "reconciled") throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        this.modelOutcomes.set(key(id), entry);
+      }
+    };
   }
 
   private storeTransition(updated: ExecutionRecord, finalCheck?: () => ExecutionMutationResult | null,
