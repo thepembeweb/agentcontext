@@ -15,3 +15,6 @@ AWS agents and Scouts reuse organisation-owned connectors via explicit workspace
 
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
+
+## Runtime recovery and isolation
+M3 introduces ModelGateway, worker/queue/checkpoint/lease ports and tool invocation ledger with replay-safe recovery; M4 adds approval-bound writes and reconciliation. Credentials resolved only in action plane; unknown non-idempotent effects never blindly retried. See [runtime infrastructure RFC](13-agent-runtime-execution-infrastructure.md).
