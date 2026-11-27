@@ -7,6 +7,8 @@
     ".": "./src/index.ts",
     "./openapi": "./src/openapi.ts",
     "./agent-composition": "./src/agent-composition.ts",
+    "./model-gateway": "./src/model-gateway.ts",
+    "./model-gateway-fixtures": "./src/model-gateway-fixtures.ts",
     "./execution": "./src/execution.ts"
   },
   "scripts": {
