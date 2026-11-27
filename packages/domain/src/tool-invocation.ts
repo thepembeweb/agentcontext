@@ -16,6 +16,21 @@ export interface ToolOccurrence {
   readonly ordinal: number;
 }
 
+export const maxInventoryScope = 8;
+
+export interface ToolResourceIdentity {
+  readonly id: string;
+  readonly region?: string | undefined;
+}
+
+export interface ToolInvocationResource extends ToolResourceIdentity {
+  /** Exact inventory result scope, separate from the single authority anchor. */
+  readonly members?: readonly ToolResourceIdentity[] | undefined;
+}
+
+export const toolResourceKey = (resource: ToolResourceIdentity) => JSON.stringify([resource.id, resource.region]);
+export const toolResourceMembersKey = (resource?: ToolInvocationResource) => resource?.members?.map(toolResourceKey);
+
 export interface ToolInvocationInput {
   readonly occurrence: ToolOccurrence;
   readonly checkpointId: string;
@@ -23,7 +38,7 @@ export interface ToolInvocationInput {
   readonly arguments: ModelJsonObject;
   readonly proposal?: { readonly modelCallId: string; readonly proposalId: string } | undefined;
   /** Trusted runtime resource selection, separate from model arguments. */
-  readonly resource?: { readonly id: string; readonly region?: string | undefined } | undefined;
+  readonly resource?: ToolInvocationResource | undefined;
 }
 
 export type ToolAttemptEvidence =

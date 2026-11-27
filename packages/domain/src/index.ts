@@ -21,3 +21,4 @@ export * from "./connector-scope";
 export * from "./aws-connector";
 export * from "./agent-composition";
 export * from "./model-gateway";
+export * from "./lambda-tools";

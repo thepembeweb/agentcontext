@@ -18,7 +18,7 @@ import {
   SharedDefinitionScopeDto, SkillDefinitionDto, ToolDefinitionDto
 } from "@agentcontext/contracts/agent-composition";
 import type { AuditEvent, RefineryRecord, RequestedExecutionLimits } from "@agentcontext/domain";
-import type { AccountRecord, AuthorisationWriteProof, Clock, CompositionDefinitions, DurableIdentityRepository, DurableIdentityState, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
+import type { AccountRecord, AuthorisationWriteProof, Clock, CompositionDefinitions, DurableIdentityRepository, DurableIdentityState, LambdaDataProvider, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import {
   InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
 } from "@agentcontext/adapters-mock/execution";
@@ -27,7 +27,7 @@ import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
 import { checkoutConnectorId, checkoutLambda, compositionSeed } from "./agent-composition";
-import { ToolConnectorDirectory, InMemoryAwsConnectors, SyntheticAwsProvider, InMemoryToolResults, SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
+import { ToolConnectorDirectory, InMemoryAwsConnectors, SyntheticAwsProvider, InMemoryToolResults, SyntheticMetricsAdapter, SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { AwsConnectorService } from "@agentcontext/application";
 import { AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput, AwsIdentityObservationDto, AwsRegionalObservationDto } from "@agentcontext/contracts";
 import { awsAccessProfile } from "@agentcontext/domain";
@@ -50,6 +50,7 @@ export interface DemoRuntimeOptions {
   executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   syntheticMetricsAdapter?: SyntheticMetricsAdapter;
+  syntheticLambdaData?: LambdaDataProvider;
   syntheticExternalId?: () => string;
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
@@ -281,7 +282,7 @@ async function buildState(
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
-    execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter);
+    execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
   const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? new ScriptedExecutionHandler();
   const executionService = new ExecutionService({
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),

@@ -10,7 +10,8 @@
     "./model-gateway": "./src/model-gateway.ts",
     "./model-gateway-fixtures": "./src/model-gateway-fixtures.ts",
     "./graph-runtime": "./src/graph-runtime.ts",
-    "./execution": "./src/execution.ts"
+    "./execution": "./src/execution.ts",
+    "./lambda-tools": "./src/lambda-tools.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

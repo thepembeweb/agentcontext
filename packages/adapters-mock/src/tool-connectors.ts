@@ -49,6 +49,7 @@ export class ToolConnectorDirectory implements CurrentToolConnectors {
       r.connectorId === id && grant.connectorId === id && r.providerResourceId === grant.providerResourceId
     ).map(row => ({
       connectorId: id, providerResourceId: row.providerResourceId,
+      ...(row.inventoryRevision !== undefined && { inventoryRevision: row.inventoryRevision }),
       capabilities: row.capabilities.filter(c => grant.capabilities.includes(c)),
       ...(row.regions || grant.regions ? { regions: (row.regions ?? []).filter(region => grant.regions?.includes(region)) } : {})
     })));

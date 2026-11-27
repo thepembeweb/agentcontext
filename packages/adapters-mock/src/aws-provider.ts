@@ -3,7 +3,7 @@ import type { AwsConnectionIdentity, AwsRegionalObservation, AwsVerificationProv
 
 export const syntheticCheckoutResource = Object.freeze({ id: awsLambdaId("000000000000", "eu-west-1", "checkout"), region: "eu-west-1" as const });
 
-const functions: Record<AwsRegion, readonly string[]> = {
+export const syntheticLambdaNames: Record<AwsRegion, readonly string[]> = {
   "eu-west-1": ["checkout", "payments"], "us-east-1": ["order-processing", "notification"], "us-west-2": ["archive"]
 };
 
@@ -65,7 +65,7 @@ export class SyntheticAwsProvider implements AwsVerificationProvider {
     const { accountId } = installation.identity;
     const value: AwsRegionalObservation = {
       region, probes: awsReadCapabilities.map(capability => ({ capability, outcome: "verified", reason: "VERIFIED" })),
-      resources: functions[region].map((name, index) => ({
+      resources: syntheticLambdaNames[region].map((name, index) => ({
         connectorId, accountId, name, region, providerResourceId: awsLambdaId(accountId, region, name),
         capabilities: index === 0 ? awsReadCapabilities : ["lambda:inventory", "lambda:configuration"]
       }))

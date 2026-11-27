@@ -1,13 +1,13 @@
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
-import { createDemoRuntime, demoOrganisation } from "@agentcontext/demo-runtime";
+import { createDemoRuntime, demoOrganisation, type DemoRuntimeState } from "@agentcontext/demo-runtime";
 import { vi } from "vitest";
 import type { SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
 import { awsAccessProfile } from "@agentcontext/domain";
 import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
-import type { ModelRequest, RequestedExecutionLimits } from "@agentcontext/domain";
+import type { ModelRequest, ProviderModelOutcome, RequestedExecutionLimits } from "@agentcontext/domain";
 import type { ExecutionHandler } from "@agentcontext/ports/execution";
-import type { ModelGateway, ModelScheduler } from "@agentcontext/ports";
+import type { LambdaDataProvider, ModelGateway, ModelScheduler } from "@agentcontext/ports";
 import { simulatedGraphHandler } from "./simulated-graph";
 
 type Run = Parameters<ExecutionHandler["execute"]>[0];
@@ -29,6 +29,9 @@ export async function fixture(options: {
   scheduler?: ModelScheduler;
   independent?: boolean;
   sessionRemainingMs?: number;
+  configure?: (state: DemoRuntimeState, advance: (ms: number) => void) => Promise<void>;
+  script?: (request: ModelRequest) => ProviderModelOutcome;
+  lambdaData?: LambdaDataProvider;
 
 } = {}) {
   let elapsed = 0;
@@ -42,11 +45,15 @@ export async function fixture(options: {
     requests.push(request);
     const scenario = request.modelCallId === "turn-1" ? options.first ?? "multiple-tools" : "structured";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
-    return createScriptedModelGateway({ clock, scheduler, assignments: [assignment] }).invoke(request, controls);
+    const scripted = options.script && { ...assignment, steps: [{ result: {
+      outcome: options.script(request), usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
+    } }] };
+    return createScriptedModelGateway({ clock, scheduler, assignments: [scripted || assignment] }).invoke(request, controls);
   } };
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
     syntheticMetricsAdapter: adapter,
+    ...(options.lambdaData && { syntheticLambdaData: options.lambdaData }),
     clock, hasher, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
     executionScheduler: scheduler, executionLeaseDurationMs: 100,
     executionCeilings: { maxSteps: 12, maxToolInvocations: 8, maxDurationMs: 1000, maxRetries: 1,
@@ -87,6 +94,7 @@ export async function fixture(options: {
     resourceId: "lambda-metrics", resourceType: "tool", subjectType: "user", subjectId: actor.principalId,
     effect: "allow", actions: ["tool:execute"], expiresAt: options.grantDuration ? new Date(clock.now().getTime() + options.grantDuration).toISOString() : null
   });
+  await options.configure?.(state, ms => { elapsed += ms; });
   const record = await state.executionService.create(actor, workspace, { agentProfileId });
   const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
     simulationGeneration: record.simulationGeneration };

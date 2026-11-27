@@ -1,15 +1,19 @@
 import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
 import { DefaultModelGateway } from "@agentcontext/application";
+import { LambdaLibraryAcknowledgementDto } from "@agentcontext/contracts/lambda-tools";
 import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
 import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } from "@agentcontext/domain";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
+import { lambdaToolSchema } from "./lambda-tools";
 import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {
   resolve(reference) {
-    if (reference.version !== 1) return null;
+    const library = lambdaToolSchema(reference.id, reference.version);
+    if (library || reference.version !== 1) return library;
     switch (reference.id) {
+      case "schema-lambda-library-ack": return LambdaLibraryAcknowledgementDto;
       case "schema-investigation-findings": return LambdaFindingsDto;
       case "schema-knowledge-response": return KnowledgeResponseDto;
       case "schema-lambda-metrics-input": return LambdaMetricsInputDto;

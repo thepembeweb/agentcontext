@@ -1,6 +1,6 @@
 import type { ModelJson, ModelJsonObject, ModelResult, ToolDefinition, VersionedReference } from "@agentcontext/domain";
 import type {
-  ExecutionBudgetSnapshot, ExecutionCheckpoint, ExecutionRecord, ToolAttemptOutcome, ToolAttemptReceipt, ToolInvocationInput
+  ExecutionBudgetSnapshot, ExecutionCheckpoint, ToolAttemptOutcome, ToolAttemptReceipt, ToolInvocationInput
 } from "@agentcontext/domain/execution";
 
 export interface GraphPendingWrite {
@@ -35,7 +35,7 @@ export interface ToolGatewayContext {
 }
 
 export interface ToolGateway {
-  selectResource(execution: ExecutionRecord, tool: VersionedReference): ToolInvocationInput["resource"] | null;
+  selectResource(context: ToolGatewayContext, tool: VersionedReference, args: ModelJsonObject): Promise<NonNullable<ToolInvocationInput["resource"]>>;
   supports(tool: ToolDefinition): boolean;
   eligible(context: ToolGatewayContext, tool: VersionedReference): Promise<boolean>;
   dispatch(context: ToolGatewayContext, request: {

@@ -83,7 +83,8 @@ export class InMemoryAwsConnectors implements AwsConnectorRepository {
     const r = this.get(id);
     if (!r) return undefined;
     const project = (row: AwsConfiguration["inventory"][number] | AwsConfiguration["shares"][number]["resources"][number]) =>
-      ({ connectorId: id, providerResourceId: row.providerResourceId, capabilities: row.capabilities, regions: [row.region] });
+      ({ connectorId: id, providerResourceId: row.providerResourceId, capabilities: row.capabilities, regions: [row.region],
+        ...("inventoryRevision" in row && { inventoryRevision: row.inventoryRevision }) });
     return { connector: { id, ownership: r.ownership, provider: "aws", status: r.status === "connected" ? "active" : "disabled" },
       connection: "synthetic", inventory: r.status === "connected" ? r.inventory.map(project) : [],
       shares: r.shares.map(s => ({ ...s, resources: awsVisibleResources(r, s.workspaceId).map(project) })) };

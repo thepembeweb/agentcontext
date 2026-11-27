@@ -1,6 +1,6 @@
 import type {
   CheckpointScope, ExecutionFence, ToolAttemptOutcome, ToolAttemptReceipt, ToolInvocationBudget, ToolInvocationIntent,
-  ToolInvocationRecord, ToolOutcomeEvidence, ToolRecoveryDecision
+  ToolInvocationRecord, ToolOccurrence, ToolOutcomeEvidence, ToolRecoveryDecision
 } from "@agentcontext/domain/execution";
 import type { ExecutionWriteGuard } from "./execution";
 
@@ -45,6 +45,7 @@ export interface ToolInvocationRepository {
 }
 
 export interface ExecutionToolLedger {
+  recordedIntent(occurrence: ToolOccurrence): Promise<ToolInvocationRecord | null>;
   ensureIntent(input: unknown): Promise<ToolIntentResult>;
   admitAttempt(invocationId: string, expectedRevision: number): Promise<ToolDispatchResult>;
   recordOutcome(receipt: ToolAttemptReceipt, expectedRevision: number, outcome: unknown): Promise<ToolOutcomeResult>;

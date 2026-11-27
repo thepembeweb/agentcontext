@@ -24,6 +24,7 @@ export interface CompositionRepository extends CompositionDefinitions {
 }
 
 export type CompositionConnectorResource = Pick<ConnectorResource, "connectorId" | "providerResourceId"> & {
+  readonly inventoryRevision?: number;
   readonly capabilities: readonly string[];
   readonly regions?: readonly string[];
 };

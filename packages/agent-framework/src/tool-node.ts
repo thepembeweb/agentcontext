@@ -77,9 +77,13 @@ export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: Ru
   const messages = [...state.messages];
   const links: ToolInvocationResultLink[] = [];
   for (const [ordinal, call] of state.outcome.calls.entries()) {
-    const resource = gateway.selectResource(run.execution, call.tool);
-    if (resource === null) return rejected("invalid");
-    const input = { occurrence: { namespace: "", nodeId: "tools", occurrence: "turn-" + state.turn, ordinal },
+    const occurrence = { namespace: "", nodeId: "tools", occurrence: "turn-" + state.turn, ordinal };
+    const context = await toolContext(run);
+    context.access.check();
+    const recorded = await run.toolLedger.recordedIntent(occurrence);
+    const resource = recorded ? recorded.resource : await gateway.selectResource(context, call.tool, call.arguments);
+    if (!resource) return rejected("invalid");
+    const input = { occurrence,
       checkpointId: parentId, tool: call.tool, arguments: call.arguments, resource,
       proposal: { modelCallId: call.modelCallId, proposalId: call.id } };
     const { value, link } = await resolveProposal(run, gateway, input, barrier);

@@ -41,5 +41,7 @@ M7: production threat model, operational security, revocation/rotation, monitori
 
 The [M3.8 simulated AWS connector implementation](../docs/milestone-3/m3.08-simulated-aws-connector.md) documents the cumulative five-second offline verification deadline, audited claim recovery, exclusive synthetic session expiry, regional inventory, share revisions and protected dispatch evidence.
 
+The [M3.9 Lambda tool library](../docs/milestone-3/m3.09-lambda-tool-library.md) consumes the verified connector directory through the protected gateway and documents exact tool versions, evidence semantics and replay.
+
 ## Workspace connector access modes
 Managed (default) uses explicitly shared organisation connectors; Independent uses workspace-owned provider-supported credentials. Both workspace types use the same resolver, policy and provider ports. Resource Groups optional; direct resource bindings supported. M2 adds mode and simulated knowledge connectors; M3 agent bindings and AWS simulation; live adapters M6. See [connector access modes](12-connector-access-modes.md).
