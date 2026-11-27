@@ -283,6 +283,7 @@ describe("M3.3 queue and worker", () => {
       }
     };
     const worker = new ExecutionWorker({
+      workerId: "test-worker", leaseDurationMs: 30_000,
       repository: runtime.state.executionRepository, queue, handler: runtime.state.executionHandler,
       authorisation: runtime.state.authorisation, agents: runtime.state.agents,
       authorisationCurrent: (proof) => runtime.state.identity.isAuthorisationProofCurrent(proof, time.clock),
@@ -422,7 +423,13 @@ describe("M3.3 queue and worker", () => {
     expect((await runtime.state.executionService.cancel(actor(), workspaceId, waitingTool.id)).status).toBe("cancelled");
 
     const resumed = await createExecution(runtime);
-    plans.set(resumed.id, { status: "waiting-human" });
+    plans.set(resumed.id, async ({ execution, persistCheckpoint }) => {
+      expect(await persistCheckpoint({
+        id: "waiting", namespace: "", parentId: null, graph: execution.compositionSnapshot.graph,
+        formatVersion: 1, state: { step: "waiting-human" }, pendingWrites: []
+      })).toBe("persisted");
+      return { status: "waiting-human" };
+    });
     await runtime.state.executionWorker.processNext();
     const waitingRecord = await runtime.state.executionRepository.findById(resumed.id);
     if (!waitingRecord) throw new Error("Waiting execution was not persisted");

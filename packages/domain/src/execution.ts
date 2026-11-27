@@ -1,12 +1,14 @@
 import type { CompositionSnapshot, RequestedExecutionLimits } from "./agent-composition";
 import type { ExecutionBudgetSnapshot } from "./execution-budget";
 export * from "./execution-budget";
+export * from "./execution-recovery";
 
 export const ExecutionStatuses = [
   "queued", "running", "waiting-human", "waiting-tool", "succeeded", "failed", "cancelled"
 ] as const;
 export const ExecutionFailureCodes = [
-  "AGENT_UNAVAILABLE", "AUTHORIZATION_REVOKED", "EXECUTION_TIMEOUT", "HANDLER_FAILED", "EXECUTION_FAILED"
+  "AGENT_UNAVAILABLE", "AUTHORIZATION_REVOKED", "EXECUTION_TIMEOUT", "HANDLER_FAILED", "EXECUTION_FAILED",
+  "CHECKPOINT_REQUIRED", "RECOVERY_UNSETTLED_USAGE"
 ] as const;
 
 export type ExecutionStatus = (typeof ExecutionStatuses)[number];
@@ -115,6 +117,13 @@ export function transitionExecutionRecord(
     terminalOutcome,
     revision
   };
+}
+
+export function claimExecutionRecord(current: ExecutionRecord, occurredAt: string): ExecutionRecord {
+  if (current.status !== "running") return transitionExecutionRecord(current, "running", occurredAt);
+  const revision = nextExecutionRevision(current, occurredAt);
+  if (!Number.isSafeInteger(current.workerAttempts + 1)) throw new Error("Execution attempt overflow");
+  return { ...current, updatedAt: occurredAt, revision, workerAttempts: current.workerAttempts + 1 };
 }
 
 export function effectiveExecutionLimits(

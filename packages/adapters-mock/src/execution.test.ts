@@ -19,10 +19,25 @@ const execution: ExecutionRecord = {
   budget: executionBudgetSnapshot(compositionSnapshot.executionLimits, [], 0), workerAttempts: 0,
   simulationGeneration: 1, terminalOutcome: null, revision: 1
 };
+const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
+const authorise = () => true;
+function repositoryFixture() {
+  let nextId = 0;
+  return new InMemoryExecutionRepository({
+    clock: { now: () => new Date(timestamp) }, generation: () => 1,
+    ids: { next: (prefix) => `${prefix}-${++nextId}` }, checkpoint: { safeParse: () => ({ success: false }) }
+  });
+}
+
+async function acquire(repository: InMemoryExecutionRepository) {
+  const result = await repository.acquireLease(scope, "worker", 100, authorise);
+  if (result.status !== "acquired") throw new Error("Execution lease was not acquired");
+  return result.lease;
+}
 
 describe("in-memory execution adapters", () => {
   it("rejects duplicate IDs and returns detached execution snapshots", async () => {
-    const repository = new InMemoryExecutionRepository();
+    const repository = repositoryFixture();
     expect(await repository.create(execution)).toBe("created");
     expect(await repository.create(execution)).toBe("duplicate");
     const detached = await repository.findById(execution.id);
@@ -32,50 +47,44 @@ describe("in-memory execution adapters", () => {
   });
 
   it("uses compare-and-set revisions for competing transitions", async () => {
-    const repository = new InMemoryExecutionRepository();
+    const repository = repositoryFixture();
     await repository.create(execution);
-    const results = await Promise.all([
-      repository.transition({
-        executionId: execution.id, simulationGeneration: 1, expectedRevision: 1,
-        status: "running", occurredAt: timestamp, terminalOutcome: null
-      }),
-      repository.transition({
-        executionId: execution.id, simulationGeneration: 1, expectedRevision: 1,
-        status: "failed", occurredAt: timestamp,
-        terminalOutcome: { status: "failed", code: "EXECUTION_FAILED", message: "Failed." }
-      })
-    ]);
+    const fence = await acquire(repository);
+    const command = {
+      ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp, terminalOutcome: null, fence, authorise
+    } as const;
+    const results = await Promise.all([repository.transition(command), repository.transition(command)]);
     expect(results.map(({ status }) => status).sort()).toEqual(["stale", "updated"]);
     const current = await repository.findById(execution.id);
     if (!current) throw new Error("Execution was not stored");
     const terminal = current.status === "running"
       ? await repository.transition({
         executionId: current.id, simulationGeneration: 1, expectedRevision: current.revision,
-        status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }
+        status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence
       })
       : { status: "updated" as const, execution: current };
     if (terminal.status !== "updated") throw new Error("Execution did not reach a terminal state");
     expect((await repository.transition({
       executionId: terminal.execution.id, simulationGeneration: 1, expectedRevision: terminal.execution.revision,
       status: "queued", occurredAt: timestamp, terminalOutcome: null
-    })).status).toBe("invalid_transition");
+    })).status).toBe("stale_lease");
   });
 
   it("checks the reservation guard before changing the ledger or returning a replay", async () => {
-    const repository = new InMemoryExecutionRepository();
-    const scope = { executionId: execution.id, simulationGeneration: execution.simulationGeneration };
+    const repository = repositoryFixture();
     const allowance = { maxTotalTokens: 1, maxCostUsdMicros: 1 };
     await repository.create(execution);
+    const fence = await acquire(repository);
     const claim = await repository.transition({
-      ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp, terminalOutcome: null
+      ...scope, expectedRevision: 1, status: "running", occurredAt: timestamp, terminalOutcome: null, fence, authorise
     });
     if (claim.status !== "updated") throw new Error("Execution was not claimed");
-    expect(await repository.reserveModelCall(scope, "call", allowance, () => false)).toBe("stale_authorisation");
+    expect(await repository.reserveModelCall(scope, "call", allowance, () => false, fence)).toBe("stale_authorisation");
     expect(await repository.findById(execution.id)).toEqual(claim.execution);
-    expect(await repository.reserveModelCall(scope, "call", allowance, () => true)).toBe("reserved");
+    expect(await repository.reserveModelCall(scope, "call", allowance, authorise, fence)).toBe("reserved");
     const reserved = await repository.findById(execution.id);
     expect(reserved).toMatchObject({ revision: claim.execution.revision, budget: { revision: 1 } });
-    expect(await repository.reserveModelCall(scope, "call", allowance, () => false)).toBe("stale_authorisation");
+    expect(await repository.reserveModelCall(scope, "call", allowance, () => false, fence)).toBe("stale_authorisation");
     expect(await repository.findById(execution.id)).toEqual(reserved);
   });
 
@@ -98,20 +107,23 @@ describe("in-memory execution adapters", () => {
     expect(await queue.receive()).toBeNull();
   });
 
-  it("commits only one terminal completion and recognises equivalent replays at the current revision", async () => {
-    const repository = new InMemoryExecutionRepository();
+  it("commits only one terminal completion and rejects replays after atomic lease release", async () => {
+    const repository = repositoryFixture();
     await repository.create(execution);
+    const fence = await acquire(repository);
     const claim = await repository.transition({
       executionId: execution.id, simulationGeneration: 1, expectedRevision: 1,
-      status: "running", occurredAt: timestamp, terminalOutcome: null
+      status: "running", occurredAt: timestamp, terminalOutcome: null, fence, authorise
     });
     if (claim.status !== "updated") throw new Error("Execution was not claimed");
     const completion = {
       executionId: execution.id, simulationGeneration: 1, expectedRevision: claim.execution.revision,
-      status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }
+      status: "succeeded", occurredAt: timestamp, terminalOutcome: { status: "succeeded", summary: "Complete." }, fence
     } as const;
     const results = await Promise.all([repository.transition(completion), repository.transition(completion)]);
-    expect(results.map(({ status }) => status).sort()).toEqual(["stale", "updated"]);
-    expect((await repository.transition({ ...completion, expectedRevision: claim.execution.revision + 1 })).status).toBe("unchanged");
+    expect(results.map(({ status }) => status).sort()).toEqual(["stale_lease", "updated"]);
+    const terminal = await repository.findById(execution.id);
+    expect((await repository.transition({ ...completion, expectedRevision: claim.execution.revision + 1 })).status).toBe("stale_lease");
+    expect(await repository.findById(execution.id)).toEqual(terminal);
   });
 });

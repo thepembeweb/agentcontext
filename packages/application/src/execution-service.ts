@@ -1,9 +1,9 @@
-import type { ExecutionRecord } from "@agentcontext/domain/execution";
+import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
 import { effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
-import type { ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
+import type { CheckpointRepository, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
 import type { CompositionValidator } from "./agent-composition";
 import type { AuditService } from "./audit";
 import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
@@ -29,24 +29,31 @@ export class ExecutionDispatchError extends Error {
 }
 
 export class ExecutionCancellationRegistry {
-  private readonly active = new Map<string, AbortController>();
+  private readonly active = new Map<string, Set<AbortController>>();
 
   register(executionId: string, controller: AbortController): void {
-    if (this.active.has(executionId)) throw new Error("Execution already has an active handler");
-    this.active.set(executionId, controller);
+    const controllers = this.active.get(executionId) ?? new Set<AbortController>();
+    controllers.add(controller);
+    this.active.set(executionId, controllers);
   }
 
   request(executionId: string): void {
-    this.active.get(executionId)?.abort();
+    for (const controller of this.active.get(executionId) ?? []) controller.abort();
   }
 
   release(executionId: string, controller: AbortController): void {
-    if (this.active.get(executionId) === controller) this.active.delete(executionId);
+    const controllers = this.active.get(executionId);
+    controllers?.delete(controller);
+    if (controllers?.size === 0) this.active.delete(executionId);
+  }
+
+  interruptAll(): void {
+    for (const id of this.active.keys()) this.request(id);
   }
 }
 
 interface ExecutionServiceDependencies {
-  readonly repository: ExecutionRepository;
+  readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
   readonly compositions: CompositionRepository;
   readonly validator: Pick<CompositionValidator, "pin">;
@@ -56,6 +63,8 @@ interface ExecutionServiceDependencies {
   readonly codecs: {
     readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
+    readonly checkpointNamespace: ExecutionDecoder<string>;
+    readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
   };
   readonly clock: Clock;
   readonly ids: IdGenerator;
@@ -148,7 +157,8 @@ export class ExecutionService {
 
   async get(actor: RequestActor, workspaceId: string, executionId: string): Promise<ExecutionRecord> {
     const execution = await this.deps.repository.findById(executionId);
-    if (!execution || execution.workspaceId !== workspaceId || execution.organisationId !== actor.organisationId) {
+    if (!execution || execution.workspaceId !== workspaceId || execution.organisationId !== actor.organisationId ||
+        execution.simulationGeneration !== this.deps.simulationGeneration()) {
       throw new ExecutionNotFoundError();
     }
     const resource = { id: execution.agentProfileId, workspaceId, type: "agent" as const };
@@ -156,7 +166,8 @@ export class ExecutionService {
     const initial = await this.deps.authorisation.evaluateWithValidity(request);
     if (!initial.decision.allowed) throw new ExecutionNotFoundError();
     const current = await this.deps.repository.findById(executionId);
-    if (!current || current.workspaceId !== workspaceId || current.organisationId !== actor.organisationId) {
+    if (!current || current.workspaceId !== workspaceId || current.organisationId !== actor.organisationId ||
+        current.simulationGeneration !== this.deps.simulationGeneration()) {
       throw new ExecutionNotFoundError();
     }
     const final = await this.deps.authorisation.evaluateWithValidity(request);
@@ -167,6 +178,25 @@ export class ExecutionService {
       throw new ExecutionNotFoundError();
     }
     return this.readRecord(current);
+  }
+
+  async listCheckpoints(actor: RequestActor, workspaceId: string, executionId: string, namespace = ""):
+    Promise<readonly ExecutionCheckpoint[]> {
+    const execution = await this.get(actor, workspaceId, executionId);
+    if (execution.principalId !== actor.principalId) throw new ExecutionNotFoundError();
+    const parsed = this.deps.codecs.checkpointNamespace.safeParse(namespace);
+    if (!parsed.success) throw new PlatformInvalidInputError("Invalid checkpoint namespace");
+    const history = await this.deps.repository.listCheckpoints({
+      executionId, workspaceId, organisationId: execution.organisationId, simulationGeneration: execution.simulationGeneration
+    }, parsed.data);
+    const checkpoints = history.map((item) => {
+      const decoded = this.deps.codecs.checkpoint.safeParse(item);
+      if (!decoded.success) throw new Error("Invalid execution checkpoint");
+      return decoded.data;
+    });
+    const current = await this.get(actor, workspaceId, executionId);
+    if (current.simulationGeneration !== execution.simulationGeneration) throw new ExecutionNotFoundError();
+    return checkpoints;
   }
 
   async list(actor: RequestActor, workspaceId: string): Promise<readonly ExecutionRecord[]> {
@@ -200,7 +230,8 @@ export class ExecutionService {
         authorise: () => this.deps.simulationGeneration() === simulationGeneration && this.deps.authorisationCurrent(proof)
       });
       if (result.status === "updated" || result.status === "unchanged") {
-        if (result.execution.status === "running" && result.execution.cancellationRequestedAt !== null) {
+        if (result.execution.status === "cancelled" ||
+            (result.execution.status === "running" && result.execution.cancellationRequestedAt !== null)) {
           this.deps.cancellations.request(executionId);
         }
         if (result.status === "updated") {
@@ -238,9 +269,9 @@ export class ExecutionService {
 
   async recoverQueued(): Promise<number> {
     const generation = this.deps.simulationGeneration();
-    const queued = await this.deps.repository.listRecoverableQueued(generation);
-    for (const execution of queued) await this.publish(execution);
-    return queued.length;
+    const recoverable = await this.deps.repository.listRecoverable(generation);
+    for (const execution of recoverable) await this.publish(execution);
+    return recoverable.length;
   }
 
   private async publish(execution: ExecutionRecord): Promise<void> {

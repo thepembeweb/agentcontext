@@ -3,6 +3,7 @@ import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/e
 import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
 import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
 import { ModelLimitsDto } from "./model-gateway";
+export * from "./execution-recovery";
 
 const identifier = z.string().min(1).max(128);
 const timestamp = z.string().datetime();

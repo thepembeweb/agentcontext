@@ -1,4 +1,5 @@
 import type {
+  CheckpointScope, ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFence, ExecutionLease, ExecutionScope,
   ExecutionQueueMessage, ExecutionRecord, ExecutionStatus, ExecutionTerminalOutcome,
   ModelCallAllowance, ModelCallSettlement
 } from "@agentcontext/domain/execution";
@@ -15,6 +16,7 @@ export interface ExecutionTransitionCommand {
   readonly occurredAt: string;
   readonly terminalOutcome: ExecutionTerminalOutcome | null;
   readonly authorise?: ExecutionWriteGuard;
+  readonly fence?: ExecutionFence;
 }
 
 export interface ExecutionCancellationCommand {
@@ -32,6 +34,8 @@ export type ExecutionMutationResult =
   | { readonly status: "not_found" }
   | { readonly status: "wrong_generation" }
   | { readonly status: "stale_authorisation" }
+  | { readonly status: "stale_lease" }
+  | { readonly status: "deadline_elapsed" }
   | { readonly status: "invalid_transition" }
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
@@ -40,24 +44,45 @@ export interface ExecutionRepository {
     Promise<"created" | "duplicate" | "stale_authorisation" | { readonly existing: ExecutionRecord }>;
   findById(executionId: string): Promise<ExecutionRecord | null>;
   listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]>;
-  listRecoverableQueued(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
+  listRecoverable(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
   transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult>;
+  rejectUnowned(command: Omit<ExecutionTransitionCommand, "status" | "fence" | "authorise" | "terminalOutcome">,
+    failure: { readonly status: "failed"; readonly code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE"; readonly message: string }):
+    Promise<ExecutionMutationResult>;
   requestCancellation(command: ExecutionCancellationCommand): Promise<ExecutionMutationResult>;
   /** Check the required IAM guard atomically with admission and budget revision advancement. */
   reserveModelCall(scope: ExecutionBudgetScope, modelCallId: string, allowance: ModelCallAllowance,
-    authorise: ExecutionWriteGuard): Promise<ExecutionBudgetMutation>;
+    authorise: ExecutionWriteGuard, fence: ExecutionFence): Promise<ExecutionBudgetMutation>;
   reconcileModelCall(scope: ExecutionBudgetScope, modelCallId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation>;
+  hasUnsettledModelCalls(scope: ExecutionBudgetScope): Promise<boolean>;
 }
 
 /** Accounting is scoped to one claimed execution and runtime generation. */
-export interface ExecutionBudgetScope {
-  readonly executionId: string;
-  readonly simulationGeneration: number;
-}
+export type ExecutionBudgetScope = ExecutionScope;
 
 export type ExecutionBudgetMutation =
   | "reserved" | "reconciled" | "unchanged" | "insufficient" | "conflict" | "invalid" | "unavailable"
-  | "authorisation_denied" | "stale_authorisation" | "revision_exhausted";
+  | "authorisation_denied" | "stale_authorisation" | "revision_exhausted" | "stale_lease";
+
+export interface ExecutionLeaseRepository {
+  acquireLease(scope: ExecutionScope, workerId: string, durationMs: number, authorise: ExecutionWriteGuard):
+    Promise<{ readonly status: "acquired"; readonly lease: ExecutionLease } |
+      { readonly status: "busy" | "unavailable" | "stale_authorisation" | "fence_exhausted" }>;
+  renewLease(fence: ExecutionFence, durationMs: number): Promise<ExecutionLease | null>;
+  releaseLease(fence: ExecutionFence): Promise<boolean>;
+  isLeaseCurrent(fence: ExecutionFence): Promise<boolean>;
+}
+
+export type CheckpointMutation = "persisted" | "unchanged" | "conflict" | "invalid" | "incompatible" |
+  "unavailable" | "stale_lease" | "authorisation_denied" | "stale_authorisation" | "sequence_exhausted";
+
+export interface CheckpointRepository {
+  persistCheckpoint(scope: CheckpointScope, input: ExecutionCheckpointInput, fence: ExecutionFence,
+    authorise: ExecutionWriteGuard): Promise<CheckpointMutation>;
+  findCheckpoint(scope: CheckpointScope, namespace: string, id: string): Promise<ExecutionCheckpoint | null>;
+  latestCheckpoint(scope: CheckpointScope, namespace: string): Promise<ExecutionCheckpoint | null>;
+  listCheckpoints(scope: CheckpointScope, namespace: string): Promise<readonly ExecutionCheckpoint[]>;
+}
 
 export interface ExecutionModelBudget {
   /** Only "reserved" admits a new logical call. Dispatch requires separate authorisation. */
@@ -90,5 +115,8 @@ export interface ExecutionHandler {
     readonly execution: ExecutionRecord;
     readonly signal: AbortSignal;
     readonly budget: ExecutionModelBudget;
+    readonly lease: ExecutionLease;
+    readonly checkpoint: ExecutionCheckpoint | null;
+    readonly persistCheckpoint: (input: ExecutionCheckpointInput) => Promise<CheckpointMutation>;
   }): Promise<ExecutionHandlerResult>;
 }
