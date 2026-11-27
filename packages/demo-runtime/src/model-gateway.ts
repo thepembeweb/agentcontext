@@ -1,7 +1,7 @@
 import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
 import { DefaultModelGateway } from "@agentcontext/application";
 import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
-import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto } from "@agentcontext/contracts/model-gateway-fixtures";
+import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } from "@agentcontext/domain";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
 import { compositionSeed } from "./agent-composition";
@@ -13,6 +13,7 @@ export const modelFixtureSchemas: ModelSchemaRegistry = {
       case "schema-investigation-findings": return LambdaFindingsDto;
       case "schema-knowledge-response": return KnowledgeResponseDto;
       case "schema-lambda-metrics-input": return LambdaMetricsInputDto;
+      case "schema-lambda-metrics-output": return SyntheticMetricsOutputDto;
       default: return null;
     }
   }

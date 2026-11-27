@@ -9,6 +9,7 @@ import type {
   AuthorisationWriteProof, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory,
   EvaluationDirectory, EvaluationTransactions
 } from "@agentcontext/ports";
+import { activeConnectorShare, matchesConnectorOwner } from "@agentcontext/domain";
 import { InMemoryIdentityStore } from "./identity-store";
 import { validateAccount } from "./accounts";
 
@@ -53,7 +54,8 @@ async function createChunks(document: KnowledgeDocument, revision: DocumentRevis
 export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
   private indexingFailureAfter: number | null = null;
 
-  constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState }) {
+  constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState },
+    private readonly agentConnectorVisible?: (workspace: Workspace, id: string) => boolean) {
     super();
     this.state.durable = durable ?? null;
   }
@@ -316,14 +318,10 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   private connectorVisible(workspaceId: string, connector: Connector): boolean {
     const workspace = this.state.workspaces.get(workspaceId);
-    if (!workspace || workspace.organisationId !== connector.ownership.organisationId) return false;
-    if (connector.ownership.type === "workspace") {
-      return workspace.connectorAccessMode === "independent" && connector.workspaceId === workspaceId &&
-        connector.ownership.workspaceId === workspaceId;
-    }
-    return workspace.connectorAccessMode === "managed" && [...this.state.connectorShares.values()].some((share) =>
-      share.organisationId === workspace.organisationId && share.workspaceId === workspaceId &&
-      share.connectorId === connector.id && share.status === "active");
+    if (!workspace || !matchesConnectorOwner(workspace, connector.ownership)) return false;
+    if (connector.ownership.type === "workspace") return connector.workspaceId === workspaceId;
+    return [...this.state.connectorShares.values()].some(share =>
+      activeConnectorShare(share, workspace.organisationId, workspaceId, connector.id));
   }
 
   readonly ingestion: IngestionDirectory = {
@@ -1418,7 +1416,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     if (grant.resourceType === "quick-note" &&
         this.state.quickNotes.get(grant.resourceId)?.workspaceId !== workspace.id) return "not_found";
     if (grant.resourceType === "connector" &&
-        this.state.connectors.get(grant.resourceId)?.workspaceId !== workspace.id) return "not_found";
+        this.state.connectors.get(grant.resourceId)?.workspaceId !== workspace.id &&
+        !this.agentConnectorVisible?.(workspace, grant.resourceId)) return "not_found";
     if (grant.resourceType === "knowledge-source" &&
         this.state.sources.get(grant.resourceId)?.workspaceId !== workspace.id) return "not_found";
     const actions = [...grant.actions].sort().join(",");

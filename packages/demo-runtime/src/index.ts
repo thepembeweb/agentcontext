@@ -26,7 +26,10 @@ import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
-import { compositionConnectors, compositionSeed } from "./agent-composition";
+import { metricsScope, compositionSeed } from "./agent-composition";
+import { SyntheticConnectorDirectory, InMemoryToolResults, SyntheticMetricsAdapter } from "@agentcontext/adapters-mock/execution";
+import { createToolGateway } from "./tool-gateway";
+import type { ToolGateway } from "@agentcontext/ports/execution";
 import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
 export * from "./browser-security";
@@ -41,8 +44,9 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
-  executionHandlerFactory?: (catalog: CompositionDefinitions) => ExecutionHandler;
+  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
+  syntheticMetricsAdapter?: SyntheticMetricsAdapter;
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
   bootstrapOwner?: AccountRecord;
@@ -99,7 +103,9 @@ async function buildState(
   currentGeneration: () => number
 ) {
   const snapshot = await repository.load();
-  const identity = new InMemoryPlatformStore({ repository, snapshot });
+  const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
+  const compositionConnectors: SyntheticConnectorDirectory = new SyntheticConnectorDirectory(
+    scenario === "new-organisation" ? [] : [metricsScope], identity.sources);
   if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
@@ -196,12 +202,25 @@ async function buildState(
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
+  const compositionRepository = new InMemoryCompositionRepository(compositionSeed);
+
   const resourceGrants = new ResourceGrantService({
+    hasAgentConnector: async (workspaceId, id) => {
+      const workspace = await identity.workspaces.findById(workspaceId);
+      return !!workspace && compositionConnectors.visible(workspace, id);
+    },
+    hasTool: async (workspaceId, id) => {
+      for (const agent of await agents.listByWorkspace(workspaceId)) {
+        const profile = await compositionRepository.findProfile(workspaceId, agent.id);
+        const version = profile?.currentVersionId && await compositionRepository.findProfileVersion(agent.id, profile.currentVersionId);
+        if (version && version.tools.some(b => b.tool.id === id)) return true;
+      }
+      return false;
+    },
     agents, knowledge: identity.knowledge, sources: identity.sources, workspaces: identity.workspaces, grants: identity.grants, transactions: identity,
     authorisation, clock: options.clock, ids, audit
   });
   const agentService = new AgentService(agents, identity.workspaces, authorisation, ids, identity, audit);
-  const compositionRepository = new InMemoryCompositionRepository(compositionSeed);
   const compositionValidator = new CompositionValidator({
     schema: AgentCompositionDto,
     catalogSchemas: {
@@ -222,10 +241,16 @@ async function buildState(
   });
   const executionQueue = new InMemoryExecutionQueue();
   const cancellations = new ExecutionCancellationRegistry();
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository) ?? new ScriptedExecutionHandler();
+  const protectedResults = new InMemoryToolResults();
+  const metricsAdapter = options.syntheticMetricsAdapter ?? new SyntheticMetricsAdapter();
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
+  const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+    iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
+    connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
+    execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter);
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? new ScriptedExecutionHandler();
   const executionService = new ExecutionService({
     repository: executionRepository,
     queue: executionQueue,
@@ -248,6 +273,7 @@ async function buildState(
     repository: executionRepository,
     queue: executionQueue,
     handler: executionHandler,
+    protectedContentCurrent: (e, time) => protectedResults.current(e, time),
     authorisation,
     authorisationCurrent,
     codecs: executionCodecs,
@@ -288,7 +314,7 @@ async function buildState(
   return {
     identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
-    executionHandler, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
+    executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     simulationGeneration
   };
 }

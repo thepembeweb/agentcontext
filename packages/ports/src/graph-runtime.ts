@@ -17,7 +17,7 @@ export interface ExecutionGraphAccess {
   /** Sample the exclusive UTC deadline and remaining duration at the authoritative fence/IAM check. */
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
-    resource: ToolInvocationInput["resource"], argumentsHash: string): void;
+    resource: ToolInvocationInput["resource"], argumentsHash: string): { firstAdmissionMs: number; nowMs: number };
   checkResult(invocationId: string, resultRef: string): void;
   budget(): ExecutionBudgetSnapshot;
   checkpoint(id?: string): ExecutionCheckpoint | null;
@@ -29,20 +29,18 @@ export interface ExecutionGraphAccess {
 }
 
 export interface ToolGatewayContext {
-  readonly execution: ExecutionRecord;
-  readonly check: () => void;
-  readonly checkAdmission: ExecutionGraphAccess["checkAdmission"];
-  readonly checkResult: ExecutionGraphAccess["checkResult"];
+  readonly access: ExecutionGraphAccess;
   readonly signal: AbortSignal;
-  readonly deadline: number;
+  readonly retainLate: (receipt: ToolAttemptReceipt, evidence: import("@agentcontext/domain/execution").ToolOutcomeEvidence) => Promise<unknown>;
 }
 
 export interface ToolGateway {
   selectResource(execution: ExecutionRecord, tool: VersionedReference): ToolInvocationInput["resource"] | null;
   supports(tool: ToolDefinition): boolean;
+  eligible(context: ToolGatewayContext, tool: VersionedReference): Promise<boolean>;
   dispatch(context: ToolGatewayContext, request: {
     readonly tool: VersionedReference; readonly arguments: ModelJsonObject; readonly resource: ToolInvocationInput["resource"];
     readonly receipt: ToolAttemptReceipt; readonly idempotencyKey: string;
   }): Promise<ToolAttemptOutcome>;
-  retrieve(context: ToolGatewayContext, invocationId: string, resultRef: string): ModelJson;
+  retrieve(context: ToolGatewayContext, invocationId: string, resultRef: string): Promise<ModelJson>;
 }

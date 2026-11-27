@@ -1,12 +1,10 @@
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
-import { SyntheticMetricsGateway } from "@agentcontext/adapters-mock/execution";
-import { LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
+import type { ToolGateway } from "@agentcontext/ports/execution";
 import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler } from "@agentcontext/ports";
 
 /** Server-only synthetic workload. Each provider assignment is bound to this exact logical request. */
-export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, scheduler?: ModelScheduler) {
-  const tools = new SyntheticMetricsGateway(LambdaMetricsInputDto, SyntheticMetricsOutputDto);
+export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler) {
   const model: ModelGateway = { invoke(request, controls) {
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";

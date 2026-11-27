@@ -1,0 +1,46 @@
+import type { ToolDefinition, VersionedReference } from "@agentcontext/domain";
+import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
+import type { ModelSchemaRegistry } from "@agentcontext/ports";
+import type { ExecutableTool, ReadToolAdapter } from "@agentcontext/ports/execution";
+
+const key = (ref: VersionedReference) => JSON.stringify([ref.id, ref.version]);
+export const sameToolVersion = (a: VersionedReference, b: VersionedReference) => a.id === b.id && a.version === b.version;
+
+export class ToolRegistry {
+  private readonly entries = new Map<string, ExecutableTool>();
+  private readonly adapters = new Map<string, ReadToolAdapter>();
+  constructor(entries: readonly ExecutableTool[], adapters: readonly ReadToolAdapter[], private readonly schemas: ModelSchemaRegistry) {
+    for (const adapter of adapters) {
+      if (this.adapters.has(adapter.id)) throw new Error("Duplicate tool adapter");
+      this.adapters.set(adapter.id, adapter);
+    }
+    for (const entry of entries) {
+      if (this.entries.has(key(entry.tool))) throw new Error("Duplicate executable tool");
+      this.entries.set(key(entry.tool), entry);
+    }
+  }
+  entry(tool: VersionedReference) {
+    const registration = this.entries.get(key(tool));
+    if (!registration) throw new ToolGatewayError([...this.entries.values()].some(e => e.tool.id === tool.id)
+      ? "UNSUPPORTED_VERSION" : "UNREGISTERED_TOOL");
+    return registration;
+  }
+  resolve(definition: ToolDefinition) {
+    if (definition.status !== "active") throw new ToolGatewayError("DISABLED_TOOL");
+    if (definition.sideEffect !== "read-only" || definition.capabilities.includes("external-write")) throw new ToolGatewayError("WRITE_DISABLED");
+    const entry = this.entry(definition);
+    const adapter = this.adapters.get(entry.adapterId);
+    if (!adapter) throw new ToolGatewayError("UNREGISTERED_TOOL");
+    const required = definition.connectorRequirement;
+    if (!required || required.providerId !== entry.provider || required.capabilities.length !== 1 ||
+        required.capabilities[0] !== entry.capability || adapter.capability !== entry.capability ||
+        definition.capabilities.length !== entry.capabilities.length ||
+        !definition.capabilities.every(c => entry.capabilities.includes(c))) throw new ToolGatewayError("CAPABILITY_SCOPE");
+    if (!sameToolVersion(entry.inputSchema, definition.inputSchema) || !sameToolVersion(entry.outputSchema, definition.outputSchema)) {
+      throw new ToolGatewayError("MISSING_SCHEMA");
+    }
+    const input = this.schemas.resolve(definition.inputSchema), output = this.schemas.resolve(definition.outputSchema);
+    if (!input || !output) throw new ToolGatewayError("MISSING_SCHEMA");
+    return { entry, input, output, adapter };
+  }
+}

@@ -24,6 +24,8 @@ export interface CreateGrant {
 export class ResourceGrantService {
   constructor(private readonly deps: {
     agents: AgentReader;
+    hasTool?: (workspaceId: string, toolId: string) => Promise<boolean>;
+    hasAgentConnector?: (workspaceId: string, connectorId: string) => Promise<boolean>;
     knowledge: KnowledgeDirectory;
     sources: SourceDirectory;
     workspaces: WorkspaceDirectory;
@@ -153,6 +155,7 @@ export class ResourceGrantService {
   }
 
   private async requireResource(workspaceId: string, type: ResourceType, id: string): Promise<ResourceScope> {
+    if (type === "tool" && await this.deps.hasTool?.(workspaceId, id)) return { resource: { id, workspaceId, type } };
     if (type === "agent") {
       const agent = (await this.deps.agents.listByWorkspace(workspaceId)).find((item) => item.id === id);
       if (agent) return { resource: { id: agent.id, workspaceId: agent.workspaceId, type } };
@@ -176,7 +179,7 @@ export class ResourceGrantService {
       if (note) return { resource: { id: note.id, workspaceId: note.workspaceId, type } };
     } else if (type === "connector") {
       const connector = await this.deps.sources.findConnector(workspaceId, id);
-      if (connector) return { resource: { id: connector.id, workspaceId, type } };
+      if (connector || await this.deps.hasAgentConnector?.(workspaceId, id)) return { resource: { id, workspaceId, type } };
     } else if (type === "knowledge-source") {
       const source = await this.deps.sources.findSource(workspaceId, id);
       if (source) return { resource: { id: source.id, workspaceId: source.workspaceId, type } };

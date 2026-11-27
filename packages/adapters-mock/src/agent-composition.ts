@@ -82,9 +82,20 @@ export class InMemoryCompositionRepository implements CompositionRepository {
     return read(this.skills.get(definitionKey(reference)));
   }
 
-  async findTool(reference: VersionedReference) {
+  private toolRevision = 0;
+  toolAccessRevision() { return this.toolRevision; }
+  setToolStatus(reference: VersionedReference, status: ToolDefinition["status"]) {
+    const definition = this.tools.get(definitionKey(reference));
+    if (!definition || this.toolRevision === Number.MAX_SAFE_INTEGER) throw new Error("Tool availability unavailable");
+    if (definition.status !== status) {
+      this.tools.set(definitionKey(reference), { ...definition, status });
+      this.toolRevision++;
+    }
+  }
+  readTool(reference: VersionedReference) {
     return read(this.tools.get(definitionKey(reference)));
   }
+  async findTool(reference: VersionedReference) { return this.readTool(reference); }
 
   async hasGraph(reference: VersionedReference) {
     return this.graphs.has(definitionKey(reference));

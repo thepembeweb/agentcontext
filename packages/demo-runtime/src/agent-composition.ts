@@ -3,7 +3,8 @@ import type {
   AgentComposition, AgentProfile, AgentProfileVersion, ArchetypeDefinition, DefinitionVersion,
   SkillDefinition, ToolDefinition, VersionedReference
 } from "@agentcontext/domain";
-import type { CompositionConnectorDirectory, CompositionConnectorResource } from "@agentcontext/ports";
+import type { CompositionConnectorResource } from "@agentcontext/ports";
+import { SyntheticConnectorDirectory, type SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
 import { demoOrganisation, demoOrganisationId } from "./fixtures";
 
 const workspaceId = "workspace-platform";
@@ -141,16 +142,14 @@ export const compositionSeed: CompositionSeed = {
   policies: [{ id: "policy-agent-defaults", scope: { type: "organisation", organisationId: demoOrganisationId } }]
 };
 
-export const compositionConnectors: CompositionConnectorDirectory = {
-  async findConnector(workspace, id) {
-    return workspace === workspaceId && id === connectorId ? {
-      id, provider: "aws", status: "active", ownership: { type: "organisation", organisationId: demoOrganisationId }
-    } : null;
-  },
-  async listConnectorResources(id) {
-    return id === connectorId ? [awsResource] : [];
-  },
-  async listSharedResources(workspace, id) {
-    return workspace === workspaceId && id === connectorId ? [awsResource] : [];
-  }
+export const metricsScope: SyntheticConnectorScope = {
+  connector: { id: connectorId, provider: "aws", status: "active", ownership: { type: "organisation", organisationId: demoOrganisationId } },
+  connection: "synthetic", inventory: [awsResource],
+  shares: [{ organisationId: demoOrganisationId, workspaceId, connectorId, status: "active", resources: [awsResource] }]
+};
+const fixtureDirectory = new SyntheticConnectorDirectory([metricsScope]);
+export const compositionConnectors = {
+  findConnector: fixtureDirectory.findConnector.bind(fixtureDirectory),
+  listConnectorResources: fixtureDirectory.listConnectorResources.bind(fixtureDirectory),
+  listSharedResources: fixtureDirectory.listSharedResources.bind(fixtureDirectory)
 };
