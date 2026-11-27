@@ -24,7 +24,7 @@ describe("remaining knowledge resource DTOs", () => {
   it("requires immutable dataset update versions and explicit run version pins", () => {
     const dataset = { name: "Dataset", description: "", cases: [{
       query: "query", relevanceLabels: [], expectedCitationRevisionIds: [],
-      expectedEvidenceAvailability: "insufficient", principalId: "user"
+      expectedEvidenceAvailability: "unavailable", principalId: "user"
     }] };
     expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 1 }).success).toBe(true);
     expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 0 }).success).toBe(false);
@@ -61,7 +61,7 @@ describe("remaining knowledge resource DTOs", () => {
         excerpt: "Example", lexicalScore: 0.5, vectorScore: null, fusionScore: null, rerankScore: null, rank: 1, citation }],
       [EvaluationDatasetDto, { ...common, name: "Checkout", description: "", version: 1,
         cases: [{ id: "case", query: "Why?", relevanceLabels: [{ documentId: "document", chunkId: null, relevance: 2 }],
-          expectedCitationRevisionIds: ["revision"], expectedEvidenceAvailability: "sufficient", principalId: "user" }],
+          expectedCitationRevisionIds: ["revision"], expectedEvidenceAvailability: "available", principalId: "user" }],
         createdBy: "user", createdAt: time }],
       [EvaluationRunDto, { ...common, datasetId: "dataset", datasetVersion: 1,
         retrievalConfiguration: { strategy: "hybrid", topK: 5 }, status: "completed",
@@ -133,7 +133,7 @@ describe("remaining knowledge resource DTOs", () => {
       query: "checkout", strategy: "hybrid", topK: 5, unknownFilter: "private"
     }).success).toBe(false);
     expect(RetrievalResponse.safeParse({
-      data: [], evidenceSufficiency: { status: "insufficient", supportingChunkCount: 0 },
+      data: [], evidenceAvailability: { status: "unavailable", supportingChunkCount: 0 },
       diagnostics: {
         authorizedDocumentCount: 0, eligibleChunkCount: 0, matchedChunkCount: 0, returnedResultCount: 0,
         filtersApplied: false, rerankingApplied: false

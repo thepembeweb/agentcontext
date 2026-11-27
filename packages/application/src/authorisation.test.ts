@@ -124,7 +124,7 @@ describe("policy authorisation service", () => {
     )).toBe("created");
     expect(await store.seedCollection({
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Collection", description: "",
-      tags: [], status: "active", createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
+      tags: [], status: "active", reviewIntervalDays: null, createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
     })).toBe(true);
     expect(await store.addGrant({
       id: "collection-deny", workspaceId: "knowledge", resourceType: "knowledge-collection", resourceId: "collection",

@@ -6,7 +6,7 @@ const testCase = (relevanceLabels: { documentId: string; chunkId: string | null;
   principalId: "user-1",
   relevanceLabels,
   expectedCitationRevisionIds: [],
-  expectedEvidenceAvailability: "sufficient" as const
+  expectedEvidenceAvailability: "available" as const
 });
 
 const result = (documentId: string, chunkId: string) => ({ documentId, chunkId });

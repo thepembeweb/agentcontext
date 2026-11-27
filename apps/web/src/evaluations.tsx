@@ -50,7 +50,7 @@ export function EvaluationsPanel({ client, workspace, userId }: {
   const [description, setDescription] = useState("");
   const [cases, setCases] = useState<CaseInput[]>([]);
   const [query, setQuery] = useState("");
-  const [availability, setAvailability] = useState<"sufficient" | "insufficient">("sufficient");
+  const [availability, setAvailability] = useState<"available" | "unavailable">("available");
   const [relevantDocumentId, setRelevantDocumentId] = useState("");
   const [relevance, setRelevance] = useState(3);
   const [editingDatasetId, setEditingDatasetId] = useState("");
@@ -126,9 +126,9 @@ export function EvaluationsPanel({ client, workspace, userId }: {
       <h4>Add or replace cases</h4>
       <label>Query<input maxLength={10000} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       <p>Evaluation principal: current user</p>
-      <label>Expected evidence<select value={availability}
-        onChange={(event) => setAvailability(event.target.value === "insufficient" ? "insufficient" : "sufficient")}>
-        <option value="sufficient">sufficient</option><option value="insufficient">insufficient</option>
+      <label>Expected evidence availability<select value={availability}
+        onChange={(event) => setAvailability(event.target.value === "unavailable" ? "unavailable" : "available")}>
+        <option value="available">available</option><option value="unavailable">unavailable</option>
       </select></label>
       <label>Relevant document ID (optional)<input maxLength={128} value={relevantDocumentId}
         onChange={(event) => setRelevantDocumentId(event.target.value)} /></label>

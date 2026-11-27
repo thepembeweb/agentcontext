@@ -81,7 +81,7 @@ export const demoGrants: readonly ResourceGrant[] = [{
 export const demoKnowledgeCollections: readonly KnowledgeCollection[] = [{
   id: "collection-checkout", organisationId: demoOrganisationId, workspaceId: "workspace-checkout",
   name: "Checkout Architecture", description: "Synthetic checkout architecture drafts.", tags: ["checkout"],
-  status: "active", createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp
+  status: "active", reviewIntervalDays: null, createdBy: "user-maya", createdAt: timestamp, updatedAt: timestamp
 }];
 
 export const demoKnowledgeDrafts: readonly { document: KnowledgeDocument; revision: DocumentRevision }[] = [{

@@ -14,6 +14,7 @@ test("shows knowledge freshness and the authorized seeded graph", async ({ page 
   await expect(page.getByRole("heading", { name: "Source freshness" })).toBeVisible();
   await expect(page.getByText("Checkout Architecture", { exact: true })).toBeVisible();
   await expect(page.getByText("Not published", { exact: true })).toBeVisible();
+  await expect(page.getByText("Published never · indexing not applicable").first()).toBeVisible();
   for (const journey of [
     "Managed enterprise:", "Independent developer:", "Organisation publication restriction:",
     "Connector revocation:", "Indexing failure and retry:"
@@ -63,7 +64,7 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   const targetDocumentId = searchData.data[0]?.documentId;
   if (!targetDocumentId) throw new Error("Published browser document was not returned by search");
   await expect(page.getByText(/Revision .* · chunk chunk-/)).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Evidence sufficient");
+  await expect(page.getByRole("status")).toContainText("Evidence available");
   await page.getByRole("button", { name: "Resolve exact citation" }).click();
   await expect(page.getByText(/Citation revalidated for revision/)).toBeVisible();
   await page.getByRole("button", { name: "Knowledge Evaluations", exact: true }).click();
@@ -80,7 +81,7 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   await page.getByRole("button", { name: "Save as new version" }).click();
   await page.getByRole("combobox", { name: "Dataset", exact: true }).selectOption({ label: "Browser evaluation (latest v2)" });
   await page.getByRole("combobox", { name: "Inspect/run version", exact: true }).selectOption("1");
-  await expect(page.getByText("publication · user-maya · sufficient")).toBeVisible();
+  await expect(page.getByText("publication · user-maya · available")).toBeVisible();
   await page.getByRole("combobox", { name: "Inspect/run version", exact: true }).selectOption("2");
   await page.getByRole("combobox", { name: "Strategy", exact: true }).selectOption("hybrid");
   await page.getByRole("button", { name: "Run evaluation" }).click();

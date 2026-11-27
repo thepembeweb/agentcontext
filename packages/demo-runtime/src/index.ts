@@ -2,7 +2,7 @@ import {
   InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, EvaluationService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
+  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
   AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
@@ -181,10 +181,12 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
   });
   const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
     authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
-    clock: options.clock, ids, audit });
+    accounts: identity.accounts, clock: options.clock, ids, audit });
   const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
     workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
+  const freshness = new KnowledgeFreshnessService({ knowledge, publications: identity.publication,
+    refinery: identity.refinery, sources: identity.sources, clock: options.clock });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit
@@ -193,7 +195,7 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
-  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
+  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
 }
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;

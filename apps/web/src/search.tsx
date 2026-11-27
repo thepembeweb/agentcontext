@@ -52,8 +52,9 @@ export function SearchPanel({ client, workspace }: { client: AgentContextApiClie
     <ErrorMessage error={search.error} />
     <ErrorMessage error={collections.error} />
     <ErrorMessage error={citation.error} />
-    {search.data && <p role="status">Evidence {search.data.evidenceSufficiency.status}
-      ({search.data.evidenceSufficiency.supportingChunkCount} supporting chunks).
+    {search.data && <p role="status">Evidence {search.data.evidenceAvailability.status}
+      ({search.data.evidenceAvailability.supportingChunkCount} supporting chunks; availability does not assess whether
+      the evidence answers the question).
       Authorized diagnostics: {search.data.diagnostics.authorizedDocumentCount} documents,{" "}
       {search.data.diagnostics.eligibleChunkCount} eligible chunks, {search.data.diagnostics.matchedChunkCount} matches.</p>}
     {search.data?.data.map((result) => <article className="card" key={result.chunkId}>

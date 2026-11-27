@@ -68,11 +68,25 @@ interface ChunkScores {
   vector: number | null;
 }
 
+interface ReferenceIds {
+  documentIds: ReadonlySet<string>;
+  revisionIds: ReadonlySet<string>;
+  chunkIds: ReadonlySet<string>;
+}
+
 interface RankedSearch {
   results: RetrievalResult[];
   authorizedDocumentCount: number;
   eligibleChunkCount: number;
   matchedChunkCount: number;
+}
+
+/** A consistent authorisation snapshot of every input to ranking and diagnostics. */
+interface EligibleCandidates {
+  documents: readonly KnowledgeDocument[];
+  publicationKeys: ReadonlySet<string>;
+  accessRevision: number;
+  signature: string;
 }
 
 export class RetrievalService {
@@ -92,8 +106,8 @@ export class RetrievalService {
     const ranked = await this.searchCore(actor, workspaceId, input, false);
     return {
       data: ranked.results,
-      evidenceSufficiency: {
-        status: ranked.results.length > 0 ? "sufficient" : "insufficient",
+      evidenceAvailability: {
+        status: ranked.results.length > 0 ? "available" : "unavailable",
         supportingChunkCount: ranked.results.length
       },
       diagnostics: {
@@ -114,50 +128,104 @@ export class RetrievalService {
 
   async getCitation(actor: RequestActor, workspaceId: string, documentId: string, revisionId: string,
     chunkId: string): Promise<KnowledgeCitation> {
-    const snapshot = await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
-    const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
-    if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
-    const document = authorized.documents.find((item) => item.id === documentId);
-    if (!document || document.status === "archived" || document.archivedAt !== null ||
-        document.searchableRevisionId !== revisionId) throw new PlatformNotFoundError("Citation not found");
-    const [publications, chunks] = await Promise.all([
-      this.deps.publications.listAllPublications(workspaceId),
-      this.deps.chunks.listChunks(workspaceId)
-    ]);
-    const chunk = chunks.find((item) => item.id === chunkId && item.workspaceId === workspaceId &&
-      item.documentId === documentId && item.revisionId === revisionId &&
-      item.collectionId === document.collectionId &&
-      publications.some((publication) => publication.workspaceId === workspaceId &&
-        publication.id === item.publicationId && publication.documentId === documentId &&
-        publication.revisionId === revisionId &&
-        (publication.status === "published" || publication.status === "superseded") &&
-        publication.indexingStatus === "indexed"));
-    if (!chunk) throw new PlatformNotFoundError("Citation not found");
-    const result = this.toResult(chunk, { lexical: 0, vector: null }, null, 1);
-    const [validated] = await this.revalidate(actor, workspaceId, snapshot.accessRevision, [result], false);
-    if (!validated) throw new PlatformNotFoundError("Citation not found");
-    return validated.citation;
+    // Historical citation continuity: the exact published revision and chunk stay resolvable while the
+    // publication is retained (published or superseded, indexed, not archived) and current workspace,
+    // resource, source and connector authorisation still permit access. Old citations are never
+    // redirected to newer revisions, and drafts or unindexed content are never exposed.
+    const resolve = async (): Promise<{ chunk: KnowledgeChunk; accessRevision: number } | null> => {
+      const snapshot = await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
+      const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
+      if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
+      const document = authorized.documents.find((item) => item.id === documentId);
+      if (!document || document.status === "archived" || document.archivedAt !== null) return null;
+      const [publications, chunks] = await Promise.all([
+        this.deps.publications.listAllPublications(workspaceId),
+        this.deps.chunks.listChunks(workspaceId)
+      ]);
+      const chunk = chunks.find((item) => item.id === chunkId && item.workspaceId === workspaceId &&
+        item.documentId === documentId && item.revisionId === revisionId &&
+        item.collectionId === document.collectionId &&
+        publications.some((publication) => publication.workspaceId === workspaceId &&
+          publication.id === item.publicationId && publication.documentId === documentId &&
+          publication.revisionId === revisionId &&
+          (publication.status === "published" || publication.status === "superseded") &&
+          publication.indexingStatus === "indexed"));
+      return chunk ? { chunk, accessRevision: snapshot.accessRevision } : null;
+    };
+    const first = await resolve();
+    if (!first) throw new PlatformNotFoundError("Citation not found");
+    const second = await resolve();
+    const currentRevision = await this.deps.knowledge.currentAccessRevision(actor, workspaceId);
+    if (!second || second.accessRevision !== first.accessRevision || currentRevision !== first.accessRevision ||
+        JSON.stringify(second.chunk) !== JSON.stringify(first.chunk)) {
+      throw new AuthorisationStateChangedError();
+    }
+    const chunk = first.chunk;
+    const excerpt = chunk.content.length > 5000 ? `${chunk.content.slice(0, 4997)}...` : chunk.content;
+    return { workspaceId: chunk.workspaceId, collectionId: chunk.collectionId, documentId: chunk.documentId,
+      revisionId: chunk.revisionId, chunkId: chunk.id, headingPath: [...chunk.headingPath], excerpt,
+      provenance: chunk.provenance.map((entry) => ({ ...entry })) };
   }
 
   private async searchCore(actor: RequestActor, workspaceId: string, input: RetrievalInput,
     preview: boolean): Promise<RankedSearch> {
+    // Rank, revalidate and re-snapshot; grant expiry changes the candidate signature without an
+    // access-revision bump, so eligibility changes trigger a bounded rerun before failing closed.
+    let candidates: EligibleCandidates | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const initial = candidates ?? await this.candidates(actor, workspaceId, preview);
+      candidates = null;
+      const ranked = await this.rank(workspaceId, initial, input);
+      try {
+        const validated = await this.revalidate(actor, workspaceId, initial.accessRevision, ranked.results, preview);
+        const final = await this.candidates(actor, workspaceId, preview);
+        if (final.signature === initial.signature && final.accessRevision === initial.accessRevision &&
+            validated.length === ranked.results.length) {
+          return { ...ranked, results: validated };
+        }
+        candidates = final;
+      } catch (error) {
+        if (!(error instanceof AuthorisationStateChangedError)) throw error;
+      }
+    }
+    throw new AuthorisationStateChangedError();
+  }
+
+  /** Captures the complete diagnostic candidate set under one authorisation evaluation. */
+  private async candidates(actor: RequestActor, workspaceId: string, preview: boolean): Promise<EligibleCandidates> {
     const snapshot = preview
       ? await this.deps.knowledge.previewAccessibleDocumentSnapshot(actor, workspaceId)
       : await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
-    const ranked = await this.rank(workspaceId, authorized.documents, input);
-    return {
-      ...ranked,
-      results: await this.revalidate(actor, workspaceId, snapshot.accessRevision, ranked.results, preview)
-    };
+    const publicationKeys = new Set((await this.deps.publications.listAllPublications(workspaceId))
+      .filter((item) => item.workspaceId === workspaceId &&
+        (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed")
+      .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
+    const signature = JSON.stringify({
+      documents: authorized.documents
+        .map((document) => [document.id, document.collectionId, document.status, document.archivedAt,
+          document.searchableRevisionId])
+        .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
+      publications: [...publicationKeys].sort()
+    });
+    return { documents: authorized.documents, publicationKeys, accessRevision: snapshot.accessRevision, signature };
   }
 
-  async accessibleReferenceIds(actor: RequestActor, workspaceId: string): Promise<{
-    documentIds: ReadonlySet<string>;
-    revisionIds: ReadonlySet<string>;
-    chunkIds: ReadonlySet<string>;
-  }> {
+  async accessibleReferenceIds(actor: RequestActor, workspaceId: string): Promise<ReferenceIds> {
+    return this.referenceIds(actor, workspaceId, false);
+  }
+
+  /**
+   * Historical authorised references: chunks of retained (published or superseded, indexed)
+   * publications of currently accessible documents, independent of the active searchable revision.
+   * Superseded content is not treated as revoked; actual permission loss still fails closed.
+   */
+  async historicalReferenceIds(actor: RequestActor, workspaceId: string): Promise<ReferenceIds> {
+    return this.referenceIds(actor, workspaceId, true);
+  }
+
+  private async referenceIds(actor: RequestActor, workspaceId: string, historical: boolean): Promise<ReferenceIds> {
     const snapshot = await this.deps.knowledge.previewAccessibleDocumentSnapshot(actor, workspaceId);
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
@@ -173,15 +241,15 @@ export class RetrievalService {
       throw new AuthorisationStateChangedError();
     }
 
-    const activeDocuments = new Map(finalAuthorized.documents
+    const eligibleDocuments = new Map(finalAuthorized.documents
       .filter((document) => document.status !== "archived" && document.archivedAt === null &&
-        document.searchableRevisionId !== null)
-      .map((document) => [document.id, document.searchableRevisionId!]));
+        (historical || document.searchableRevisionId !== null))
+      .map((document) => [document.id, document.searchableRevisionId]));
     const indexedPublications = new Set(publications.filter((item) => item.workspaceId === workspaceId &&
       (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed")
       .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
     const eligibleChunks = chunks.filter((chunk) =>
-      activeDocuments.get(chunk.documentId) === chunk.revisionId &&
+      (historical ? eligibleDocuments.has(chunk.documentId) : eligibleDocuments.get(chunk.documentId) === chunk.revisionId) &&
       chunk.workspaceId === workspaceId &&
       indexedPublications.has(`${chunk.documentId}\u0000${chunk.revisionId}\u0000${chunk.publicationId}`));
     return {
@@ -233,17 +301,14 @@ export class RetrievalService {
     });
   }
 
-  private async rank(workspaceId: string, documents: readonly KnowledgeDocument[], input: RetrievalInput): Promise<RankedSearch> {
-    const searchable = documents.filter((document) => document.status !== "archived" && document.archivedAt === null &&
+  private async rank(workspaceId: string, candidates: EligibleCandidates, input: RetrievalInput): Promise<RankedSearch> {
+    const searchable = candidates.documents.filter((document) => document.status !== "archived" && document.archivedAt === null &&
       document.searchableRevisionId !== null &&
       (!input.collectionIds?.length || input.collectionIds.includes(document.collectionId)) &&
       (!input.tags?.length || input.tags.every((tag) =>
         document.tags.some((documentTag) => documentTag.toLowerCase() === tag.toLowerCase()))));
     const published = new Map(searchable.map((document) => [document.id, document]));
-    const publicationKeys = new Set((await this.deps.publications.listAllPublications(workspaceId))
-      .filter((item) => item.workspaceId === workspaceId && (item.status === "published" || item.status === "superseded") &&
-        item.indexingStatus === "indexed")
-      .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
+    const publicationKeys = candidates.publicationKeys;
     const terms = tokenize(input.query);
     const queryVector = input.strategy === "lexical" ? null : embedText(input.query);
     const chunks = await this.deps.chunks.listChunks(workspaceId);

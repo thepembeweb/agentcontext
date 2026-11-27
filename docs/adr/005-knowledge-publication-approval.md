@@ -28,7 +28,16 @@ workspace owner status; it never bypasses publication permission. A single
 member does not relax these rules.
 
 Revalidate the effective policy and reviewer eligibility when approving and
-publishing. When policy tightening or a reviewer becoming ineligible invalidates
+publishing. Publication-time reviewer revalidation covers the reviewer's full
+originating knowledge provenance: an active user account, active workspace
+membership, collection and document permissions, publication permission,
+source-note restrictions and — for Refinery-derived documents — the Refinery
+session, its original ingestion job, the original source selection and
+snapshots, the connector resource scope, current workspace shares and the
+organisation connector policy, reusing the same provenance authorisation used
+for retrieval. Grant expiry is handled through proof validity deadlines and
+policy changes through access-revision fencing. When policy tightening or a
+reviewer becoming ineligible invalidates
 an unpublished approval, preserve and invalidate the approval, return the
 revision to awaiting review, and require a new eligible approval. Later policy
 relaxation does not reinstate it. Existing publications are not automatically

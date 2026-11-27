@@ -17,6 +17,7 @@ import {
   RefineryCreateInput, RefineryAnswerInput, RefineryAssessmentInput, RefineryConversionInput, RefineryResponse, RefineriesResponse,
   PublicationResponse, PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, RetrievalInput, RetrievalResponse,
   KnowledgeCitationResponse,
+  KnowledgeFreshnessResponse,
   EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse, EvaluationDatasetUpdateInput,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse,
   type Agent, type ApiErrorType, type CreateAgentInputType, type HealthResponseType
@@ -174,6 +175,11 @@ export class AgentContextApiClient {
     const response = await this.client.getCitation({ params: { id, documentId, revisionId, chunkId } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return KnowledgeCitationResponse.parse(response.body).data;
+  }
+  async getKnowledgeFreshness(id: string) {
+    const response = await this.client.getKnowledgeFreshness({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return KnowledgeFreshnessResponse.parse(response.body).data;
   }
   async listEvaluationDatasets(id: string) {
     const response = await this.client.listEvaluationDatasets({ params: { id } });

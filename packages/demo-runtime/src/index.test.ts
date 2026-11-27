@@ -43,7 +43,7 @@ describe("shared demo runtime", () => {
   const createManualDocument = async (runtime: Awaited<ReturnType<typeof createDemoRuntime>>,
     author: { principalId: string; organisationId: string; requestId: string }, title: string, slug: string, markdown: string) => {
     const collection = await runtime.state.knowledge.createCollection(author, "workspace-engineering",
-      { name: `${title} collection`, description: "", tags: [] });
+      { name: `${title} collection`, description: "", tags: [], reviewIntervalDays: null });
     return runtime.state.knowledge.createDocument(author, "workspace-engineering", {
       collectionId: collection.id, title, slug, description: "", tags: [], markdown, changeSummary: "Initial publication"
     });
@@ -207,7 +207,7 @@ describe("shared demo runtime", () => {
       service.prepareGenerate(actor, "workspace-engineering", session.session.id, session.version));
     const reviewed = await runtime.state.refinery.review(maya, "workspace-engineering", generated.session.id, generated.version);
     const collection = await runtime.state.knowledge.createCollection(maya, "workspace-engineering",
-      { name: "Sourced architecture", description: "", tags: [] });
+      { name: "Sourced architecture", description: "", tags: [], reviewIntervalDays: null });
     const derived = await runtime.state.refinery.convert(maya, "workspace-engineering", reviewed.session.id, {
       collectionId: collection.id, title: "Sourced checkout architecture", slug: "sourced-checkout-architecture",
       description: "", tags: [], changeSummary: "Refined source content", expectedVersion: reviewed.version
@@ -239,8 +239,11 @@ describe("shared demo runtime", () => {
       }
       return chunks;
     };
-    await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
-      { query: "checkout architecture", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+    // The mid-flight revocation triggers a rerun against the final authorised set:
+    // no stale derived results, counts or citations leak.
+    const reran = await runtime.state.retrieval.search(maya, "workspace-engineering",
+      { query: "checkout architecture", strategy: "lexical", topK: 10 });
+    expect(reran.some((result) => result.documentId === derived.id)).toBe(false);
 
     const manualResults = await runtime.state.retrieval.search(maya, "workspace-engineering",
       { query: "manually authored operational guidance", strategy: "lexical", topK: 10 });
@@ -276,13 +279,15 @@ describe("shared demo runtime", () => {
           resourceType: "knowledge-document", resourceId: document.id, subjectType: "user", subjectId: sam.principalId,
           actions: ["knowledge:read"], effect: "deny", expiresAt
         });
-        now = new Date(now.getTime() + 2000);
       }
       return chunks;
     };
+    // The denial lands mid-search: retrieval reruns and reports the denied state consistently.
     await expect(runtime.state.retrieval.search(sam, "workspace-engineering",
-      { query: "deterministic retrieval grant expiry", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+      { query: "deterministic retrieval grant expiry", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
 
+    // Expiry restores access purely through the injected clock, without an access-revision change.
+    now = new Date(now.getTime() + 2000);
     const results = await runtime.state.retrieval.search(sam, "workspace-engineering",
       { query: "deterministic retrieval grant expiry", strategy: "lexical", topK: 10 });
     expect(results.some((result) => result.documentId === document.id)).toBe(true);
@@ -330,8 +335,9 @@ describe("shared demo runtime", () => {
       }
       return chunks;
     };
+    // The mid-flight restriction triggers a rerun against the final authorised set.
     await expect(runtime.state.retrieval.search(maya, "workspace-checkout",
-      { query: "checkout retry timeout", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+      { query: "checkout retry timeout", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
     await expect(runtime.state.retrieval.search(maya, "workspace-checkout",
       { query: "checkout retry timeout", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
   });
@@ -356,8 +362,9 @@ describe("shared demo runtime", () => {
       }
       return chunks;
     };
+    // The mid-flight archive triggers a rerun against the final publication state.
     await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
-      { query: "searchable publication eligibility", strategy: "lexical", topK: 10 })).rejects.toThrow("Access state changed");
+      { query: "searchable publication eligibility", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
     await expect(runtime.state.retrieval.search(maya, "workspace-engineering",
       { query: "searchable publication eligibility", strategy: "lexical", topK: 10 })).resolves.toEqual([]);
   });

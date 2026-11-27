@@ -5,6 +5,7 @@ import type { AuditInput, AuditService } from "./audit";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 type Metadata = { name: string; description: string; tags: string[] };
+type CollectionMetadata = Metadata & { reviewIntervalDays: number | null };
 type DocumentInput = {
   title: string; slug: string; description: string; tags: string[]; markdown: string; changeSummary: string;
 };
@@ -109,13 +110,15 @@ export class KnowledgeService {
     return collection;
   }
 
-  async createCollection(actor: RequestActor, workspaceId: string, input: Metadata): Promise<KnowledgeCollection> {
+  async createCollection(actor: RequestActor, workspaceId: string, input: CollectionMetadata): Promise<KnowledgeCollection> {
     this.validateMetadata(input.name, input.description, input.tags, 100);
+    this.validateReviewInterval(input.reviewIntervalDays);
     const access = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:create" });
     const now = this.deps.clock.now().toISOString();
     const collection: KnowledgeCollection = {
       id: this.deps.ids.next("collection"), organisationId: actor.organisationId, workspaceId,
       name: input.name.trim(), description: input.description, tags: [...input.tags], status: "active",
+      reviewIntervalDays: input.reviewIntervalDays,
       createdBy: actor.principalId, createdAt: now, updatedAt: now
     };
     this.check(await this.deps.transactions.createCollection(collection,
@@ -123,12 +126,14 @@ export class KnowledgeService {
     return collection;
   }
 
-  async updateCollection(actor: RequestActor, workspaceId: string, collectionId: string, input: Metadata): Promise<KnowledgeCollection> {
+  async updateCollection(actor: RequestActor, workspaceId: string, collectionId: string, input: CollectionMetadata): Promise<KnowledgeCollection> {
     this.validateMetadata(input.name, input.description, input.tags, 100);
+    this.validateReviewInterval(input.reviewIntervalDays);
     await this.scope(actor, workspaceId, "knowledge:update");
     const previous = await this.collection(workspaceId, collectionId);
     const access = await this.authoriseWrite(actor, workspaceId, "knowledge:update", this.collectionScope(previous));
     const updated = { ...previous, name: input.name.trim(), description: input.description, tags: [...input.tags],
+      reviewIntervalDays: input.reviewIntervalDays,
       updatedAt: this.deps.clock.now().toISOString() };
     this.check(await this.deps.transactions.updateCollection(previous, updated,
       this.event(actor, workspaceId, "knowledge-collection:update", "knowledge-collection", collectionId), access, this.deps.clock), "updated");
@@ -392,6 +397,13 @@ export class KnowledgeService {
   private validateMetadata(name: string, description: string, tags: string[], maxName: number): void {
     if (!name.trim() || name.trim().length > maxName || description.length > 1000 || tags.length > 50 ||
         tags.some((tag) => !tag || tag !== tag.trim() || tag.length > 50)) throw new PlatformInvalidInputError("Invalid metadata");
+  }
+
+  private validateReviewInterval(reviewIntervalDays: number | null): void {
+    if (reviewIntervalDays !== null && (!Number.isInteger(reviewIntervalDays) ||
+        reviewIntervalDays < 1 || reviewIntervalDays > 3650)) {
+      throw new PlatformInvalidInputError("Invalid review interval");
+    }
   }
 
   private validateDocument(input: DocumentInput): void {

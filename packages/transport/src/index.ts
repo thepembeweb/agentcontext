@@ -4,7 +4,7 @@ import {
   AgentConflictError, AgentNotFoundError, AgentService, AuthenticationError, AuthenticationService, AuthorisationDeniedError,
   AuthorisationStateChangedError, CsrfError, DuplicateAgentError, InvalidAgentError, LoginThrottledError,
   PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, WorkspaceNotFoundError,
-  GovernanceService, IngestionService, KnowledgeService, PublicationService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, RetrievalService, EvaluationService, type RefineryExecution, type RequestActor
+  GovernanceService, IngestionService, KnowledgeService, PublicationService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, RetrievalService, EvaluationService, KnowledgeFreshnessService, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import type { IngestionJob, RefineryRecord } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
@@ -61,6 +61,7 @@ export interface TransportDependencies {
   refinery: () => Promise<RefineryService>;
   retrieval: () => Promise<RetrievalService>;
   evaluation: () => Promise<EvaluationService>;
+  freshness: () => Promise<KnowledgeFreshnessService>;
   runIngestion: (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => Promise<IngestionJob>;
   runRefinery: (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
     prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => Promise<RefineryRecord>;
@@ -80,7 +81,7 @@ const workspaceOperationsForConcurrency = new Set<Operation>([
   "listDocuments", "getDocument", "createDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
   "listPublicationReviews", "listDocumentPublications", "submitPublicationReview", "requestPublicationChanges",
   "approvePublicationReview", "publishReview", "archivePublication", "retryPublicationIndexing",
-  "searchKnowledge", "getCitation",
+  "searchKnowledge", "getCitation", "getKnowledgeFreshness",
   "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
   "listEvaluationRuns", "runEvaluation",
   "previewSource", "syncSource", "listSourceSnapshots",
@@ -119,7 +120,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...governanceOperations(deps),
       ...knowledgeOperations(deps.knowledge, deps.authentication),
       ...publicationOperations(deps.publication, deps.authentication),
-      ...retrievalOperations(deps.retrieval, deps.authentication),
+      ...retrievalOperations(deps.retrieval, deps.freshness, deps.authentication),
       ...evaluationOperations(deps.evaluation, deps.authentication),
       ...sourceOperations(deps.sources, deps.authentication),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),

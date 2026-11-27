@@ -7,8 +7,9 @@ import {
 import type {
   Claim, EvaluationCase, EvaluationDataset, EvaluationRun, Evidence, IngestionJob, KnowledgeChunk,
   ConnectorResource, ConnectorWorkspaceShare, IngestionOutput, KnowledgeCitation, KnowledgeSource, PublicConnector, Publication, PublicationReview, QuickNote, RefinementSession, RefineryRecord,
-  RetrievalDiagnostics, RetrievalEvidenceSufficiency, RetrievalMetrics, RetrievalResult, RetrievalSearchResponse, SourceSelection, SourceSnapshot
+  RetrievalDiagnostics, RetrievalEvidenceAvailability, RetrievalMetrics, RetrievalResult, RetrievalSearchResponse, SourceSelection, SourceSnapshot
 } from "@agentcontext/domain";
+import type { KnowledgeDocumentFreshness } from "@agentcontext/domain";
 import { DocumentRevisionDto } from "./knowledge";
 import { PublicationPolicyDto } from "./identity";
 
@@ -282,10 +283,10 @@ export const RetrievalInput = z.object({
   tags: z.array(z.string().trim().min(1).max(50)).max(50).optional(),
   rerank: z.boolean().optional()
 }).strict();
-export const RetrievalEvidenceSufficiencyDto = z.object({
-  status: z.enum(["sufficient", "insufficient"]),
+export const RetrievalEvidenceAvailabilityDto = z.object({
+  status: z.enum(["available", "unavailable"]),
   supportingChunkCount: z.number().int().nonnegative()
-}).strict() satisfies z.ZodType<RetrievalEvidenceSufficiency>;
+}).strict() satisfies z.ZodType<RetrievalEvidenceAvailability>;
 export const RetrievalDiagnosticsDto = z.object({
   authorizedDocumentCount: z.number().int().nonnegative(),
   eligibleChunkCount: z.number().int().nonnegative(),
@@ -296,7 +297,7 @@ export const RetrievalDiagnosticsDto = z.object({
 }).strict() satisfies z.ZodType<RetrievalDiagnostics>;
 export const RetrievalResponse = z.object({
   data: z.array(RetrievalResultDto),
-  evidenceSufficiency: RetrievalEvidenceSufficiencyDto,
+  evidenceAvailability: RetrievalEvidenceAvailabilityDto,
   diagnostics: RetrievalDiagnosticsDto
 }).strict() satisfies z.ZodType<RetrievalSearchResponse>;
 export const KnowledgeCitationResponse = z.object({ data: KnowledgeCitationDto }).strict();
@@ -306,7 +307,7 @@ export const EvaluationCaseDto = z.object({
   relevanceLabels: z.array(z.object({
     documentId: id, chunkId: id.nullable(), relevance: z.number().int().min(0).max(3)
   }).strict()).max(1000),
-  expectedCitationRevisionIds: ids, expectedEvidenceAvailability: z.enum(["sufficient", "insufficient"]),
+  expectedCitationRevisionIds: ids, expectedEvidenceAvailability: z.enum(["available", "unavailable"]),
   principalId: id
 }).strict() satisfies z.ZodType<EvaluationCase>;
 
@@ -343,3 +344,27 @@ export const EvaluationDatasetResponse = z.object({ data: EvaluationDatasetDto }
 export const EvaluationDatasetsResponse = z.object({ data: z.array(EvaluationDatasetDto) }).strict();
 export const EvaluationRunResponse = z.object({ data: EvaluationRunDto }).strict();
 export const EvaluationRunsResponse = z.object({ data: z.array(EvaluationRunDto) }).strict();
+
+export const KnowledgeFreshnessSourceDto = z.object({
+  sourceId: id,
+  lastSuccessfulSyncAt: timestamp.nullable(),
+  latestSnapshotId: id.nullable(),
+  latestSnapshotCapturedAt: timestamp.nullable(),
+  publishedSnapshotIds: ids,
+  hasNewerSourceMaterial: z.boolean()
+}).strict();
+export const KnowledgeDocumentFreshnessDto = z.object({
+  documentId: id,
+  title,
+  status: z.enum(["draft", "in-review", "published", "archived"]),
+  publishedRevisionId: id.nullable(),
+  searchableRevisionId: id.nullable(),
+  publishedAt: timestamp.nullable(),
+  indexingStatus: z.enum(IndexingStatuses).nullable(),
+  hasUnpublishedDraft: z.boolean(),
+  reviewIntervalDays: z.number().int().min(1).max(3650).nullable(),
+  reviewDueAt: timestamp.nullable(),
+  reviewOverdue: z.boolean(),
+  source: KnowledgeFreshnessSourceDto.nullable()
+}).strict() satisfies z.ZodType<KnowledgeDocumentFreshness>;
+export const KnowledgeFreshnessResponse = z.object({ data: z.array(KnowledgeDocumentFreshnessDto) }).strict();

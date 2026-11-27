@@ -20,14 +20,30 @@ authorisation revision, then rechecks workspace, collection, document and
 source-note access after ranking. Refinery citations also revalidate the
 session's current and original ingestion scopes, including original connector
 resources, current shares and organisation Independent-connector policy. A
-changed access revision fails the request closed; final publication/indexing
-state and exact chunk identity are checked before citation data is returned.
-These checks are batched by document and ingestion job, not performed once per
-chunk. The dedicated citation endpoint resolves a specific document, published
-revision and chunk, and returns not-found for missing or inaccessible
-references. Evaluation reference IDs use the same source-provenance checks.
-Responses report sufficiency as `sufficient` only when at least one authorized
-result is returned; the supporting chunk count is the returned result count.
+changed access revision fails the request closed. Eligibility can also change
+without a revision bump — most notably when a time-limited grant expires — so
+retrieval compares the complete diagnostic candidate set (authorised documents
+plus retained indexed publications) before and after ranking and revalidation:
+when it changed, the whole search reruns against the final set, and a bounded
+number of unstable reruns fails closed. Results, authorised document counts,
+eligible and matched chunk counts, ranking metadata and citations therefore
+always describe one consistent final authorisation evaluation; authorisation
+stays batched by document and ingestion job, not per chunk.
+New searches retrieve only each document's active searchable revision. The
+dedicated citation endpoint separates historical citation eligibility from
+search eligibility: it resolves the exact requested published revision and
+chunk — including superseded revisions — while the publication remains retained
+(published or superseded and indexed, not archived), the document is not
+archived, and the caller's current workspace, resource, source and connector
+authorisation still permits access. It never redirects an old citation to a
+newer revision and never exposes drafts or unindexed content; missing or
+inaccessible references return not-found. Evaluation reference IDs use the same
+source-provenance checks.
+Responses report evidence availability as `available` only when at least one
+authorized result is returned; the supporting chunk count is the returned result
+count. Availability records only that authorized evidence was retrieved — it is
+not a semantic judgement that the evidence suffices to answer the question;
+semantic sufficiency assessment is deferred to the M3 Knowledge Assistant.
 Retrieval diagnostics expose only counts after authorization and filtering:
 eligible authorized documents, eligible indexed chunks, query matches and
 returned results. Optional deterministic reranking is a local lexical heuristic:
@@ -40,8 +56,16 @@ are never presented as live relevance.
 Workspace switcher, collections list/editor/version history, Quick Notes tags, source setup and sync status, refinery interview/review, publication queue, search results with citations, evaluation dashboard, graph explorer. Empty/loading/error/denied states. Markdown sanitisation and safe links.
 The Knowledge overview reports source sync state and last successful sync time,
 plus each accessible document's latest publication and active searchable
-revision state. It deliberately reports lifecycle status rather than inventing a
-freshness threshold; synthetic sources are not polled externally. The seeded
+revision state. A dedicated freshness endpoint extends this per document with
+the publication timestamp, indexing state, newer unpublished drafts, an
+optional per-collection review interval with its deterministic due date, and —
+for Refinery-derived documents — the latest known source snapshot compared by
+content hash against the snapshots the published revision was refined from.
+Source changes, unpublished edits and indexing failures are reported as
+distinct signals, all computed from locally synchronised snapshots and the
+injected clock; synthetic sources are not polled externally. When newer source
+material exists, the overview offers authorised members a path into a new
+refinement session from the latest ingestion. The seeded
 Graph Explorer derives collections, documents, tags and recorded Quick Note or
 Refinery provenance only from currently authorized collection and document
 lists. It clears cached graph data on access loss, exposes revision provenance,
@@ -187,11 +211,18 @@ Datasets and runs require workspace permission management access, but every case
 is constrained to the authenticated current user; organisation membership does
 not authorize selecting another principal. Dataset creation and updates validate
 expected document, chunk and revision identifiers against one batched
-current-access snapshot. Cases use non-auditing retrieval preview, and runs audit
-the initiating user rather than a synthetic or impersonated principal. Stored
-dataset versions and runs are revalidated before return; inaccessible protected
-references cause affected history or results to be withheld without identifying
-which resource is restricted.
+current-access snapshot of the active searchable corpus. Cases use non-auditing
+retrieval preview, and runs audit the initiating user rather than a synthetic or
+impersonated principal. Inspection of stored dataset versions and runs is
+validated against historical authorised references instead: a reference stays
+inspectable while its document remains accessible to the caller and its
+publication remains retained (published or superseded and indexed), so a
+replacement publication does not revoke existing evaluation history. Running a
+stored dataset executes retrieval against the current corpus — superseded label
+revisions surface as `unexpected-revision` failures rather than hiding the
+dataset. Actual permission loss (grant revocation or expiry, connector share
+revocation, archived publications) still withholds affected history or results
+without identifying which resource is restricted.
 
 Metric definitions are explicit and deterministic: Precision@k divides unique
 relevant retrieved targets by fixed k; Recall@k divides those targets by all
@@ -234,13 +265,20 @@ Import synthetic Confluence source, identify missing timeout rationale, intervie
 - [x] M2-003: Revalidate permission snapshots, source provenance, publication state and exact citation chunks before returning retrieval results; cover grant-expiry, connector-revocation and organisation-policy races.
 - [x] M2-004: Run evaluations as the current principal, validate protected labels and revalidate stored records.
 - [x] M2-005: Use fixed-k metrics, deduplicate document credit and cover edge cases with hand-calculated tests.
-- [x] M2-006: Add collection/tag filters, sufficiency and authorized diagnostics, exact citation retrieval and optional deterministic reranking.
+- [x] M2-006: Add collection/tag filters, evidence availability and authorized diagnostics, exact citation retrieval and optional deterministic reranking.
 - [x] M2-007: Recheck reviewer eligibility at publication, preserve and invalidate stale approvals, and require a fresh approval from another eligible reviewer; cover membership removal, account suspension, grant revocation and expiry in mock and simulated HTTP tests.
 - [x] M2-008: Add stable synthetic Confluence page/page-tree resources and verify explicit scope plus end-to-end source revocation in both runtime modes.
 - [x] M2-009: Add immutable dataset versions and inspection, explicitly version-pinned run history, strategy comparison, metric summaries, and documented retrieval-only RAGAS compatibility boundaries.
 - [x] M2-010: Add freshness, permission-aware seeded graph exploration and navigation walkthroughs for the remaining flagship demo journeys.
+- [x] M2-F01: Rerun or fail retrieval closed when the diagnostic candidate set changes mid-search, including grant expiry without an access-revision change; diagnostics, ranking metadata and citations reflect the final authorised set.
+- [x] M2-F02: Resolve exact historical published-revision citations subject to retention and current authorisation; never redirect to newer revisions or expose drafts; cover replacement, revocation, archiving, expiry and cross-workspace denial.
+- [x] M2-F03: Keep evaluation datasets and runs inspectable through historical authorised references after replacement publications while failing closed on actual permission loss.
+- [x] M2-F04: Validate the reviewer's complete originating provenance (identity, membership, permissions, Refinery session, ingestion job, source, connector scope, shares and organisation policy) at publication time, invalidating approvals while preserving history.
+- [x] M2-F05: Extend the Knowledge overview with deterministic source-aware freshness (snapshots, syncs, publication time, review interval, drafts, indexing) and a path to refine newer source material.
+- [x] M2-F06: Rename retrieval evidence reporting to evidence availability; semantic sufficiency is deferred to the M3 Knowledge Assistant.
+- [x] M2-F07: Final acceptance evidence recorded on the pull request.
 - [ ] Run required Linux and Windows hosted CI and obtain independent final approval.
 
-This interim checklist is not M2 acceptance. M2-008 and M2-009 are complete
-locally. M2-010 is also complete locally; hosted Linux/Windows CI and
-independent final approval remain outstanding.
+M2-001 through M2-010 and the close-out findings M2-F01 through M2-F06 are
+complete locally in both runtime modes. Hosted Linux/Windows CI evidence and
+independent final approval remain outstanding before merge.

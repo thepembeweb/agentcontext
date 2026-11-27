@@ -19,6 +19,7 @@ export * from "./refinery";
 export * from "./publication";
 export * from "./retrieval";
 export * from "./evaluation";
+export * from "./freshness";
 
 export class WorkspaceNotFoundError extends Error {}
 export class DuplicateAgentError extends Error {}

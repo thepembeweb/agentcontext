@@ -1,7 +1,7 @@
 import type { KnowledgeDocument, Permission, Publication, PublicationApproval, PublicationReview } from "@agentcontext/domain";
 import type {
-  AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, MembershipRepository, OrganisationRepository,
-  PublicationDirectory, PublicationTransactions, ResourceScope, WorkspaceDirectory
+  AccountRepository, AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, MembershipRepository,
+  OrganisationRepository, PublicationDirectory, PublicationTransactions, ResourceScope, WorkspaceDirectory
 } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
 import type { AuditAction, AuditService } from "./audit";
@@ -12,7 +12,7 @@ export class PublicationService {
   constructor(private readonly deps: {
     reader: PublicationDirectory; transactions: PublicationTransactions; knowledge: KnowledgeService;
     authorisation: AuthorisationService; workspaces: WorkspaceDirectory; organisations: OrganisationRepository;
-    memberships: MembershipRepository; clock: Clock; ids: IdGenerator; audit: AuditService;
+    memberships: MembershipRepository; accounts: AccountRepository; clock: Clock; ids: IdGenerator; audit: AuditService;
   }) {}
 
   async list(actor: RequestActor, workspaceId: string): Promise<readonly PublicationReview[]> {
@@ -100,12 +100,31 @@ export class PublicationService {
     }
     if (reviewerEligible) {
       const reviewer = { ...actor, principalId: approval.reviewerId };
-      try {
-        const reviewProof = await this.reviewerAccess(reviewer, document);
-        proof = this.combine(publisherProof, reviewProof);
-      } catch (error) {
-        if (!(error instanceof PlatformConflictError)) throw error;
+      const [account, membership] = await Promise.all([
+        this.deps.accounts.findById(approval.reviewerId),
+        this.deps.memberships.findByWorkspaceAndUser(workspaceId, approval.reviewerId)
+      ]);
+      if (!account || account.user.status !== "active" || account.user.organisationId !== document.organisationId ||
+          membership?.status !== "active") {
         reviewerEligible = false;
+      } else {
+        try {
+          const reviewProof = await this.reviewerAccess(reviewer, document);
+          // Publication-time reviewer revalidation covers the full originating provenance chain by
+          // reusing the retrieval authorisation path: workspace, collection, document and source-note
+          // permissions plus Refinery session, ingestion job, original source selection and snapshots,
+          // connector resource scope, current workspace shares and organisation connector policy.
+          const provenance = await this.deps.knowledge.previewAccessibleDocumentSnapshot(reviewer, workspaceId);
+          if (provenance.accessRevision !== reviewProof.revision) throw new AuthorisationStateChangedError();
+          if (!provenance.documents.some((item) => item.id === document.id)) {
+            reviewerEligible = false;
+          } else {
+            proof = this.combine(publisherProof, reviewProof);
+          }
+        } catch (error) {
+          if (!(error instanceof PlatformConflictError)) throw error;
+          reviewerEligible = false;
+        }
       }
     }
     if (!reviewerEligible) {

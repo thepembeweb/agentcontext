@@ -210,7 +210,8 @@ describe("in-memory platform transactions", () => {
       [audit("knowledge-create", "knowledge")], null);
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: ["checkout"], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: ["checkout"], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     expect(await store.seedCollection(collection)).toBe(true);
     expect(await store.seedCollection({ ...collection, id: "other", name: "architecture" })).toBe(false);
@@ -248,7 +249,8 @@ describe("in-memory platform transactions", () => {
     const accessRevision = await store.access.current();
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: [], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: [], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     expect(await store.createCollection(collection, audit("stale", "knowledge"), proof(accessRevision - 1), clock)).toBe("stale_authorisation");
     const results = await Promise.all([
@@ -291,7 +293,8 @@ describe("in-memory platform transactions", () => {
       membership("knowledge-owner", "knowledge", "owner", "owner"), [audit("knowledge-create", "knowledge")], null);
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: [], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: [], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     await store.seedCollection(collection);
     const document = {

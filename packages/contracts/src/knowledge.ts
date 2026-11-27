@@ -8,6 +8,7 @@ const tags = z.array(z.string().trim().min(1).max(50)).max(50);
 export const KnowledgeCollectionDto = z.object({
   id, organisationId: id, workspaceId: id, name: z.string().trim().min(1).max(100),
   description: z.string().max(1000), tags, status: z.enum(KnowledgeCollectionStatuses),
+  reviewIntervalDays: z.number().int().min(1).max(3650).nullable(),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp
 }).strict();
 
@@ -32,7 +33,8 @@ export const DocumentRevisionDto = z.object({
 export const CollectionInput = z.object({
   name: KnowledgeCollectionDto.shape.name,
   description: KnowledgeCollectionDto.shape.description,
-  tags
+  tags,
+  reviewIntervalDays: z.number().int().min(1).max(3650).nullable().default(null)
 }).strict();
 
 export const CreateDocumentInput = z.object({

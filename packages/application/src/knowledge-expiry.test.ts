@@ -47,7 +47,7 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     await store.changeMemberRole("workspace", "member", role, clock.now(), event("role"), null);
   }
   const collection: KnowledgeCollection = { id: "collection", organisationId: "org", workspaceId: "workspace",
-    name: "Collection", description: "", tags: [], status: "active", createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
+    name: "Collection", description: "", tags: [], status: "active", reviewIntervalDays: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   const document: KnowledgeDocument = { id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection",
     title: "Document", slug: "document", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision",
     publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null,
@@ -100,7 +100,7 @@ describe("knowledge grant expiry at commit", () => {
       const held = store.hold(gate);
       const beforeAudit = await store.audit.listByOrganisation("org");
       const pending = operation === "update collection" ? service.updateCollection(actor, "workspace", "collection", {
-        name: "Changed", description: "", tags: []
+        name: "Changed", description: "", tags: [], reviewIntervalDays: null
       }) : operation === "archive collection" ? service.archiveCollection(actor, "workspace", "collection")
         : operation === "save document" ? service.saveDocument(actor, "workspace", "document", {
           title: "Document", slug: "document", description: "", tags: [], markdown: "draft",
@@ -121,7 +121,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("editor", [grant("allow", "knowledge:update")]);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start + 1000);
     release();
@@ -148,7 +148,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("viewer", [grant("early", "knowledge:update"), later]);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start + 1000);
     release();
@@ -160,7 +160,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("editor", []);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start - 1);
     release();
@@ -170,7 +170,7 @@ describe("knowledge grant expiry at commit", () => {
 
   it("keeps explicit deny ahead of both role and grant allowances", async () => {
     const { service, actor } = await setup("editor", [grant("allow", "knowledge:update"), grant("deny", "knowledge:update", "deny")]);
-    await expect(service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] }))
+    await expect(service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null }))
       .rejects.toBeInstanceOf(AuthorisationDeniedError);
   });
 

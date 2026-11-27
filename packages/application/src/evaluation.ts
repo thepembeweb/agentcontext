@@ -89,7 +89,7 @@ export class EvaluationService {
     await this.requireWorkspace(workspaceId);
     await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
     const datasets = await this.deps.reader.listDatasets(workspaceId);
-    const accessible = await this.accessibleDatasetVersions(actor, workspaceId, datasets);
+    const accessible = await this.accessibleDatasetVersions(actor, workspaceId, datasets, "historical");
     return datasets.filter((dataset) => accessible.has(datasetVersionKey(dataset)));
   }
 
@@ -98,7 +98,7 @@ export class EvaluationService {
     await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
     const versions = await this.deps.reader.listDatasetVersions(workspaceId, datasetId);
     if (versions.length === 0) throw new PlatformNotFoundError("Evaluation dataset not found");
-    const accessible = await this.accessibleDatasetVersions(actor, workspaceId, versions);
+    const accessible = await this.accessibleDatasetVersions(actor, workspaceId, versions, "historical");
     if (accessible.size !== versions.length) throw new PlatformNotFoundError("Evaluation dataset not found");
     return versions;
   }
@@ -112,7 +112,7 @@ export class EvaluationService {
     const datasets = [...new Map(datasetsByRun.filter((dataset): dataset is EvaluationDataset => dataset !== null)
       .map((dataset) => [datasetVersionKey(dataset), dataset])).values()];
     const accessible = await this.accessibleDatasetVersions(actor, workspaceId,
-      datasets.filter((dataset): dataset is EvaluationDataset => dataset !== null));
+      datasets.filter((dataset): dataset is EvaluationDataset => dataset !== null), "historical");
     return runs.filter((run) => accessible.has(datasetVersionKey({ id: run.datasetId, version: run.datasetVersion })));
   }
 
@@ -182,7 +182,9 @@ export class EvaluationService {
     }
     const dataset = await this.deps.reader.findDataset(workspaceId, input.datasetId, input.datasetVersion);
     if (!dataset) throw new PlatformNotFoundError("Evaluation dataset not found");
-    if (!(await this.accessibleDatasetVersions(actor, workspaceId, [dataset])).has(datasetVersionKey(dataset))) {
+    // Running executes retrieval against the current corpus; dataset access uses historical
+    // authorised references so superseded label targets are not treated as revoked.
+    if (!(await this.accessibleDatasetVersions(actor, workspaceId, [dataset], "historical")).has(datasetVersionKey(dataset))) {
       throw new PlatformNotFoundError("Evaluation dataset not found");
     }
     const createdAt = this.deps.clock.now().toISOString();
@@ -190,9 +192,9 @@ export class EvaluationService {
     for (const testCase of dataset.cases) {
       const retrieved = await this.deps.retrieval.preview(actor, workspaceId,
         { query: testCase.query, strategy: input.strategy, topK: input.topK });
-      const failureCategory = testCase.expectedEvidenceAvailability === "sufficient" && retrieved.length === 0
+      const failureCategory = testCase.expectedEvidenceAvailability === "available" && retrieved.length === 0
         ? "missing-evidence"
-        : testCase.expectedEvidenceAvailability === "insufficient" && retrieved.length > 0
+        : testCase.expectedEvidenceAvailability === "unavailable" && retrieved.length > 0
           ? "unexpected-evidence"
           : retrieved.length > 0 && testCase.expectedCitationRevisionIds.length > 0 &&
               !retrieved.some((result) => testCase.expectedCitationRevisionIds.includes(result.revisionId))
@@ -235,7 +237,7 @@ export class EvaluationService {
           item.expectedCitationRevisionIds.length > 100 ||
           new Set(item.expectedCitationRevisionIds).size !== item.expectedCitationRevisionIds.length ||
           item.expectedCitationRevisionIds.some((id) => !id || id.length > 128) ||
-          !["sufficient", "insufficient"].includes(item.expectedEvidenceAvailability)) {
+          !["available", "unavailable"].includes(item.expectedEvidenceAvailability)) {
         throw new PlatformInvalidInputError("Invalid evaluation case");
       }
       if (item.principalId !== actor.principalId) throw new PlatformInvalidInputError("Invalid evaluation case");
@@ -243,14 +245,17 @@ export class EvaluationService {
   }
 
   private async accessibleDatasetVersions(actor: RequestActor, workspaceId: string,
-    datasets: readonly EvaluationDataset[]): Promise<ReadonlySet<string>> {
-    const references = await this.deps.retrieval.accessibleReferenceIds(actor, workspaceId);
+    datasets: readonly EvaluationDataset[], mode: "active" | "historical"): Promise<ReadonlySet<string>> {
+    const references = mode === "historical"
+      ? await this.deps.retrieval.historicalReferenceIds(actor, workspaceId)
+      : await this.deps.retrieval.accessibleReferenceIds(actor, workspaceId);
     return new Set(datasets.filter((dataset) => dataset.workspaceId === workspaceId &&
       dataset.cases.every((testCase) => this.caseIsAccessible(actor, testCase, references))
     ).map(datasetVersionKey));
   }
 
   private async casesAreAccessible(actor: RequestActor, workspaceId: string, cases: readonly CaseInput[]): Promise<boolean> {
+    // Authoring validates against the active searchable corpus, unlike historical inspection.
     const references = await this.deps.retrieval.accessibleReferenceIds(actor, workspaceId);
     return cases.every((testCase) => this.caseIsAccessible(actor, testCase, references));
   }

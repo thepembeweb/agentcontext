@@ -25,6 +25,7 @@ import {
   PublicationReviewVersionInput, PublicationChangeRequestInput, PublicationResponse,
   RetrievalInput, RetrievalResponse,
   KnowledgeCitationResponse,
+  KnowledgeFreshnessResponse,
   EvaluationDatasetInput, EvaluationDatasetResponse, EvaluationDatasetsResponse,
   EvaluationDatasetUpdateInput, EvaluationDatasetVersionParams,
   EvaluationRunInput, EvaluationRunResponse, EvaluationRunsResponse
@@ -114,6 +115,11 @@ const publicationContract = c.router({
     method: "GET", path: "/api/v1/workspaces/:id/documents/:documentId/revisions/:revisionId/chunks/:chunkId/citation",
     pathParams: CitationParams, responses: { 200: KnowledgeCitationResponse, ...knowledgeErrors },
     summary: "Retrieve an exact published citation subject to current access"
+  },
+  getKnowledgeFreshness: {
+    method: "GET", path: "/api/v1/workspaces/:id/knowledge/freshness", pathParams: WorkspaceParams,
+    responses: { 200: KnowledgeFreshnessResponse, ...knowledgeErrors },
+    summary: "Source-aware freshness for accessible knowledge documents"
   },
   listEvaluationDatasets: {
     method: "GET", path: "/api/v1/workspaces/:id/evaluations/datasets", pathParams: WorkspaceParams,

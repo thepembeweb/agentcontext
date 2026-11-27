@@ -1,4 +1,4 @@
-import type { DocumentProvenance } from "./knowledge";
+import type { DocumentProvenance, KnowledgeDocument } from "./knowledge";
 import type { PublicationPolicy } from "./identity";
 
 export const QuickNoteStatuses = ["active", "archived"] as const;
@@ -318,8 +318,9 @@ export interface RetrievalResult {
   rank: number;
   citation: KnowledgeCitation;
 }
-export interface RetrievalEvidenceSufficiency {
-  status: "sufficient" | "insufficient";
+/** Reports whether any authorised supporting chunk was retrieved; it is not a semantic sufficiency judgement. */
+export interface RetrievalEvidenceAvailability {
+  status: "available" | "unavailable";
   supportingChunkCount: number;
 }
 export interface RetrievalDiagnostics {
@@ -332,7 +333,7 @@ export interface RetrievalDiagnostics {
 }
 export interface RetrievalSearchResponse {
   data: RetrievalResult[];
-  evidenceSufficiency: RetrievalEvidenceSufficiency;
+  evidenceAvailability: RetrievalEvidenceAvailability;
   diagnostics: RetrievalDiagnostics;
 }
 
@@ -341,7 +342,7 @@ export interface EvaluationCase {
   query: string;
   relevanceLabels: { documentId: string; chunkId: string | null; relevance: number }[];
   expectedCitationRevisionIds: string[];
-  expectedEvidenceAvailability: "sufficient" | "insufficient";
+  expectedEvidenceAvailability: "available" | "unavailable";
   principalId: string;
 }
 export interface EvaluationDataset {
@@ -372,4 +373,31 @@ export interface EvaluationRun {
   aggregateMetrics: RetrievalMetrics | null;
   createdAt: string;
   completedAt: string | null;
+}
+
+/** Deterministic source freshness for a document derived from a synchronised knowledge source. */
+export interface KnowledgeFreshnessSource {
+  sourceId: string;
+  lastSuccessfulSyncAt: string | null;
+  latestSnapshotId: string | null;
+  latestSnapshotCapturedAt: string | null;
+  /** Source snapshots the published revision was refined from. */
+  publishedSnapshotIds: string[];
+  /** The latest known snapshot content differs from every snapshot used by the published revision. */
+  hasNewerSourceMaterial: boolean;
+}
+
+export interface KnowledgeDocumentFreshness {
+  documentId: string;
+  title: string;
+  status: KnowledgeDocument["status"];
+  publishedRevisionId: string | null;
+  searchableRevisionId: string | null;
+  publishedAt: string | null;
+  indexingStatus: (typeof IndexingStatuses)[number] | null;
+  hasUnpublishedDraft: boolean;
+  reviewIntervalDays: number | null;
+  reviewDueAt: string | null;
+  reviewOverdue: boolean;
+  source: KnowledgeFreshnessSource | null;
 }

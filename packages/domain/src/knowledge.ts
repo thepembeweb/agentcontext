@@ -10,6 +10,8 @@ export interface KnowledgeCollection {
   description: string;
   tags: string[];
   status: (typeof KnowledgeCollectionStatuses)[number];
+  /** Optional configured review interval for published documents, in days. */
+  reviewIntervalDays: number | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

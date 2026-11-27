@@ -197,6 +197,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
         "publishReview", "listDocumentPublications", "archivePublication", "retryPublicationIndexing", "searchKnowledge", "getCitation",
+        "getKnowledgeFreshness",
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
@@ -377,14 +378,14 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ query: "First", strategy: "lexical", topK: 10 }) }) as
         { data: { documentId: string; revisionId: string; chunkId: string; rerankScore: number | null;
           citation: { chunkId: string } }[];
-          evidenceSufficiency: { status: string; supportingChunkCount: number };
+          evidenceAvailability: { status: string; supportingChunkCount: number };
           diagnostics: { authorizedDocumentCount: number; eligibleChunkCount: number; matchedChunkCount: number;
             returnedResultCount: number; filtersApplied: boolean; rerankingApplied: boolean } };
       expect(firstSearch.data).toEqual(expect.arrayContaining([
         expect.objectContaining({ documentId, revisionId: doc.data.currentDraftRevisionId,
           citation: expect.objectContaining({ chunkId: expect.stringMatching(/^chunk-/) }) })
       ]));
-      expect(firstSearch.evidenceSufficiency).toEqual({ status: "sufficient", supportingChunkCount: 1 });
+      expect(firstSearch.evidenceAvailability).toEqual({ status: "available", supportingChunkCount: 1 });
       expect(firstSearch.diagnostics).toMatchObject({
         authorizedDocumentCount: 1, eligibleChunkCount: 1, matchedChunkCount: 1, returnedResultCount: 1,
         filtersApplied: false, rerankingApplied: false
@@ -420,7 +421,7 @@ for (const mode of ["mock", "simulated"] as const) {
         query: "First", strategy: "lexical", topK: 10, tags: ["not-a-document-tag"]
       }) }) as typeof firstSearch;
       expect(insufficient.data).toEqual([]);
-      expect(insufficient.evidenceSufficiency).toEqual({ status: "insufficient", supportingChunkCount: 0 });
+      expect(insufficient.evidenceAvailability).toEqual({ status: "unavailable", supportingChunkCount: 0 });
       expect(insufficient.diagnostics).toMatchObject({
         authorizedDocumentCount: 0, eligibleChunkCount: 0, matchedChunkCount: 0, returnedResultCount: 0
       });
@@ -683,11 +684,11 @@ for (const mode of ["mock", "simulated"] as const) {
       const label = { documentId: doc.data.id, chunkId: null, relevance: 3 };
       const datasetInput = { name: "Retrieval quality", description: "Synthetic relevance labels", cases: [
         { query: "duplicate events", principalId: "user-maya", relevanceLabels: [label],
-          expectedCitationRevisionIds: [doc.data.currentDraftRevisionId], expectedEvidenceAvailability: "sufficient" },
+          expectedCitationRevisionIds: [doc.data.currentDraftRevisionId], expectedEvidenceAvailability: "available" },
         { query: "no-such-term", principalId: "user-maya", relevanceLabels: [label],
-          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "sufficient" },
+          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "available" },
         { query: "duplicate events", principalId: "user-maya", relevanceLabels: [],
-          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "insufficient" }
+          expectedCitationRevisionIds: [], expectedEvidenceAvailability: "unavailable" }
       ] };
       await check("createEvaluationDataset", 403, { ...sam, ...ctx, body: JSON.stringify(datasetInput) });
       await check("listEvaluationDatasets", 403, { ...sam, ...ctx });
@@ -1553,7 +1554,7 @@ for (const mode of ["mock", "simulated"] as const) {
         name: "Managed connector access", description: "Source-scoped synthetic evaluation", cases: [{
           query: "managedpage sentinel", principalId: "user-maya",
           relevanceLabels: [{ documentId: derived.id, chunkId: derivedResult.chunkId, relevance: 3 }],
-          expectedCitationRevisionIds: [derivedResult.revisionId], expectedEvidenceAvailability: "sufficient"
+          expectedCitationRevisionIds: [derivedResult.revisionId], expectedEvidenceAvailability: "available"
         }]
       }) }) as { data: { id: string } }).data;
       await check("runEvaluation", 201, { ...maya, ...ctx, body: JSON.stringify({
@@ -1576,6 +1577,10 @@ for (const mode of ["mock", "simulated"] as const) {
       expect((await check("listEvaluationDatasets", 200, { ...maya, ...ctx }) as { data: { id: string }[] }).data)
         .not.toContainEqual(expect.objectContaining({ id: dataset.id }));
       expect((await check("listEvaluationRuns", 200, { ...maya, ...ctx }) as { data: unknown[] }).data).toEqual([]);
+      await check("listEvaluationDatasetVersions", 404, { ...maya, ...ctx, datasetId: dataset.id });
+      await check("runEvaluation", 404, { ...maya, ...ctx, body: JSON.stringify({
+        datasetId: dataset.id, datasetVersion: 1, strategy: "lexical", topK: 10
+      }) });
 
       await check("getDocument", 200, { ...maya, ...ctx, documentId: manual.id });
       await check("getCitation", 200, { ...maya, ...ctx, documentId: manual.id, revisionId: manualResult.revisionId,
@@ -1583,6 +1588,315 @@ for (const mode of ["mock", "simulated"] as const) {
       expect((await check("searchKnowledge", 200, { ...maya, ...ctx,
         body: JSON.stringify({ query: "manualonly sentinel", strategy: "lexical", topK: 10 }) }) as
         { data: { documentId: string }[] }).data.map((item) => item.documentId)).toContain(manual.id);
+    });
+
+    it("preserves historical citations and evaluation history across replacement publications", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const collection = (await check("createCollection", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Continuity", description: "", tags: [], reviewIntervalDays: 1
+      }) }) as { data: { id: string } }).data;
+      const publish = async (documentId: string, revisionId: string) => {
+        const review = (await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId,
+          body: JSON.stringify({ expectedRevisionId: revisionId }) }) as { data: { id: string } }).data;
+        await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 1 }) });
+        await check("publishReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 2 }) });
+      };
+      const doc = (await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: collection.id, title: "Continuity handbook", slug: "continuity-handbook", description: "",
+        tags: [], markdown: "# Continuity\n\nThe continuity sentinel appears in revision one.", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      const revisionOne = doc.currentDraftRevisionId;
+      await publish(doc.id, revisionOne);
+      type Search = { data: { documentId: string; revisionId: string; chunkId: string }[];
+        diagnostics: { authorizedDocumentCount: number; eligibleChunkCount: number; matchedChunkCount: number;
+          returnedResultCount: number } };
+      const searchOne = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "continuity sentinel", strategy: "lexical", topK: 10 }) }) as Search;
+      const firstResult = searchOne.data.find((result) => result.documentId === doc.id);
+      if (!firstResult) throw new Error("Revision one was not searchable");
+      expect(firstResult.revisionId).toBe(revisionOne);
+      // Revision 1 citation before replacement.
+      const citationOne = await check("getCitation", 200, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: revisionOne, chunkId: firstResult.chunkId }) as { data: { revisionId: string; excerpt: string } };
+      expect(citationOne.data.revisionId).toBe(revisionOne);
+
+      const dataset = (await check("createEvaluationDataset", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Continuity relevance", description: "", cases: [{
+          query: "continuity sentinel", principalId: "user-maya",
+          relevanceLabels: [{ documentId: doc.id, chunkId: null, relevance: 3 }],
+          expectedCitationRevisionIds: [revisionOne], expectedEvidenceAvailability: "available"
+        }]
+      }) }) as { data: { id: string } }).data;
+      const firstRun = (await check("runEvaluation", 201, { ...maya, ...ctx, body: JSON.stringify({
+        datasetId: dataset.id, datasetVersion: 1, strategy: "lexical", topK: 10
+      }) }) as { data: { id: string } }).data;
+
+      const saved = (await check("saveDocument", 200, { ...maya, ...ctx, documentId: doc.id, body: JSON.stringify({
+        title: "Continuity handbook", slug: "continuity-handbook", description: "", tags: [],
+        markdown: "# Continuity\n\nThe continuity sentinel appears in revision two.",
+        changeSummary: "Replacement", expectedRevisionId: revisionOne
+      }) }) as { data: { currentDraftRevisionId: string } }).data;
+      const revisionTwo = saved.currentDraftRevisionId;
+      await publish(doc.id, revisionTwo);
+      const searchTwo = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "continuity sentinel", strategy: "lexical", topK: 10 }) }) as Search;
+      const documentResults = searchTwo.data.filter((result) => result.documentId === doc.id);
+      // New searches retrieve only the active searchable revision.
+      expect(documentResults.length).toBeGreaterThan(0);
+      expect(documentResults.every((result) => result.revisionId === revisionTwo)).toBe(true);
+      const secondResult = documentResults[0]!;
+      // Revision 1 citation remains resolvable after revision 2 becomes searchable, without redirecting.
+      const historicalCitation = await check("getCitation", 200, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: revisionOne, chunkId: firstResult.chunkId }) as { data: { revisionId: string; excerpt: string } };
+      expect(historicalCitation.data.revisionId).toBe(revisionOne);
+      expect(historicalCitation.data.excerpt).toContain("revision one");
+      await check("getCitation", 200, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: revisionTwo, chunkId: secondResult.chunkId });
+      // Mismatched historical pairs and unpublished drafts stay hidden.
+      await check("getCitation", 404, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: revisionTwo, chunkId: firstResult.chunkId });
+      const draft = (await check("saveDocument", 200, { ...maya, ...ctx, documentId: doc.id, body: JSON.stringify({
+        title: "Continuity handbook", slug: "continuity-handbook", description: "", tags: [],
+        markdown: "# Continuity\n\nAn unpublished draft.", changeSummary: "Draft", expectedRevisionId: revisionTwo
+      }) }) as { data: { currentDraftRevisionId: string } }).data;
+      await check("getCitation", 404, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: draft.currentDraftRevisionId, chunkId: firstResult.chunkId });
+
+      // Historical evaluation references stay inspectable and runnable after the replacement.
+      expect((await check("listEvaluationDatasets", 200, { ...maya, ...ctx }) as { data: { id: string }[] }).data)
+        .toContainEqual(expect.objectContaining({ id: dataset.id }));
+      expect((await check("listEvaluationDatasetVersions", 200, { ...maya, ...ctx, datasetId: dataset.id }) as
+        { data: { version: number }[] }).data.map((version) => version.version)).toEqual([1]);
+      expect((await check("listEvaluationRuns", 200, { ...maya, ...ctx }) as { data: { id: string }[] }).data)
+        .toContainEqual(expect.objectContaining({ id: firstRun.id }));
+      const replayRun = await check("runEvaluation", 201, { ...maya, ...ctx, body: JSON.stringify({
+        datasetId: dataset.id, datasetVersion: 1, strategy: "lexical", topK: 10
+      }) }) as { data: { results: { failureCategory: string | null }[] } };
+      // Running against the current corpus is distinguished from inspecting history.
+      expect(replayRun.data.results[0]?.failureCategory).toBe("unexpected-revision");
+
+      // Source-aware freshness reflects the replacement publication and the new unpublished draft.
+      const freshness = await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as
+        { data: { documentId: string; searchableRevisionId: string | null; publishedAt: string | null;
+          indexingStatus: string | null; hasUnpublishedDraft: boolean; reviewIntervalDays: number | null;
+          reviewDueAt: string | null; reviewOverdue: boolean }[] };
+      expect(freshness.data.find((entry) => entry.documentId === doc.id)).toMatchObject({
+        searchableRevisionId: revisionTwo, publishedAt: timestamp, indexingStatus: "indexed",
+        hasUnpublishedDraft: true, reviewIntervalDays: 1, reviewOverdue: false
+      });
+
+      // Grant expiry must change results, counts and citations without an access revision change.
+      await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "knowledge-document", resourceId: doc.id, subjectType: "user", subjectId: "user-sam",
+        actions: ["knowledge:read"], effect: "deny",
+        expiresAt: new Date(Date.parse(timestamp) + 60 * 60 * 1000).toISOString()
+      }) });
+      const denied = await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "continuity sentinel", strategy: "lexical", topK: 10 }) }) as Search;
+      expect(denied.data).toEqual([]);
+      expect(denied.diagnostics).toMatchObject({
+        authorizedDocumentCount: 0, eligibleChunkCount: 0, matchedChunkCount: 0, returnedResultCount: 0
+      });
+      await check("getCitation", 404, { ...sam, ...ctx, documentId: doc.id,
+        revisionId: revisionOne, chunkId: firstResult.chunkId });
+      timestamp = new Date(Date.parse(timestamp) + 2 * 60 * 60 * 1000).toISOString();
+      const restored = await check("searchKnowledge", 200, { ...sam, ...ctx,
+        body: JSON.stringify({ query: "continuity sentinel", strategy: "lexical", topK: 10 }) }) as Search;
+      expect(restored.data.length).toBeGreaterThan(0);
+      expect(restored.data.every((result) => result.revisionId === revisionTwo)).toBe(true);
+      expect(restored.diagnostics).toMatchObject({
+        authorizedDocumentCount: 1, eligibleChunkCount: restored.data.length,
+        matchedChunkCount: restored.data.length, returnedResultCount: restored.data.length
+      });
+      await check("getCitation", 200, { ...sam, ...ctx, documentId: doc.id,
+        revisionId: revisionOne, chunkId: firstResult.chunkId });
+
+      // Archived publications stop serving citations; other publications are unaffected.
+      const second = (await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
+        collectionId: collection.id, title: "Archive target", slug: "archive-target", description: "",
+        tags: [], markdown: "# Archive\n\nThe archivable sentinel appears once.", changeSummary: "Created"
+      }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      await publish(second.id, second.currentDraftRevisionId);
+      const archivableSearch = await check("searchKnowledge", 200, { ...maya, ...ctx,
+        body: JSON.stringify({ query: "archivable sentinel", strategy: "lexical", topK: 10 }) }) as Search;
+      const archivableResult = archivableSearch.data.find((result) => result.documentId === second.id);
+      if (!archivableResult) throw new Error("Archive target was not searchable");
+      const publications = (await check("listDocumentPublications", 200, { ...maya, ...ctx, documentId: second.id }) as
+        { data: { id: string; revisionId: string }[] }).data;
+      const publicationId = publications.find((item) => item.revisionId === archivableResult.revisionId)?.id;
+      if (!publicationId) throw new Error("Missing archive target publication");
+      await check("archivePublication", 204, { ...maya, ...ctx, documentId: second.id, publicationId, body: "{}" });
+      await check("getCitation", 404, { ...maya, ...ctx, documentId: second.id,
+        revisionId: archivableResult.revisionId, chunkId: archivableResult.chunkId });
+      await check("getCitation", 200, { ...maya, ...ctx, documentId: doc.id,
+        revisionId: revisionOne, chunkId: firstResult.chunkId });
+
+      // Citations never resolve across workspace boundaries.
+      await check("getCitation", 404, { ...maya, id: "workspace-engineering", documentId: doc.id,
+        revisionId: revisionTwo, chunkId: secondResult.chunkId });
+    });
+
+    it("invalidates approvals when the reviewer loses originating connector access", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const maya = await login("maya@example.test");
+      const sam = await login("sam@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const connector = (await check("createConnector", 201, { ...maya, ...ctx, body: JSON.stringify({
+        provider: "confluence", name: "Origin connector", configuration: { accountLabel: "Synthetic" }
+      }) }) as { data: { id: string } }).data;
+      const source = (await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Origin page", type: "confluence", connectorId: connector.id,
+        configuration: { pageUrl: "https://example.test/origin", space: null, pageId: null, includeChildren: false }
+      }) }) as { data: { id: string } }).data;
+      const sync = (await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.id, body: "{}" }) as
+        { data: { job: { id: string } } }).data;
+      await check("runIngestionJob", 200, { ...maya, ...ctx, jobId: sync.job.id, body: "{}" });
+      type Refinery = { session: { id: string; questions: { id: string }[] }; version: number };
+      const refinement = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.job.id, title: "Origin findings", objective: "origin guidance"
+      }) }) as { data: Refinery }).data;
+      const refinementContext = { ...ctx, sessionId: refinement.session.id };
+      const answered = (await check("answerRefinementQuestion", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        questionId: refinement.session.questions[0]!.id, text: "The origin page is reviewed quarterly.",
+        expectedVersion: refinement.version
+      }) }) as { data: Refinery }).data;
+      const generated = (await check("generateRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: answered.version
+      }) }) as { data: Refinery }).data;
+      const reviewed = (await check("reviewRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: generated.version
+      }) }) as { data: Refinery }).data;
+      const collection = (await check("createCollection", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Origin guidance", description: "", tags: []
+      }) }) as { data: { id: string } }).data;
+      const derived = (await check("convertRefinementSession", 201, { ...maya, ...refinementContext, body: JSON.stringify({
+        collectionId: collection.id, title: "Origin derived guidance", slug: "origin-derived-guidance",
+        description: "", tags: [], changeSummary: "Convert origin evidence", expectedVersion: reviewed.version
+      }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      for (const resource of [
+        { resourceType: "knowledge-collection", resourceId: collection.id },
+        { resourceType: "knowledge-document", resourceId: derived.id },
+        { resourceType: "knowledge-source", resourceId: source.id }
+      ]) {
+        await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+          ...resource, subjectType: "user", subjectId: "user-sam", actions: ["knowledge:publish"],
+          effect: "allow", expiresAt: null
+        }) });
+      }
+      const review = (await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: derived.id,
+        body: JSON.stringify({ expectedRevisionId: derived.currentDraftRevisionId }) }) as { data: { id: string } }).data;
+      await check("approvePublicationReview", 200, { ...sam, ...ctx, reviewId: review.id,
+        body: JSON.stringify({ expectedVersion: 1 }) });
+      // The reviewer loses access to the originating connector only; document permissions are untouched
+      // and the publisher retains complete access.
+      const deny = (await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
+        resourceType: "connector", resourceId: connector.id, subjectType: "user", subjectId: "user-sam",
+        actions: ["connector:read"], effect: "deny", expiresAt: null
+      }) }) as { data: { id: string } }).data;
+      await check("getDocument", 200, { ...maya, ...ctx, documentId: derived.id });
+      expect((await check("listDocuments", 200, { ...sam, ...ctx }) as { data: { id: string }[] }).data
+        .map((item) => item.id)).not.toContain(derived.id);
+      await check("publishReview", 409, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 2 }) });
+      const reviews = (await check("listPublicationReviews", 200, { ...maya, ...ctx }) as
+        { data: { id: string; status: string; version: number; approvals: { invalidatedAt: string | null }[] }[] }).data;
+      const invalidated = reviews.find((item) => item.id === review.id);
+      expect(invalidated).toMatchObject({ status: "awaiting-review", version: 3 });
+      expect(invalidated?.approvals.map((approval) => approval.invalidatedAt !== null)).toEqual([true]);
+      // Restoring the reviewer's originating access allows a fresh approval and publication.
+      await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: deny.id });
+      await check("approvePublicationReview", 200, { ...sam, ...ctx, reviewId: review.id,
+        body: JSON.stringify({ expectedVersion: 3 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 4 }) });
+    });
+
+    it("reports source-aware knowledge freshness deterministically", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      let maya = await login("maya@example.test");
+      const ctx = { id: "workspace-checkout" };
+      const note = (await check("createQuickNote", 201, { ...maya, ...ctx, body: JSON.stringify({
+        title: "Freshness origin", content: "The freshness sentinel is synchronised.", tags: []
+      }) }) as { data: { id: string; version: number } }).data;
+      const source = (await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Freshness notes", type: "quick-notes", connectorId: null, configuration: { noteIds: [note.id] }
+      }) }) as { data: { id: string } }).data;
+      const sync = (await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.id, body: "{}" }) as
+        { data: { job: { id: string } } }).data;
+      await check("runIngestionJob", 200, { ...maya, ...ctx, jobId: sync.job.id, body: "{}" });
+      type Refinery = { session: { id: string; questions: { id: string }[] }; version: number };
+      const refinement = (await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: sync.job.id, title: "Freshness findings", objective: "freshness guidance"
+      }) }) as { data: Refinery }).data;
+      const refinementContext = { ...ctx, sessionId: refinement.session.id };
+      const answered = (await check("answerRefinementQuestion", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        questionId: refinement.session.questions[0]!.id, text: "The note is synchronised on demand.",
+        expectedVersion: refinement.version
+      }) }) as { data: Refinery }).data;
+      const generated = (await check("generateRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: answered.version
+      }) }) as { data: Refinery }).data;
+      const reviewed = (await check("reviewRefinementDraft", 200, { ...maya, ...refinementContext, body: JSON.stringify({
+        expectedVersion: generated.version
+      }) }) as { data: Refinery }).data;
+      const collection = (await check("createCollection", 201, { ...maya, ...ctx, body: JSON.stringify({
+        name: "Freshness guidance", description: "", tags: [], reviewIntervalDays: 1
+      }) }) as { data: { id: string } }).data;
+      const derived = (await check("convertRefinementSession", 201, { ...maya, ...refinementContext, body: JSON.stringify({
+        collectionId: collection.id, title: "Freshness derived guidance", slug: "freshness-derived-guidance",
+        description: "", tags: [], changeSummary: "Convert freshness evidence", expectedVersion: reviewed.version
+      }) }) as { data: { id: string; currentDraftRevisionId: string } }).data;
+      const review = (await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: derived.id,
+        body: JSON.stringify({ expectedRevisionId: derived.currentDraftRevisionId }) }) as { data: { id: string } }).data;
+      await check("approvePublicationReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 1 }) });
+      await check("publishReview", 200, { ...maya, ...ctx, reviewId: review.id, body: JSON.stringify({ expectedVersion: 2 }) });
+
+      type FreshnessEntry = { documentId: string; publishedAt: string | null; indexingStatus: string | null;
+        hasUnpublishedDraft: boolean; reviewIntervalDays: number | null; reviewDueAt: string | null;
+        reviewOverdue: boolean; source: { sourceId: string; lastSuccessfulSyncAt: string | null;
+          latestSnapshotId: string | null; publishedSnapshotIds: string[]; hasNewerSourceMaterial: boolean } | null };
+      const firstOverview = (await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as
+        { data: FreshnessEntry[] }).data;
+      const fresh = firstOverview.find((entry) => entry.documentId === derived.id);
+      if (!fresh?.source) throw new Error("Derived document is missing source freshness");
+      expect(fresh).toMatchObject({
+        publishedAt: timestamp, indexingStatus: "indexed", hasUnpublishedDraft: false,
+        reviewIntervalDays: 1, reviewOverdue: false
+      });
+      expect(fresh.reviewDueAt).toBe(new Date(Date.parse(timestamp) + 24 * 60 * 60 * 1000).toISOString());
+      expect(fresh.source).toMatchObject({
+        sourceId: source.id, lastSuccessfulSyncAt: timestamp, hasNewerSourceMaterial: false
+      });
+      expect(fresh.source.publishedSnapshotIds).toContain(fresh.source.latestSnapshotId);
+
+      // A changed source snapshot is reported as newer source material, distinct from unpublished edits.
+      await check("updateQuickNote", 200, { ...maya, ...ctx, noteId: note.id, body: JSON.stringify({
+        title: "Freshness origin", content: "The freshness sentinel changed upstream.", tags: [],
+        expectedVersion: note.version
+      }) });
+      const newerSync = (await check("syncSource", 200, { ...maya, ...ctx, sourceId: source.id, body: "{}" }) as
+        { data: { job: { id: string } | null } }).data;
+      if (!newerSync.job) throw new Error("Changed source material did not produce an ingestion job");
+      const changedOverview = (await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as
+        { data: FreshnessEntry[] }).data;
+      const changed = changedOverview.find((entry) => entry.documentId === derived.id);
+      if (!changed?.source) throw new Error("Derived document lost source freshness");
+      expect(changed.hasUnpublishedDraft).toBe(false);
+      expect(changed.source.hasNewerSourceMaterial).toBe(true);
+      expect(changed.source.publishedSnapshotIds).not.toContain(changed.source.latestSnapshotId);
+      // An authorised member can start a new refinement session from the newer material.
+      await check("runIngestionJob", 200, { ...maya, ...ctx, jobId: newerSync.job.id, body: "{}" });
+      await check("createRefinementSession", 201, { ...maya, ...ctx, body: JSON.stringify({
+        ingestionJobId: newerSync.job.id, title: "Refreshed findings", objective: "refresh guidance"
+      }) });
+
+      // The injected clock drives the configured review interval deterministically.
+      timestamp = new Date(Date.parse(timestamp) + 2 * 24 * 60 * 60 * 1000).toISOString();
+      maya = await login("maya@example.test");
+      const overdueOverview = (await check("getKnowledgeFreshness", 200, { ...maya, ...ctx }) as
+        { data: FreshnessEntry[] }).data;
+      expect(overdueOverview.find((entry) => entry.documentId === derived.id)).toMatchObject({ reviewOverdue: true });
     });
 
     it("filters failed jobs by their original connector after the source changes", async () => {

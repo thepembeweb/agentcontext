@@ -95,6 +95,7 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [tags, setTags] = useState("");
+  const [reviewIntervalDays, setReviewIntervalDays] = useState("");
   const [search, setSearch] = useState("");
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
@@ -125,9 +126,10 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   const createCollection = useMutation({
     mutationFn: async () => {
       await permissions.require("create");
-      return client.createCollection(id, { name, description, tags: parseTags(tags) });
+      return client.createCollection(id, { name, description, tags: parseTags(tags),
+        reviewIntervalDays: parseReviewInterval(reviewIntervalDays) });
     },
-    onSuccess: async (created) => { setCollectionId(created.id); setName(""); setDescription(""); setTags(""); await refresh(); }
+    onSuccess: async (created) => { setCollectionId(created.id); setName(""); setDescription(""); setTags(""); setReviewIntervalDays(""); await refresh(); }
   });
   const createDocument = useMutation({
     mutationFn: async () => {
@@ -154,7 +156,8 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   const updateCollection = useMutation({
     mutationFn: async () => {
       await permissions.require("collectionUpdate");
-      return client.updateCollection(id, collectionId, { name, description, tags: parseTags(tags) });
+      return client.updateCollection(id, collectionId, { name, description, tags: parseTags(tags),
+        reviewIntervalDays: parseReviewInterval(reviewIntervalDays) });
     },
     onSuccess: refresh
   });
@@ -164,7 +167,8 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   });
   useEffect(() => {
     setName(selected?.name ?? ""); setDescription(selected?.description ?? ""); setTags(selected?.tags.join(", ") ?? "");
-  }, [selected?.id, selected?.name, selected?.description, selected?.tags.join(",")]);
+    setReviewIntervalDays(selected?.reviewIntervalDays?.toString() ?? "");
+  }, [selected?.id, selected?.name, selected?.description, selected?.tags.join(","), selected?.reviewIntervalDays]);
 
   if (!workspace || workspace.type !== "knowledge") return <section><h2>Collections</h2><p>Select a knowledge workspace.</p></section>;
   if (!workspace.access.canAccessResources) return <section><h2>Collections</h2><p>Administrative access does not grant access to knowledge resources.</p></section>;
@@ -198,6 +202,8 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
         <label>Collection name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} readOnly={!!selected && !knownCollectionUpdate} /></label>
         <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} readOnly={!!selected && !knownCollectionUpdate} /></label>
         <label>Tags, comma-separated<input value={tags} onChange={(event) => setTags(event.target.value)} readOnly={!!selected && !knownCollectionUpdate} /></label>
+        <label>Review interval, days (optional)<input type="number" min={1} max={3650} value={reviewIntervalDays}
+          onChange={(event) => setReviewIntervalDays(event.target.value)} readOnly={!!selected && !knownCollectionUpdate} /></label>
         <button disabled={selected ? !canUpdateCollection || selected.status === "archived" : !canCreate} type="submit">{selected ? "Update collection" : "Create collection"}</button>
       </form>}
       {selected && knownCollectionDelete && selected.status === "active" && <button type="button" className="secondary" disabled={!canDeleteCollection}
@@ -245,6 +251,10 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
 }
 
 function parseTags(tags: string): string[] { return tags.split(",").map((tag) => tag.trim()).filter(Boolean); }
+function parseReviewInterval(value: string): number | null {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 3650 ? parsed : null;
+}
 
 type Capability = "create" | "createDocument" | "collectionUpdate" | "collectionDelete" | "documentUpdate" | "documentDelete" | "documentPublish";
 

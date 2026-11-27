@@ -4,7 +4,7 @@ import { DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto } fro
 const time = "2026-01-01T00:00:00.000Z";
 const collection = {
   id: "collection", organisationId: "org", workspaceId: "workspace", name: "Architecture", description: "",
-  tags: ["checkout"], status: "active", createdBy: "owner", createdAt: time, updatedAt: time
+  tags: ["checkout"], status: "active", reviewIntervalDays: null, createdBy: "owner", createdAt: time, updatedAt: time
 };
 const document = {
   id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection", title: "Architecture",

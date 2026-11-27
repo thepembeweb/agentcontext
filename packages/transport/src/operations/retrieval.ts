@@ -1,9 +1,10 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, RetrievalService } from "@agentcontext/application";
+import type { AuthenticationService, KnowledgeFreshnessService, RetrievalService } from "@agentcontext/application";
 import type { Handler } from "../index";
 import { actor, invalid, parseBody } from "../validation";
 
-export function retrievalOperations(service: () => Promise<RetrievalService>, authentication: () => Promise<AuthenticationService>) {
+export function retrievalOperations(service: () => Promise<RetrievalService>,
+  freshness: () => Promise<KnowledgeFreshnessService>, authentication: () => Promise<AuthenticationService>) {
   return {
     searchKnowledge: async (request) => {
       const user = await actor(request, await authentication(), false);
@@ -19,6 +20,12 @@ export function retrievalOperations(service: () => Promise<RetrievalService>, au
       const citation = await (await service()).getCitation(user, params.data.id, params.data.documentId,
         params.data.revisionId, params.data.chunkId);
       return { status: 200, body: { data: citation } };
+    },
+    getKnowledgeFreshness: async (request) => {
+      const user = await actor(request, await authentication(), false);
+      const params = apiContract.getKnowledgeFreshness.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return { status: 200, body: { data: await (await freshness()).overview(user, params.data.id) } };
     }
-  } satisfies Record<"searchKnowledge" | "getCitation", Handler>;
+  } satisfies Record<"searchKnowledge" | "getCitation" | "getKnowledgeFreshness", Handler>;
 }

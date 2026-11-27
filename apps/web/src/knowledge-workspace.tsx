@@ -7,6 +7,7 @@ type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[nu
 type Collection = Awaited<ReturnType<AgentContextApiClient["listCollections"]>>[number];
 type Document = Awaited<ReturnType<AgentContextApiClient["listDocuments"]>>[number];
 type Source = Awaited<ReturnType<AgentContextApiClient["listSources"]>>[number];
+type Freshness = Awaited<ReturnType<AgentContextApiClient["getKnowledgeFreshness"]>>[number];
 type NodeKind = "collection" | "document" | "topic" | "source";
 
 interface GraphNode {
@@ -30,18 +31,18 @@ function isAccessLoss(error: unknown): boolean {
     (error.details.code === "FORBIDDEN" || error.details.code === "NOT_FOUND");
 }
 
-function documentFreshness(document: Document): string {
-  if (document.archivedAt !== null || document.status === "archived") return "Archived";
-  if (document.publishedRevisionId === null) return "Not published";
-  if (document.searchableRevisionId === document.publishedRevisionId) {
-    return document.currentDraftRevisionId !== document.publishedRevisionId
+function documentFreshness(entry: Freshness): string {
+  if (entry.status === "archived") return "Archived";
+  if (entry.publishedRevisionId === null) return "Not published";
+  if (entry.searchableRevisionId === entry.publishedRevisionId) {
+    return entry.hasUnpublishedDraft
       ? "Latest publication searchable; newer draft is not published"
       : "Latest publication searchable";
   }
-  if (document.searchableRevisionId !== null) {
+  if (entry.searchableRevisionId !== null) {
     return "Previous publication remains searchable; latest publication is not indexed";
   }
-  return "Published revision is not indexed yet";
+  return entry.indexingStatus === "failed" ? "Publication indexing failed" : "Published revision is not indexed yet";
 }
 
 function sourceFreshness(source: Source): string {
@@ -110,10 +111,10 @@ export function KnowledgeOverviewPanel({ client, workspace, navigate }: {
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: "always",
     queryFn: async () => {
-      const [collections, documents, sources] = await Promise.all([
-        client.listCollections(id), client.listDocuments(id), client.listSources(id)
+      const [collections, documents, sources, freshness] = await Promise.all([
+        client.listCollections(id), client.listDocuments(id), client.listSources(id), client.getKnowledgeFreshness(id)
       ]);
-      return { collections, documents, sources };
+      return { collections, documents, sources, freshness };
     }
   });
   const accessLost = isAccessLoss(overview.error);
@@ -133,6 +134,8 @@ export function KnowledgeOverviewPanel({ client, workspace, navigate }: {
   }
   return <section><h2>Knowledge Workspace</h2>
     <p>Freshness is based on the latest successful local synchronization and the active searchable publication.
+      Source-aware entries compare the latest locally synchronised snapshot with the snapshots the published
+      revision was refined from; source changes, unpublished edits and indexing failures are reported separately.
       Synthetic sources are not polled live.</p>
     <ErrorMessage error={overview.error} />
     {overview.isLoading && <p>Loading knowledge freshness...</p>}
@@ -151,11 +154,23 @@ export function KnowledgeOverviewPanel({ client, workspace, navigate }: {
           </li>)}</ul>
         </div>
         <div className="card"><h3>Publication freshness</h3>
-          {overview.data.documents.length === 0 && <p>No accessible documents.</p>}
-          <ul className="clean-list">{overview.data.documents.map((document) => <li key={document.id}>
-            <strong>{document.title}</strong>
-            <span>{documentFreshness(document)}</span>
-            <span>Searchable revision: {document.searchableRevisionId ?? "none"}</span>
+          {overview.data.freshness.length === 0 && <p>No accessible documents.</p>}
+          <ul className="clean-list">{overview.data.freshness.map((entry) => <li key={entry.documentId}>
+            <strong>{entry.title}</strong>
+            <span>{documentFreshness(entry)}</span>
+            <span>Searchable revision: {entry.searchableRevisionId ?? "none"}</span>
+            <span>Published {entry.publishedAt ?? "never"} · indexing {entry.indexingStatus ?? "not applicable"}</span>
+            {entry.hasUnpublishedDraft && <span>Unpublished draft edits exist</span>}
+            {entry.reviewDueAt !== null && <span>Review due {entry.reviewDueAt}{entry.reviewOverdue ? " — overdue" : ""}
+              {entry.reviewIntervalDays !== null ? ` (every ${entry.reviewIntervalDays} days)` : ""}</span>}
+            {entry.source && <span>Source {entry.source.sourceId} · last successful sync{" "}
+              {entry.source.lastSuccessfulSyncAt ?? "never"} · latest snapshot{" "}
+              {entry.source.latestSnapshotId ?? "none"}
+              {entry.source.hasNewerSourceMaterial
+                ? " · newer source material than the published revision"
+                : " · published revision matches the latest known snapshot"}</span>}
+            {entry.source?.hasNewerSourceMaterial && <button type="button" className="quiet"
+              onClick={() => navigate("Knowledge Refinery")}>Start a refinement session from the newer source</button>}
           </li>)}</ul>
         </div>
       </div>
