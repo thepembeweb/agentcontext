@@ -23,9 +23,13 @@ export const permissionScopes: Readonly<Record<Permission, PermissionScope>> = {
   "organisation:user:read": "organisation-administration",
   "organisation:user:manage": "organisation-administration",
   "organisation:user:self:update": "organisation-administration",
+  "organisation:connector-policy:manage": "organisation-administration",
+  "organisation:publication-policy:manage": "organisation-administration",
+  "organisation:connector:manage": "organisation-administration",
   "workspace:read": "workspace-administration",
   "workspace:update": "workspace-administration",
   "workspace:archive": "workspace-administration",
+  "workspace:publication-policy:manage": "workspace-resource",
   "membership:read": "workspace-administration",
   "membership:invite": "workspace-administration",
   "membership:update": "workspace-administration",
@@ -63,7 +67,7 @@ export interface PermissionContext {
   action: Permission;
   resource?: { id: string; workspaceId: string; type: ResourceType };
   parentResource?: { id: string; workspaceId: string; type: "knowledge-collection" };
-  sourceResource?: { id: string; workspaceId: string; type: "quick-note" };
+  sourceResource?: { id: string; workspaceId: string; type: "quick-note" | "knowledge-source" };
   grants: readonly ResourceGrant[];
   now: Date;
 }
@@ -131,7 +135,8 @@ export function evaluatePermissionForWrite(context: PermissionContext): { decisi
 
 export function evaluateScopedPermission(context: PermissionContext): { decision: PermissionDecision; validUntil: number | null } {
   const { sourceResource, ...base } = context;
-  if (sourceResource && (context.resource?.type !== "knowledge-document" || sourceResource.type !== "quick-note" ||
+  if (sourceResource && (context.resource?.type !== "knowledge-document" ||
+      !["quick-note", "knowledge-source"].includes(sourceResource.type) ||
       sourceResource.workspaceId !== context.workspace.id || !sourceResource.id)) {
     return { decision: decision(false, "RESOURCE_SCOPE_MISMATCH"), validUntil: null };
   }

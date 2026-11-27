@@ -7,7 +7,7 @@ import { AuthorisationDeniedError, AuthorisationStateChangedError, PolicyAuthori
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const organisation: Organisation = {
-  id: "org", name: "Organisation", slug: "organisation", status: "active", createdAt: timestamp, updatedAt: timestamp
+  id: "org", name: "Organisation", slug: "organisation", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp
 };
 const account = (id: string, owner = false): AccountRecord => ({
   user: {
@@ -18,7 +18,7 @@ const account = (id: string, owner = false): AccountRecord => ({
   credential: { userId: id, passwordHash: "synthetic-hash", passwordChangedAt: timestamp, credentialVersion: 1 }
 });
 const workspace: Workspace = {
-  id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "agent", status: "active",
+  id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "agent", connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active",
   createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
 };
 const membership = (id: string, userId: string, role: WorkspaceMembership["role"]): WorkspaceMembership => ({
@@ -44,7 +44,7 @@ async function setup() {
   const audit = new AuditService(store.audit, clock, new SequentialIdGenerator());
   const authorisation = new PolicyAuthorisationService({
     accounts: store.accounts, organisations: store.organisations, workspaces: store.workspaces,
-    memberships: store.memberships, grants: store.grants, access: store.access, clock, audit
+    memberships: store.memberships, grants: store.grants, sources: store.sources, access: store.access, clock, audit
   });
   return { store, authorisation, clock };
 }
@@ -124,7 +124,7 @@ describe("policy authorisation service", () => {
     )).toBe("created");
     expect(await store.seedCollection({
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Collection", description: "",
-      tags: [], status: "active", createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
+      tags: [], status: "active", reviewIntervalDays: null, createdBy: "workspace-owner", createdAt: timestamp, updatedAt: timestamp
     })).toBe(true);
     expect(await store.addGrant({
       id: "collection-deny", workspaceId: "knowledge", resourceType: "knowledge-collection", resourceId: "collection",

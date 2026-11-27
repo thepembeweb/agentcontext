@@ -23,14 +23,14 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     id, organisationId: "org", workspaceId: "workspace", actorId: "user", action: "demo:seed", resourceType: "workspace",
     resourceId: id, outcome: "success", requestId: id, timestamp, metadata: {}
   });
-  await store.seedOrganisation({ id: "org", name: "Org", slug: "org", status: "active", createdAt: timestamp, updatedAt: timestamp });
+  await store.seedOrganisation({ id: "org", name: "Org", slug: "org", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp });
   await store.accounts.create({
     user: { id: "user", organisationId: "org", organisationRole: "organisation-member", email: "user@example.test",
       displayName: "User", status: "active", mustChangePassword: false, createdAt: timestamp, updatedAt: timestamp, lastLoginAt: null },
     credential: { userId: "user", passwordHash: "synthetic", passwordChangedAt: timestamp, credentialVersion: 1 }
   });
   await store.createWorkspace({
-    id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "knowledge", status: "active",
+    id: "workspace", organisationId: "org", name: "Workspace", description: "", type: "knowledge", connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active",
     createdBy: "user", createdAt: timestamp, updatedAt: timestamp
   }, {
     id: "member", workspaceId: "workspace", userId: "user", role: "owner", status: "active",
@@ -47,10 +47,11 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     await store.changeMemberRole("workspace", "member", role, clock.now(), event("role"), null);
   }
   const collection: KnowledgeCollection = { id: "collection", organisationId: "org", workspaceId: "workspace",
-    name: "Collection", description: "", tags: [], status: "active", createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
+    name: "Collection", description: "", tags: [], status: "active", reviewIntervalDays: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   const document: KnowledgeDocument = { id: "document", organisationId: "org", workspaceId: "workspace", collectionId: "collection",
     title: "Document", slug: "document", description: "", tags: [], status: "draft", currentDraftRevisionId: "revision",
-    publishedRevisionId: null, sourceNote: null, archivedAt: null, createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
+    publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null,
+    createdBy: "user", createdAt: timestamp, updatedAt: timestamp };
   await store.seedCollection(collection);
   await store.seedDraftDocument(document, { id: "revision", documentId: "document", workspaceId: "workspace",
     revisionNumber: 1, parentRevisionId: null, markdown: "draft",
@@ -59,7 +60,7 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
   for (const grant of grants) expect(await store.addGrant(grant, event(`audit-${grant.id}`), null)).toBe("created");
   const audit = new AuditService(store.audit, clock, new SequentialIdGenerator());
   const authorisation = new PolicyAuthorisationService({ accounts: store.accounts, organisations: store.organisations,
-    workspaces: store.workspaces, memberships: store.memberships, grants: store.grants, access: store.access, clock, audit });
+    workspaces: store.workspaces, memberships: store.memberships, grants: store.grants, sources: store.sources, access: store.access, clock, audit });
   let markStarted!: () => void;
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
   let promotionGate: Promise<void> | undefined;
@@ -76,7 +77,10 @@ async function setup(role: "owner" | "editor" | "viewer", grants: ResourceGrant[
     saveDocument: (...args) => { markStarted(); return store.saveDocument(...args); },
     archiveDocument: (...args) => { markStarted(); return store.archiveDocument(...args); }
   };
-  const service = new KnowledgeService({ reader: store.knowledge, transactions, authorisation, clock, ids: new SequentialIdGenerator(), audit });
+  const service = new KnowledgeService({ reader: store.knowledge, transactions, authorisation, clock, ids: new SequentialIdGenerator(), audit,
+    provenance: { filterDocumentProvenance: async (_actor, _workspaceId, documents) => ({
+      documents, accessRevision: await store.access.current(), validUntil: null
+    }) } });
   return { store, actor, service, authorisation, started, setTime: (next: number) => { time = next; },
     pausePromotion: (gate: Promise<void>) => { promotionGate = gate; } };
 }
@@ -96,7 +100,7 @@ describe("knowledge grant expiry at commit", () => {
       const held = store.hold(gate);
       const beforeAudit = await store.audit.listByOrganisation("org");
       const pending = operation === "update collection" ? service.updateCollection(actor, "workspace", "collection", {
-        name: "Changed", description: "", tags: []
+        name: "Changed", description: "", tags: [], reviewIntervalDays: null
       }) : operation === "archive collection" ? service.archiveCollection(actor, "workspace", "collection")
         : operation === "save document" ? service.saveDocument(actor, "workspace", "document", {
           title: "Document", slug: "document", description: "", tags: [], markdown: "draft",
@@ -117,7 +121,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("editor", [grant("allow", "knowledge:update")]);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start + 1000);
     release();
@@ -144,7 +148,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("viewer", [grant("early", "knowledge:update"), later]);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start + 1000);
     release();
@@ -156,7 +160,7 @@ describe("knowledge grant expiry at commit", () => {
     const { store, actor, service, started, setTime } = await setup("editor", []);
     let release!: () => void;
     const held = store.hold(new Promise<void>((resolve) => { release = resolve; }));
-    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] });
+    const pending = service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null });
     await started;
     setTime(start - 1);
     release();
@@ -166,7 +170,7 @@ describe("knowledge grant expiry at commit", () => {
 
   it("keeps explicit deny ahead of both role and grant allowances", async () => {
     const { service, actor } = await setup("editor", [grant("allow", "knowledge:update"), grant("deny", "knowledge:update", "deny")]);
-    await expect(service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [] }))
+    await expect(service.updateCollection(actor, "workspace", "collection", { name: "Changed", description: "", tags: [], reviewIntervalDays: null }))
       .rejects.toBeInstanceOf(AuthorisationDeniedError);
   });
 

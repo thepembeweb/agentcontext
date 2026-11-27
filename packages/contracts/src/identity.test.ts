@@ -44,6 +44,8 @@ describe("identity DTOs", () => {
     expect(ChangePasswordInput.safeParse({ currentPassword: "old", newPassword: "short" }).success).toBe(false);
     expect(CreateWorkspaceInput.safeParse({ name: " ", description: "", type: "agent" }).success).toBe(false);
     expect(CreateWorkspaceInput.safeParse({ name: "Workspace", description: "", type: "unknown" }).success).toBe(false);
+    expect(CreateWorkspaceInput.safeParse({ name: "Workspace", description: "", type: "knowledge", connectorAccessMode: "independent" }).success).toBe(true);
+    expect(CreateWorkspaceInput.safeParse({ name: "Workspace", description: "", type: "knowledge", connectorAccessMode: "mixed" }).success).toBe(false);
     expect(AddMemberInput.safeParse({ email: "user@example.test", role: "owner" }).success).toBe(true);
     expect(AddMemberInput.safeParse({ email: "user@example.test", role: "organisation-owner" }).success).toBe(false);
   });

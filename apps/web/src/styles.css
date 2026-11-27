@@ -82,6 +82,17 @@ td select { padding: 6px; }
 .search-label { max-width: 360px; }
 .notice { background: #edf4ff; color: #315585; border: 1px solid #cfe0f8; padding: 10px 13px; border-radius: 7px; font-size: .85rem; }
 .error { background: #fff3f2; color: #9c2a22; border-color: #f5c5c0; }
+.demo-journeys { padding-left: 22px; }
+.demo-journeys li { padding: 8px 0; }
+.demo-journeys button { display: block; margin-top: 5px; }
+.knowledge-graph { width: 100%; min-height: 320px; border: 1px solid #e1e8f1; border-radius: 8px; background: #f8fafc; }
+.knowledge-graph line { stroke: #9aaac0; stroke-width: 1.5; }
+.knowledge-graph text { fill: #40516a; font-size: 11px; text-anchor: middle; }
+.knowledge-graph circle { stroke: white; stroke-width: 3px; }
+.graph-node-collection circle { fill: #345487; }
+.graph-node-document circle { fill: #2f855a; }
+.graph-node-topic circle { fill: #b7791f; }
+.graph-node-source circle { fill: #805ad5; }
 .auth-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: linear-gradient(135deg, #eaf0fa, #f8fafc); }
 .auth-card { width: min(100%, 440px); background: white; border: 1px solid #dfe7f1; border-radius: 14px; box-shadow: 0 16px 45px #17233b12; padding: 32px; }
 .auth-card .brand { margin-bottom: 34px; }

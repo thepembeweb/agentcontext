@@ -176,7 +176,7 @@ export class ResourceGrantService {
       if (note) return { resource: { id: note.id, workspaceId: note.workspaceId, type } };
     } else if (type === "connector") {
       const connector = await this.deps.sources.findConnector(workspaceId, id);
-      if (connector) return { resource: { id: connector.id, workspaceId: connector.workspaceId, type } };
+      if (connector) return { resource: { id: connector.id, workspaceId, type } };
     } else if (type === "knowledge-source") {
       const source = await this.deps.sources.findSource(workspaceId, id);
       if (source) return { resource: { id: source.id, workspaceId: source.workspaceId, type } };

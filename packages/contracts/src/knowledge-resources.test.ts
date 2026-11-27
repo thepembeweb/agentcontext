@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   ClaimDto, ConnectorDto, EvaluationDatasetDto, EvaluationRunDto, EvidenceDto, IngestionJobDto,
   KnowledgeChunkDto, KnowledgeSourceDto, PublicationDto, QuickNoteDto, RefinementSessionDto,
-  RetrievalResultDto, SourceSnapshotDto
+  EvaluationDatasetUpdateInput, EvaluationRunInput, KnowledgeCitationResponse,
+  RetrievalInput, RetrievalResponse, RetrievalResultDto, SourceSnapshotDto
 } from "./knowledge-resources";
 
 const time = "2026-01-01T00:00:00.000Z";
@@ -10,7 +11,7 @@ const common = { id: "resource", workspaceId: "workspace" };
 const authored = { createdBy: "user", createdAt: time, updatedAt: time };
 const source = {
   ...common, ...authored, name: "Checkout page", syncStatus: "not-synced",
-  lastSyncedAt: null, lastSuccessfulSyncAt: null, type: "confluence", connectorId: "connector",
+  lastSyncedAt: null, lastSuccessfulSyncAt: null, currentSnapshotIds: [], type: "confluence", connectorId: "connector",
   configuration: { pageId: "page", pageUrl: null, space: null, includeChildren: false }
 };
 const citation = {
@@ -20,11 +21,23 @@ const citation = {
 const metrics = { precisionAtK: 1, recallAtK: 0.5, hitRateAtK: 1, reciprocalRank: 1, ndcgAtK: 0.8 };
 
 describe("remaining knowledge resource DTOs", () => {
+  it("requires immutable dataset update versions and explicit run version pins", () => {
+    const dataset = { name: "Dataset", description: "", cases: [{
+      query: "query", relevanceLabels: [], expectedCitationRevisionIds: [],
+      expectedEvidenceAvailability: "unavailable", principalId: "user"
+    }] };
+    expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 1 }).success).toBe(true);
+    expect(EvaluationDatasetUpdateInput.safeParse({ ...dataset, expectedVersion: 0 }).success).toBe(false);
+    expect(EvaluationRunInput.safeParse({ datasetId: "dataset", datasetVersion: 2, strategy: "lexical", topK: 10 }).success).toBe(true);
+    expect(EvaluationRunInput.safeParse({ datasetId: "dataset", strategy: "lexical", topK: 10 }).success).toBe(false);
+  });
+
   it("accepts scoped, synthetic records for the foundation models", () => {
     const records = [
       [QuickNoteDto, { ...common, ...authored, title: "Investigate retries", content: "Unverified", tags: [], status: "active", version: 1 }],
       [KnowledgeSourceDto, source],
       [ConnectorDto, { ...common, ...authored, provider: "confluence", name: "Simulated",
+        ownership: { type: "workspace", organisationId: "org", workspaceId: "workspace" }, resources: [],
         configuration: { accountLabel: "Demo" }, status: "active" }],
       [SourceSnapshotDto, { ...common, sourceId: "source", externalResourceId: "page", sourceLocator: "synthetic:page",
         externalRevision: "1", title: "Checkout", content: "Example", contentHash: "a".repeat(64),
@@ -40,7 +53,7 @@ describe("remaining knowledge resource DTOs", () => {
         questions: [{ id: "question", text: "Why?", rationale: "Missing rationale" }], answers: [],
         claimIds: ["claim"], evidenceIds: ["evidence"], unresolvedGapIds: ["gap"], draftRevisionId: null }],
       [PublicationDto, { ...common, documentId: "document", revisionId: "revision", approvedBy: "user",
-        publishedBy: "user", publishedAt: time, status: "published" }],
+        publishedBy: "user", publishedAt: time, status: "published", indexingStatus: "indexed", indexingAttempt: 1 }],
       [KnowledgeChunkDto, { ...common, collectionId: "collection", documentId: "document", revisionId: "revision",
         publicationId: "publication", content: "Example", headingPath: ["Overview"], ordinal: 0,
         contentHash: "a".repeat(64), metadata: {}, provenance: [], embeddingReference: null, indexVersion: "1" }],
@@ -48,7 +61,7 @@ describe("remaining knowledge resource DTOs", () => {
         excerpt: "Example", lexicalScore: 0.5, vectorScore: null, fusionScore: null, rerankScore: null, rank: 1, citation }],
       [EvaluationDatasetDto, { ...common, name: "Checkout", description: "", version: 1,
         cases: [{ id: "case", query: "Why?", relevanceLabels: [{ documentId: "document", chunkId: null, relevance: 2 }],
-          expectedCitationRevisionIds: ["revision"], expectedEvidenceAvailability: "sufficient", principalId: "user" }],
+          expectedCitationRevisionIds: ["revision"], expectedEvidenceAvailability: "available", principalId: "user" }],
         createdBy: "user", createdAt: time }],
       [EvaluationRunDto, { ...common, datasetId: "dataset", datasetVersion: 1,
         retrievalConfiguration: { strategy: "hybrid", topK: 5 }, status: "completed",
@@ -89,7 +102,9 @@ describe("remaining knowledge resource DTOs", () => {
 
   it("rejects connector secret fields, including credential references", () => {
     const connector = { ...common, ...authored, provider: "github", name: "Simulated",
+      ownership: { type: "workspace", organisationId: "org", workspaceId: "workspace" }, resources: [],
       configuration: { accountLabel: "Demo" }, status: "active" };
+    expect(ConnectorDto.safeParse(connector).success).toBe(true);
     expect(ConnectorDto.safeParse({ ...connector, credentialReference: "secret-reference" }).success).toBe(false);
     expect(ConnectorDto.safeParse({ ...connector, configuration: { accountLabel: "Demo", token: "secret" } }).success).toBe(false);
   });
@@ -104,5 +119,27 @@ describe("remaining knowledge resource DTOs", () => {
     expect(EvaluationRunDto.safeParse({ ...run, datasetVersion: 0 }).success).toBe(false);
     expect(IngestionJobDto.safeParse({ ...common, sourceId: "source", snapshotIds: [], status: "queued", currentStage: "queued",
       attempt: 1, progress: 101, error: null, createdAt: time, startedAt: null, completedAt: null }).success).toBe(false);
+  });
+
+  it("validates retrieval filters, sufficiency diagnostics, and exact citation responses", () => {
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, collectionIds: ["collection"],
+      tags: ["checkout", "payments"], rerank: true
+    }).success).toBe(true);
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, collectionIds: ["collection"], rerank: "true"
+    }).success).toBe(false);
+    expect(RetrievalInput.safeParse({
+      query: "checkout", strategy: "hybrid", topK: 5, unknownFilter: "private"
+    }).success).toBe(false);
+    expect(RetrievalResponse.safeParse({
+      data: [], evidenceAvailability: { status: "unavailable", supportingChunkCount: 0 },
+      diagnostics: {
+        authorizedDocumentCount: 0, eligibleChunkCount: 0, matchedChunkCount: 0, returnedResultCount: 0,
+        filtersApplied: false, rerankingApplied: false
+      }
+    }).success).toBe(true);
+    expect(KnowledgeCitationResponse.safeParse({ data: citation }).success).toBe(true);
+    expect(KnowledgeCitationResponse.safeParse({ data: { ...citation, revisionId: undefined } }).success).toBe(false);
   });
 });

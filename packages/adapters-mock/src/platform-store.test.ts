@@ -7,7 +7,7 @@ const timestamp = "2026-01-01T00:00:00.000Z";
 const clock = { now: () => new Date(timestamp) };
 const proof = (revision: number) => ({ revision, evaluatedAt: Date.parse(timestamp), validUntil: null });
 const organisation: Organisation = {
-  id: "org", name: "Organisation", slug: "organisation", status: "active", createdAt: timestamp, updatedAt: timestamp
+  id: "org", name: "Organisation", slug: "organisation", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp
 };
 const account = (id: string, invited = false): AccountRecord => ({
   user: {
@@ -18,7 +18,7 @@ const account = (id: string, invited = false): AccountRecord => ({
   credential: { userId: id, passwordHash: "synthetic-hash", passwordChangedAt: timestamp, credentialVersion: 1 }
 });
 const workspace = (id: string, name = id): Workspace => ({
-  id, organisationId: "org", name, description: "", type: "agent", status: "active",
+  id, organisationId: "org", name, description: "", type: "agent", connectorAccessMode: "independent", publicationPolicy: "allow-owner-self-approval", status: "active",
   createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
 });
 const membership = (id: string, workspaceId: string, userId: string, role: WorkspaceMembership["role"]): WorkspaceMembership => ({
@@ -38,18 +38,150 @@ async function fixture() {
 }
 
 describe("in-memory platform transactions", () => {
+  it("fences stale publication policy writes and atomically records successful changes", async () => {
+    const store = await fixture();
+    const knowledge = { ...workspace("knowledge"), type: "knowledge" as const };
+    await store.createWorkspace(knowledge, membership("knowledge-owner", knowledge.id, "owner", "owner"),
+      [audit("knowledge-create", knowledge.id)], null);
+    const revision = await store.access.current();
+    const policyAudit: AuditEvent = { ...audit("policy-update", knowledge.id), action: "workspace:publication-policy:update",
+      resourceType: "workspace", resourceId: knowledge.id,
+      metadata: { previousPublicationPolicy: "allow-owner-self-approval", publicationPolicy: "require-independent-reviewer" } };
+    expect(await store.updateWorkspacePublicationPolicy(knowledge.id, "allow-owner-self-approval",
+      "require-independent-reviewer", policyAudit, revision)).toBe("updated");
+    const staleAudit = { ...policyAudit, id: "stale-policy" };
+    expect(await store.updateWorkspacePublicationPolicy(knowledge.id, "allow-owner-self-approval",
+      "require-independent-reviewer", staleAudit, revision)).toBe("stale_authorisation");
+    expect((await store.workspaces.findById(knowledge.id))?.publicationPolicy).toBe("require-independent-reviewer");
+    const events = await store.audit.listByOrganisation("org");
+    expect(events.map((event) => event.id)).toContain("policy-update");
+    expect(events.map((event) => event.id)).not.toContain("stale-policy");
+  });
+
+  it("leaves publication restriction and audit unchanged when durable persistence fails", async () => {
+    const snapshot = { organisation, accounts: [], ownershipAudit: [] };
+    const store = new InMemoryPlatformStore({ snapshot, repository: {
+      load: async () => snapshot,
+      save: async () => { throw new Error("Storage unavailable"); }
+    } });
+    await store.seedOrganisation(organisation);
+    const event: AuditEvent = { ...audit("org-policy", "unused"), workspaceId: null,
+      action: "organisation:publication-policy:update", resourceType: "organisation", resourceId: "org",
+      metadata: { previousRequireIndependentReview: false, requireIndependentReview: true } };
+    const revision = await store.access.current();
+    await expect(store.updateOrganisationPublicationPolicy("org", false, true, event, revision)).rejects.toThrow("Storage unavailable");
+    expect((await store.organisations.findById("org"))?.publicationPolicy.requireIndependentReview).toBe(false);
+    expect(await store.access.current()).toBe(revision);
+    expect(await store.audit.listByOrganisation("org")).toEqual([]);
+  });
+
+  it("rejects cross-organisation shares and fences stale share updates", async () => {
+    const store = await fixture();
+    const otherOrg = { ...organisation, id: "other-org", slug: "other" };
+    await store.seedOrganisation(otherOrg);
+    const otherAccount = account("other-owner");
+    otherAccount.user.organisationId = otherOrg.id;
+    await store.accounts.create(otherAccount);
+    const otherWorkspace = { ...workspace("other-workspace"), organisationId: otherOrg.id,
+      createdBy: "other-owner", connectorAccessMode: "managed" as const };
+    const otherMembership = { ...membership("other-owner-membership", otherWorkspace.id, "other-owner", "owner"), createdBy: "other-owner" };
+    const otherAudit = { ...audit("other-workspace-create", otherWorkspace.id), organisationId: otherOrg.id, actorId: "other-owner" };
+    expect(await store.createWorkspace(otherWorkspace, otherMembership, [otherAudit], null)).toBe("created");
+    const managedWorkspace = { ...workspace("managed-knowledge"), type: "knowledge" as const, connectorAccessMode: "managed" as const };
+    expect(await store.createWorkspace(managedWorkspace, membership("managed-owner", managedWorkspace.id, "owner", "owner"),
+      [audit("managed-workspace-create", managedWorkspace.id)], null)).toBe("created");
+    const connector = { id: "shared", workspaceId: null, ownership: { type: "organisation" as const, organisationId: "org" },
+      provider: "github" as const, name: "Shared", configuration: { accountLabel: "" }, credentialReference: null,
+      status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
+    const installation = { id: "installation", connectorId: connector.id, providerInstallationId: "synthetic-installation" };
+    const resource = { id: "repository", connectorId: connector.id, installationId: installation.id,
+      providerResourceId: "stable-repository", name: "Repository", kind: "repository" as const, capabilities: ["read" as const] };
+    const event: AuditEvent = { ...audit("shared-create", managedWorkspace.id), workspaceId: null,
+      action: "connector:create", resourceType: "connector", resourceId: connector.id };
+    expect(await store.createOrganisationConnector(connector, installation, [resource], event, proof(await store.access.current()), clock)).toBe("created");
+    const share = { id: "share", organisationId: "org", connectorId: connector.id, workspaceId: otherWorkspace.id,
+      resourceIds: [resource.id], capabilities: ["read" as const], status: "active" as const, revision: 1 };
+    const shareAudit: AuditEvent = { ...audit("share-create", otherWorkspace.id), action: "connector:share:update",
+      resourceType: "connector", resourceId: connector.id,
+      metadata: { connectorShareStatus: "active", connectorShareRevision: 1, connectorShareResourceCount: 1 } };
+    expect(await store.saveConnectorShare(null, share, shareAudit, proof(await store.access.current()), clock)).toBe("not_found");
+    expect(await store.sources.listConnectors(otherWorkspace.id)).toEqual([]);
+    const localShare = { ...share, workspaceId: managedWorkspace.id };
+    const localAudit = { ...shareAudit, workspaceId: managedWorkspace.id };
+    const oldProof = proof(await store.access.current());
+    expect(await store.saveConnectorShare(null, localShare, localAudit, oldProof, clock)).toBe("created");
+    const revoked = { ...localShare, status: "revoked" as const, revision: 2 };
+    expect(await store.saveConnectorShare(localShare, revoked, {
+      ...localAudit, id: "share-revoke", metadata: { connectorShareStatus: "revoked", connectorShareRevision: 2, connectorShareResourceCount: 1 }
+    }, oldProof, clock)).toBe("stale_authorisation");
+    expect(await store.sources.listSharedResources(managedWorkspace.id, connector.id)).toEqual([resource]);
+  });
+
+  it("fences connector writes against an atomic organisation policy change", async () => {
+    const store = await fixture();
+    await store.createWorkspace({ ...workspace("knowledge"), type: "knowledge" }, membership("knowledge-owner", "knowledge", "owner", "owner"),
+      [audit("knowledge-create", "knowledge")], null);
+    const revision = await store.access.current();
+    const policyAudit: AuditEvent = {
+      id: "policy-update", organisationId: "org", workspaceId: null, actorId: "owner",
+      action: "organisation:connector-policy:update", resourceType: "organisation", resourceId: "org",
+      outcome: "success", requestId: "request", timestamp,
+      metadata: { previousAllowIndependentConnectors: true, allowIndependentConnectors: false }
+    };
+    const connector = { id: "connector-policy", workspaceId: "knowledge", ownership: { type: "workspace" as const, organisationId: "org", workspaceId: "knowledge" }, provider: "github" as const, name: "Connector",
+      configuration: { accountLabel: "" }, credentialReference: null, status: "active" as const,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
+    expect(await store.updateConnectorPolicy("org", true, false, policyAudit, revision)).toBe("updated");
+    expect(await store.createConnector(connector, audit("stale-connector", "knowledge"), proof(revision), clock)).toBe("stale_authorisation");
+    expect(await store.createConnector(connector, audit("blocked-connector", "knowledge"), proof(await store.access.current()), clock)).toBe("conflict");
+    expect(await store.sources.listConnectors("knowledge")).toEqual([]);
+    expect((await store.audit.listByOrganisation("org")).map((event) => event.id)).toContain("policy-update");
+  });
+
+  it("atomically prevents local connector creation and incompatible mode changes", async () => {
+    const store = await fixture();
+    await store.createWorkspace({ ...workspace("knowledge"), type: "knowledge" }, membership("knowledge-owner", "knowledge", "owner", "owner"),
+      [audit("knowledge-create", "knowledge")], null);
+    const original = await store.workspaces.findById("knowledge");
+    if (!original) throw new Error("Missing knowledge workspace");
+    const access = await store.access.current();
+    const connector = { id: "connector-mode", workspaceId: "knowledge", ownership: { type: "workspace" as const, organisationId: "org", workspaceId: "knowledge" }, provider: "confluence" as const, name: "Connector",
+      configuration: { accountLabel: "" }, credentialReference: null, status: "active" as const,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
+    const managed = { ...original, connectorAccessMode: "managed" as const };
+    const results = await Promise.all([
+      store.createConnector(connector, audit("create-connector-mode", "knowledge"), proof(access), clock),
+      store.updateWorkspace(managed, original, audit("change-mode", "knowledge"), access)
+    ]);
+    expect(results).toEqual(["created", "conflict"]);
+    expect((await store.workspaces.findById("knowledge"))?.connectorAccessMode).toBe("independent");
+    expect(await store.updateWorkspace(managed, original, audit("change-mode-again", "knowledge"), null)).toBe("conflict");
+    expect(await store.createWorkspace({ ...workspace("managed"), type: "knowledge", connectorAccessMode: "managed" },
+      membership("managed-owner", "managed", "owner", "owner"), [audit("managed-create", "managed")], null)).toBe("created");
+    expect(await store.createConnector({ ...connector, id: "managed-connector", workspaceId: "managed" },
+      audit("managed-connector-event", "managed"), proof(await store.access.current()), clock)).toBe("conflict");
+    const empty = await store.workspaces.findById("managed");
+    if (!empty) throw new Error("Missing managed workspace");
+    expect(await store.updateWorkspace({ ...empty, connectorAccessMode: "independent" }, empty, audit("independent", "managed"), null)).toBe("updated");
+    const independent = await store.workspaces.findById("managed");
+    if (!independent) throw new Error("Missing independent workspace");
+    const oldProof = proof(await store.access.current());
+    expect(await store.updateWorkspace({ ...independent, connectorAccessMode: "managed" }, independent, audit("managed-again", "managed"), null)).toBe("updated");
+    expect(await store.createConnector({ ...connector, id: "late-connector", workspaceId: "managed" },
+      audit("late-connector-event", "managed"), oldProof, clock)).toBe("stale_authorisation");
+  });
   it("commits synchronization snapshots and audit atomically under a current unexpired proof", async () => {
     const store = await fixture();
     await store.createWorkspace({ ...workspace("knowledge"), type: "knowledge" }, membership("knowledge-owner", "knowledge", "owner", "owner"),
       [audit("knowledge-create", "knowledge")], null);
     const access = await store.access.current();
-    const connector = { id: "connector", workspaceId: "knowledge", provider: "confluence" as const, name: "Connector",
+    const connector = { id: "connector", workspaceId: "knowledge", ownership: { type: "workspace" as const, organisationId: "org", workspaceId: "knowledge" }, provider: "confluence" as const, name: "Connector",
       configuration: { accountLabel: "" }, credentialReference: null, status: "active" as const,
       createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
     expect(await store.createConnector(connector, audit("connector-create", "knowledge"), proof(access), clock)).toBe("created");
     const source = { id: "source", workspaceId: "knowledge", name: "Source", type: "confluence" as const,
       connectorId: connector.id, configuration: { pageUrl: "https://example.test", space: null, pageId: null, includeChildren: false },
-      syncStatus: "not-synced" as const, lastSyncedAt: null, lastSuccessfulSyncAt: null,
+      syncStatus: "not-synced" as const, lastSyncedAt: null, lastSuccessfulSyncAt: null, currentSnapshotIds: [],
       createdBy: "owner", createdAt: timestamp, updatedAt: timestamp };
     expect(await store.createSource(source, audit("source-create", "knowledge"), proof(access), clock)).toBe("created");
     const snapshot = { id: "snapshot", workspaceId: "knowledge", sourceId: source.id, externalResourceId: "external",
@@ -59,7 +191,8 @@ describe("in-memory platform transactions", () => {
     const job = { id: "job", workspaceId: "knowledge", sourceId: source.id, snapshotIds: [snapshot.id], status: "queued" as const,
       currentStage: "queued" as const, attempt: 1, progress: 0, error: null, createdAt: timestamp, startedAt: null, completedAt: null };
     const commit = { previous: source, updated: { ...source, syncStatus: "succeeded" as const, lastSyncedAt: timestamp,
-      lastSuccessfulSyncAt: timestamp }, connector, documents: [], notes: [], expectedSnapshotIds: [], snapshots: [snapshot], job,
+      lastSuccessfulSyncAt: timestamp, currentSnapshotIds: [snapshot.id] }, connector, documents: [], notes: [],
+      expectedSnapshotIds: [], snapshots: [snapshot], job,
       audit: audit("sync", "knowledge"), proof: proof(access) };
     expect(await store.commitSourceSync({ ...commit, proof: { ...proof(access), validUntil: Date.parse(timestamp) } }, clock))
       .toBe("stale_authorisation");
@@ -78,7 +211,8 @@ describe("in-memory platform transactions", () => {
       [audit("knowledge-create", "knowledge")], null);
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: ["checkout"], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: ["checkout"], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     expect(await store.seedCollection(collection)).toBe(true);
     expect(await store.seedCollection({ ...collection, id: "other", name: "architecture" })).toBe(false);
@@ -87,7 +221,7 @@ describe("in-memory platform transactions", () => {
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: "collection",
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const revision = {
@@ -116,7 +250,8 @@ describe("in-memory platform transactions", () => {
     const accessRevision = await store.access.current();
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: [], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: [], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     expect(await store.createCollection(collection, audit("stale", "knowledge"), proof(accessRevision - 1), clock)).toBe("stale_authorisation");
     const results = await Promise.all([
@@ -130,7 +265,7 @@ describe("in-memory platform transactions", () => {
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: actualCollection.id,
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const draft = {
@@ -159,13 +294,14 @@ describe("in-memory platform transactions", () => {
       membership("knowledge-owner", "knowledge", "owner", "owner"), [audit("knowledge-create", "knowledge")], null);
     const collection = {
       id: "collection", organisationId: "org", workspaceId: "knowledge", name: "Architecture",
-      description: "", tags: [], status: "active" as const, createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
+      description: "", tags: [], status: "active" as const, reviewIntervalDays: null,
+      createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
     };
     await store.seedCollection(collection);
     const document = {
       id: "document", organisationId: "org", workspaceId: "knowledge", collectionId: "collection",
       title: "Architecture", slug: "architecture", description: "", tags: [], status: "draft" as const,
-      currentDraftRevisionId: "revision", publishedRevisionId: null, sourceNote: null, archivedAt: null, createdBy: "owner",
+      currentDraftRevisionId: "revision", publishedRevisionId: null, searchableRevisionId: null, sourceNote: null, refinerySource: null, archivedAt: null, createdBy: "owner",
       createdAt: timestamp, updatedAt: timestamp
     };
     const draft = {

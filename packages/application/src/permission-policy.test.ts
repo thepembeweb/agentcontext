@@ -6,14 +6,14 @@ import {
 import { evaluateOrganisationPermission, evaluatePermission, evaluatePermissionForWrite, type PermissionContext } from "./permission-policy";
 
 const time = "2026-01-01T00:00:00.000Z";
-const organisation: Organisation = { id: "org", name: "Example", slug: "example", status: "active", createdAt: time, updatedAt: time };
+const organisation: Organisation = { id: "org", name: "Example", slug: "example", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: time, updatedAt: time };
 const user: User = {
   id: "user", organisationId: "org", organisationRole: "organisation-member", email: "user@example.test",
   displayName: "User", status: "active", mustChangePassword: false, createdAt: time, updatedAt: time, lastLoginAt: null
 };
 const workspace: Workspace = {
   id: "workspace", organisationId: "org", name: "Agents", description: "", type: "agent",
-  status: "active", createdBy: "user", createdAt: time, updatedAt: time
+  connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active", createdBy: "user", createdAt: time, updatedAt: time
 };
 const membership: WorkspaceMembership = {
   id: "membership", workspaceId: "workspace", userId: "user", role: "viewer",

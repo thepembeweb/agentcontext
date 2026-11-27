@@ -1,6 +1,6 @@
 import type {
   AccessRevision, AccountRepository, AuthorisationDecision, AuthorisationRequest, AuthorisationService, Clock,
-  AuthorisationWriteProof, MembershipRepository, OrganisationRepository, ResourceGrantRepository, ResourceScope, WorkspaceDirectory
+  AuthorisationWriteProof, MembershipRepository, OrganisationRepository, ResourceGrantRepository, ResourceScope, SourceDirectory, WorkspaceDirectory
 } from "@agentcontext/ports";
 import { GrantablePermissions } from "@agentcontext/domain";
 import type { AuditService } from "./audit";
@@ -24,6 +24,7 @@ export class PolicyAuthorisationService implements AuthorisationService {
     workspaces: WorkspaceDirectory;
     memberships: MembershipRepository;
     grants: ResourceGrantRepository;
+    sources: SourceDirectory;
     clock: Clock;
     audit: AuditService;
   }) {}
@@ -57,11 +58,14 @@ export class PolicyAuthorisationService implements AuthorisationService {
         this.deps.grants.listByWorkspace(workspace.id)
       ]);
       const now = this.deps.clock.now();
-      decisions = resources.map((scope) => evaluateScopedPermission({
+      const evaluated = resources.map((scope) => evaluateScopedPermission({
         user: account.user, organisation, workspace, membership, grants, now, action: request.action,
         resource: scope.resource, ...(scope.parentResource ? { parentResource: scope.parentResource } : {}),
         ...(scope.sourceResource ? { sourceResource: scope.sourceResource } : {})
-      }).decision);
+      }).decision).map((decision, index) => this.applyConnectorPolicy(decision, organisation.connectorPolicy.allowIndependentConnectors,
+        resources[index]?.independentConnectorUse === true));
+      decisions = await Promise.all(evaluated.map((decision, index) =>
+        this.connectorAvailability(decision, request.workspaceId, resources[index])));
     }
     if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
     return { revision, decisions };
@@ -85,7 +89,9 @@ export class PolicyAuthorisationService implements AuthorisationService {
     if (!account || !organisation) return wrap({ allowed: false, reasonCode: "IDENTITY_NOT_FOUND", policyVersion: "m1-v1" });
     if (!request.workspaceId) {
       if (request.resource || request.parentResource || request.sourceResource) return wrap({ allowed: false, reasonCode: "WORKSPACE_REQUIRED", policyVersion: "m1-v1" });
-      return wrap(evaluateOrganisationPermission(account.user, organisation, request.action));
+      const decision = evaluateOrganisationPermission(account.user, organisation, request.action);
+      return wrap(this.applyConnectorPolicy(decision, organisation.connectorPolicy.allowIndependentConnectors,
+        request.selectIndependentMode === true));
     }
     const workspace = await this.deps.workspaces.findById(request.workspaceId);
     if (!workspace) return wrap({ allowed: false, reasonCode: "WORKSPACE_NOT_FOUND", policyVersion: "m1-v1" });
@@ -100,7 +106,37 @@ export class PolicyAuthorisationService implements AuthorisationService {
       ...(request.sourceResource ? { sourceResource: request.sourceResource } : {}), now
     };
     if (scopeOnly) return wrap(evaluateWorkspacePrerequisites(context));
-    return { ...evaluateScopedPermission(context), evaluatedAt };
+    const result = evaluateScopedPermission(context);
+    const policy = this.applyConnectorPolicy(result.decision, organisation.connectorPolicy.allowIndependentConnectors,
+      request.independentConnectorUse === true || request.selectIndependentMode === true);
+    return { ...result, decision: await this.connectorAvailability(policy, request.workspaceId,
+      request.resource ? { resource: request.resource, connectorMustBeActive: request.connectorMustBeActive ?? false,
+        ...(request.connectorResourceId ? { connectorResourceId: request.connectorResourceId } : {}) } : undefined), evaluatedAt };
+  }
+
+  private async connectorAvailability(decision: AuthorisationDecision, workspaceId: string, scope?: ResourceScope): Promise<AuthorisationDecision> {
+    if (!decision.allowed || (!scope?.connectorMustBeActive && !scope?.connectorResourceId)) return decision;
+    if (scope.resource.type !== "connector") {
+      return { allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE", policyVersion: decision.policyVersion };
+    }
+    const [connector, restricted] = await Promise.all([
+      this.deps.sources.findConnector(workspaceId, scope.resource.id),
+      this.deps.sources.requiresActiveConnectorForDerivedContent(workspaceId, scope.resource.id)
+    ]);
+    if (scope.connectorResourceId) {
+      const resources = await this.deps.sources.listSharedResources(workspaceId, scope.resource.id);
+      return connector?.ownership.type === "organisation" && connector.status === "active" &&
+        resources.some((item) => item.id === scope.connectorResourceId) ? decision
+        : { allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE", policyVersion: decision.policyVersion };
+    }
+    return connector && (!restricted || connector.status === "active") ? decision
+      : { allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE", policyVersion: decision.policyVersion };
+  }
+
+  private applyConnectorPolicy(decision: AuthorisationDecision, allowed: boolean, requiresIndependent: boolean): AuthorisationDecision {
+    return decision.allowed && requiresIndependent && !allowed
+      ? { allowed: false, reasonCode: "INDEPENDENT_CONNECTORS_DISABLED", policyVersion: decision.policyVersion }
+      : decision;
   }
 
   async require(request: AuthorisationRequest): Promise<number> {

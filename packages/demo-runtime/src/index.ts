@@ -2,7 +2,7 @@ import {
   InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
+  AgentService, AuditService, AuthenticationService, GovernanceService, IngestionService, KnowledgeService, PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService, EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
   AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
@@ -38,7 +38,8 @@ export const demoScenarios = [
   { id: "suspended-account", name: "Suspended account", description: "Try signing in as the suspended demo user." },
   { id: "temporary-password", name: "Temporary-password login", description: "Sign in as the temporary demo user and replace the password." },
   { id: "cross-workspace-denial", name: "Cross-workspace denial", description: "Sign in as Jordan and try accessing a workspace without membership." },
-  { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." }
+  { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." },
+  { id: "indexing-failure", name: "Indexing failure and retry", description: "The next publication indexing attempt fails deterministically and can be retried." }
 ].map((scenario) => DemoScenario.parse(scenario));
 
 const fixtureHashCache = new WeakMap<PasswordHasher, Promise<{ users: string[]; dummy: string }>>();
@@ -68,6 +69,7 @@ function seedEvent(id: string, workspaceId: string, resourceType: string, resour
 async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdType, repository: DurableIdentityRepository) {
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot });
+  if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
   const audit = new AuditService(identity.audit, options.clock, ids);
@@ -157,35 +159,43 @@ async function buildState(options: DemoRuntimeOptions, scenario: DemoScenarioIdT
   });
   const authorisation = new PolicyAuthorisationService({
     accounts: identity.accounts, organisations: identity.organisations, workspaces: identity.workspaces,
-    memberships: identity.memberships, grants: identity.grants, access: identity.access, clock: options.clock, audit
+    memberships: identity.memberships, grants: identity.grants, sources: identity.sources, access: identity.access, clock: options.clock, audit
   });
   const workspaces = new WorkspaceService({
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
-    transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
+    organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
   const resourceGrants = new ResourceGrantService({
     agents, knowledge: identity.knowledge, sources: identity.sources, workspaces: identity.workspaces, grants: identity.grants, transactions: identity,
     authorisation, clock: options.clock, ids, audit
   });
   const agentService = new AgentService(agents, identity.workspaces, authorisation, ids, identity, audit);
-  const knowledge = new KnowledgeService({
-    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit
-  });
   const sources = new SourceService({
-    reader: identity.sources, knowledge: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit
+    reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
-  const refinery = new RefineryService({ reader: identity.refinery, transactions: identity, ingestion, authorisation,
+  const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
+  const knowledge = new KnowledgeService({
+    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit, provenance: refinery
+  });
+  const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
+    authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
+    accounts: identity.accounts, clock: options.clock, ids, audit });
+  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
+  const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
+    workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
+  const freshness = new KnowledgeFreshnessService({ knowledge, publications: identity.publication,
+    refinery: identity.refinery, sources, clock: options.clock });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
     clock: options.clock, audit
   });
   const governance = new GovernanceService({
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
-    grants: identity.grants, audit: identity.audit
+    grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
-  return { identity, agents, agentService, knowledge, sources, ingestion, refinery, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
+  return { identity, agents, agentService, knowledge, publication, sources, ingestion, refinery, retrieval, evaluation, freshness, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance };
 }
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;

@@ -5,6 +5,7 @@ import type { AuditInput, AuditService } from "./audit";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 type Metadata = { name: string; description: string; tags: string[] };
+type CollectionMetadata = Metadata & { reviewIntervalDays: number | null };
 type DocumentInput = {
   title: string; slug: string; description: string; tags: string[]; markdown: string; changeSummary: string;
 };
@@ -19,6 +20,11 @@ export class KnowledgeService {
   constructor(private readonly deps: {
     reader: KnowledgeReader; transactions: KnowledgeTransactions; authorisation: AuthorisationService;
     clock: Clock; ids: IdGenerator; audit: AuditService;
+    provenance: {
+      filterDocumentProvenance(actor: RequestActor, workspaceId: string, documents: readonly KnowledgeDocument[]): Promise<{
+        documents: readonly KnowledgeDocument[]; accessRevision: number; validUntil: number | null;
+      }>;
+    };
   }) {}
 
   async listQuickNotes(actor: RequestActor, workspaceId: string): Promise<readonly QuickNote[]> {
@@ -104,13 +110,15 @@ export class KnowledgeService {
     return collection;
   }
 
-  async createCollection(actor: RequestActor, workspaceId: string, input: Metadata): Promise<KnowledgeCollection> {
+  async createCollection(actor: RequestActor, workspaceId: string, input: CollectionMetadata): Promise<KnowledgeCollection> {
     this.validateMetadata(input.name, input.description, input.tags, 100);
+    this.validateReviewInterval(input.reviewIntervalDays);
     const access = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "knowledge:create" });
     const now = this.deps.clock.now().toISOString();
     const collection: KnowledgeCollection = {
       id: this.deps.ids.next("collection"), organisationId: actor.organisationId, workspaceId,
       name: input.name.trim(), description: input.description, tags: [...input.tags], status: "active",
+      reviewIntervalDays: input.reviewIntervalDays,
       createdBy: actor.principalId, createdAt: now, updatedAt: now
     };
     this.check(await this.deps.transactions.createCollection(collection,
@@ -118,12 +126,14 @@ export class KnowledgeService {
     return collection;
   }
 
-  async updateCollection(actor: RequestActor, workspaceId: string, collectionId: string, input: Metadata): Promise<KnowledgeCollection> {
+  async updateCollection(actor: RequestActor, workspaceId: string, collectionId: string, input: CollectionMetadata): Promise<KnowledgeCollection> {
     this.validateMetadata(input.name, input.description, input.tags, 100);
+    this.validateReviewInterval(input.reviewIntervalDays);
     await this.scope(actor, workspaceId, "knowledge:update");
     const previous = await this.collection(workspaceId, collectionId);
     const access = await this.authoriseWrite(actor, workspaceId, "knowledge:update", this.collectionScope(previous));
     const updated = { ...previous, name: input.name.trim(), description: input.description, tags: [...input.tags],
+      reviewIntervalDays: input.reviewIntervalDays,
       updatedAt: this.deps.clock.now().toISOString() };
     this.check(await this.deps.transactions.updateCollection(previous, updated,
       this.event(actor, workspaceId, "knowledge-collection:update", "knowledge-collection", collectionId), access, this.deps.clock), "updated");
@@ -141,20 +151,83 @@ export class KnowledgeService {
   }
 
   async listDocuments(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeDocument[]> {
-    await this.scope(actor, workspaceId);
+    return (await this.retrievalSnapshot(actor, workspaceId)).documents;
+  }
+
+  async retrievalSnapshot(actor: RequestActor, workspaceId: string): Promise<{
+    documents: readonly KnowledgeDocument[];
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
+    const scopeRevision = await this.scope(actor, workspaceId);
+    const snapshot = await this.accessibleDocumentSnapshot(actor, workspaceId);
+    if (scopeRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
+    return snapshot;
+  }
+
+  async currentAccessRevision(actor: RequestActor, workspaceId: string): Promise<number> {
+    return this.scope(actor, workspaceId);
+  }
+
+  /** Non-auditing read-access preview; a denied principal yields an empty list. */
+  async previewAccessibleDocuments(actor: RequestActor, workspaceId: string): Promise<readonly KnowledgeDocument[]> {
+    return (await this.previewAccessibleDocumentSnapshot(actor, workspaceId)).documents;
+  }
+
+  async previewAccessibleDocumentSnapshot(actor: RequestActor, workspaceId: string): Promise<{
+    documents: readonly KnowledgeDocument[];
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
+    return this.accessibleDocumentSnapshot(actor, workspaceId);
+  }
+
+  /**
+   * Targeted provenance authorisation for one document, reporting the earliest applicable
+   * originating grant deadline so publication-time proofs can enforce provenance expiry at commit.
+   */
+  async documentProvenanceValidity(actor: RequestActor, workspaceId: string, document: KnowledgeDocument): Promise<{
+    accessible: boolean;
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
+    const checked = await this.deps.provenance.filterDocumentProvenance(actor, workspaceId, [document]);
+    return {
+      accessible: checked.documents.some((item) => item.id === document.id),
+      accessRevision: checked.accessRevision,
+      validUntil: checked.validUntil
+    };
+  }
+
+  private async accessibleDocumentSnapshot(actor: RequestActor, workspaceId: string): Promise<{
+    documents: readonly KnowledgeDocument[];
+    accessRevision: number;
+    validUntil: number | null;
+  }> {
     const items = await this.deps.reader.listDocuments(workspaceId);
     const collections = await this.deps.reader.listCollections(workspaceId);
     const notes = await this.deps.reader.listQuickNotes(workspaceId);
     const valid = items.filter((item) => collections.some((collection) => collection.id === item.collectionId &&
       collection.workspaceId === item.workspaceId && collection.organisationId === item.organisationId) &&
       (!item.sourceNote || notes.some((note) => note.id === item.sourceNote?.id && note.workspaceId === item.workspaceId)));
-    return this.filter(actor, workspaceId, valid, valid.map((item) => this.documentScope(item)));
+    const checked = await this.filterWithRevision(actor, workspaceId, valid, valid.map((item) => this.documentScope(item)));
+    const provenanceChecked = await this.deps.provenance.filterDocumentProvenance(actor, workspaceId, checked.items);
+    if (provenanceChecked.accessRevision !== checked.revision) throw new AuthorisationStateChangedError();
+    return { documents: provenanceChecked.documents, accessRevision: provenanceChecked.accessRevision,
+      validUntil: provenanceChecked.validUntil };
   }
 
   async getDocument(actor: RequestActor, workspaceId: string, documentId: string): Promise<KnowledgeDocument> {
-    await this.scope(actor, workspaceId);
+    const initialRevision = await this.scope(actor, workspaceId);
     const document = await this.document(workspaceId, documentId);
-    await this.authorise(actor, workspaceId, "knowledge:read", this.documentScope(document));
+    const documentRevision = await this.authorise(actor, workspaceId, "knowledge:read", this.documentScope(document));
+    const provenanceChecked = await this.deps.provenance.filterDocumentProvenance(actor, workspaceId, [document]);
+    const currentRevision = await this.scope(actor, workspaceId);
+    if (documentRevision !== initialRevision || provenanceChecked.accessRevision !== initialRevision ||
+        currentRevision !== initialRevision) throw new AuthorisationStateChangedError();
+    if (!provenanceChecked.documents.some((item) => item.id === document.id)) {
+      throw new PlatformNotFoundError("Document not found");
+    }
     return document;
   }
 
@@ -182,8 +255,9 @@ export class KnowledgeService {
     const document: KnowledgeDocument = {
       id, organisationId: actor.organisationId, workspaceId, collectionId: collection.id,
       title: input.title.trim(), slug: input.slug, description: input.description, tags: [...input.tags],
-      status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null,
+      status: "draft", currentDraftRevisionId: revisionId, publishedRevisionId: null, searchableRevisionId: null,
       sourceNote: source ? { id: source.note.id, version: source.note.version } : null,
+      refinerySource: null,
       createdBy: actor.principalId, createdAt: now, updatedAt: now, archivedAt: null
     };
     const revision: DocumentRevision = {
@@ -300,7 +374,8 @@ export class KnowledgeService {
   private documentScope(item: KnowledgeDocument): ResourceScope {
     return { resource: { id: item.id, workspaceId: item.workspaceId, type: "knowledge-document" },
       parentResource: { id: item.collectionId, workspaceId: item.workspaceId, type: "knowledge-collection" },
-      ...(item.sourceNote ? { sourceResource: { id: item.sourceNote.id, workspaceId: item.workspaceId, type: "quick-note" as const } } : {})
+      ...(item.sourceNote ? { sourceResource: { id: item.sourceNote.id, workspaceId: item.workspaceId, type: "quick-note" as const } } :
+        item.refinerySource ? { sourceResource: { id: item.refinerySource.sourceId, workspaceId: item.workspaceId, type: "knowledge-source" as const } } : {})
     };
   }
 
@@ -325,16 +400,31 @@ export class KnowledgeService {
   }
 
   private async filter<T>(actor: RequestActor, workspaceId: string, items: readonly T[], scopes: readonly ResourceScope[]): Promise<readonly T[]> {
+    return (await this.filterWithRevision(actor, workspaceId, items, scopes)).items;
+  }
+
+  private async filterWithRevision<T>(actor: RequestActor, workspaceId: string, items: readonly T[],
+    scopes: readonly ResourceScope[]): Promise<{ items: readonly T[]; revision: number }> {
     const request = { ...actor, workspaceId, action: "knowledge:read" as const };
     const first = await this.deps.authorisation.evaluateResources(request, scopes);
     const second = await this.deps.authorisation.evaluateResources(request, scopes);
     if (first.revision !== second.revision) throw new AuthorisationStateChangedError();
-    return items.filter((_item, index) => first.decisions[index]?.allowed && second.decisions[index]?.allowed);
+    return {
+      items: items.filter((_item, index) => first.decisions[index]?.allowed && second.decisions[index]?.allowed),
+      revision: second.revision
+    };
   }
 
   private validateMetadata(name: string, description: string, tags: string[], maxName: number): void {
     if (!name.trim() || name.trim().length > maxName || description.length > 1000 || tags.length > 50 ||
         tags.some((tag) => !tag || tag !== tag.trim() || tag.length > 50)) throw new PlatformInvalidInputError("Invalid metadata");
+  }
+
+  private validateReviewInterval(reviewIntervalDays: number | null): void {
+    if (reviewIntervalDays !== null && (!Number.isInteger(reviewIntervalDays) ||
+        reviewIntervalDays < 1 || reviewIntervalDays > 3650)) {
+      throw new PlatformInvalidInputError("Invalid review interval");
+    }
   }
 
   private validateDocument(input: DocumentInput): void {

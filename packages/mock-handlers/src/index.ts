@@ -87,9 +87,13 @@ export function createMockHandlers(clock: Clock = new SystemClock()) {
     governance: async () => (await getRuntime()).state.governance,
     grants: async () => (await getRuntime()).state.resourceGrants,
     knowledge: async () => (await getRuntime()).state.knowledge,
+    publication: async () => (await getRuntime()).state.publication,
     sources: async () => (await getRuntime()).state.sources,
     ingestion: async () => (await getRuntime()).state.ingestion,
     refinery: async () => (await getRuntime()).state.refinery,
+    retrieval: async () => (await getRuntime()).state.retrieval,
+    evaluation: async () => (await getRuntime()).state.evaluation,
+    freshness: async () => (await getRuntime()).state.freshness,
     runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
       const current = await getRuntime();
       return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));

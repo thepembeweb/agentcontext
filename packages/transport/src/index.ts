@@ -4,7 +4,7 @@ import {
   AgentConflictError, AgentNotFoundError, AgentService, AuthenticationError, AuthenticationService, AuthorisationDeniedError,
   AuthorisationStateChangedError, CsrfError, DuplicateAgentError, InvalidAgentError, LoginThrottledError,
   PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, WorkspaceNotFoundError,
-  GovernanceService, IngestionService, KnowledgeService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, type RefineryExecution, type RequestActor
+  GovernanceService, IngestionService, KnowledgeService, PublicationService, RefineryService, ResourceGrantService, SourceService, UserService, WorkspaceService, RetrievalService, EvaluationService, KnowledgeFreshnessService, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import type { IngestionJob, RefineryRecord } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
@@ -17,6 +17,9 @@ import { knowledgeOperations } from "./operations/knowledge";
 import { sourceOperations } from "./operations/sources";
 import { ingestionOperations } from "./operations/ingestion";
 import { refineryOperations } from "./operations/refinery";
+import { publicationOperations } from "./operations/publication";
+import { retrievalOperations } from "./operations/retrieval";
+import { evaluationOperations } from "./operations/evaluation";
 import { RequestError } from "./validation";
 
 export * from "./cookies";
@@ -52,9 +55,13 @@ export interface TransportDependencies {
   governance: () => Promise<GovernanceService>;
   grants: () => Promise<ResourceGrantService>;
   knowledge: () => Promise<KnowledgeService>;
+  publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
+  retrieval: () => Promise<RetrievalService>;
+  evaluation: () => Promise<EvaluationService>;
+  freshness: () => Promise<KnowledgeFreshnessService>;
   runIngestion: (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => Promise<IngestionJob>;
   runRefinery: (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
     prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => Promise<RefineryRecord>;
@@ -72,6 +79,11 @@ const workspaceOperationsForConcurrency = new Set<Operation>([
   "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
   "listCollections", "getCollection", "createCollection", "updateCollection", "archiveCollection",
   "listDocuments", "getDocument", "createDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
+  "listPublicationReviews", "listDocumentPublications", "submitPublicationReview", "requestPublicationChanges",
+  "approvePublicationReview", "publishReview", "archivePublication", "retryPublicationIndexing",
+  "searchKnowledge", "getCitation", "getKnowledgeFreshness",
+  "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
+  "listEvaluationRuns", "runEvaluation",
   "previewSource", "syncSource", "listSourceSnapshots",
   "listIngestionJobs", "getIngestionJob", "getIngestionOutput", "retryIngestionJob", "cancelIngestionJob",
   "listRefinementSessions", "createRefinementSession", "getRefinementSession", "answerRefinementQuestion",
@@ -107,6 +119,9 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...workspaceOperations(deps.workspaces, deps.authentication),
       ...governanceOperations(deps),
       ...knowledgeOperations(deps.knowledge, deps.authentication),
+      ...publicationOperations(deps.publication, deps.authentication),
+      ...retrievalOperations(deps.retrieval, deps.freshness, deps.authentication),
+      ...evaluationOperations(deps.evaluation, deps.authentication),
       ...sourceOperations(deps.sources, deps.authentication),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)

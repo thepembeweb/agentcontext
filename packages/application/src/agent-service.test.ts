@@ -7,7 +7,7 @@ import { AuditService } from "./audit";
 import { AuthorisationDeniedError, PolicyAuthorisationService } from "./authorisation";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
-const org: Organisation = { id: "org", name: "Org", slug: "org", status: "active", createdAt: timestamp, updatedAt: timestamp };
+const org: Organisation = { id: "org", name: "Org", slug: "org", status: "active", connectorPolicy: { allowIndependentConnectors: true }, publicationPolicy: { requireIndependentReview: false }, createdAt: timestamp, updatedAt: timestamp };
 const account = (id: string): AccountRecord => ({
   user: {
     id, organisationId: "org", organisationRole: "organisation-member", email: `${id}@example.test`,
@@ -16,7 +16,7 @@ const account = (id: string): AccountRecord => ({
   credential: { userId: id, passwordHash: "synthetic-hash", passwordChangedAt: timestamp, credentialVersion: 1 }
 });
 const workspace = (id: string): Workspace => ({
-  id, organisationId: "org", name: id, description: "", type: "agent", status: "active",
+  id, organisationId: "org", name: id, description: "", type: "agent", connectorAccessMode: "managed", publicationPolicy: "require-independent-reviewer", status: "active",
   createdBy: "owner", createdAt: timestamp, updatedAt: timestamp
 });
 const member = (workspaceId: string, userId: string, role: WorkspaceMembership["role"]): WorkspaceMembership => ({
@@ -45,7 +45,7 @@ async function setup() {
   const audit = new AuditService(store.audit, clock, ids);
   const authorisation = new PolicyAuthorisationService({
     accounts: store.accounts, organisations: store.organisations, workspaces: store.workspaces,
-    memberships: store.memberships, grants: store.grants, access: store.access, clock, audit
+    memberships: store.memberships, grants: store.grants, sources: store.sources, access: store.access, clock, audit
   });
   return { store, service: new AgentService(store.agents, store.workspaces, authorisation, ids, store, audit) };
 }

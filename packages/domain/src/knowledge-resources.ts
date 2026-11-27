@@ -1,4 +1,5 @@
-import type { DocumentProvenance } from "./knowledge";
+import type { DocumentProvenance, KnowledgeDocument } from "./knowledge";
+import type { PublicationPolicy } from "./identity";
 
 export const QuickNoteStatuses = ["active", "archived"] as const;
 export const KnowledgeSourceTypes = ["collection", "quick-notes", "confluence", "jira", "git"] as const;
@@ -13,6 +14,7 @@ export const IngestionStages = [
 export const VerificationStatuses = ["unverified", "supported", "disputed", "verified", "rejected"] as const;
 export const RefinementSessionStatuses = ["active", "awaiting-answer", "in-review", "completed", "cancelled"] as const;
 export const PublicationStatuses = ["published", "superseded", "archived"] as const;
+export const IndexingStatuses = ["pending", "indexing", "indexed", "failed"] as const;
 export const RetrievalStrategies = ["lexical", "vector", "hybrid"] as const;
 export const EvaluationRunStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
 
@@ -36,6 +38,24 @@ export type SourceSelection =
   | { type: "jira"; connectorId: string; configuration: { project: string; issue: string | null; jql: string | null; issueType: string | null } }
   | { type: "git"; connectorId: string; configuration: { repository: string; branch: string; directory: string; filePaths: string[]; extensions: string[] } };
 
+export function managedSourceResource(selection: SourceSelection): { kind: ConnectorResource["kind"]; providerResourceId: string } | null {
+  if (selection.type === "git") return { kind: "repository", providerResourceId: selection.configuration.repository };
+  if (selection.type === "jira" && !selection.configuration.issue && !selection.configuration.jql) {
+    return { kind: "project", providerResourceId: selection.configuration.project };
+  }
+  if (selection.type === "confluence" && !selection.configuration.pageUrl) {
+    if (selection.configuration.pageId && !selection.configuration.space) {
+      return selection.configuration.includeChildren
+        ? { kind: "page-tree", providerResourceId: `tree:${selection.configuration.pageId}` }
+        : { kind: "page", providerResourceId: selection.configuration.pageId };
+    }
+    if (selection.configuration.space && !selection.configuration.pageId) {
+      return { kind: "space", providerResourceId: selection.configuration.space };
+    }
+  }
+  return null;
+}
+
 export type KnowledgeSource = SourceSelection & {
   id: string;
   workspaceId: string;
@@ -43,15 +63,16 @@ export type KnowledgeSource = SourceSelection & {
   syncStatus: (typeof SourceSyncStatuses)[number];
   lastSyncedAt: string | null;
   lastSuccessfulSyncAt: string | null;
+  /** Snapshot ids of every resource present at the last successful synchronisation. */
+  currentSnapshotIds: string[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;
 };
 
 // Connector credentials and references remain server-side; only the public view is a DTO.
-export interface Connector {
+interface ConnectorFields {
   id: string;
-  workspaceId: string;
   provider: (typeof ConnectorProviders)[number];
   name: string;
   configuration: { accountLabel: string };
@@ -61,7 +82,41 @@ export interface Connector {
   createdAt: string;
   updatedAt: string;
 }
-export type PublicConnector = Omit<Connector, "credentialReference">;
+
+export type Connector = ConnectorFields & (
+  | { ownership: { type: "workspace"; organisationId: string; workspaceId: string }; workspaceId: string }
+  | { ownership: { type: "organisation"; organisationId: string }; workspaceId: null }
+);
+export interface ConnectorInstallation {
+  id: string;
+  connectorId: string;
+  providerInstallationId: string;
+}
+export interface ConnectorResource {
+  id: string;
+  connectorId: string;
+  installationId: string;
+  providerResourceId: string;
+  name: string;
+  kind: "repository" | "project" | "space" | "page" | "page-tree";
+  capabilities: ("read")[];
+}
+export interface ConnectorWorkspaceShare {
+  id: string;
+  organisationId: string;
+  connectorId: string;
+  workspaceId: string;
+  resourceIds: string[];
+  capabilities: ("read")[];
+  status: "active" | "revoked";
+  revision: number;
+}
+export type PublicConnector = Omit<ConnectorFields, "credentialReference" | "status"> & {
+  workspaceId: string;
+  ownership: Connector["ownership"];
+  resources: ConnectorResource[];
+  status: Connector["status"] | "policy-blocked";
+};
 
 export interface SourceSnapshot {
   id: string;
@@ -196,6 +251,33 @@ export interface Publication {
   publishedBy: string;
   publishedAt: string;
   status: (typeof PublicationStatuses)[number];
+  indexingStatus: (typeof IndexingStatuses)[number];
+  indexingAttempt: number;
+}
+
+export interface PublicationApproval {
+  id: string;
+  reviewerId: string;
+  authorId: string;
+  revisionId: string;
+  policy: PublicationPolicy;
+  selfApproval: boolean;
+  approvedAt: string;
+  invalidatedAt: string | null;
+}
+
+export interface PublicationReview {
+  id: string;
+  workspaceId: string;
+  documentId: string;
+  revisionId: string;
+  authorId: string;
+  submittedBy: string;
+  submittedAt: string;
+  status: "awaiting-review" | "changes-requested" | "approved" | "published" | "superseded" | "archived";
+  changeRequest: { requestedBy: string; requestedAt: string; message: string } | null;
+  approvals: PublicationApproval[];
+  version: number;
 }
 
 export interface KnowledgeChunk {
@@ -238,13 +320,31 @@ export interface RetrievalResult {
   rank: number;
   citation: KnowledgeCitation;
 }
+/** Reports whether any authorised supporting chunk was retrieved; it is not a semantic sufficiency judgement. */
+export interface RetrievalEvidenceAvailability {
+  status: "available" | "unavailable";
+  supportingChunkCount: number;
+}
+export interface RetrievalDiagnostics {
+  authorizedDocumentCount: number;
+  eligibleChunkCount: number;
+  matchedChunkCount: number;
+  returnedResultCount: number;
+  filtersApplied: boolean;
+  rerankingApplied: boolean;
+}
+export interface RetrievalSearchResponse {
+  data: RetrievalResult[];
+  evidenceAvailability: RetrievalEvidenceAvailability;
+  diagnostics: RetrievalDiagnostics;
+}
 
 export interface EvaluationCase {
   id: string;
   query: string;
   relevanceLabels: { documentId: string; chunkId: string | null; relevance: number }[];
   expectedCitationRevisionIds: string[];
-  expectedEvidenceAvailability: "sufficient" | "insufficient";
+  expectedEvidenceAvailability: "available" | "unavailable";
   principalId: string;
 }
 export interface EvaluationDataset {
@@ -275,4 +375,37 @@ export interface EvaluationRun {
   aggregateMetrics: RetrievalMetrics | null;
   createdAt: string;
   completedAt: string | null;
+}
+
+/** Deterministic source freshness for a document derived from a synchronised knowledge source. */
+export interface KnowledgeFreshnessSource {
+  sourceId: string;
+  lastSuccessfulSyncAt: string | null;
+  latestSnapshotId: string | null;
+  latestSnapshotCapturedAt: string | null;
+  /** Source snapshots the published revision was refined from. */
+  publishedSnapshotIds: string[];
+  /** Stable resource identifiers whose latest synchronised content differs from the published snapshot. */
+  changedResourceIds: string[];
+  /** Stable resource identifiers present at the last successful sync but absent from the published snapshots. */
+  addedResourceIds: string[];
+  /** Stable resource identifiers in the published snapshots but absent from the last successful sync. */
+  removedResourceIds: string[];
+  /** Any resource was changed, added or removed relative to the published snapshots. */
+  hasNewerSourceMaterial: boolean;
+}
+
+export interface KnowledgeDocumentFreshness {
+  documentId: string;
+  title: string;
+  status: KnowledgeDocument["status"];
+  publishedRevisionId: string | null;
+  searchableRevisionId: string | null;
+  publishedAt: string | null;
+  indexingStatus: (typeof IndexingStatuses)[number] | null;
+  hasUnpublishedDraft: boolean;
+  reviewIntervalDays: number | null;
+  reviewDueAt: string | null;
+  reviewOverdue: boolean;
+  source: KnowledgeFreshnessSource | null;
 }

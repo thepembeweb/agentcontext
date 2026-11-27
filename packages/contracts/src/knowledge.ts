@@ -8,6 +8,7 @@ const tags = z.array(z.string().trim().min(1).max(50)).max(50);
 export const KnowledgeCollectionDto = z.object({
   id, organisationId: id, workspaceId: id, name: z.string().trim().min(1).max(100),
   description: z.string().max(1000), tags, status: z.enum(KnowledgeCollectionStatuses),
+  reviewIntervalDays: z.number().int().min(1).max(3650).nullable(),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp
 }).strict();
 
@@ -15,8 +16,9 @@ export const KnowledgeDocumentDto = z.object({
   id, organisationId: id, workspaceId: id, collectionId: id, title: z.string().trim().min(1).max(200),
   slug: z.string().min(1).max(200).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   description: z.string().max(1000), tags, status: z.enum(KnowledgeDocumentStatuses),
-  currentDraftRevisionId: id.nullable(), publishedRevisionId: id.nullable(),
+  currentDraftRevisionId: id.nullable(), publishedRevisionId: id.nullable(), searchableRevisionId: id.nullable().default(null),
   sourceNote: z.object({ id, version: z.number().int().positive() }).strict().nullable(),
+  refinerySource: z.object({ sourceId: id, sessionId: id }).strict().nullable().default(null),
   createdBy: id, createdAt: timestamp, updatedAt: timestamp, archivedAt: timestamp.nullable()
 }).strict();
 
@@ -31,7 +33,8 @@ export const DocumentRevisionDto = z.object({
 export const CollectionInput = z.object({
   name: KnowledgeCollectionDto.shape.name,
   description: KnowledgeCollectionDto.shape.description,
-  tags
+  tags,
+  reviewIntervalDays: z.number().int().min(1).max(3650).nullable().default(null)
 }).strict();
 
 export const CreateDocumentInput = z.object({

@@ -33,6 +33,14 @@ function validOwnershipMetadata(metadata: Record<string, string | number | boole
     return false;
   });
 }
+function validConnectorPolicyMetadata(metadata: Record<string, string | number | boolean | null>): boolean {
+  return Object.keys(metadata).length === 2 && typeof metadata.previousAllowIndependentConnectors === "boolean" &&
+    typeof metadata.allowIndependentConnectors === "boolean";
+}
+function validPublicationPolicyMetadata(metadata: Record<string, string | number | boolean | null>): boolean {
+  return Object.keys(metadata).length === 2 && typeof metadata.previousRequireIndependentReview === "boolean" &&
+    typeof metadata.requireIndependentReview === "boolean";
+}
 const identitySchema = z.object({
   version: z.literal(1),
   organisation: OrganisationDto.refine((organisation) => organisation.id === demoOrganisationId && organisation.status === "active"),
@@ -48,9 +56,15 @@ const identitySchema = z.object({
         user.status === "active" && !user.mustChangePassword) ||
       snapshot.ownershipAudit.some((event, index) => event.id !== `owner-audit-${index + 1}` ||
         event.organisationId !== snapshot.organisation.id ||
-        (event.action !== "user:update" && !(index === 0 && event.action === "organisation:bootstrap")) ||
-        event.resourceType !== "user" || event.workspaceId !== null ||
-        !validOwnershipMetadata(event.metadata))) {
+        event.workspaceId !== null ||
+        !(event.action === "organisation:connector-policy:update"
+          ? event.resourceType === "organisation" && event.resourceId === snapshot.organisation.id &&
+            event.outcome === "success" && validConnectorPolicyMetadata(event.metadata)
+          : event.action === "organisation:publication-policy:update"
+            ? event.resourceType === "organisation" && event.resourceId === snapshot.organisation.id &&
+              event.outcome === "success" && validPublicationPolicyMetadata(event.metadata)
+          : (event.action === "user:update" || (index === 0 && event.action === "organisation:bootstrap")) &&
+            event.resourceType === "user" && validOwnershipMetadata(event.metadata)))) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid durable identity invariants" });
   }
 });
@@ -75,7 +89,15 @@ function parseIdentity(contents: string): DurableIdentityState {
       })]
     };
   }
-  const result = identitySchema.safeParse(parsed);
+  const legacyIdentity = z.object({
+    version: z.literal(1), organisation: OrganisationDto.partial({ connectorPolicy: true, publicationPolicy: true })
+  }).passthrough().safeParse(parsed);
+  const candidate = legacyIdentity.success ? {
+    ...legacyIdentity.data, organisation: { ...legacyIdentity.data.organisation,
+      connectorPolicy: legacyIdentity.data.organisation.connectorPolicy ?? { allowIndependentConnectors: true },
+      publicationPolicy: legacyIdentity.data.organisation.publicationPolicy ?? { requireIndependentReview: false } }
+  } : parsed;
+  const result = identitySchema.safeParse(candidate);
   if (!result.success) throw new Error("Identity file has invalid persistent identity state");
   return { organisation: result.data.organisation, accounts: result.data.accounts, ownershipAudit: result.data.ownershipAudit };
 }
