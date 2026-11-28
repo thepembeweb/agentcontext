@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "question" | "result";
+type Operation = "question" | "result" | "approvalList" | "approvalDetail" | "resolution";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { question: [], result: [] };
+  const queue: Record<Operation, Gate[]> = { question: [], result: [], approvalList: [], approvalDetail: [], resolution: [] };
   const gates = new Map<string, Gate>();
-  const calls = { question: 0, result: 0 };
+  const calls = { question: 0, result: 0, approvalList: 0, approvalDetail: 0, resolution: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -39,6 +39,16 @@ export function installProtectedReadBarriers() {
   };
   prototype.runResult = function (...args) {
     return wait("result", args[3], () => result.apply(this, args));
+  };
+  const { listHumanApprovals, getHumanApproval, resolveHumanApproval } = prototype;
+  prototype.listHumanApprovals = function (...args) {
+    return wait("approvalList", args[1], () => listHumanApprovals.apply(this, args));
+  };
+  prototype.getHumanApproval = function (...args) {
+    return wait("approvalDetail", args[2], () => getHumanApproval.apply(this, args));
+  };
+  prototype.resolveHumanApproval = function (...args) {
+    return wait("resolution", args[3], () => resolveHumanApproval.apply(this, args));
   };
   return {
     calls,

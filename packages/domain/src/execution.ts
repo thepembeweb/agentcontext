@@ -28,6 +28,7 @@ export const ExecutionFailureCodes = [
   "TOOL_ACCESS_DENIED",
   "TOOL_POLICY_DENIED",
   "TOOL_APPROVAL_REQUIRED",
+  "APPROVAL_DENIED", "APPROVAL_EXPIRED", "APPROVAL_INVALIDATED",
   "TOOL_POLICY_UNAVAILABLE",
   "INVALID_TOOL_RESPONSE",
   "CHECKPOINT_PERSISTENCE_FAILED",
@@ -38,7 +39,7 @@ export type ExecutionStatus = (typeof ExecutionStatuses)[number];
 export type ExecutionFailureCode = (typeof ExecutionFailureCodes)[number];
 
 export class GraphExecutionError extends Error {
-  constructor(readonly code: ExecutionFailureCode) { super(code); }
+  constructor(readonly code: ExecutionFailureCode, options?: ErrorOptions) { super(code, options); }
 }
 
 export function isSuccessfulExecutionAdvance(status: ExecutionStatus): boolean {

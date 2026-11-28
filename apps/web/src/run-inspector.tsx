@@ -212,6 +212,7 @@ export function RunInspector({
             Execution failed · {run.failureCode}. Review current configuration and access before starting again.
           </p>
         )}
+        {run.status === "waiting-human" && <p>Awaiting an independent decision. The proposed tool is paused. Review its status in Executions.</p>}
         {!finished(run.status) && (
           <button disabled={cancelBusy || !!run.cancellationRequestedAt} onClick={() => void cancel()}>
             Request cancellation

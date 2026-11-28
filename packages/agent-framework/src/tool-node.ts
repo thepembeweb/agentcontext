@@ -1,3 +1,5 @@
+import { interrupt } from "@langchain/langgraph";
+import type { RuntimeApprovals } from "@agentcontext/ports";
 import { GraphExecutionError, type ToolInvocationInput, type ToolInvocationResultLink } from "@agentcontext/domain/execution";
 import { CheckpointJsonDto, ToolAttemptOutcomeDto } from "@agentcontext/contracts/execution";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -19,10 +21,20 @@ export async function toolContext(run: GraphRun): Promise<ToolGatewayContext> {
   return { access, signal: run.signal, retainLate: run.toolLedger.retainLateEvidence };
 }
 
-async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier) {
+async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
   const intent = await run.toolLedger.ensureIntent(input);
   if (!("record" in intent)) return rejected(intent.status);
   await barrier?.("after-intent");
+  const approval = approvals && await approvals.assess((await toolContext(run)).access, intent.record.invocationId, input.arguments);
+  if (approval) {
+    if (approval.status === "denied") throw new GraphExecutionError("APPROVAL_DENIED");
+    if (approval.status === "expired") throw new GraphExecutionError("APPROVAL_EXPIRED");
+    if (approval.status === "invalidated") throw new GraphExecutionError("APPROVAL_INVALIDATED");
+    await barrier?.("before-approval-interrupt");
+    // Re-enter every governed ordinal in the original order, including successful ledger replays.
+    const signal = interrupt({ approvalId: approval.id, invocationId: intent.record.invocationId, checkpointId: input.checkpointId });
+    if (signal !== approval.id || approval.status === "pending") throw new GraphExecutionError("APPROVAL_INVALIDATED");
+  }
   let revision = intent.record.revision;
   // Only the ledger can allocate an additional attempt. The graph itself has no automatic node retry.
   for (;;) {
@@ -36,6 +48,7 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     }
     if (recovery.status !== "decision") return rejected(recovery.status);
     if (recovery.decision !== "pending" && recovery.decision !== "retryable") return rejected(recovery.decision);
+    if (approval?.status === "consumed") throw new GraphExecutionError("TOOL_OUTCOME_UNKNOWN");
     const admitted = await run.toolLedger.admitAttempt(recovery.record.invocationId, recovery.record.revision);
     if (admitted.status !== "admitted") return rejected(admitted.status);
     const { receipt } = admitted;
@@ -44,7 +57,7 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     current.access.check();
     let outcome;
     try {
-      const raw = await gateway.dispatch(current, { ...input, resource: input.resource, receipt, idempotencyKey: admitted.idempotencyKey });
+      const raw = await gateway.dispatch(current, { ...input, resource: input.resource, receipt, idempotencyKey: admitted.idempotencyKey, ...(approval && { approvalId: approval.id }) });
       const parsed = ToolAttemptOutcomeDto.safeParse(raw);
       outcome = parsed.success ? parsed.data : { effect: "unknown", code: "unobserved" } as const;
       if (!parsed.success) {
@@ -70,7 +83,7 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
   }
 }
 
-export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: RuntimeGraphState, parentId: unknown, barrier?: GraphBarrier) {
+export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: RuntimeGraphState, parentId: unknown, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
   if (state.outcome?.kind !== "tool-calls" || typeof parentId !== "string" ||
       (await run.graphAccess()).checkpoint()?.id !== parentId) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
   await barrier?.("after-proposal-checkpoint");
@@ -86,7 +99,7 @@ export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: Ru
     const input = { occurrence,
       checkpointId: parentId, tool: call.tool, arguments: call.arguments, resource,
       proposal: { modelCallId: call.modelCallId, proposalId: call.id } };
-    const { value, link } = await resolveProposal(run, gateway, input, barrier);
+    const { value, link } = await resolveProposal(run, gateway, input, barrier, approvals);
     messages.push({ role: "tool", toolCallId: call.id, value });
     links.push(link);
   }

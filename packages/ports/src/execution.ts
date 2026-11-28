@@ -24,6 +24,7 @@ export interface ExecutionTransitionCommand {
   readonly terminalOutcome: ExecutionTerminalOutcome | null;
   readonly authorise?: ExecutionWriteGuard;
   readonly fence?: ExecutionFence;
+  readonly suspension?: import("@agentcontext/domain").ApprovalSuspension;
 }
 
 export interface ExecutionCancellationCommand {
@@ -128,7 +129,7 @@ export interface ExecutionQueue {
 export type ExecutionHandlerResult =
   | { readonly status: "succeeded"; readonly summary?: string | undefined }
   | { readonly status: "failed"; readonly code?: ExecutionFailureCode | undefined }
-  | { readonly status: "waiting-human" }
+  | { readonly status: "waiting-human"; readonly suspension?: import("@agentcontext/domain").ApprovalSuspension | undefined }
   | { readonly status: "waiting-tool" }
   | { readonly status: "cancelled" };
 

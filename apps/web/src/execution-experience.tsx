@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AgentContextApiClient } from "@agentcontext/api-client";
 import { RunStartDto, type RunSummary } from "@agentcontext/contracts";
+import { OperationReview } from "./operation-review";
 import { RunInspector } from "./run-inspector";
 import { ErrorMessage } from "./ui";
 import { Readiness } from "./profile-editor";
@@ -227,6 +228,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
           </p>
         </div>
       </div>
+      {history && <OperationReview key={ws} client={client} ws={ws} />}
       {history ? (
         <article className="card">
           <h3>Your execution history</h3>

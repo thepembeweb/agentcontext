@@ -16,12 +16,13 @@ export function approvalOperations(deps: Pick<TransportDependencies, "investigat
   return {
     listHumanApprovals: read("listHumanApprovals"), getHumanApproval: read("getHumanApproval"),
     resolveHumanApproval: async request => {
-      const { authentication, approvals } = await deps.investigationContext();
+      const { authentication, approvals, wake } = await deps.investigationContext();
       const { actor, current } = await executionMutationActor(request, authentication);
       const route = apiContract.resolveHumanApproval, path = route.pathParams.safeParse(request.params);
       const input = route.body.safeParse(parseBody(request.body));
       if (!path.success || !input.success) return invalid();
       const result = await approvals.resolve(actor, path.data.id, path.data.approvalId, input.data, current);
+      wake();
       return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
     }
   } satisfies Record<"listHumanApprovals" | "getHumanApproval" | "resolveHumanApproval", Handler>;

@@ -303,18 +303,18 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
-  async listHumanApprovals(id: string) {
-    const r = await this.client.listHumanApprovals({ params: { id }, query: {} });
+  async listHumanApprovals(id: string, signal?: AbortSignal) {
+    const r = await this.client.listHumanApprovals({ params: { id }, query: {}, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async getHumanApproval(id: string, approvalId: string) {
-    const r = await this.client.getHumanApproval({ params: { id, approvalId }, query: {} });
+  async getHumanApproval(id: string, approvalId: string, signal?: AbortSignal) {
+    const r = await this.client.getHumanApproval({ params: { id, approvalId }, query: {}, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async resolveHumanApproval(id: string, approvalId: string, body: z.infer<typeof apiContract.resolveHumanApproval.body>) {
-    const r = await this.client.resolveHumanApproval({ params: { id, approvalId }, body });
+  async resolveHumanApproval(id: string, approvalId: string, body: z.infer<typeof apiContract.resolveHumanApproval.body>, signal?: AbortSignal) {
+    const r = await this.client.resolveHumanApproval({ params: { id, approvalId }, body, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }

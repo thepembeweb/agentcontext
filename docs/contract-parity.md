@@ -91,6 +91,10 @@ limit is 1 MiB. Browser mock cookies and state are only a simulation; the
 simulated backend uses HTTP-only session cookies and a local identity file.
 Browser mock ownership persistence lasts only until the page is reloaded.
 
+### M4.3 approval interruption and resumption
+
+Start, waiting summary, eligible approval list/detail, resolution, cancellation, history, events and protected result reads use the shared authenticated contracts. Only simulated Fastify runs the compiled graph and issues governed reads. The mock project continues to label its replay; the native Playwright cases run in simulated mode. An execution stream carries safe status and event names. Reading the operation preview requires a separate authorised detail request. [Integration and failure matrix](milestone-4/m4.03-approval-interruption-resumption.md) · [Browser journeys](../apps/web/tests/approval-resumption.spec.ts)
+
 ### M4.2 protected approval detail
 
 The shared Fastify and MSW regression checks the canonical preview and trusted request description for both the requester and eligible reviewer. List responses include only summary fields. An ineligible viewer receives a generic 404 on detail and resolution. Both transports reject a supplied preview or request description in a resolution body and enforce the same revision, session and CSRF rules. [Shared HTTP tests](../apps/api/src/human-approval-http.test.ts)

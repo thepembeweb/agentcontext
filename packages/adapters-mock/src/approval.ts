@@ -10,10 +10,11 @@ export class InMemoryApprovals implements ApprovalRepository {
   }
 
   async commit(next: ApprovalMutation, expectedRevision: number, event: AuditEvent, guard: () => boolean,
-    committed?: (accepted: HumanApproval) => undefined) {
+    committed?: (accepted: HumanApproval, timestamp: string) => undefined) {
     const change = structuredClone(next);
     const b = change.binding;
     let accepted: HumanApproval | undefined;
+    let timestamp: string;
     const key = JSON.stringify([b.organisationId, b.workspaceId, b.generation]);
     const written = await this.transaction(event, at => {
       const rows = this.records.get(key) ?? new Map<string, HumanApproval>();
@@ -33,10 +34,11 @@ export class InMemoryApprovals implements ApprovalRepository {
           [...rows.values()].some(r => r.binding.executionId === b.executionId && r.binding.invocationId === b.invocationId)) return false;
       if (!guard()) return false;
       accepted = structuredClone(row);
+      timestamp = at;
       rows.set(row.id, row);
       this.records.set(key, rows);
       return true;
-    }, () => committed?.(accepted!));
+    }, () => committed?.(accepted!, timestamp));
     return written && accepted ? accepted : false;
   }
 }

@@ -24,6 +24,7 @@ export function latch() {
 }
 
 export async function fixture(options: {
+  approvals?: boolean;
   question?: string;
   investigation?: import("@agentcontext/contracts/investigation").InvestigationInput;
   profile?: string; first?: Scenario; restricted?: boolean; principal?: string; toolGrant?: boolean; grantDuration?: number; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
@@ -63,10 +64,11 @@ export async function fixture(options: {
     executionScheduler: scheduler, executionLeaseDurationMs: 100,
     executionCeilings: { maxSteps: 12, maxToolInvocations: 8, maxDurationMs: 1000, maxRetries: 1,
       maxTotalTokens: 4000, maxCostUsdMicros: 10000, ...options.limits },
-    executionHandlerFactory: (catalog, tools) => {
+    executionHandlerFactory: (catalog, tools, approvalService) => {
       modelCatalog = catalog;
-      const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler) :
-        new LangGraphExecutionHandler({ model, tools, catalog, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
+      const approvals = options.approvals ? approvalService : undefined;
+      const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler, approvals) :
+        new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
       return { execute: (run) => { runs.push(run); return handler.execute(run); } };
     }
   });

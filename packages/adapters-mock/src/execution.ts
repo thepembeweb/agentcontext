@@ -8,7 +8,7 @@ import {
   InvalidExecutionTransitionError, isSuccessfulExecutionAdvance, maxExecutionLeaseMs, nextExecutionRevision,
   nextFencingToken, transitionExecutionRecord
 } from "@agentcontext/domain/execution";
-import type { ModelJson, ModelResult } from "@agentcontext/domain";
+import type { ApprovalStatus, ApprovalSuspension, ModelJson, ModelResult } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type {
   ExecutionGraphAccess, GraphPendingWrite, CheckpointMutation, CheckpointRepository, ExecutionLeaseRepository,
@@ -96,6 +96,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   private readonly starts = new Map<string, string>();
   private readonly leases = new Map<string, LeaseState>();
   private readonly checkpoints = new Map<string, Map<string, CheckpointChain>>();
+  private readonly waiting = new Map<string, ApprovalSuspension>();
+  private readonly planned = new Map<string, number>();
+  private readonly resuming = new Set<string>();
   private readonly graphWrites = new Map<string, GraphPendingWrite[]>();
   private readonly modelOutcomes = new Map<string, { fingerprint: string; result: ModelResult }>();
   private readonly clock: Clock;
@@ -106,6 +109,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     generation: () => number;
     modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
+    interrupt?(value: ModelJson): ApprovalSuspension | null;
+    validSuspendedProposal?(checkpoint: ExecutionCheckpoint, execution: ExecutionRecord, invocation: import("@agentcontext/domain/execution").ToolInvocationRecord): boolean;
+    approvalState?(execution: ExecutionRecord, ref: ApprovalSuspension): { status: ApprovalStatus; expiresAt: string } | null;
     syntheticWriteEffects?: boolean;
     validateResult?: (value: ModelJson, execution: ExecutionRecord, input: ModelJson | undefined,
       linked: (invocationId: string, attemptId: string, hash: string) => boolean) => boolean;
@@ -198,11 +204,96 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       .map((execution) => this.view(execution));
   }
 
+  private nativeInterrupt(e: ExecutionRecord): ApprovalSuspension | null {
+    const checkpoint = this.checkpoints.get(e.id)?.get("")?.history.at(-1);
+    if (!checkpoint) return null;
+    const writes = this.graphWrites.get(JSON.stringify([e.id, e.simulationGeneration, checkpoint.id]));
+    const interruptions = writes?.filter(write => write.channel === "__interrupt__");
+    if (!interruptions?.length) return null;
+    const ref = interruptions.length === 1 && this.deps.interrupt?.(interruptions[0]!.value);
+    if (!ref || ref.checkpointId !== checkpoint.id) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
+    return ref;
+  }
+
+  /** A missing or incompatible persisted link is permanent. Storage/evaluation exceptions propagate for retry. */
+  inspectSuspension(execution: ExecutionRecord, ref: ApprovalSuspension) {
+    const chain = this.checkpoints.get(execution.id)?.get("");
+    const checkpoint = chain?.history.at(-1);
+    const indexed = checkpoint && chain?.byId.get(checkpoint.id);
+    if (!checkpoint || !indexed || checkpoint.id !== ref.checkpointId || indexed.record !== checkpoint ||
+        checkpoint.executionId !== execution.id || checkpoint.threadId !== execution.id || checkpoint.namespace !== "" ||
+        checkpoint.workspaceId !== execution.workspaceId || checkpoint.organisationId !== execution.organisationId ||
+        checkpoint.simulationGeneration !== execution.simulationGeneration || checkpoint.formatVersion !== 1 ||
+        canonicalContent(checkpoint.graph) !== canonicalContent(execution.compositionSnapshot.graph)) return null;
+    const { id, namespace, parentId, formatVersion, graph, state, pendingWrites, invocationResults } = checkpoint;
+    if (indexed.content !== canonicalContent({ id, namespace, parentId, formatVersion, graph, state, pendingWrites, invocationResults })) return null;
+    try {
+      if (canonicalContent(this.nativeInterrupt(execution)) !== canonicalContent(ref)) return null;
+    } catch (error) {
+      if (error instanceof GraphExecutionError && error.code === "INCOMPATIBLE_CHECKPOINT") return null;
+      throw error;
+    }
+    const intent = this.invocationState.approvalIntent({ ...execution, executionId: execution.id }, ref.invocationId);
+    if (!intent || !this.deps.validSuspendedProposal?.(checkpoint, execution, intent.invocation)) return null;
+    return this.deps.approvalState?.(execution, ref) ?? null;
+  }
+
+  waitingApprovals() {
+    const rows = [];
+    const entries = this.waiting.entries();
+    for (let remaining = Math.min(32, this.waiting.size); remaining > 0; remaining--) {
+      const [id, ref] = entries.next().value!;
+      const execution = this.executions.get(id);
+      if (execution) rows.push({ execution: this.view(execution), ref: copy(ref) });
+      else this.waiting.delete(id);
+    }
+    // Rotate a bounded batch so pending humans never starve other suspended executions.
+    for (const { execution, ref } of rows) { this.waiting.delete(execution.id); this.waiting.set(execution.id, ref); }
+    return rows;
+  }
+
+  hasWaitingApprovals() { return this.waiting.size > 0; }
+
+  approvalEvent(row: import("@agentcontext/domain").HumanApproval, at: string) {
+    const type = ({ pending: "approval-requested", approved: "approval-approved", denied: "approval-denied", expired: "approval-expired",
+      invalidated: "approval-invalidated", consumed: "approval-consumed" } as const)[row.status];
+    this.journals.get(row.binding.executionId)?.record(type, at);
+  }
+
+  resolveSuspension(e: ExecutionRecord, ref: ApprovalSuspension, expected: ApprovalStatus | null, authorise: (time: number) => boolean,
+    failure?: Extract<ExecutionTerminalOutcome, {status:"failed"}>): ExecutionMutationResult {
+    const current = this.executions.get(e.id), time = this.now();
+    const registered = this.waiting.get(e.id);
+    if (!current || !registered || canonicalContent(registered) !== canonicalContent(ref)) return { status: "stale" };
+    const stillWaiting = () => current === this.inCheckpointScope({ ...e, executionId: e.id }) &&
+      this.waiting.get(e.id) === registered && current.revision === e.revision && current.status === "waiting-human" &&
+      !current.cancellationRequestedAt && !this.activeLease(e.id, this.now());
+    if (!stillWaiting()) return { status: "stale" };
+    const check = () => {
+      const at = this.now();
+      const state = this.inspectSuspension(current, ref);
+      if ((state?.status ?? null) !== expected) return { status: "stale" } as const;
+      if ((!state) !== (failure?.code === "INCOMPATIBLE_CHECKPOINT")) return { status: "invalid_transition" } as const;
+      if (!failure && (state?.status !== "approved" || at >= Date.parse(state.expiresAt) || this.deadlineElapsed(current, at) || !authorise(at))) {
+        return { status: "stale_authorisation" } as const;
+      }
+      return stillWaiting() ? null : { status: "stale" } as const;
+    };
+    const updated = transitionExecutionRecord(current, failure ? "failed" : "queued", new Date(time).toISOString(), failure ?? null);
+    const result = this.storeTransition(updated, check);
+    if (result.status === "updated" && !failure) {
+      this.planned.set(e.id, (this.planned.get(e.id) ?? 0) + 1);
+      this.resuming.add(e.id);
+    }
+    return result;
+  }
+
   async transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult> {
     const current = this.executions.get(command.executionId);
     if (!current) return { status: "not_found" };
     if (!this.matchesGeneration(current, command)) return { status: "wrong_generation" };
     if (!command.fence) {
+      if (this.waiting.has(current.id)) return { status: "invalid_transition" };
       if ((current.status !== "waiting-human" && current.status !== "waiting-tool") || command.status !== "queued" ||
           this.activeLease(current.id, this.now())) return { status: "stale_lease" };
     } else if (!this.owns(command, command.fence, this.now())) return { status: "stale_lease" };
@@ -232,10 +323,19 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
           if (command.authorise && !command.authorise(commitTime)) return { status: "stale_authorisation" };
           if (successfulAdvance && this.deadlineElapsed(current, commitTime)) return { status: "deadline_elapsed" };
         }
+        if (command.status === "waiting-human") {
+          const ref = this.nativeInterrupt(current);
+          const latest = this.checkpoints.get(current.id)?.get("")?.history.at(-1);
+          const native = latest && this.graphWrites.has(JSON.stringify([current.id, current.simulationGeneration, latest.id]));
+          if ((native || ref || command.suspension) && (!ref || !command.suspension || canonicalContent(ref) !== canonicalContent(command.suspension) ||
+              !this.inspectSuspension(current, ref))) return { status: "invalid_transition" };
+        }
         return unresolved ? { status: "invocation_unresolved" } : null;
       };
       if (unchanged) return finalCheck() ?? { status: "unchanged", execution: this.view(current) };
-      return this.storeTransition(updated, finalCheck, claim);
+      const result = this.storeTransition(updated, finalCheck, claim);
+      if (result.status === "updated" && command.status === "waiting-human" && command.suspension) this.waiting.set(current.id, copy(command.suspension));
+      return result;
     } catch (error) {
       if (error instanceof ExecutionCancellationPendingError) {
         return { status: "cancellation_pending", execution: this.view(current) };
@@ -454,6 +554,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const key = (id: string) => JSON.stringify([scope.executionId, scope.simulationGeneration, id]);
     const access: ExecutionGraphAccess = {
       check: () => { check(); },
+      plannedResumes: () => this.planned.get(check().execution.id) ?? 0,
+      suspension: () => this.nativeInterrupt(check().execution),
       protectedInput: () => copy(this.inputs.get(check().execution.id) ?? null),
       stageResult: value => {
         const { execution } = check();
@@ -575,7 +677,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     terminalise?.();
     if (claim) this.leases.set(updated.id, { ...claim, claimed: true });
     this.executions.set(updated.id, updated);
-    this.journals.get(updated.id)?.record(claim && updated.workerAttempts > 1 ? "recovered" : updated.status,updated.updatedAt);
+    const wasWaiting = this.waiting.delete(updated.id);
+    const resumed = claim && this.resuming.delete(updated.id);
+    this.journals.get(updated.id)?.record(resumed ? "resumed" : wasWaiting && updated.status === "queued" ? "resume-queued" :
+      claim && updated.workerAttempts > 1 ? "recovered" : updated.status, updated.updatedAt);
     if (updated.status !== "running" && updated.status !== "queued") {
       const lease = this.leases.get(updated.id);
       if (lease) this.leases.set(updated.id, { lastToken: lease.lastToken, current: null, claimed: false });

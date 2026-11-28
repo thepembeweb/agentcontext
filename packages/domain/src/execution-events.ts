@@ -3,6 +3,7 @@ export const executionActivity = [
   "running",
   "recovered",
   "waiting-human",
+  "approval-requested", "approval-approved", "approval-denied", "approval-expired", "approval-invalidated", "approval-consumed", "resume-queued", "resumed",
   "waiting-tool",
   "succeeded",
   "failed",

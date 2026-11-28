@@ -1,5 +1,6 @@
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
+import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
@@ -19,7 +20,7 @@ import {
   ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
-  ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  NativeApprovalInterruptDto, ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
 import {
@@ -53,6 +54,7 @@ export class SystemClock implements Clock {
   now(): Date { return new Date(); }
 }
 
+import { ApprovalReconciler } from "@agentcontext/application/execution";
 import { ExecutionPump } from "./execution-pump";
 
 export interface DemoRuntimeOptions {
@@ -60,7 +62,7 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
-  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway) => ExecutionHandler;
+  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway, approvals: HumanApprovals) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   syntheticMetricsAdapter?: SyntheticMetricsAdapter;
   syntheticLambdaData?: LambdaDataProvider;
@@ -273,7 +275,23 @@ async function buildState(
     knowledge: identity.knowledge,
     connectors: compositionConnectors
   });
-  const executionRepository = new InMemoryExecutionRepository({
+  const executionRepository: InMemoryExecutionRepository = new InMemoryExecutionRepository({
+    interrupt: value => {
+      const parsed = NativeApprovalInterruptDto.safeParse(value);
+      return parsed.success ? parsed.data.value : null;
+    },
+    validSuspendedProposal(checkpoint, e, invocation) {
+      const envelope = NativeGraphEnvelopeDto.safeParse(checkpoint.state);
+      if (!envelope.success || envelope.data.checkpoint.id !== checkpoint.id) return false;
+      const state = RuntimeGraphStateDto.safeParse(envelope.data.checkpoint.channel_values.data);
+      if (!state.success || state.data.finished || state.data.executionId !== e.id ||
+          state.data.graph.id !== checkpoint.graph.id || state.data.graph.version !== checkpoint.graph.version ||
+          state.data.outcome?.kind !== "tool-calls") return false;
+      const occurrence = invocation.occurrence, call = state.data.outcome.calls[occurrence.ordinal];
+      return occurrence.namespace === "" && occurrence.nodeId === "tools" && occurrence.occurrence === "turn-" + state.data.turn &&
+        call?.tool.id === invocation.tool.id && call.tool.version === invocation.tool.version;
+    },
+    approvalState: (e, ref) => approvals.suspensionState(e, ref),
     validateResult(value, execution, input, linked) {
       const graph = execution.compositionSnapshot.graph;
       if (graph.id === "graph-knowledge" && graph.version === 2) {
@@ -353,10 +371,11 @@ async function buildState(
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
           (Object.keys(pointer) as (keyof typeof pointer)[]).every(k => citation[k] === pointer[k]))))],
-    policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
+    approvals: () => approvals, policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
-  const approvals = new HumanApprovals({
+  const approvals: HumanApprovals = new HumanApprovals({
+    onCommitted: (row, at) => executionRepository.approvalEvent(row, at),
     repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
       { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed })),
     subject: (scope, invocationId) => executionRepository.approvalSubject(scope, invocationId),
@@ -390,7 +409,7 @@ async function buildState(
       default: return undefined;
     }
   });
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ??
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals) ??
     replay;
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
     if (protectedInputKind(e.compositionSnapshot)) {
@@ -448,9 +467,10 @@ async function buildState(
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
-  const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll());
+  const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
+  const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll(), () => reconciler.tick(), () => options.clock.now().getTime());
   return {
-    stopWorker:()=>pump.stop(), identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    reconcileApprovals: () => reconciler.tick(), stopWorker:()=>pump.stop(), identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

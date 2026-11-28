@@ -35,6 +35,13 @@ export const approvalDescriptions = {
   "exact-citation@2": "Retrieve the specified revision and chunk of a previously discovered citation."
 } as const satisfies Record<ApprovalPreview["operation"], string>;
 
+/** Protected correlation written as the native interrupt value on the proposal checkpoint. */
+export interface ApprovalSuspension {
+  approvalId: string;
+  invocationId: string;
+  checkpointId: string;
+}
+
 export interface ApprovalBinding {
   organisationId: string;
   workspaceId: string;
@@ -69,7 +76,7 @@ export interface HumanApproval {
   consumption: { receipt: ToolAttemptReceipt; at: string } | null;
 }
 export type ApprovalConsumption = NonNullable<HumanApproval["consumption"]>;
-export type ApprovalWitnessState = "not-requested" | "entered" | "completed";
+export type ApprovalWitnessState = "not-requested" | "not-entered" | "entered" | "completed";
 
 /** The consumption and its success audit were committed before the acknowledgement failed. */
 export class ApprovalConsumptionCommittedError extends Error {

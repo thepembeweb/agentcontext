@@ -11,11 +11,11 @@ export type ToolRejection =
 
 export class ToolGatewayError extends GraphExecutionError {
   constructor(readonly reason: ToolRejection,
-    readonly evidence: ToolAttemptOutcome = { effect: "not-executed", code: "rejected" }) {
+    readonly evidence: ToolAttemptOutcome = { effect: "not-executed", code: "rejected" }, options?: ErrorOptions) {
     super(reason === "TOOL_POLICY_DENIED" || reason === "TOOL_APPROVAL_REQUIRED" || reason === "TOOL_POLICY_UNAVAILABLE" ? reason :
       reason === "TOOL_TIMEOUT" ? "TOOL_TIMEOUT" : reason === "UNKNOWN_OUTCOME" || reason === "TOOL_CANCELLED" ? "TOOL_OUTCOME_UNKNOWN" :
       ["TOOL_PERMISSION", "CONNECTOR_PERMISSION", "SHARE_UNAVAILABLE", "ORGANISATION_POLICY", "RESULT_ACCESS",
         "RESOURCE_SCOPE", "REGION_SCOPE", "CONNECTOR_MODE", "CAPABILITY_SCOPE"].includes(reason)
-        ? "TOOL_ACCESS_DENIED" : "INVALID_TOOL_RESPONSE");
+        ? "TOOL_ACCESS_DENIED" : "INVALID_TOOL_RESPONSE", options);
   }
 }
