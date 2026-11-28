@@ -205,6 +205,31 @@ describe("authority over pinned skill instructions", () => {
       expect(await history()).toEqual(before);
     }
   );
+  it.each(["profile", "selection"] as const)("rejects a start when the %s revision changes after pinning", async change => {
+    const f = await fixture({ investigation: incident });
+    const management = f.state.management;
+    const profile = await management.publish(owner, workspace, await proposal(f, "investigator"));
+    const skill = await management.saveSkill(owner, workspace, privateDraft);
+    const catalog = f.state.compositionRepository;
+    const version = (await catalog.findProfileVersion(profile.id, profile.currentVersionId!))!;
+    const repo = f.state.executionRepository;
+    const create = repo.create.bind(repo);
+    vi.spyOn(repo, "create").mockImplementationOnce(async (...args) => {
+      if (change === "profile") {
+        expect(await catalog.appendVersion({ ...version, id: profile.id + "-next", version: 2 }, version.id)).toBe("updated");
+      } else {
+        await management.select(owner, workspace, profile.id, {
+          expectedVersionId: version.id, expectedRevision: 0, skill: { id: skill.id, version: 1 }
+        });
+      }
+      return create(...args);
+    });
+    await expect(start(f, profile.id)).rejects.toThrow();
+    expect((await repo.listByWorkspace(workspace)).filter(e => e.agentProfileId === profile.id)).toEqual([]);
+    const next = await start(f, profile.id);
+    if (change === "profile") expect(next.compositionSnapshot.agentProfileVersionId).toBe(profile.id + "-next");
+    else expect(next.compositionSnapshot.skills).toContainEqual({ id: skill.id, version: 1 });
+  });
   it.each(["deny", "expiry"] as const)("stops provider issue with no incurred usage after %s", async (fault) => {
     let reached = false;
     const f = await fixture({

@@ -189,11 +189,15 @@ export class InMemoryCompositionRepository implements CompositionRepository {
     const current = expectedCurrentVersionId === null ? undefined :
       this.versions.get(key(profile.id, expectedCurrentVersionId));
     const nextKey = key(profile.id, version.id);
+    const nextRevision = this.profileRevision(profile.id) + 1;
+    if (!Number.isSafeInteger(nextRevision) || !Number.isSafeInteger(this.revision + 1)) return "conflict" as const;
     if (!Number.isSafeInteger(version.version) || version.version !== (current?.version ?? 0) + 1 ||
         this.versions.has(nextKey)) return "conflict" as const;
 
     this.versions.set(nextKey, structuredClone(version));
     this.profiles.set(profile.id, { ...profile, currentVersionId: version.id, updatedAt: version.createdAt });
+    this.profileRevisions.set(profile.id, nextRevision);
+    this.revision++;
     return "updated" as const;
   }
 }
