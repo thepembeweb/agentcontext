@@ -1,3 +1,4 @@
+import { proposal } from "./management-test-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { InvestigationInputDto, InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
@@ -262,7 +263,18 @@ describe("investigation scope, provenance and disclosure", () => {
     await publish(f, doc, reviewer);
     const r = await result(f);
     expect(r.citations.some(c => c.citation.documentId === doc.id)).toBe(true);
-    await revoke();
+    if (mode === "managed") {
+      const replacement = await sources.createOrganisationConnector(admin, { name:"Current source connector", provider:"github", configuration:{accountLabel:""} });
+      const selected = replacement.resources.find(row => row.providerResourceId === "repo-checkout")!;
+      await sources.saveOrganisationShare(admin, replacement.id, { workspaceId:ws, resourceIds:[selected.id], status:"active", expectedRevision:null });
+      await sources.updateSource(reviewer,ws,source.id,{ name:source.name,type:"git",connectorId:replacement.id,
+        configuration:{ repository:"repo-checkout",branch:"main",directory:"",filePaths:[],extensions:[] } });
+    }
+    const p = await proposal(f, "knowledge");
+    p.composition = { ...p.composition, knowledgeScopes: [{ type:"document", workspaceId:ws, documentId:doc.id }] };
+    const repo = f.state.compositionRepository, commit = repo.commitManagement.bind(repo);
+    vi.spyOn(repo, "commitManagement").mockImplementationOnce(async write => { await revoke(); return commit(write); });
+    await expect(f.state.management.publish(owner,workspace,p)).rejects.toThrow();
     await expect(detailed(f)).rejects.toThrow();
     await expect(f.state.executionService.listCheckpoints(owner, workspace, f.record.id)).rejects.toThrow();
   });

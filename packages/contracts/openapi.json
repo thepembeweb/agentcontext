@@ -1966,6 +1966,34 @@
                           "additionalProperties": false,
                           "nullable": true
                         },
+                        "effectiveReadiness": {
+                          "type": "object",
+                          "properties": {
+                            "ready": {
+                              "type": "boolean"
+                            },
+                            "selectionStatus": {
+                              "type": "string",
+                              "enum": [
+                                "none",
+                                "compatible",
+                                "incompatible",
+                                "unavailable",
+                                "unverified"
+                              ]
+                            },
+                            "issue": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "ready",
+                            "selectionStatus",
+                            "issue"
+                          ],
+                          "additionalProperties": false
+                        },
                         "selectionRevision": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -2512,6 +2540,7 @@
                         "canEdit",
                         "canSelectPrivate",
                         "privateSelection",
+                        "effectiveReadiness",
                         "selectionRevision",
                         "versions",
                         "readiness"

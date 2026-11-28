@@ -63,6 +63,37 @@ test("binds Lambda Insights to verified Managed resources and selects a personal
   await expect(page.getByText(/Read-only access/)).toBeVisible();
   await expect(page.getByRole("button",{name:"Edit configuration"})).toHaveCount(0);
 });
+test("resolves an incompatible saved personal skill after a shared profile update", async ({ page }) => {
+  await loadScenario(page, "lambda-investigation");
+  try {
+    await configureLambda(page, true);
+    await personalSkill(page, true);
+    await navigate(page, "Agents");
+    await page.getByRole("button", { name: "Checkout latency investigator", exact: true }).click();
+    const choice = page.getByRole("combobox", { name: "Personal skill" });
+    const save = page.getByRole("button", { name: "Save my selection" });
+    await choice.selectOption({ label: "Personal latency triage v1" });
+    await expect(page.getByText(/Current selection · Profile defaults/)).toBeVisible();
+    await save.click();
+    await expect(page.getByRole("status")).toContainText("Personal selection saved");
+    await page.getByRole("button", {name:"Edit configuration"}).click();
+    await page.getByRole("checkbox", {name:"lambda-logs@1",exact:true}).uncheck();
+    await page.getByRole("button", {name:"Review configuration"}).click();
+    await page.getByRole("button", {name:"Save profile version"}).click();
+    await expect(page.getByText("Version 2 · Current", {exact:true})).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("incompatible with the current profile");
+    await expect(page.getByText("Effective execution readiness · Unavailable")).toBeVisible();
+    await choice.selectOption({label:"Use shared configuration"});
+    await expect(page.getByRole("alert")).toContainText("incompatible");
+    await save.click();
+    await expect(page.getByText("Effective execution readiness · Ready")).toBeVisible();
+    await expect(page.getByText(/Current selection · Profile defaults/)).toBeVisible();
+    await expect(save).toBeDisabled();
+  } finally {
+    await loadScenario(page, "healthy");
+  }
+});
+
 test("verifies a Managed connector, shares one resource and revokes the share",async({page})=>{
   await managedShare(page);
 });

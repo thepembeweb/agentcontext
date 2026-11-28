@@ -1520,7 +1520,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   /** Source selection edits can change Refinery eligibility without an IAM revision. */
-  citationSourceGuard(c: import("@agentcontext/domain").KnowledgeCitation) {
+  citationSourceGuard(c: { documentId: string }) {
     const origin = this.state.documents.get(c.documentId)?.refinerySource;
     if (!origin) return () => true;
     const source = this.state.sources.get(origin.sourceId);
@@ -1542,16 +1542,67 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       (!document.sourceNote || this.state.quickNotes.get(document.sourceNote.id)?.status === "active"));
   }
 
+  /** IAM covers connector/share/policy grants. These selected knowledge records can change without an IAM write. */
+  private ingestionSelectionCurrent(document: KnowledgeDocument) {
+    const origin = document.refinerySource;
+    if (!origin) return true;
+    const session = this.state.refineries.get(origin.sessionId);
+    const job = session && this.state.ingestionJobs.get(session.ingestionJobId);
+    const source = this.state.sources.get(origin.sourceId);
+    const original = job && this.state.ingestionJobSources.get(job.id);
+    if (!job || job.sourceId !== origin.sourceId || job.workspaceId !== document.workspaceId || !original || !source) return false;
+    const activeNote = (id: string) => {
+      const note = this.state.quickNotes.get(id);
+      return note?.workspaceId === document.workspaceId && note.status === "active";
+    };
+    const activeCollection = (id: string) => {
+      const collection = this.state.collections.get(id);
+      return collection?.workspaceId === document.workspaceId && collection.status === "active";
+    };
+    for (const selection of [original, source]) {
+      if (selection.type === "collection" && !activeCollection(selection.configuration.collectionId)) return false;
+      if (selection.type === "quick-notes" && !selection.configuration.noteIds.every(activeNote)) return false;
+    }
+    return job.snapshotIds.every(id => {
+      const snapshot = this.state.sourceSnapshots.get(id);
+      if (!snapshot || snapshot.workspaceId !== document.workspaceId || snapshot.sourceId !== origin.sourceId) return false;
+      const { kind, resourceId, collectionId, sourceNoteId } = snapshot.metadata;
+      if (!resourceId) return false;
+      if (kind === "quick-note") return activeNote(resourceId);
+      if (kind === "connector") return true;
+      const item = this.state.documents.get(resourceId);
+      return kind === "document" && item?.workspaceId === document.workspaceId && item.status !== "archived" &&
+        item.collectionId === collectionId && activeCollection(item.collectionId) &&
+        item.sourceNote?.id === sourceNoteId && (!sourceNoteId || activeNote(sourceNoteId));
+    });
+  }
+
+  /** Pair this synchronous storage fence with KnowledgeService.citationReadProof for the same document. */
+  knowledgeDocumentGuard(expected: KnowledgeDocument) {
+    const document = this.state.documents.get(expected.id);
+    if (!document || document.workspaceId !== expected.workspaceId || document.organisationId !== expected.organisationId ||
+        document.collectionId !== expected.collectionId || document.title !== expected.title ||
+        document.searchableRevisionId !== expected.searchableRevisionId) return null;
+    const sourceCurrent = this.citationSourceGuard({ documentId: document.id });
+    const retained = () => !document.searchableRevisionId || [...this.state.publications.values()].some(p =>
+      p.workspaceId === document.workspaceId && p.documentId === document.id && p.revisionId === document.searchableRevisionId &&
+      p.indexingStatus === "indexed" && (p.status === "published" || p.status === "superseded"));
+    const current = () => this.state.documents.get(document.id) === document && document.status !== "archived" &&
+      this.state.collections.get(document.collectionId)?.status === "active" &&
+      (!document.sourceNote || this.state.quickNotes.get(document.sourceNote.id)?.status === "active") &&
+      sourceCurrent() && this.ingestionSelectionCurrent(document) && retained();
+    return current() ? current : null;
+  }
+
   currentAccessRevision() { return this.state.accessRevision; }
 
-  managementScopeCurrent(scope: import("@agentcontext/domain").KnowledgeScope) {
+  managementScopeCurrent(scope: import("@agentcontext/domain").KnowledgeScope, name: string) {
     const workspace = this.state.workspaces.get(scope.workspaceId);
     if (workspace?.type !== "knowledge" || workspace.status !== "active") return false;
-    if (scope.type === "workspace") return true;
-    const doc = scope.type === "document" ? this.state.documents.get(scope.documentId) : undefined;
-    if (scope.type === "document" && (!doc || doc.workspaceId !== scope.workspaceId || doc.status === "archived" || !doc.searchableRevisionId)) return false;
-    const collection = this.state.collections.get(scope.type === "collection" ? scope.collectionId : doc!.collectionId);
-    return collection?.workspaceId === workspace.id && collection.status !== "archived";
+    if (scope.type === "workspace") return workspace.name === name;
+    if (scope.type !== "collection") return false;
+    const collection = this.state.collections.get(scope.collectionId);
+    return collection?.workspaceId === workspace.id && collection.status === "active" && collection.name === name;
   }
 
   async commitManagementEvent(event: AuditEvent, agent: Agent | null, previousStatus: Agent["status"] | null, apply: () => boolean) {

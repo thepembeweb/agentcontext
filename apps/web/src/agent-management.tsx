@@ -47,7 +47,12 @@ export default function ManagementPages({
     refetchInterval: 10000
   });
   const [edit, setEdit] = useState<{ entry: Entry; version?: Version } | null>(null);
-  const [privateRef, setPrivateRef] = useState("");
+  const [pendingSelection, setPendingSelection] = useState<{
+    profile: string;
+    version: string;
+    revision: number;
+    choice: string;
+  } | null>(null);
   const [success, setSuccess] = useState("");
   const d = detail.data;
   const refresh = async () => {
@@ -69,15 +74,21 @@ export default function ManagementPages({
   });
   const preference = useMutation({
     mutationFn: () => {
-      const skill = catalog.data?.skills.find((s) => keyOf(s.definition) === privateRef)?.definition;
+      if (!pendingSelection || pendingSelection.profile !== selected)
+        throw new Error("Choose a personal skill or the shared defaults.");
+      const skill = catalog.data?.skills.find((s) => keyOf(s.definition) === pendingSelection.choice)?.definition;
+      if (pendingSelection.choice && !skill) throw new Error("This skill is unavailable. Review the selection.");
       return client.selectPrivateSkill(ws, selected!, {
-        expectedVersionId: d!.profile.currentVersionId!,
-        expectedRevision: d!.selectionRevision,
+        expectedVersionId: pendingSelection.version,
+        expectedRevision: pendingSelection.revision,
         skill: skill ? { id: skill.id, version: skill.version } : null
       });
     },
     onSettled: refresh,
-    onSuccess: () => setSuccess("Personal selection saved.")
+    onSuccess: () => {
+      setPendingSelection(null);
+      setSuccess("Personal selection saved.");
+    }
   });
   if (!allowed) return <p>Select an Agent Workspace where you are a member.</p>;
   if (catalog.isError || (selected && detail.isError))
@@ -100,7 +111,12 @@ export default function ManagementPages({
     );
   if (!catalog.data || (selected && !d)) return <p>Loading management information…</p>;
   const data = catalog.data;
-  const editableEntry = edit && data.archetypes.find((e) => keyOf(e.definition) === keyOf(edit.entry.definition) && e.template);
+  const latestSkills = new Map<string, Catalog["skills"][number]["definition"]>();
+  for (const { definition } of data.skills) {
+    if ((latestSkills.get(definition.id)?.version ?? 0) < definition.version) latestSkills.set(definition.id, definition);
+  }
+  const editableEntry =
+    edit && data.archetypes.find((e) => keyOf(e.definition) === keyOf(edit.entry.definition) && e.template);
   const mayEdit = selected
     ? d?.canEdit && (!edit?.version || d.versions.some((v) => v.id === edit.version?.id && v.configuration))
     : data.mayCreate;
@@ -124,7 +140,8 @@ export default function ManagementPages({
   if (selected && d) {
     const current = d.versions.find((v) => v.id === d.profile.currentVersionId)?.configuration;
     const currentEntry = data.archetypes.find(
-      (x) => x.template && (current ? keyOf(x.definition) === keyOf(current.archetype) : x.definition.category === d.archetype)
+      (x) =>
+        x.template && (current ? keyOf(x.definition) === keyOf(current.archetype) : x.definition.category === d.archetype)
     );
     return (
       <section>
@@ -154,6 +171,8 @@ export default function ManagementPages({
         <article className="card">
           <h3>Current readiness</h3>
           <Readiness value={d.readiness} />
+          <p>Effective execution readiness · {d.effectiveReadiness.ready ? "Ready" : "Unavailable"}</p>
+          {d.effectiveReadiness.issue && <p role="alert">{d.effectiveReadiness.issue}</p>}
           {d.canEdit && currentEntry?.template && (
             <button onClick={() => setEdit(current ? { entry: currentEntry, version: current } : { entry: currentEntry })}>
               {current
@@ -181,17 +200,55 @@ export default function ManagementPages({
             <h3>My skill selection</h3>
             <p>
               Only your new executions use this selection. Current selection ·{" "}
-              {d.privateSelection ? keyOf(d.privateSelection) : "Profile defaults"}
+              {d.privateSelection
+                ? keyOf(d.privateSelection)
+                : d.effectiveReadiness.selectionStatus === "none"
+                  ? "Profile defaults"
+                  : "Unavailable personal selection"}
             </p>
             <label>
               Personal skill
-              <select value={privateRef} onChange={(e) => setPrivateRef(e.target.value)}>
+              <select
+                value={
+                  pendingSelection?.profile === selected
+                    ? pendingSelection?.choice
+                    : d.privateSelection
+                      ? keyOf(d.privateSelection)
+                      : d.effectiveReadiness.selectionStatus === "none"
+                        ? ""
+                        : "unavailable"
+                }
+                onChange={(e) =>
+                  setPendingSelection({
+                    profile: selected,
+                    version: d.profile.currentVersionId!,
+                    revision: d.selectionRevision,
+                    choice: e.target.value
+                  })
+                }
+              >
+                {d.effectiveReadiness.selectionStatus === "unavailable" && (
+                  <option disabled value={d.privateSelection ? keyOf(d.privateSelection) : "unavailable"}>
+                    Unavailable saved skill
+                  </option>
+                )}
+                {d.effectiveReadiness.selectionStatus === "incompatible" && d.privateSelection && (
+                  <option disabled value={keyOf(d.privateSelection)}>
+                    Incompatible saved skill
+                  </option>
+                )}
                 <option value="">Use shared configuration</option>
                 {data.skills
                   .filter(
                     (s) =>
                       s.definition.scope.type === "user" &&
                       s.definition.status === "active" &&
+                      latestSkills.get(s.definition.id)?.status === "active" &&
+                      !(
+                        d.effectiveReadiness.selectionStatus === "incompatible" &&
+                        d.privateSelection &&
+                        keyOf(s.definition) === keyOf(d.privateSelection)
+                      ) &&
                       current &&
                       s.definition.tools.every((t) => current.tools.some((b) => keyOf(b.tool) === keyOf(t)))
                   )
@@ -202,7 +259,12 @@ export default function ManagementPages({
                   ))}
               </select>
             </label>
-            <button onClick={() => preference.mutate()}>Save my selection</button>
+            <button
+              disabled={pendingSelection?.profile !== selected || preference.isPending}
+              onClick={() => preference.mutate()}
+            >
+              Save my selection
+            </button>
             <ErrorMessage error={preference.error} />
           </article>
         )}

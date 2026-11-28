@@ -5,6 +5,7 @@ import type {
   AgentTemplate,
   ArchetypeDefinition,
   KnowledgeScope,
+  KnowledgeDocument,
   ManagementChange,
   ProfileProposal,
   SkillDefinition,
@@ -43,7 +44,8 @@ interface Dependencies {
   stamp(): string;
   current(proof: AuthorisationWriteProof): boolean;
   generationCurrent(): boolean;
-  scopeCurrent(scope: KnowledgeScope): boolean;
+  scopeCurrent(scope: KnowledgeScope, name: string): boolean;
+  documentGuard(document: KnowledgeDocument): (() => boolean) | null;
   supports(tool: ToolDefinition): boolean;
   template(def: ArchetypeDefinition): AgentTemplate | null;
   proposal: ExecutionDecoder<ProfileProposal>;
@@ -52,7 +54,11 @@ interface Dependencies {
 const conflict = () => new PlatformConflictError("Configuration or access changed. Refresh and review your selections.");
 const unavailable = () => new PlatformNotFoundError("Configuration unavailable");
 const same = (a: VersionedReference, b: VersionedReference) => a.id === b.id && a.version === b.version;
-const resource = (workspaceId: string, type: "skill" | "tool" | "agent" | "connector" | "knowledge-collection", id: string) => ({
+const resource = (
+  workspaceId: string,
+  type: "skill" | "tool" | "agent" | "connector" | "knowledge-collection",
+  id: string
+) => ({
   workspaceId,
   type,
   id
@@ -70,7 +76,8 @@ function compositionOf(v: AgentProfileVersion): AgentComposition {
 /** Keep every decision and deadline until the final synchronous repository commit or disclosure. */
 class Access {
   readonly proofs: AuthorisationWriteProof[] = [];
-  readonly scopes: KnowledgeScope[] = [];
+  readonly scopes: { scope: KnowledgeScope; name: string }[] = [];
+  readonly documentGuards: (() => boolean)[] = [];
   private readonly stamp: string;
   constructor(
     readonly actor: RequestActor,
@@ -79,7 +86,11 @@ class Access {
   ) {
     this.stamp = d.stamp();
   }
-  async allow(action: AuthorisationRequest["action"], target?: AuthorisationRequest["resource"], ws: string | null = this.ws) {
+  async allow(
+    action: AuthorisationRequest["action"],
+    target?: AuthorisationRequest["resource"],
+    ws: string | null = this.ws
+  ) {
     const checked = await this.d.iam.evaluateWithValidity({
       ...this.actor,
       action,
@@ -89,7 +100,11 @@ class Access {
     this.proofs.push(checked);
     return checked.decision.allowed;
   }
-  async require(action: AuthorisationRequest["action"], target?: AuthorisationRequest["resource"], ws: string | null = this.ws) {
+  async require(
+    action: AuthorisationRequest["action"],
+    target?: AuthorisationRequest["resource"],
+    ws: string | null = this.ws
+  ) {
     this.proofs.push(
       await this.d.iam.requireForWrite({
         ...this.actor,
@@ -103,7 +118,8 @@ class Access {
     this.d.generationCurrent() &&
     this.stamp === this.d.stamp() &&
     this.proofs.every((p) => this.d.current(p)) &&
-    this.scopes.every((scope) => this.d.scopeCurrent(scope));
+    this.scopes.every(({ scope, name }) => this.d.scopeCurrent(scope, name)) &&
+    this.documentGuards.every((current) => current());
   check() {
     if (!this.current()) throw conflict();
   }
@@ -132,7 +148,11 @@ export class AgentManagementService {
     for (const definition of catalog.tools) {
       const target = resource(a.ws, "tool", definition.id);
       if (await a.allow("tool:read", target))
-        tools.push({ definition, registered: this.d.supports(definition), canExecute: await a.allow("tool:execute", target) });
+        tools.push({
+          definition,
+          registered: this.d.supports(definition),
+          canExecute: await a.allow("tool:execute", target)
+        });
     }
     const skills: { definition: SkillDefinition; canEdit: boolean }[] = [];
     const mayEditOrganisationSkills = await a.allow("organisation:skill:manage", undefined, null);
@@ -178,32 +198,40 @@ export class AgentManagementService {
     a.check();
     return result;
   }
-  private async knowledgeOptions(a: Access) {
+  private async knowledgeOptions(a: Access, selected?: readonly KnowledgeScope[]) {
     const options: { scope: KnowledgeScope; label: string; searchable: boolean | null }[] = [];
     for (const w of await this.d.workspaces.listByOrganisation(a.actor.organisationId)) {
+      const requested = selected?.filter((s) => s.workspaceId === w.id);
+      if (requested?.length === 0) continue;
       if (w.type !== "knowledge" || w.status !== "active" || !(await a.allow("knowledge:read", undefined, w.id))) continue;
+      a.scopes.push({ scope: { type: "workspace", workspaceId: w.id }, name: w.name });
       options.push({ scope: { type: "workspace", workspaceId: w.id }, label: w.name, searchable: null });
       for (const c of await this.d.knowledge.listCollections(a.actor, w.id)) {
+        if (requested && !requested.some((s) => s.type === "collection" && s.collectionId === c.id)) continue;
         if (c.status === "archived" || !(await a.allow("knowledge:read", resource(w.id, "knowledge-collection", c.id), w.id)))
           continue;
+        a.scopes.push({ scope: { type: "collection", workspaceId: w.id, collectionId: c.id }, name: c.name });
         options.push({
           scope: { type: "collection", workspaceId: w.id, collectionId: c.id },
           label: w.name + " / " + c.name,
           searchable: null
         });
       }
+      if (requested && !requested.some((s) => s.type === "document")) continue;
       const snapshot = await this.d.knowledge.retrievalSnapshot(a.actor, w.id);
-      a.proofs.push({
-        revision: snapshot.accessRevision,
-        evaluatedAt: this.d.clock.now().getTime(),
-        validUntil: snapshot.validUntil
-      });
-      for (const doc of snapshot.documents.filter((d) => d.status !== "archived"))
+      for (const doc of snapshot.documents) {
+        if (requested && !requested.some((s) => s.type === "document" && s.documentId === doc.id)) continue;
+        const current = this.d.documentGuard(doc);
+        if (!current) continue;
+        // Capture mutable provenance before reauthorising the exact chain, including the original ingestion scope.
+        a.proofs.push(await this.d.knowledge.citationReadProof(a.actor, w.id, doc.id));
+        a.documentGuards.push(current);
         options.push({
           scope: { type: "document", workspaceId: w.id, documentId: doc.id },
           label: w.name + " / " + doc.title,
           searchable: !!doc.searchableRevisionId
         });
+      }
     }
     return options;
   }
@@ -233,7 +261,7 @@ export class AgentManagementService {
       catalog.skills.some((row) => same(row.definition, s) && (privateAllowed || row.definition.scope.type !== "user"))
     );
     const availableTools = composition.tools.every((b) => catalog.tools.some((t) => same(t.definition, b.tool)));
-    const options = await this.knowledgeOptions(a);
+    const options = await this.knowledgeOptions(a, composition.knowledgeScopes);
     const knowledgeVisible = composition.knowledgeScopes.every((s) =>
       options.some(
         (o) =>
@@ -244,7 +272,6 @@ export class AgentManagementService {
             (s.type === "collection" && o.scope.type === "collection" && s.collectionId === o.scope.collectionId))
       )
     );
-    if (knowledgeVisible) a.scopes.push(...composition.knowledgeScopes);
     const connectors = composition.connectorBindings.length ? await this.d.aws.discover(a.actor, a.ws) : [];
     let connectorReady = true;
     for (const binding of composition.connectorBindings) {
@@ -270,7 +297,8 @@ export class AgentManagementService {
         const skill = catalog.skills.find((row) => same(row.definition, s))!.definition;
         return (
           skill.outputSchema &&
-          (!composition.modelConfiguration.outputSchema || !same(skill.outputSchema, composition.modelConfiguration.outputSchema))
+          (!composition.modelConfiguration.outputSchema ||
+            !same(skill.outputSchema, composition.modelConfiguration.outputSchema))
         );
       })
     )
@@ -279,7 +307,8 @@ export class AgentManagementService {
     if (!connectorReady) issue("connectorBindings", "A selected connector resource, region or capability is unavailable.");
     const referencesVisible = availableSkills && availableTools && knowledgeVisible && connectorReady;
     const model = catalog.models.find(
-      (m) => m.providerId === composition.modelConfiguration.providerId && m.modelId === composition.modelConfiguration.modelId
+      (m) =>
+        m.providerId === composition.modelConfiguration.providerId && m.modelId === composition.modelConfiguration.modelId
     );
     const runtimeAvailable =
       !!model?.capabilities.structuredOutput &&
@@ -353,7 +382,8 @@ export class AgentManagementService {
     )
       throw conflict();
     const { readiness } = await this.assess(a, p.composition, p.profileId);
-    if (agent && agent.archetype !== p.composition.archetype.id) throw new PlatformInvalidInputError("Agent type cannot change");
+    if (agent && agent.archetype !== p.composition.archetype.id)
+      throw new PlatformInvalidInputError("Agent type cannot change");
     a.check();
     return { a, p, agent, previous, readiness };
   }
@@ -460,10 +490,49 @@ export class AgentManagementService {
     const selection = this.d.repo.selection(id, actor.principalId);
     const privateSkill = selection.skill && (await this.d.repo.findSkill(selection.skill));
     const privateSelection =
-      privateSkill && this.visibleSkill(a, privateSkill) && (await a.allow("skill:read", resource(ws, "skill", privateSkill.id)))
+      privateSkill &&
+      privateSkill.scope.type === "user" &&
+      this.visibleSkill(a, privateSkill) &&
+      (await a.allow("skill:read", resource(ws, "skill", privateSkill.id)))
         ? selection.skill
         : null;
+    let selectionStatus: "none" | "compatible" | "incompatible" | "unavailable" | "unverified" = "none";
+    let issue: string | null = null;
+    if (selection.skill) {
+      if (
+        !privateSelection ||
+        privateSkill?.scope.type !== "user" ||
+        privateSkill.status !== "active" ||
+        this.d.repo.skillAvailable?.(selection.skill) === false
+      ) {
+        selectionStatus = "unavailable";
+        issue = "Your saved personal skill is unavailable. Clear it or select another skill.";
+      } else if (!readiness.compositionValid || !profile.currentVersionId || profile.status !== "active") {
+        selectionStatus = "unverified";
+        issue = "The shared profile must be available before your personal selection can be verified.";
+      } else {
+        try {
+          await this.d.validator.pin(id, ws, actor, profile.currentVersionId, selection.skill);
+          selectionStatus = "compatible";
+        } catch (error) {
+          if (!(error instanceof InvalidCompositionError)) throw error;
+          selectionStatus = "incompatible";
+          issue =
+            "Your saved personal skill is incompatible with the current profile. Review required tools or choose another skill.";
+        }
+      }
+    }
     const result = {
+      effectiveReadiness: {
+        ready:
+          readiness.compositionValid &&
+          readiness.runtimeAvailable &&
+          readiness.principalEligible &&
+          readiness.connectorReady &&
+          (selectionStatus === "none" || selectionStatus === "compatible"),
+        selectionStatus,
+        issue
+      },
       profile,
       archetype: agent.archetype,
       versions,
@@ -566,8 +635,14 @@ export class AgentManagementService {
     if (change.skill) {
       const skill = await this.d.repo.findSkill(change.skill);
       if (!skill || skill.scope.type !== "user" || !this.visibleSkill(a, skill)) throw unavailable();
-      const assessed = await this.assess(a, { ...compositionOf(version), skills: [...version.skills, change.skill] }, id, true);
+      const assessed = await this.assess(
+        a,
+        { ...compositionOf(version), skills: [...version.skills, change.skill] },
+        id,
+        true
+      );
       if (assessed.readiness.issues.length) throw unavailable();
+      await this.d.validator.pin(id, ws, actor, change.expectedVersionId, change.skill);
     }
     await this.commit(
       a,

@@ -77,6 +77,8 @@ single-turn response as a browser replay and returns an empty evidence registry.
 
 The management scenarios publish and inspect versioned profiles, update the current pointer, change availability and select scoped skills. They check current membership, viewer denials and cross-organisation isolation through the same strict contracts.
 
+Profile detail returns shared readiness and the authenticated caller's effective readiness, saved selection and selection revision. The common Fastify/MSW scenario checks a viewer, a compatible personal pin, a stale clear and a successful revision-checked clear through the canonical configuration and selection operations. Both Playwright projects also cover a saved preference becoming incompatible after profile publication.
+
 Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the
 simulated backend uses HTTP-only session cookies and a local identity file.

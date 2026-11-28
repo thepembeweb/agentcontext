@@ -4,7 +4,9 @@ import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
 import type { CheckpointRepository, ExecutionMutationResult, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
-import type { CompositionValidator } from "./agent-composition";
+import { withSkillReadProof } from "./execution-skill-access";
+import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
+import { type CompositionValidator, InvalidCompositionError } from "./agent-composition";
 import type { AuditService } from "./audit";
 import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
 
@@ -106,8 +108,6 @@ export class ExecutionService {
 
     const profileRevision = this.deps.compositions.profileRevision?.(agentProfileId);
     const selection = this.deps.compositions.selection?.(agentProfileId, actor.principalId);
-    const skillProof = selection?.skill && await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "skill:read",
-      resource: { id: selection.skill.id, workspaceId, type: "skill" } });
     const compositionSnapshot = selection?.skill
       ? await this.deps.validator.pin(agentProfileId, workspaceId, actor, undefined, selection.skill)
       : await this.deps.validator.pin(agentProfileId, workspaceId, actor);
@@ -120,7 +120,8 @@ export class ExecutionService {
     if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined)) {
       throw new PlatformInvalidInputError("Protected input must match the selected graph");
     }
-    const finalProof = await this.requireExecution(actor, workspaceId, resource);
+    const finalProof = await withSkillReadProof(await this.requireExecution(actor, workspaceId, resource),
+      this.deps.authorisation, this.deps.compositions, actor, workspaceId, compositionSnapshot.skills);
     const now = this.deps.clock.now();
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
@@ -152,7 +153,6 @@ export class ExecutionService {
       this.deps.simulationGeneration() === simulationGeneration &&
       this.deps.compositions.profileRevision?.(agentProfileId) === profileRevision &&
       compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false) &&
-      (!skillProof || this.deps.authorisationCurrent(skillProof)) &&
       this.deps.compositions.selection?.(agentProfileId,actor.principalId).revision === selection?.revision &&
       this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey,
       protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput)));
@@ -213,11 +213,25 @@ export class ExecutionService {
     await this.refreshProtected(execution);
     const read = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:read", resource });
     const execute = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute", resource });
+    const skillAccess = await this.disclosureProof(execute, actor, execution);
     const value = this.deps.repository.protectedResult(execution, time => read.decision.allowed && execute.decision.allowed &&
-      this.deps.authorisationCurrent(read, time) && this.deps.authorisationCurrent(execute, time) &&
+      this.deps.authorisationCurrent(read, time) && this.skillAccessCurrent(execution, skillAccess, time) &&
       this.deps.protectedContentCurrent(execution, time ?? this.deps.clock.now().getTime()));
     if (!value) throw new ExecutionNotFoundError();
     return value;
+  }
+
+  private async disclosureProof(base: AuthorisationWriteProof, actor: RequestActor, execution: ExecutionRecord) {
+    try {
+      return await withSkillReadProof(base, this.deps.authorisation, this.deps.compositions, actor, execution.workspaceId, execution.compositionSnapshot.skills);
+    } catch (error) {
+      if (error instanceof AuthorisationDeniedError || error instanceof AuthorisationStateChangedError || error instanceof InvalidCompositionError) throw new ExecutionNotFoundError();
+      throw error;
+    }
+  }
+
+  private skillAccessCurrent(execution: ExecutionRecord, proof: AuthorisationWriteProof, time?: number) {
+    return this.deps.authorisationCurrent(proof,time) && execution.compositionSnapshot.skills.every(s=>this.deps.compositions.skillAvailable?.(s)!==false);
   }
 
   private async refreshProtected(execution: ExecutionRecord) {
@@ -254,10 +268,11 @@ export class ExecutionService {
     const execute = this.deps.protectedInputKind?.(execution.compositionSnapshot)
       ? await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute",
         resource: { type: "agent", id: execution.agentProfileId, workspaceId } }) : undefined;
+    const skillAccess = await this.disclosureProof(access, actor, execution);
     const now = this.deps.clock.now().getTime();
     if (execution.simulationGeneration !== this.deps.simulationGeneration() || !access.decision.allowed ||
         (execute && (!execute.decision.allowed || !this.deps.authorisationCurrent(execute, now))) ||
-        !this.deps.authorisationCurrent(access, now) || !this.deps.protectedContentCurrent(execution, now)) {
+        !this.skillAccessCurrent(execution, skillAccess, now) || !this.deps.protectedContentCurrent(execution, now)) {
       throw new ExecutionNotFoundError();
     }
     return checkpoints;
@@ -361,6 +376,14 @@ export class ExecutionService {
   private readRecord(value: unknown): ExecutionRecord {
     const parsed = this.deps.codecs.record.safeParse(value);
     if (!parsed.success) throw new Error("Invalid execution record");
-    return parsed.data;
+    const record = parsed.data;
+    // Legacy generic graphs could put model text in publicly readable lifecycle summaries.
+    // Preserve the immutable record and expose only a status message on this metadata surface.
+    if (record.terminalOutcome?.status === "succeeded" && record.compositionSnapshot.skills.length &&
+        !this.deps.protectedInputKind?.(record.compositionSnapshot) &&
+        record.terminalOutcome.summary !== "Execution completed with protected tool evidence.") {
+      return { ...record, terminalOutcome: { status: "succeeded", summary: "Execution completed using protected skill instructions." } };
+    }
+    return record;
   }
 }

@@ -14,7 +14,7 @@ export async function logout(page: Page) {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 }
-export async function loadScenario(page: Page, scenario: "knowledge-assistant" | "healthy") {
+export async function loadScenario(page: Page, scenario: "knowledge-assistant" | "lambda-investigation" | "healthy") {
   await logout(page);
   await login(page, "olivia");
   await navigate(page, "Demo environment");
@@ -38,10 +38,11 @@ export async function configureKnowledge(page: Page) {
   await page.getByRole("button", { name: "Save profile version" }).click();
   await expect(page.getByRole("heading", { name: "Reviewed checkout assistant", exact: true })).toBeVisible();
 }
-export async function configureLambda(page: Page) {
+export async function configureLambda(page: Page, requireLogs = false) {
   await navigate(page, "Agent Catalog");
   await page.getByRole("button", { name: "Configure Lambda Insights", exact: true }).click();
   await page.getByLabel("Profile name").fill("Checkout latency investigator");
+  if (requireLogs) await page.getByRole("checkbox", {name:"lambda-logs@1",exact:true}).check();
   await page.getByLabel("Eligible connector").selectOption({ label: "Synthetic checkout AWS · managed" });
   await page
     .getByRole("group", { name: "AWS resource bindings" })
@@ -85,10 +86,11 @@ export async function managedShare(page: Page) {
   await expect(page.getByRole("status")).toContainText("Share revoked");
 }
 
-export async function personalSkill(page: Page) {
+export async function personalSkill(page: Page, requireLogs = false) {
   await navigate(page, "Skills");
   await page.getByRole("button", { name: "New skill", exact: true }).click();
   await page.getByLabel("Skill name").fill("Personal latency triage");
+  if (requireLogs) await page.getByRole("checkbox",{name:"lambda-logs@1",exact:true}).check();
   await page.getByLabel("Instructions", { exact: true }).fill("Compare initialization at the invoked version.");
   await page.getByRole("button", { name: "Save skill version" }).click();
   await expect(page.getByRole("heading", { name: "Personal latency triage v1" })).toBeVisible();

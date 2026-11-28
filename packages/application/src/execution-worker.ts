@@ -14,6 +14,8 @@ import type {
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditService } from "./audit";
 import { assertTerminalInvocationClassification, ExecutionCancellationRegistry, type ExecutionDecoder } from "./execution-service";
+import { InvalidCompositionError } from "./agent-composition";
+import { withSkillReadProof } from "./execution-skill-access";
 import { monitorLease } from "./execution-lease-monitor";
 import { executionToolLedger, type ToolLedgerCodecs } from "./tool-invocation";
 
@@ -152,6 +154,7 @@ export class ExecutionWorker {
     try {
       claimProof = await this.requireCurrentExecutionAccess(execution);
     } catch (error) {
+      if (error instanceof InvalidCompositionError) return this.rejectUnowned(execution, "INVALID_GRAPH_STATE");
       if (error instanceof AuthorisationDeniedError) {
         return this.rejectUnowned(execution, "AUTHORIZATION_REVOKED");
       }
@@ -163,7 +166,7 @@ export class ExecutionWorker {
 
     const scope = { executionId, simulationGeneration };
     const authorise: ExecutionWriteGuard = (commitTime) => this.deps.simulationGeneration() === simulationGeneration &&
-      this.deps.authorisationCurrent(claimProof, commitTime);
+      this.skillProofCurrent(execution, claimProof, commitTime);
     const acquired = await this.deps.repository.acquireLease(scope, this.deps.workerId, this.deps.leaseDurationMs, authorise);
     if (acquired.status === "stale_authorisation") throw new AuthorisationStateChangedError();
     if (acquired.status === "fence_exhausted") throw new Error("Execution fencing token exhausted");
@@ -269,15 +272,21 @@ export class ExecutionWorker {
   }
 
   private contentCurrent(execution: ExecutionRecord, time = this.deps.clock.now().getTime()) {
-    return this.deps.protectedContentCurrent?.(execution, time) ?? true;
+    return execution.compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false) &&
+      (this.deps.protectedContentCurrent?.(execution, time) ?? true);
   }
 
-  private executionAccessProof(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
-    return this.deps.authorisation.requireForWrite({
-      principalId: execution.principalId, organisationId: execution.organisationId, requestId: execution.correlationId,
-      workspaceId: execution.workspaceId, action: "agent:execute",
+  private skillProofCurrent(execution: ExecutionRecord, proof: AuthorisationWriteProof, time?: number) {
+    return this.deps.authorisationCurrent(proof,time) && execution.compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false);
+  }
+
+  private async executionAccessProof(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
+    const actor = {principalId: execution.principalId, organisationId: execution.organisationId, requestId: execution.correlationId};
+    const proof = await this.deps.authorisation.requireForWrite({
+      ...actor, workspaceId: execution.workspaceId, action: "agent:execute",
       resource: { id: execution.agentProfileId, workspaceId: execution.workspaceId, type: "agent" }
     });
+    return withSkillReadProof(proof, this.deps.authorisation, this.deps.compositions, actor, execution.workspaceId, execution.compositionSnapshot.skills);
   }
 
   private async requireCurrentExecutionAccess(execution: ExecutionRecord): Promise<AuthorisationWriteProof> {
@@ -364,7 +373,7 @@ export class ExecutionWorker {
     try {
       return await this.executionAccessProof(execution);
     } catch (error) {
-      if (error instanceof AuthorisationDeniedError) return "authorisation_denied" as const;
+      if (error instanceof AuthorisationDeniedError || error instanceof InvalidCompositionError) return "authorisation_denied" as const;
       if (error instanceof AuthorisationStateChangedError) return "stale_authorisation" as const;
       throw error;
     }
@@ -407,7 +416,7 @@ export class ExecutionWorker {
     };
   }
 
-  private async rejectUnowned(execution: ExecutionRecord, code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE"): Promise<DeliveryResult> {
+  private async rejectUnowned(execution: ExecutionRecord, code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE" | "INVALID_GRAPH_STATE"): Promise<DeliveryResult> {
     const result = await this.deps.repository.rejectUnowned({
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision, occurredAt: this.timestamp()

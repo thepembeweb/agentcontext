@@ -101,6 +101,13 @@ export const ProfileDetailDto = z
     canEdit: z.boolean(),
     canSelectPrivate: z.boolean(),
     privateSelection: VersionedReferenceDto.nullable(),
+    effectiveReadiness: z
+      .object({
+        ready: z.boolean(),
+        selectionStatus: z.enum(["none", "compatible", "incompatible", "unavailable", "unverified"]),
+        issue: z.string().nullable()
+      })
+      .strict(),
     selectionRevision: revision,
     versions: z.array(
       z

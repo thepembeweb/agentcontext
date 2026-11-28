@@ -239,6 +239,12 @@ async function buildState(
       const workspace = await identity.workspaces.findById(workspaceId);
       return !!workspace && compositionConnectors.visible(workspace, id);
     },
+    hasSkill: async (workspaceId, id, actor) => {
+      const ws = await identity.workspaces.findById(workspaceId);
+      return ws?.type === "agent" && ws.status === "active" && ws.organisationId === actor.organisationId &&
+        compositionRepository.catalog().skills.some(s => s.id === id && s.scope.organisationId === ws.organisationId &&
+          (s.scope.type === "organisation" || s.scope.workspaceId === ws.id) && (s.scope.type !== "user" || s.scope.ownerId === actor.principalId));
+    },
     hasTool: async (workspaceId, id) => {
       const ws = await identity.workspaces.findById(workspaceId);
       return ws?.type === "agent" && ws.status === "active" && compositionRepository.catalog().tools.some(t => t.id === id);
@@ -346,7 +352,8 @@ async function buildState(
   const management = new AgentManagementService({ agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), awsRepository.revision()].join("/"),
-    current: authorisationCurrent, generationCurrent, scopeCurrent: scope => identity.managementScopeCurrent(scope),
+    current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
+    documentGuard: document => identity.knowledgeDocumentGuard(document),
     supports: tool => toolGateway.supports(tool), template: showcaseTemplate, proposal: ProfileProposalDto, skill: SkillProposalDto });
   const protectedInputKind = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) => {
     if (snapshot.graph.version === 2) {

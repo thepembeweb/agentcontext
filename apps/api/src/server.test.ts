@@ -209,10 +209,17 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("getProfileConfiguration",404,{...agent,id:"workspace-cloud"});
       const view=apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,{...viewer,agentId:profile.id})).data;
       expect(view.canEdit).toBe(false);
+      expect(view.effectiveReadiness).toMatchObject({ ready: false, selectionStatus: "none" });
       const skill=apiContract.publishAgentSkill.responses[200].parse(await check("publishAgentSkill",200,{...user,body:JSON.stringify({
         skillId:null,expectedVersion:0,scope:"user",status:"active",tools:[],name:"My skill",description:"",instructions:"Private HTTP fixture"})})).data;
       expect(JSON.stringify(await check("getAgentCatalog",200,viewer))).not.toContain("Private HTTP fixture");
       await check("selectPrivateSkill",200,{...agent,body:JSON.stringify({expectedVersionId:profile.currentVersionId,expectedRevision:0,skill:{id:skill.id,version:1}})});
+      const detail = async () => apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,agent)).data;
+      expect(await detail()).toMatchObject({ selectionRevision: 1, effectiveReadiness: {ready:true, selectionStatus:"compatible"} });
+      const clear = { expectedVersionId:profile.currentVersionId, expectedRevision:0, skill:null };
+      await check("selectPrivateSkill",409,{...agent,body:JSON.stringify(clear)});
+      await check("selectPrivateSkill",200,{...agent,body:JSON.stringify({...clear,expectedRevision:1})});
+      expect(await detail()).toMatchObject({ selectionRevision: 2, effectiveReadiness: {ready:true, selectionStatus:"none"} });
       const change=JSON.stringify({status:"disabled",expectedRevision:1,expectedVersionId:profile.currentVersionId});
       await check("changeAgentLifecycle",200,{...agent,body:change});
       await check("changeAgentLifecycle",409,{...agent,body:change});

@@ -24,6 +24,7 @@ export interface CreateGrant {
 export class ResourceGrantService {
   constructor(private readonly deps: {
     agents: AgentReader;
+    hasSkill?: (workspaceId: string, id: string, actor: RequestActor) => Promise<boolean>;
     hasTool?: (workspaceId: string, toolId: string) => Promise<boolean>;
     hasAgentConnector?: (workspaceId: string, connectorId: string) => Promise<boolean>;
     knowledge: KnowledgeDirectory;
@@ -46,7 +47,7 @@ export class ResourceGrantService {
   async add(actor: RequestActor, workspaceId: string, input: CreateGrant): Promise<ResourceGrant> {
     await this.requireWorkspace(workspaceId);
     const revision = await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
-    await this.requireResource(workspaceId, input.resourceType, input.resourceId);
+    await this.requireResource(workspaceId, input.resourceType, input.resourceId, actor);
     const now = this.deps.clock.now();
     if (!input.subjectId || !["user", "workspace-role"].includes(input.subjectType) ||
         (input.subjectType === "workspace-role" && !WorkspaceRoles.some((role) => role === input.subjectId)) ||
@@ -93,7 +94,7 @@ export class ResourceGrantService {
       await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
     }
     if (!ResourcePermissionMap[resourceType]?.includes(action)) throw new PlatformInvalidInputError("Invalid resource action");
-    const scope = await this.requireResource(workspaceId, resourceType, resourceId);
+    const scope = await this.requireResource(workspaceId, resourceType, resourceId, actor);
     if (selfKnowledge) {
       const readRequest = { ...actor, workspaceId, action: resourceType === "connector" ? "connector:read" as const : "knowledge:read" as const };
       const before = await this.deps.authorisation.evaluateWithValidity({ ...readRequest, ...scope });
@@ -154,7 +155,8 @@ export class ResourceGrantService {
     if (!await this.deps.workspaces.findById(id)) throw new PlatformNotFoundError("Workspace not found");
   }
 
-  private async requireResource(workspaceId: string, type: ResourceType, id: string): Promise<ResourceScope> {
+  private async requireResource(workspaceId: string, type: ResourceType, id: string, actor: RequestActor): Promise<ResourceScope> {
+    if (type === "skill" && await this.deps.hasSkill?.(workspaceId,id,actor)) return { resource: { id, workspaceId, type } };
     if (type === "tool" && await this.deps.hasTool?.(workspaceId, id)) return { resource: { id, workspaceId, type } };
     if (type === "agent") {
       const agent = (await this.deps.agents.listByWorkspace(workspaceId)).find((item) => item.id === id);
