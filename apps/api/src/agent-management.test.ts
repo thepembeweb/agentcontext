@@ -58,7 +58,7 @@ describe("Agent Workspace management", () => {
     }
   );
   it("isolates private skills and pins each executor's selection on a shared profile", async () => {
-    const f = await fixture({ investigation: incident }),
+    const f = await fixture({ investigation: incident, normalEntry: true }),
       m = f.state.management,
       p = await proposal(f, "investigator"),
       profile = await m.publish(alex, workspace, p);
@@ -79,6 +79,7 @@ describe("Agent Workspace management", () => {
     });
     expect(version2.version).toBe(2);
     await expect(m.saveSkill(owner, workspace, { ...privateDraft, skillId: mine.id, expectedVersion: 1 })).rejects.toThrow();
+    await f.process(); // Drain the fixture execution before the two managed submissions.
     for (const [actor, skill] of [
       [owner, mine],
       [alex, other]
@@ -88,6 +89,10 @@ describe("Agent Workspace management", () => {
         investigation: incident
       });
       expect(execution.compositionSnapshot.skills).toContainEqual({ id: skill.id, version: 1 });
+      expect(await f.process()).toBe("processed");
+      const report = InvestigationReportDto.parse(await f.state.executionService.getResult(actor, workspace, execution.id));
+      expect(report.executionId).toBe(execution.id);
+      expect(report.evidence.length).toBeGreaterThan(0);
     }
     expect((await m.detail(owner, workspace, profile.id)).versions[0]?.configuration?.skills).toEqual([]);
     await expect(

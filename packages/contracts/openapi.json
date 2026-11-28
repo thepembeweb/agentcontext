@@ -16,6 +16,7 @@
             }
           }
         ],
+        "operationId": "startAgentRun",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -778,6 +779,7 @@
             }
           }
         ],
+        "operationId": "listAgentRuns",
         "responses": {
           "200": {
             "description": "200",
@@ -1435,6 +1437,7 @@
             }
           }
         ],
+        "operationId": "readRunEvents",
         "responses": {
           "200": {
             "description": "200",
@@ -2158,6 +2161,7 @@
             }
           }
         ],
+        "operationId": "getRunQuestion",
         "responses": {
           "200": {
             "description": "200",
@@ -2643,6 +2647,7 @@
             }
           }
         ],
+        "operationId": "cancelAgentRun",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -3273,6 +3278,7 @@
             }
           }
         ],
+        "operationId": "getAgentCatalog",
         "responses": {
           "200": {
             "description": "200",
@@ -4588,6 +4594,7 @@
             }
           }
         ],
+        "operationId": "getBindingOptions",
         "responses": {
           "200": {
             "description": "200",
@@ -5092,6 +5099,7 @@
             }
           }
         ],
+        "operationId": "getProfileConfiguration",
         "responses": {
           "200": {
             "description": "200",
@@ -6183,6 +6191,7 @@
             }
           }
         ],
+        "operationId": "validateAgentProfile",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -7082,6 +7091,7 @@
             }
           }
         ],
+        "operationId": "publishAgentProfile",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -7997,6 +8007,7 @@
             }
           }
         ],
+        "operationId": "changeAgentLifecycle",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -8494,6 +8505,7 @@
             }
           }
         ],
+        "operationId": "publishAgentSkill",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -9244,6 +9256,7 @@
             }
           }
         ],
+        "operationId": "selectPrivateSkill",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -9704,6 +9717,7 @@
             }
           }
         ],
+        "operationId": "listIndependentAwsConfigurations",
         "responses": {
           "200": {
             "description": "200",
@@ -10188,6 +10202,7 @@
         "summary": "List Managed AWS configurations",
         "tags": [],
         "parameters": [],
+        "operationId": "listManagedAwsConnectors",
         "responses": {
           "200": {
             "description": "200",
@@ -10670,6 +10685,7 @@
         "summary": "Start simulated Managed AWS setup",
         "tags": [],
         "parameters": [],
+        "operationId": "createManagedAwsConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -11640,6 +11656,7 @@
             }
           }
         ],
+        "operationId": "inspectManagedAwsConnector",
         "responses": {
           "200": {
             "description": "200",
@@ -12556,6 +12573,7 @@
             }
           }
         ],
+        "operationId": "operateManagedAwsConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -13562,6 +13580,7 @@
             }
           }
         ],
+        "operationId": "saveAwsWorkspaceShare",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -14169,6 +14188,7 @@
             }
           }
         ],
+        "operationId": "discoverAwsConnectors",
         "responses": {
           "200": {
             "description": "200",
@@ -14627,6 +14647,7 @@
             }
           }
         ],
+        "operationId": "createIndependentAwsConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -15614,6 +15635,7 @@
             }
           }
         ],
+        "operationId": "inspectIndependentAwsConnector",
         "responses": {
           "200": {
             "description": "200",
@@ -16539,6 +16561,7 @@
             }
           }
         ],
+        "operationId": "operateIndependentAwsConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -17544,6 +17567,7 @@
             }
           }
         ],
+        "operationId": "searchKnowledge",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -18224,6 +18248,7 @@
             }
           }
         ],
+        "operationId": "getCitation",
         "responses": {
           "200": {
             "description": "200",
@@ -18691,6 +18716,7 @@
             }
           }
         ],
+        "operationId": "getKnowledgeFreshness",
         "responses": {
           "200": {
             "description": "200",
@@ -19242,6 +19268,7 @@
             }
           }
         ],
+        "operationId": "listEvaluationDatasets",
         "responses": {
           "200": {
             "description": "200",
@@ -19759,6 +19786,7 @@
             }
           }
         ],
+        "operationId": "createEvaluationDataset",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -20388,6 +20416,7 @@
             }
           }
         ],
+        "operationId": "listEvaluationDatasetVersions",
         "responses": {
           "200": {
             "description": "200",
@@ -20918,6 +20947,7 @@
             }
           }
         ],
+        "operationId": "updateEvaluationDataset",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -21542,6 +21572,7 @@
             }
           }
         ],
+        "operationId": "listEvaluationRuns",
         "responses": {
           "200": {
             "description": "200",
@@ -22122,6 +22153,7 @@
             }
           }
         ],
+        "operationId": "runEvaluation",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -22743,6 +22775,7 @@
             }
           }
         ],
+        "operationId": "listPublicationReviews",
         "responses": {
           "200": {
             "description": "200",
@@ -23298,6 +23331,7 @@
             }
           }
         ],
+        "operationId": "submitPublicationReview",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -23871,6 +23905,7 @@
             }
           }
         ],
+        "operationId": "requestPublicationChanges",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -24451,6 +24486,7 @@
             }
           }
         ],
+        "operationId": "approvePublicationReview",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -25025,6 +25061,7 @@
             }
           }
         ],
+        "operationId": "publishReview",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -25599,6 +25636,7 @@
             }
           }
         ],
+        "operationId": "listDocumentPublications",
         "responses": {
           "200": {
             "description": "200",
@@ -26082,6 +26120,7 @@
             }
           }
         ],
+        "operationId": "archivePublication",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -26497,6 +26536,7 @@
             }
           }
         ],
+        "operationId": "retryPublicationIndexing",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -26959,6 +26999,7 @@
         "summary": "Get organisation publication policy",
         "tags": [],
         "parameters": [],
+        "operationId": "getOrganisationPublicationPolicy",
         "responses": {
           "200": {
             "description": "200",
@@ -27346,6 +27387,7 @@
         "summary": "Update organisation publication policy",
         "tags": [],
         "parameters": [],
+        "operationId": "updateOrganisationPublicationPolicy",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -27768,6 +27810,7 @@
             }
           }
         ],
+        "operationId": "updateWorkspacePublicationPolicy",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -28200,6 +28243,7 @@
         "summary": "Get organisation connector policy",
         "tags": [],
         "parameters": [],
+        "operationId": "getOrganisationConnectorPolicy",
         "responses": {
           "200": {
             "description": "200",
@@ -28587,6 +28631,7 @@
         "summary": "Update organisation connector policy",
         "tags": [],
         "parameters": [],
+        "operationId": "updateOrganisationConnectorPolicy",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -28999,6 +29044,7 @@
         "summary": "List simulated organisation connectors",
         "tags": [],
         "parameters": [],
+        "operationId": "listOrganisationConnectors",
         "responses": {
           "200": {
             "description": "200",
@@ -29632,6 +29678,7 @@
         "summary": "Create a simulated organisation connector",
         "tags": [],
         "parameters": [],
+        "operationId": "createOrganisationConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -30319,6 +30366,7 @@
             }
           }
         ],
+        "operationId": "saveOrganisationConnectorShare",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -30824,6 +30872,7 @@
             }
           }
         ],
+        "operationId": "listConnectors",
         "responses": {
           "200": {
             "description": "200",
@@ -31407,6 +31456,7 @@
             }
           }
         ],
+        "operationId": "createConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -32043,6 +32093,7 @@
             }
           }
         ],
+        "operationId": "updateConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -32670,6 +32721,7 @@
             }
           }
         ],
+        "operationId": "testConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -33106,6 +33158,7 @@
             }
           }
         ],
+        "operationId": "disableConnector",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -33700,6 +33753,7 @@
             }
           }
         ],
+        "operationId": "listSources",
         "responses": {
           "200": {
             "description": "200",
@@ -34677,6 +34731,7 @@
             }
           }
         ],
+        "operationId": "createSource",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -35959,6 +36014,7 @@
             }
           }
         ],
+        "operationId": "getSource",
         "responses": {
           "200": {
             "description": "200",
@@ -36943,6 +36999,7 @@
             }
           }
         ],
+        "operationId": "updateSource",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -38215,6 +38272,7 @@
             }
           }
         ],
+        "operationId": "previewSource",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -38992,6 +39050,7 @@
             }
           }
         ],
+        "operationId": "syncSource",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -40208,6 +40267,7 @@
             }
           }
         ],
+        "operationId": "listSourceSnapshots",
         "responses": {
           "200": {
             "description": "200",
@@ -40678,6 +40738,7 @@
             }
           }
         ],
+        "operationId": "listIngestionJobs",
         "responses": {
           "200": {
             "description": "200",
@@ -41190,6 +41251,7 @@
             }
           }
         ],
+        "operationId": "getIngestionJob",
         "responses": {
           "200": {
             "description": "200",
@@ -41699,6 +41761,7 @@
             }
           }
         ],
+        "operationId": "getIngestionOutput",
         "responses": {
           "200": {
             "description": "200",
@@ -42268,6 +42331,7 @@
             }
           }
         ],
+        "operationId": "runIngestionJob",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -42789,6 +42853,7 @@
             }
           }
         ],
+        "operationId": "retryIngestionJob",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -43310,6 +43375,7 @@
             }
           }
         ],
+        "operationId": "cancelIngestionJob",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -43821,6 +43887,7 @@
             }
           }
         ],
+        "operationId": "listRefinementSessions",
         "responses": {
           "200": {
             "description": "200",
@@ -45193,6 +45260,7 @@
             }
           }
         ],
+        "operationId": "createRefinementSession",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -46607,6 +46675,7 @@
             }
           }
         ],
+        "operationId": "getRefinementSession",
         "responses": {
           "200": {
             "description": "200",
@@ -47988,6 +48057,7 @@
             }
           }
         ],
+        "operationId": "answerRefinementQuestion",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -49402,6 +49472,7 @@
             }
           }
         ],
+        "operationId": "assessRefinementEvidence",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -50953,6 +51024,7 @@
             }
           }
         ],
+        "operationId": "generateRefinementDraft",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -52355,6 +52427,7 @@
             }
           }
         ],
+        "operationId": "editRefinementDraft",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -53762,6 +53835,7 @@
             }
           }
         ],
+        "operationId": "reviewRefinementDraft",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -55164,6 +55238,7 @@
             }
           }
         ],
+        "operationId": "convertRefinementSession",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -55778,6 +55853,7 @@
             }
           }
         ],
+        "operationId": "cancelRefinementSession",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -57170,6 +57246,7 @@
             }
           }
         ],
+        "operationId": "listQuickNotes",
         "responses": {
           "200": {
             "description": "200",
@@ -57629,6 +57706,7 @@
             }
           }
         ],
+        "operationId": "createQuickNote",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -58133,6 +58211,7 @@
             }
           }
         ],
+        "operationId": "getQuickNote",
         "responses": {
           "200": {
             "description": "200",
@@ -58599,6 +58678,7 @@
             }
           }
         ],
+        "operationId": "updateQuickNote",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -59109,6 +59189,7 @@
             }
           }
         ],
+        "operationId": "archiveQuickNote",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -59598,6 +59679,7 @@
             }
           }
         ],
+        "operationId": "promoteQuickNote",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -60176,6 +60258,7 @@
             }
           }
         ],
+        "operationId": "listCollections",
         "responses": {
           "200": {
             "description": "200",
@@ -60642,6 +60725,7 @@
             }
           }
         ],
+        "operationId": "createCollection",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -61160,6 +61244,7 @@
             }
           }
         ],
+        "operationId": "getCollection",
         "responses": {
           "200": {
             "description": "200",
@@ -61633,6 +61718,7 @@
             }
           }
         ],
+        "operationId": "updateCollection",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -62151,6 +62237,7 @@
             }
           }
         ],
+        "operationId": "archiveCollection",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -62628,6 +62715,7 @@
             }
           }
         ],
+        "operationId": "listDocuments",
         "responses": {
           "200": {
             "description": "200",
@@ -63173,6 +63261,7 @@
             }
           }
         ],
+        "operationId": "createDocument",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -63786,6 +63875,7 @@
             }
           }
         ],
+        "operationId": "getDocument",
         "responses": {
           "200": {
             "description": "200",
@@ -64338,6 +64428,7 @@
             }
           }
         ],
+        "operationId": "saveDocument",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -64951,6 +65042,7 @@
             }
           }
         ],
+        "operationId": "listDocumentRevisions",
         "responses": {
           "200": {
             "description": "200",
@@ -65444,6 +65536,7 @@
             }
           }
         ],
+        "operationId": "restoreDocument",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -66030,6 +66123,7 @@
             }
           }
         ],
+        "operationId": "archiveDocument",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -66585,6 +66679,7 @@
         "summary": "Health check",
         "tags": [],
         "parameters": [],
+        "operationId": "health",
         "responses": {
           "200": {
             "description": "200",
@@ -66805,6 +66900,7 @@
         "summary": "Authenticate and create a session",
         "tags": [],
         "parameters": [],
+        "operationId": "login",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -67255,6 +67351,7 @@
         "summary": "Revoke the current session",
         "tags": [],
         "parameters": [],
+        "operationId": "logout",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -67552,6 +67649,7 @@
         "summary": "Retrieve the authenticated user",
         "tags": [],
         "parameters": [],
+        "operationId": "currentUser",
         "responses": {
           "200": {
             "description": "200",
@@ -67911,6 +68009,7 @@
         "summary": "Change credentials and rotate the session",
         "tags": [],
         "parameters": [],
+        "operationId": "changePassword",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -68361,6 +68460,7 @@
         "summary": "List organisation users",
         "tags": [],
         "parameters": [],
+        "operationId": "listUsers",
         "responses": {
           "200": {
             "description": "200",
@@ -68777,6 +68877,7 @@
             }
           }
         ],
+        "operationId": "getUser",
         "responses": {
           "200": {
             "description": "200",
@@ -69232,6 +69333,7 @@
             }
           }
         ],
+        "operationId": "updateUser",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -69722,6 +69824,7 @@
             }
           }
         ],
+        "operationId": "revokeUserSessions",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -70117,6 +70220,7 @@
             }
           }
         ],
+        "operationId": "resetUserCredentials",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -70530,6 +70634,7 @@
             }
           }
         ],
+        "operationId": "getPermissions",
         "responses": {
           "200": {
             "description": "200",
@@ -71060,6 +71165,7 @@
             }
           }
         ],
+        "operationId": "listResourceGrants",
         "responses": {
           "200": {
             "description": "200",
@@ -71551,6 +71657,7 @@
             }
           }
         ],
+        "operationId": "createResourceGrant",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -72137,6 +72244,7 @@
             }
           }
         ],
+        "operationId": "deleteResourceGrant",
         "responses": {
           "204": {
             "description": "204",
@@ -72520,6 +72628,7 @@
             }
           }
         ],
+        "operationId": "evaluatePermission",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -72983,6 +73092,7 @@
         "summary": "Retrieve organisation governance counts",
         "tags": [],
         "parameters": [],
+        "operationId": "governanceOverview",
         "responses": {
           "200": {
             "description": "200",
@@ -73407,6 +73517,7 @@
             }
           }
         ],
+        "operationId": "listAuditEvents",
         "responses": {
           "200": {
             "description": "200",
@@ -73872,6 +73983,7 @@
             }
           }
         ],
+        "operationId": "getAuditEvent",
         "responses": {
           "200": {
             "description": "200",
@@ -74345,6 +74457,7 @@
         "summary": "List accessible workspaces",
         "tags": [],
         "parameters": [],
+        "operationId": "listWorkspaces",
         "responses": {
           "200": {
             "description": "200",
@@ -74842,6 +74955,7 @@
         "summary": "Create a workspace with an initial owner",
         "tags": [],
         "parameters": [],
+        "operationId": "createWorkspace",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -75349,6 +75463,7 @@
             }
           }
         ],
+        "operationId": "getWorkspace",
         "responses": {
           "200": {
             "description": "200",
@@ -75813,6 +75928,7 @@
             }
           }
         ],
+        "operationId": "updateWorkspace",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -76312,6 +76428,7 @@
             }
           }
         ],
+        "operationId": "archiveWorkspace",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -76790,6 +76907,7 @@
             }
           }
         ],
+        "operationId": "listMembers",
         "responses": {
           "200": {
             "description": "200",
@@ -77317,6 +77435,7 @@
             }
           }
         ],
+        "operationId": "addMember",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -77887,6 +78006,7 @@
             }
           }
         ],
+        "operationId": "updateMember",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -78301,6 +78421,7 @@
             }
           }
         ],
+        "operationId": "removeMember",
         "responses": {
           "204": {
             "description": "204",
@@ -78684,6 +78805,7 @@
             }
           }
         ],
+        "operationId": "listAgents",
         "responses": {
           "200": {
             "description": "200",
@@ -79116,6 +79238,7 @@
             }
           }
         ],
+        "operationId": "createAgent",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -79588,6 +79711,7 @@
             }
           }
         ],
+        "operationId": "getAgent",
         "responses": {
           "200": {
             "description": "200",
@@ -80009,6 +80133,7 @@
         "summary": "Reset deterministic demo state",
         "tags": [],
         "parameters": [],
+        "operationId": "resetDemo",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -80350,6 +80475,7 @@
         "summary": "List available demo scenarios",
         "tags": [],
         "parameters": [],
+        "operationId": "listDemoScenarios",
         "responses": {
           "200": {
             "description": "200",
@@ -80711,6 +80837,7 @@
             }
           }
         ],
+        "operationId": "loadDemoScenario",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -81106,6 +81233,7 @@
             }
           }
         ],
+        "operationId": "startInvestigation",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -81660,6 +81788,7 @@
             }
           }
         ],
+        "operationId": "getInvestigationResult",
         "responses": {
           "200": {
             "description": "200",
@@ -82762,6 +82891,7 @@
             }
           }
         ],
+        "operationId": "startKnowledgeQuestion",
         "requestBody": {
           "description": "Body",
           "content": {
@@ -83260,6 +83390,7 @@
             }
           }
         ],
+        "operationId": "getKnowledgeAnswer",
         "responses": {
           "200": {
             "description": "200",
@@ -83977,6 +84108,6 @@
   "info": {
     "title": "AgentContext API",
     "version": "0.1.0",
-    "description": "Milestone 0 contracts"
+    "description": "AgentContext workspace, knowledge, governance and agent execution contracts"
   }
 }

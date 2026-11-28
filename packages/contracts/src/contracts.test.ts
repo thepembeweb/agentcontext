@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AgentDto, ApiError, CreateAgentInput } from "./index";
+import { AgentDto, ApiError, CreateAgentInput, apiContract } from "./index";
 import { openApiDocument as generatedDocument } from "./openapi";
 
 describe("Milestone 0 contracts", () => {
@@ -26,6 +26,11 @@ describe("Milestone 0 contracts", () => {
   });
 
   it("generates OpenAPI for all operations", () => {
+    for (const [id, route] of Object.entries(apiContract)) {
+      const path = route.path.replace(/:([\w]+)/g, "{$1}");
+      const method = route.method.toLowerCase() as Lowercase<typeof route.method>;
+      expect(generatedDocument.paths[path]?.[method]?.operationId).toBe(id);
+    }
     expect(generatedDocument.paths["/api/v1/health"]?.get).toBeDefined();
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.get).toBeDefined();
     expect(generatedDocument.paths["/api/v1/workspaces/{id}/agents"]?.post).toBeDefined();
