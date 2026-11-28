@@ -1,7 +1,7 @@
-import { defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
-  type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
+import { approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
+  type ApprovalWitnessState, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
 import type { CheckpointScope, ExecutionRecord, ToolAttemptReceipt } from "@agentcontext/domain/execution";
-import type { ApprovalRepository, ApprovalSubject, ApprovalSubjectReader, RuntimeApprovals, AuthorisationService, AuthorisationWriteProof,
+import type { ApprovalMutation, ApprovalRepository, ApprovalSubject, ApprovalSubjectReader, RuntimeApprovals, AuthorisationService, AuthorisationWriteProof,
   CompositionRepository, IdGenerator, MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { ExecutionGraphAccess } from "@agentcontext/ports/execution";
 import type { AuditService } from "./audit";
@@ -70,7 +70,8 @@ export class HumanApprovals implements RuntimeApprovals {
     if (!eligibleRole(authority.role, row.minimumRole)) throw hidden();
     return authority.current;
   }
-  private async operation(op: ApprovalSubject, citation: ApprovalCitation | null) {
+  private async operation(op: ApprovalSubject, operation: Pick<ApprovalBinding, "citation" | "preview">) {
+    const { citation, preview } = operation;
     const { execution: e, invocation: i } = op;
     if (!e.startedAt || e.cancellationRequestedAt || !["running","waiting-human"].includes(e.status) ||
         !["running","pending"].includes(i.status) || i.effect !== "read-only") throw conflict();
@@ -92,7 +93,7 @@ export class HumanApprovals implements RuntimeApprovals {
     const b = decision.context;
     const binding = this.d.binding({ organisationId: e.organisationId, workspaceId: e.workspaceId, generation: b.generation, principalId: e.principalId,
       executionId: e.id, agentProfileId: e.agentProfileId, profileVersionId: b.profileVersionId, graph: b.graph, invocationId: i.invocationId, tool: i.tool,
-      argumentHash: i.argumentsHash, hashAlgorithm: i.argumentHashAlgorithm, connectorId: i.connectorId, capability: b.capability,
+      argumentHash: i.argumentsHash, hashAlgorithm: i.argumentHashAlgorithm, preview, connectorId: i.connectorId, capability: b.capability,
       resource: i.resource ?? null, knowledgeScopes: i.connectorId ? [] : e.compositionSnapshot.knowledgeScopes, citation,
       obligations: obligations.map(p => ({ id: p.id, version: p.revision })) });
     const current = (time: number) => {
@@ -117,10 +118,10 @@ export class HumanApprovals implements RuntimeApprovals {
         op.execution.compositionSnapshot.agentProfileVersionId !== e.compositionSnapshot.agentProfileVersionId ||
         op.execution.compositionSnapshot.graph.id !== e.compositionSnapshot.graph.id ||
         op.execution.compositionSnapshot.graph.version !== e.compositionSnapshot.graph.version) throw hidden();
-    const citation = await this.d.gateway.approvalArguments(access, op.invocation, args);
-    return { op, prepared: await this.operation(op, citation) };
+    const operation = await this.d.gateway.approvalArguments(access, op.invocation, args);
+    return { op, prepared: await this.operation(op, operation) };
   }
-  private async commit(row: HumanApproval, actor: RequestActor, guard: () => boolean, committed?: () => undefined) {
+  private async commit(row: ApprovalMutation, actor: RequestActor, guard: () => boolean, committed?: (accepted: HumanApproval) => undefined) {
     if (!Number.isSafeInteger(row.revision)) throw conflict();
     const b = row.binding, governing = b.obligations[0]!;
     const reasonCode = { pending: "POLICY_REQUIRED", approved: row.resolution?.reason, denied: row.resolution?.reason,
@@ -209,10 +210,12 @@ export class HumanApprovals implements RuntimeApprovals {
     const current = () => workspace() && guard(this.d.now()) && this.status(row) === summary.status && this.row(actor, ws, id).revision === row.revision;
     if (!current()) throw hidden();
     const b = row.binding;
+    const workspaces = [...new Set(b.knowledgeScopes.map(s => s.workspaceId))].sort();
     const target = b.resource && b.capability ? { kind: "connector" as const, capability: b.capability, resource: b.resource } :
-      { kind: "knowledge" as const, workspaceCount: new Set(b.knowledgeScopes.map(s => s.workspaceId)).size, citation: b.citation };
+      { kind: "knowledge" as const, workspaceCount: workspaces.length, workspaces, citation: b.citation };
     const relationship = actor.principalId === b.principalId ? "requester" as const : "eligible-reviewer" as const;
-    return { data: { ...summary, executionId: b.executionId, tool: b.tool, relationship, target, minimumRole: row.minimumRole,
+    return { data: { ...summary, executionId: b.executionId, tool: b.tool, preview: b.preview,
+      requestDescription: approvalDescriptions[b.preview.operation], relationship, target, minimumRole: row.minimumRole,
       resolution: row.resolution && { at: row.resolution.at, reason: row.resolution.reason, decision: row.resolution.decision } }, current };
   }
 
@@ -225,10 +228,10 @@ export class HumanApprovals implements RuntimeApprovals {
       r.resolution.reason === input.reason && r.resolution.expectedRevision === input.expectedRevision;
     if (equivalent(row)) return this.detail(actor, ws, id, session);
     if (row.revision !== input.expectedRevision || this.status(row) !== "pending") throw conflict();
-    const prepared = await this.operation(op, row.binding.citation).catch(() => { throw conflict(); });
+    const prepared = await this.operation(op, row.binding).catch(() => { throw conflict(); });
     if (prepared.epoch !== row.epoch || JSON.stringify(prepared.binding) !== JSON.stringify(row.binding)) throw conflict();
     const next = { ...row, status: input.decision, revision: row.revision + 1,
-      resolution: { ...input, actorId: actor.principalId, at: new Date(this.d.now()).toISOString() } };
+      resolution: { ...input, actorId: actor.principalId } };
     if (!await this.commit(next, actor, () => {
       const time = this.d.now();
       return workspace() && reviewer(time) && prepared.current(time) && this.status(row) === "pending";
@@ -263,18 +266,37 @@ export class HumanApprovals implements RuntimeApprovals {
     const reviewer = await this.review(op, row, row.resolution.actorId);
     const sameReceipt = (r: HumanApproval) => r.status === "consumed" && r.consumption?.receipt.attemptId === receipt.attemptId &&
       r.consumption.receipt.fence.fencingToken === receipt.fence.fencingToken;
-    if (sameReceipt(row)) return { kind: "historical" as const, consumption: row.consumption! };
-    if (this.status(row) !== "approved") throw conflict();
-    const consumption = { receipt, at: new Date(this.d.now()).toISOString() };
-    if (!await this.commit({ ...row, status: "consumed", revision: row.revision + 1, consumption }, actor, () => {
+    const historical = (winner: HumanApproval) => {
       admission();
       const time = this.d.now();
-      return prepared.current(time) && reviewer(time) && this.status(row) === "approved";
-    }, atCommit)) {
-      const winner = this.row(actor, e.workspaceId, id);
-      if (sameReceipt(winner)) return { kind: "historical" as const, consumption: winner.consumption! };
-      throw conflict();
+      if (!prepared.current(time) || !reviewer(time)) throw conflict();
+      return { kind: "historical" as const, witness: "not-repeated" as const, consumption: winner.consumption! };
+    };
+    if (sameReceipt(row)) return historical(row);
+    if (this.status(row) !== "approved") throw conflict();
+    let installed: HumanApproval | undefined;
+    let witness: ApprovalWitnessState = "not-requested";
+    try {
+      const accepted = await this.commit({ ...row, status: "consumed", revision: row.revision + 1, consumption: { receipt } }, actor, () => {
+        admission();
+        const time = this.d.now();
+        return prepared.current(time) && reviewer(time) && this.status(row) === "approved";
+      }, record => {
+        installed = record;
+        if (atCommit) {
+          witness = "entered";
+          if (atCommit() !== undefined) throw new TypeError("Approval witness must complete synchronously");
+          witness = "completed";
+        }
+        return undefined;
+      });
+      if (accepted) return { kind: "recorded" as const, witness: atCommit ? "completed" as const : "not-requested" as const, consumption: accepted.consumption! };
+    } catch (cause) {
+      if (installed) throw new ApprovalConsumptionCommittedError(id, installed.revision, installed.consumption!, witness, cause);
+      throw cause;
     }
-    return { kind: "recorded" as const, consumption };
+    const winner = this.row(actor, e.workspaceId, id);
+    if (sameReceipt(winner)) return historical(winner);
+    throw conflict();
   }
 }

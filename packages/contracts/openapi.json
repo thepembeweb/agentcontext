@@ -3809,6 +3809,449 @@
                           "maxLength": 128,
                           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
                         },
+                        "preview": {
+                          "discriminator": {
+                            "propertyName": "operation"
+                          },
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-list@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false,
+                                  "description": "List the eligible pinned Lambda inventory, optionally restricted to one region"
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-config@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read safe configuration for the exact Lambda ARN and its region",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-metrics@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "functionName": {
+                                      "type": "string",
+                                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                    },
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 60
+                                    }
+                                  },
+                                  "required": [
+                                    "functionName",
+                                    "minutes"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-metrics@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read one metric for an exact Lambda ARN, using a bounded UTC or execution-relative window",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    },
+                                    "window": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "start": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            },
+                                            "end": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "start",
+                                            "end"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 120
+                                            }
+                                          },
+                                          "required": [
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    },
+                                    "periodSeconds": {
+                                      "type": "number",
+                                      "enum": [
+                                        60,
+                                        300,
+                                        900
+                                      ]
+                                    },
+                                    "metric": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Invocations",
+                                        "Errors",
+                                        "Throttles",
+                                        "Duration",
+                                        "ConcurrentExecutions"
+                                      ]
+                                    },
+                                    "statistic": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Sum",
+                                        "Average",
+                                        "p50",
+                                        "p95",
+                                        "p99",
+                                        "Maximum"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region",
+                                    "window",
+                                    "periodSeconds",
+                                    "metric",
+                                    "statistic"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-logs@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read up to 12 redacted events for the Lambda ARN and UTC or execution-relative window",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    },
+                                    "window": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "start": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            },
+                                            "end": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "start",
+                                            "end"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 120
+                                            }
+                                          },
+                                          "required": [
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    },
+                                    "limit": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 12
+                                    },
+                                    "category": {
+                                      "type": "string",
+                                      "enum": [
+                                        "report",
+                                        "initialization",
+                                        "application-error",
+                                        "application-timeout",
+                                        "throttle"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region",
+                                    "window",
+                                    "limit"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "search-published@2"
+                                  ]
+                                },
+                                "queryDisclosure": {
+                                  "type": "string",
+                                  "enum": [
+                                    "withheld"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "queryDisclosure"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "search-published@3"
+                                  ]
+                                },
+                                "queryDisclosure": {
+                                  "type": "string",
+                                  "enum": [
+                                    "withheld"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "strategy": {
+                                      "type": "string",
+                                      "enum": [
+                                        "lexical",
+                                        "vector",
+                                        "hybrid"
+                                      ]
+                                    },
+                                    "topK": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 3
+                                    },
+                                    "rerank": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "strategy",
+                                    "topK",
+                                    "rerank"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "queryDisclosure",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "exact-citation@2"
+                                  ]
+                                },
+                                "citation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "workspaceId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "collectionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "workspaceId",
+                                    "collectionId",
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "citation"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "requestDescription": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
                         "relationship": {
                           "type": "string",
                           "enum": [
@@ -3900,6 +4343,17 @@
                                   "minimum": 1,
                                   "maximum": 16
                                 },
+                                "workspaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 16
+                                },
                                 "citation": {
                                   "type": "object",
                                   "properties": {
@@ -3943,6 +4397,7 @@
                               "required": [
                                 "kind",
                                 "workspaceCount",
+                                "workspaces",
                                 "citation"
                               ],
                               "additionalProperties": false
@@ -3997,6 +4452,8 @@
                         "expiresAt",
                         "tool",
                         "executionId",
+                        "preview",
+                        "requestDescription",
                         "relationship",
                         "target",
                         "minimumRole",
@@ -4503,6 +4960,449 @@
                           "maxLength": 128,
                           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
                         },
+                        "preview": {
+                          "discriminator": {
+                            "propertyName": "operation"
+                          },
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-list@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false,
+                                  "description": "List the eligible pinned Lambda inventory, optionally restricted to one region"
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-config@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read safe configuration for the exact Lambda ARN and its region",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-metrics@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "functionName": {
+                                      "type": "string",
+                                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                    },
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 60
+                                    }
+                                  },
+                                  "required": [
+                                    "functionName",
+                                    "minutes"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-metrics@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read one metric for an exact Lambda ARN, using a bounded UTC or execution-relative window",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    },
+                                    "window": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "start": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            },
+                                            "end": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "start",
+                                            "end"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 120
+                                            }
+                                          },
+                                          "required": [
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    },
+                                    "periodSeconds": {
+                                      "type": "number",
+                                      "enum": [
+                                        60,
+                                        300,
+                                        900
+                                      ]
+                                    },
+                                    "metric": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Invocations",
+                                        "Errors",
+                                        "Throttles",
+                                        "Duration",
+                                        "ConcurrentExecutions"
+                                      ]
+                                    },
+                                    "statistic": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Sum",
+                                        "Average",
+                                        "p50",
+                                        "p95",
+                                        "p99",
+                                        "Maximum"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region",
+                                    "window",
+                                    "periodSeconds",
+                                    "metric",
+                                    "statistic"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "lambda-logs@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "description": "Read up to 12 redacted events for the Lambda ARN and UTC or execution-relative window",
+                                  "type": "object",
+                                  "properties": {
+                                    "resourceId": {
+                                      "type": "string",
+                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    },
+                                    "region": {
+                                      "type": "string",
+                                      "enum": [
+                                        "eu-west-1",
+                                        "us-east-1",
+                                        "us-west-2"
+                                      ]
+                                    },
+                                    "window": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "start": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            },
+                                            "end": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "start",
+                                            "end"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "minutes": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 120
+                                            }
+                                          },
+                                          "required": [
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    },
+                                    "limit": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 12
+                                    },
+                                    "category": {
+                                      "type": "string",
+                                      "enum": [
+                                        "report",
+                                        "initialization",
+                                        "application-error",
+                                        "application-timeout",
+                                        "throttle"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "resourceId",
+                                    "region",
+                                    "window",
+                                    "limit"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "search-published@2"
+                                  ]
+                                },
+                                "queryDisclosure": {
+                                  "type": "string",
+                                  "enum": [
+                                    "withheld"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "queryDisclosure"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "search-published@3"
+                                  ]
+                                },
+                                "queryDisclosure": {
+                                  "type": "string",
+                                  "enum": [
+                                    "withheld"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "strategy": {
+                                      "type": "string",
+                                      "enum": [
+                                        "lexical",
+                                        "vector",
+                                        "hybrid"
+                                      ]
+                                    },
+                                    "topK": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 3
+                                    },
+                                    "rerank": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "strategy",
+                                    "topK",
+                                    "rerank"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "queryDisclosure",
+                                "parameters"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "exact-citation@2"
+                                  ]
+                                },
+                                "citation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "workspaceId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "collectionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "workspaceId",
+                                    "collectionId",
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "citation"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "requestDescription": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
                         "relationship": {
                           "type": "string",
                           "enum": [
@@ -4594,6 +5494,17 @@
                                   "minimum": 1,
                                   "maximum": 16
                                 },
+                                "workspaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 16
+                                },
                                 "citation": {
                                   "type": "object",
                                   "properties": {
@@ -4637,6 +5548,7 @@
                               "required": [
                                 "kind",
                                 "workspaceCount",
+                                "workspaces",
                                 "citation"
                               ],
                               "additionalProperties": false
@@ -4691,6 +5603,8 @@
                         "expiresAt",
                         "tool",
                         "executionId",
+                        "preview",
+                        "requestDescription",
                         "relationship",
                         "target",
                         "minimumRole",

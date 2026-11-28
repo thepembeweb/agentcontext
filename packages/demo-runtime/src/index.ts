@@ -357,7 +357,8 @@ async function buildState(
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
   const approvals = new HumanApprovals({
-    repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply, committed)),
+    repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
+      { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed })),
     subject: (scope, invocationId) => executionRepository.approvalSubject(scope, invocationId),
     execution: access => executionRepository.resolveToolExecution(access), gateway: toolGateway, policies: policyRepository,
     catalog: compositionRepository, memberships: identity.memberships, workspaces: identity.workspaces, generationCurrent,

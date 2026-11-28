@@ -31,15 +31,23 @@ it.each(["search", "exact", "revoked source"] as const)("binds current protected
     expect(row.binding.connectorId).toBeNull();
     expect(row.binding.knowledgeScopes).toEqual(f.record.compositionSnapshot.knowledgeScopes);
     expect(row.binding.citation).toEqual(target === "exact-citation" ? args : null);
+    const detail = (await f.state.approvals.detail(reviewer, workspace, row.id, current)).data;
+    expect(detail.preview).toEqual(target === "exact-citation" ? { operation: "exact-citation@2", citation: args } :
+      { operation: "search-published@3", queryDisclosure: "withheld", parameters: { strategy: args!.strategy, topK: args!.topK, rerank: args!.rerank } });
+    expect(detail.target).toMatchObject({ workspaces: [...new Set(row.binding.knowledgeScopes.map(s => s.workspaceId))].sort() });
+    if (typeof args?.query === "string") expect(JSON.stringify(detail)).not.toContain(args.query);
     const receipt = await run.toolLedger.admitAttempt(intent.invocationId, intent.revision);
     if (receipt.status !== "admitted") throw new Error("Missing current attempt");
     await f.state.approvals.resolve(reviewer, workspace, row.id, accept, current);
     if (test === "revoked source") {
+      const prepared = await f.state.approvals.detail(reviewer, workspace, row.id, current);
       const p = row.binding.citation!;
       const doc = await f.state.knowledge.getDocument(reviewer, p.workspaceId, p.documentId);
       if (doc.refinerySource) await f.state.resourceGrants.add(reviewer, p.workspaceId, { subjectType: "user", subjectId: owner.principalId,
         resourceType: "knowledge-source", resourceId: doc.refinerySource.sourceId, actions: ["knowledge:read"], effect: "deny", expiresAt: null });
       else throw new Error("Expected a source-backed citation");
+      expect(prepared.current()).toBe(false);
+      for (const principal of [owner, reviewer]) await expect(f.state.approvals.detail(principal, workspace, row.id, current)).rejects.toThrow();
       await expect(f.state.approvals.consume(await run.graphAccess(), row.id, receipt.receipt, args!)).rejects.toThrow();
     } else {
       const changed = target === "exact-citation" ? { ...args, chunkId: "another-chunk" } : { ...args, query: "changed" };

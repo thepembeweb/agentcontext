@@ -57,10 +57,16 @@ for (const mode of ["fastify", "msw"] as const) describe(mode + " approval contr
       const { value } = await send("listHumanApprovals", 200, { auth });
       expect(value).toEqual({ data: [{ id: row.id, status: "pending", revision: 1, createdAt: row.createdAt, expiresAt: row.expiresAt }] });
       const detail = apiContract.getHumanApproval.responses[200].parse((await send("getHumanApproval", 200, { auth })).value).data;
-      expect(Object.keys(detail).sort()).toEqual(["createdAt","executionId","expiresAt","id","minimumRole","relationship","resolution","revision","status","target","tool"].sort());
+      expect(detail.preview).toEqual({ operation: "lambda-metrics@1", parameters: { functionName: "checkout", minutes: 15 } });
+      expect(detail.requestDescription).toMatch(/p95/);
+      expect(detail.resolution).toBeNull();
+      expect(Object.keys(detail).sort()).toEqual(["createdAt","executionId","expiresAt","id","minimumRole","preview","relationship","requestDescription","resolution","revision","status","target","tool"].sort());
     }
     expect((await send("listHumanApprovals", 200, { auth: viewer })).value).toEqual({ data: [] });
     await send("getHumanApproval", 404, { auth: viewer });
+    await send("resolveHumanApproval", 404, { auth: viewer, body });
+    await send("resolveHumanApproval", 400, { auth: owner, body: { ...body, preview: { operation: "lambda-list@2", parameters: {} } } });
+    await send("resolveHumanApproval", 400, { auth: owner, body: { ...body, requestDescription: "model instructions" } });
     await send("resolveHumanApproval", 404, { auth: editor, body });
     await send("resolveHumanApproval", 403, { auth: { ...owner, csrf: "invalid" }, body });
     await send("resolveHumanApproval", 403, { auth: owner, body, origin: "https://foreign.test" });

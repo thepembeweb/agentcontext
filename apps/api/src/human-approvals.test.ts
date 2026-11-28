@@ -32,6 +32,7 @@ it.each(["metrics","configuration","inventory"] as const)("binds and consumes th
   const use = () => f.service.consume(f.access, a.id, receipt, reordered, boundary);
   const claims = await Promise.all([use(), use()]);
   expect(claims.map(c => c.kind).sort()).toEqual(["historical","recorded"]);
+  expect(claims.map(c => c.witness).sort()).toEqual(["completed", "not-repeated"]);
   expect(claims[0]!.consumption).toEqual(claims[1]!.consumption);
   expect((await use()).kind).toBe("historical");
   expect(boundary).toHaveBeenCalledTimes(1);
@@ -159,7 +160,7 @@ it("keeps a committed use when its synchronous witness is interrupted before ack
   const f = await open(), row = await f.request();
   await f.service.resolve(manager, ws, row.id, accept, current);
   const receipt = await f.admit(), witness = vi.fn(() => { throw new Error("lost acknowledgement"); });
-  await expect(f.service.consume(f.access, row.id, receipt, f.operation.args, witness)).rejects.toThrow("lost acknowledgement");
+  await expect(f.service.consume(f.access, row.id, receipt, f.operation.args, witness)).rejects.toMatchObject({ kind: "consumption-committed", witness: "entered", approvalId: row.id, cause: new Error("lost acknowledgement") });
   expect((await f.service.consume(f.access, row.id, receipt, f.operation.args, witness)).kind).toBe("historical");
   expect(witness).toHaveBeenCalledTimes(1);
   expect((await f.state.identity.audit.listByOrganisation(manager.organisationId)).filter(e => e.action === "approval:consumed")).toHaveLength(1);
@@ -279,6 +280,10 @@ it("binds the Lambda agent's internal published search v2 without storing its pr
   const a = await f.service.request(access, intent.invocationId, args);
   expect(a.binding).toMatchObject({ tool, connectorId: null, resource: null, knowledgeScopes: f.record.compositionSnapshot.knowledgeScopes });
   expect(JSON.stringify(a)).not.toContain(args.query);
+  const detail = (await f.service.detail(manager, ws, a.id, current)).data;
+  expect(detail.preview).toEqual({ operation: "search-published@2", queryDisclosure: "withheld" });
+  expect(detail.target).toMatchObject({ workspaces: ["workspace-checkout"] });
+  expect(JSON.stringify(detail)).not.toContain(args.query);
   await f.service.resolve(manager, ws, a.id, accept, current);
   const admitted = await f.run.toolLedger.admitAttempt(intent.invocationId, intent.revision);
   if (admitted.status !== "admitted") throw new Error("Expected current receipt");
@@ -308,7 +313,7 @@ it.each(["creation", "denial"] as const)("preserves state when %s audit persiste
 
 it("rejects revision exhaustion without entering the commit boundary", async () => {
   const f = await open(), row = await f.request(), audit = (await f.state.identity.audit.listByOrganisation(manager.organisationId)).find(e => e.resourceId === row.id)!;
-  const repo = new InMemoryApprovals(async (_event, apply) => apply()), guard = vi.fn(current);
+  const repo = new InMemoryApprovals(async (event, apply) => apply(event.timestamp)), guard = vi.fn(current);
   expect(await repo.commit({ ...row, revision: Number.MAX_SAFE_INTEGER + 1 }, Number.MAX_SAFE_INTEGER, audit, guard)).toBe(false);
   expect(guard).not.toHaveBeenCalled();
   expect(repo.list(row.binding.organisationId, ws, row.binding.generation)).toEqual([]);

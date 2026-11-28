@@ -1605,7 +1605,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return collection?.workspaceId === workspace.id && collection.status === "active" && collection.name === name;
   }
 
-  async commitManagementEvent(event: AuditEvent, agent: Agent | null, previousStatus: Agent["status"] | null, apply: () => boolean, committed?: () => undefined) {
+  async commitManagementEvent(event: AuditEvent, agent: Agent | null, previousStatus: Agent["status"] | null, apply: (at: string) => boolean,
+    boundary?: { timestamp(): string; committed?: (() => undefined) | undefined }) {
     const audit = copyEvent(event);
     const next = agent && structuredClone(agent);
     return this.state.write(() => {
@@ -1618,10 +1619,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           (previous && previous.workspaceId !== workspace.id) || [...this.state.agents.values()].some(a =>
             a.id !== next.id && a.workspaceId === next.workspaceId && a.name.toLowerCase() === next.name.toLowerCase())) return false;
       }
-      if (!apply()) return false;
+      if (boundary) audit.timestamp = boundary.timestamp();
+      if (!apply(audit.timestamp)) return false;
       if (next) this.state.agents.set(next.id, next);
       this.state.auditEvents.set(audit.id, audit);
-      committed?.();
+      boundary?.committed?.();
       return true;
     });
   }

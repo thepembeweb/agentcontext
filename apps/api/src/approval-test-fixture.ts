@@ -8,7 +8,19 @@ export const requester = { ...manager, principalId: "user-alex" };
 export const current = () => true;
 export const accept = { decision: "approved", reason: "reviewed", expectedRevision: 1 } as const;
 
-export async function approvalFixture(options: { operation?: keyof typeof demoApprovalOperations; policy?: Partial<ToolPolicyInput>;
+const target = demoApprovalOperations.configuration.args;
+const rule = demoApprovalOperations.configuration.policy;
+const operations = {
+  ...demoApprovalOperations,
+  metricsV2: { tool: { id: "lambda-metrics", version: 2 },
+    args: { ...target, metric: "Duration", statistic: "p95", window: { minutes: 15 }, periodSeconds: 300 },
+    policy: { ...rule, tool: { kind: "exact", id: "lambda-metrics", version: 2 } } },
+  logs: { tool: { id: "lambda-logs", version: 1 },
+    args: { ...target, window: { start: "2025-12-31T23:45:00.000Z", end: "2026-01-01T00:00:00.000Z" }, limit: 5, category: "report" },
+    policy: { ...rule, tool: { kind: "exact", id: "lambda-logs", version: 1 } } }
+} as const;
+
+export async function approvalFixture(options: { operation?: keyof typeof operations; policy?: Partial<ToolPolicyInput>;
   secondOwner?: boolean; principal?: string; scenario?: "knowledge-assistant" | "lambda-investigation" } = {}) {
   let time = Date.UTC(2026, 0, 1), release!: () => void, enter!: (run: Parameters<ExecutionHandler["execute"]>[0]) => void;
   const running = new Promise<Parameters<ExecutionHandler["execute"]>[0]>(resolve => { enter = resolve; });
@@ -17,7 +29,7 @@ export async function approvalFixture(options: { operation?: keyof typeof demoAp
     hasher: { hash: async value => value, verify: async (value, stored) => value === stored }, executionScheduler: { schedule: () => () => {} },
     executionLeaseDurationMs: 100,
     executionHandler: { execute: async run => { enter(run); await wait; return { status: "failed" }; } } });
-  const operation = demoApprovalOperations[options.operation ?? "metrics"];
+  const operation = operations[options.operation ?? "metrics"];
   if (options.scenario || (options.operation && options.operation !== "metrics")) await runtime.load(options.scenario ?? "lambda-investigation");
   const state = runtime.state, service = state.approvals;
   if (options.secondOwner) await state.workspaces.addMember(manager, ws, "maya@example.test", "owner");

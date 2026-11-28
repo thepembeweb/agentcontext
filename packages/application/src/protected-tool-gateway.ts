@@ -23,6 +23,7 @@ function freezeJson(value: ModelJson): void {
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
+  readonly approvalPreview: (tool: VersionedReference, args: ModelJsonObject) => import("@agentcontext/domain").ApprovalPreview;
   readonly catalog: { readTool(tool: VersionedReference): ToolDefinition | null; toolAccessRevision(): number };
   readonly registry: ToolRegistry;
   readonly execution: (access: ExecutionGraphAccess) => ExecutionRecord;
@@ -165,7 +166,7 @@ export class ProtectedToolGateway implements ToolGateway {
     if (await sha256(canonicalJson(args)) !== intent.argumentsHash) throw new ToolGatewayError("ARGUMENT_HASH");
     const resource = await this.selectResource({ access, signal: new AbortController().signal, retainLate: async () => {} }, intent.tool, args);
     if (toolResourceKeyOrNull(resource) !== toolResourceKeyOrNull(intent.resource)) throw new ToolGatewayError("RESOURCE_SCOPE");
-    return internal?.approvalCitation?.(args) ?? null;
+    return { citation: internal?.approvalCitation?.(args) ?? null, preview: this.deps.approvalPreview(def, args) };
   }
 
   async approvalAuthority(execution: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord,
