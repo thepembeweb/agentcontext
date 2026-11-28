@@ -57,9 +57,10 @@ export const KnowledgeAnswerDto = z.object({
     a.evidence.some(e => !e.id.startsWith(a.executionId + ":") || e.resultRef !== "tool:" + e.attemptId) ||
     a.claims.some(c => !labels.has(c.facet) || !evidence.get(c.evidence)?.citation.excerpt.includes(c.text)) ||
     a.facets.some(f => {
-      const refs = new Set(a.claims.filter(c => c.facet === f.facet).map(c => c.evidence));
+      const claims = a.claims.filter(c => c.facet === f.facet);
+      const refs = new Set(claims.map(c => c.evidence));
       return new Set(f.evidence).size !== f.evidence.length || f.evidence.some(id => !refs.has(id)) || refs.size !== f.evidence.length ||
-        (f.state === "missing") !== (refs.size === 0) || (f.state === "conflicting" && refs.size < 2);
+        (f.state === "missing") !== (refs.size === 0) || (f.state === "conflicting" && new Set(claims.map(c => c.text)).size < 2);
     });
   if (invalid) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent knowledge evidence" });
 });
