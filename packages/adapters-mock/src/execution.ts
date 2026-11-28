@@ -17,6 +17,7 @@ import type {
   ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
+import { ExecutionJournal } from "./execution-journal";
 import { observedClock } from "./observed-clock";
 export { SyntheticLambdaData } from "./lambda-data";
 export { SyntheticMetricsAdapter } from "./synthetic-metrics";
@@ -81,6 +82,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   get toolInvocations(): ToolInvocationRepository { return this.invocationState; }
   private readonly executions = new Map<string, ExecutionRecord>();
   private readonly accounting = new Map<string, ExecutionAccounting>();
+  private readonly journals = new Map<string,ExecutionJournal>();
   private readonly inputs = new Map<string, ModelJson>();
   private readonly staged = new Map<string, { fence: number; value: ModelJson }>();
   private readonly starts = new Map<string, string>();
@@ -103,35 +105,66 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     this.clock = observedClock(deps.clock);
     this.invocationState = new InMemoryToolInvocationRepository({
       execution: (scope) => this.inCheckpointScope(scope),
+      activity: (id,type,at,ordinal) => this.journals.get(id)?.record(type,at,ordinal),
       checkpointHead: (scope, namespace) => this.checkpoints.get(scope.executionId)?.get(namespace)?.history.at(-1)?.id ?? null,
       advance: (authority) => this.toolAdvancement(authority),
       ...(deps.syntheticWriteEffects === true ? { syntheticWriteEffects: true } : {})
     });
   }
 
+  private startKey(scope: Pick<ExecutionRecord,"simulationGeneration"|"organisationId"|"workspaceId"|"principalId">, key:string) {
+    return JSON.stringify([scope.simulationGeneration,scope.organisationId,scope.workspaceId,scope.principalId,key]);
+  }
+
+  findStart(scope: Parameters<ExecutionRepository["findStart"]>[0], key:string, input:ModelJson|undefined, authorise?:ExecutionWriteGuard) {
+    if (authorise && !authorise(this.now())) return "stale_authorisation" as const;
+    const id=this.starts.get(this.startKey(scope,key));
+    const row=id && this.executions.get(id);
+    if(!row || scope.simulationGeneration!==this.deps.generation()) return null;
+    return canonicalContent(this.inputs.get(row.id)) === canonicalContent(input) ? {existing:this.view(row)} : "input_conflict" as const;
+  }
+
   async create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string, protectedInput?: ModelJson):
     ReturnType<ExecutionRepository["create"]> {
-    if (execution.simulationGeneration !== this.deps.generation() || (authorise && !authorise())) return "stale_authorisation";
-    const key = idempotencyKey === undefined ? undefined :
-      JSON.stringify([execution.simulationGeneration, execution.organisationId, execution.workspaceId, execution.principalId, idempotencyKey]);
-    const existingId = key === undefined ? undefined : this.starts.get(key);
-    const existing = existingId === undefined ? undefined : this.executions.get(existingId);
-    if (existing) return canonicalContent(this.inputs.get(existing.id)) === canonicalContent(protectedInput)
-      ? { existing: this.view(existing) } : "input_conflict";
+    if (execution.simulationGeneration !== this.deps.generation()) return "stale_authorisation";
+    const existing=idempotencyKey===undefined ? null : this.findStart(execution,idempotencyKey,protectedInput,authorise);
+    if(existing) return existing;
     if (this.executions.has(execution.id)) return "duplicate";
     if (execution.revision !== 1 || execution.status !== "queued" || execution.terminalOutcome !== null) {
       throw new Error("New executions must begin queued at revision 1");
     }
-    if (protectedInput !== undefined) this.inputs.set(execution.id, copy(protectedInput));
+    if (authorise && !authorise(this.now())) return "stale_authorisation";
+    if (protectedInput !== undefined) {
+      this.inputs.set(execution.id, copy(protectedInput));
+      const journal = new ExecutionJournal(execution.id,execution.simulationGeneration);
+      journal.record("queued",execution.createdAt);
+      this.journals.set(execution.id,journal);
+    }
     this.executions.set(execution.id, copy(execution));
     this.accounting.set(execution.id, { calls: new Map(), revision: 0 });
-    if (key !== undefined) this.starts.set(key, execution.id);
+    if (idempotencyKey !== undefined) this.starts.set(this.startKey(execution,idempotencyKey), execution.id);
     return "created";
   }
 
   async findById(executionId: string): Promise<ExecutionRecord | null> {
     const execution = this.executions.get(executionId);
     return execution ? this.view(execution) : null;
+  }
+
+  private observedRow(scope: ExecutionRecord, authorise: ExecutionWriteGuard) {
+    const row = this.executions.get(scope.id);
+    return row && row.workspaceId === scope.workspaceId && row.principalId === scope.principalId &&
+      row.organisationId === scope.organisationId && row.simulationGeneration === scope.simulationGeneration &&
+      row.simulationGeneration === this.deps.generation() && authorise(this.now()) ? row : null;
+  }
+
+  observe(scope: ExecutionRecord, after: number, authorise: ExecutionWriteGuard) {
+    const row = this.observedRow(scope,authorise), journal = this.journals.get(scope.id);
+    return row && journal ? {record:this.view(row),page:journal.page(after)} : null;
+  }
+
+  protectedQuestion(scope: ExecutionRecord, authorise: ExecutionWriteGuard) {
+    return this.observedRow(scope,authorise) ? copy(this.inputs.get(scope.id) ?? null) : null;
   }
 
   protectedResult(scope: ExecutionRecord, authorise: ExecutionWriteGuard): ModelJson | null {
@@ -227,10 +260,12 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       return { status: "unchanged", execution: this.view(current) };
     }
     if (current.status === "running" && this.activeLease(current.id, this.now())) {
+      if (command.authorise && !command.authorise(this.now())) return { status: "stale_authorisation" };
       if (current.cancellationRequestedAt !== null) return { status: "unchanged", execution: this.view(current) };
       const revision = nextExecutionRevision(current, command.requestedAt);
       const updated = { ...current, cancellationRequestedAt: command.requestedAt, updatedAt: command.requestedAt, revision };
       this.executions.set(updated.id, copy(updated));
+      this.journals.get(updated.id)?.record("cancellation-requested",command.requestedAt);
       return { status: "updated", execution: this.view(updated) };
     }
 
@@ -265,6 +300,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (!authorise(commitTime)) return "stale_authorisation";
     calls.set(modelCallId, reservation);
     accounting.revision = revision + 1;
+    this.journals.get(execution.id)?.record("model-reserved",new Date(commitTime).toISOString(),calls.size);
     return "reserved";
   }
 
@@ -286,6 +322,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
     calls.set(modelCallId, copy({ ...existing, settlement }));
     accounting.revision = revision + 1;
+    this.journals.get(execution.id)?.record("model-settled",new Date(this.now()).toISOString(),[...calls.keys()].indexOf(modelCallId)+1);
     return "reconciled";
   }
 
@@ -377,6 +414,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     chain.byId.set(data.id, { content, record });
     namespaces.set(data.namespace, chain);
     this.checkpoints.set(execution.id, namespaces);
+    this.journals.get(execution.id)?.record("checkpoint",record.createdAt,sequence);
     return "persisted";
   }
 
@@ -529,6 +567,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     terminalise?.();
     if (claim) this.leases.set(updated.id, { ...claim, claimed: true });
     this.executions.set(updated.id, updated);
+    this.journals.get(updated.id)?.record(claim && updated.workerAttempts > 1 ? "recovered" : updated.status,updated.updatedAt);
     if (updated.status !== "running" && updated.status !== "queued") {
       const lease = this.leases.get(updated.id);
       if (lease) this.leases.set(updated.id, { lastToken: lease.lastToken, current: null, claimed: false });

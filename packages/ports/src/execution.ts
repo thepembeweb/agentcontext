@@ -51,10 +51,15 @@ export type ExecutionMutationResult =
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
 export interface ExecutionRepository {
+  findStart(scope: Pick<ExecutionRecord,"simulationGeneration"|"organisationId"|"workspaceId"|"principalId">, key:string, input:import("@agentcontext/domain").ModelJson | undefined, authorise?: ExecutionWriteGuard): "stale_authorisation" | "input_conflict" | {existing:ExecutionRecord} | null;
   create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string, protectedInput?: import("@agentcontext/domain").ModelJson):
     Promise<"created" | "input_conflict" | "duplicate" | "stale_authorisation" | { readonly existing: ExecutionRecord }>;
   findById(executionId: string): Promise<ExecutionRecord | null>;
   listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]>;
+  observe(execution: ExecutionRecord, after: number, authorise: ExecutionWriteGuard): {
+    record: ExecutionRecord; page: {events: import("@agentcontext/domain/execution").ExecutionEvent[]; reset:boolean; floor:number; more:boolean} | null
+  } | null;
+  protectedQuestion(execution: ExecutionRecord, authorise: ExecutionWriteGuard): import("@agentcontext/domain").ModelJson | null;
   protectedResult(execution: ExecutionRecord, authorise: ExecutionWriteGuard): import("@agentcontext/domain").ModelJson | null;
   listRecoverable(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
   transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult>;

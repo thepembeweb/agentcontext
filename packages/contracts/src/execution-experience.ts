@@ -1,0 +1,73 @@
+import { z } from "zod";
+import { executionActivity, executionCursor, executionReplayLimit } from "@agentcontext/domain/execution";
+import { ExecutionRecordDto, ExecutionFailureCodeDto, CreateExecutionInputDto } from "./execution";
+import { InvestigationInputDto } from "./investigation";
+import { KnowledgeQuestionDto } from "./knowledge-assistant";
+
+export { executionCursor } from "@agentcontext/domain/execution";
+const identifier = z.string().min(1).max(128);
+const sequence = z.number().int().nonnegative().safe();
+export const CursorDto = z.string().min(1).max(180);
+export const ExecutionEventDto = z
+  .object({
+    executionId: identifier,
+    generation: sequence,
+    sequence: sequence.positive(),
+    eventId: CursorDto,
+    occurredAt: z.string().datetime(),
+    type: z.enum(executionActivity),
+    ordinal: sequence.nullable()
+  })
+  .strict()
+  .refine(
+    (e) => e.generation > 0 && e.eventId === executionCursor(e.executionId, e.generation, e.sequence),
+    "Invalid event identity"
+  );
+export const RunSummaryDto = ExecutionRecordDto.innerType()
+  .pick({
+    id: true,
+    agentProfileId: true,
+    simulationGeneration: true,
+    status: true,
+    revision: true,
+    createdAt: true,
+    startedAt: true,
+    completedAt: true,
+    cancellationRequestedAt: true,
+    workerAttempts: true,
+    budget: true
+  })
+  .extend({
+    profileVersion: sequence.positive(),
+    kind: z.enum(["investigation", "knowledgeQuestion"]),
+    failureCode: ExecutionFailureCodeDto.nullable()
+  })
+  .strict();
+export const RunPageDto = z
+  .object({
+    run: RunSummaryDto,
+    events: z.array(ExecutionEventDto).max(executionReplayLimit),
+    reset: z.boolean(),
+    floor: sequence,
+    more: z.boolean()
+  })
+  .strict()
+  .refine(
+    (page) =>
+      (!page.more || page.events.length > 0) &&
+      page.events.every(
+        (e, i) =>
+          e.executionId === page.run.id &&
+          e.generation === page.run.simulationGeneration &&
+          e.sequence > page.floor &&
+          (i === 0 ? !page.reset || e.sequence === page.floor + 1 : e.sequence === page.events[i - 1]!.sequence + 1)
+      ),
+    "Invalid execution replay page"
+  );
+export const RunStartDto = z.union([
+  CreateExecutionInputDto.omit({ knowledgeQuestion: true }).required({ investigation: true, idempotencyKey: true }),
+  CreateExecutionInputDto.omit({ investigation: true }).required({ knowledgeQuestion: true, idempotencyKey: true })
+]);
+export const RunInputDto = z.union([InvestigationInputDto, KnowledgeQuestionDto]);
+export type RunPage = z.infer<typeof RunPageDto>;
+export type RunSummary = z.infer<typeof RunSummaryDto>;

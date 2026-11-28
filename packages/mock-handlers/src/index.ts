@@ -2,7 +2,7 @@ import { http, HttpResponse } from "msw";
 import { apiContract } from "@agentcontext/contracts";
 import { BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
 import {
-  executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
+  discloseResponse, executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
 } from "@agentcontext/transport";
 import type { Clock } from "@agentcontext/ports";
 import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
@@ -26,7 +26,8 @@ export function createContractHandler(
       const previous = query[key];
       query[key] = previous === undefined ? value : Array.isArray(previous) ? [...previous, value] : [previous, value];
     }
-    const result = await execute({
+    const requestId = crypto.randomUUID();
+    const result = discloseResponse(await execute({
       params: Object.fromEntries(Object.entries(params).filter(([key]) => route.path.includes(`:${key}`))),
       query,
       contentType: request.headers.get("content-type"),
@@ -36,8 +37,8 @@ export function createContractHandler(
       trustedOrigin: (!request.headers.get("origin") || request.headers.get("origin") === new URL(request.url).origin) &&
         request.headers.get("sec-fetch-site") !== "cross-site",
       body: request.body === null ? undefined : await request.text(),
-      requestId: crypto.randomUUID()
-    });
+      requestId
+    }),requestId);
     const headers = new Headers();
     headers.set("cache-control", "no-store");
     for (const cookie of responseCookies(result.cookies, new URL(request.url).protocol === "https:", false)) {

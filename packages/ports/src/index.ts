@@ -263,6 +263,8 @@ export interface SessionTokenProvider {
 export interface SessionRepository {
   /** Atomically enforce uniqueness of both session ID and secret hash. */
   create(session: Session): Promise<boolean>;
+  /** Read the current account for this exact active session and credential version. */
+  currentUser?(expected: Session, now: Date): User | null;
   findActiveBySecretHash(secretHash: string, now: Date): Promise<Session | null>;
   touch(id: string, now: Date): Promise<Session | null>;
   revoke(id: string, now: Date): Promise<boolean>;

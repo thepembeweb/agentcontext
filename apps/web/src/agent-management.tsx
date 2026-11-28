@@ -22,12 +22,14 @@ export default function ManagementPages({
   workspace,
   page,
   profileId,
+  execute,
   back
 }: {
   client: AgentContextApiClient;
   workspace?: Workspace | undefined;
   page: string;
   profileId?: string;
+  execute?:(id:string)=>void;
   back?: () => void;
 }) {
   const ws = workspace?.id ?? "",
@@ -170,6 +172,7 @@ export default function ManagementPages({
         </p>
         <article className="card">
           <h3>Current readiness</h3>
+          {execute && d.effectiveReadiness.ready && <button onClick={()=>execute(d.profile.id)}>Execute agent</button>}
           <Readiness value={d.readiness} />
           <p>Effective execution readiness · {d.effectiveReadiness.ready ? "Ready" : "Unavailable"}</p>
           {d.effectiveReadiness.issue && <p role="alert">{d.effectiveReadiness.issue}</p>}

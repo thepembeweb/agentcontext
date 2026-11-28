@@ -5,6 +5,7 @@ import { AgentArchetype } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
 import "./styles.css";
 
+const ExecutionExperience = lazy(()=>import("./execution-experience"));
 const ManagementPages = lazy(() => import("./agent-management"));
 const AgentConnectors = lazy(() => import("./agent-connectors"));
 const AuditPanel = lazy(() => import("./governance").then((module) => ({ default: module.AuditPanel })));
@@ -47,7 +48,7 @@ const navigation = [
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Agent Catalog", "AWS connectors", "Skills", "Tools", "Knowledge Evaluations", "Graph Explorer"]);
+  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Knowledge Evaluations", "Graph Explorer"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -70,6 +71,7 @@ export default function App({ runtimeMode }: AppProps) {
 
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
   const [active, setActive] = useState("Agents");
+  const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -148,7 +150,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {navigation.map((group) => <div className="nav-group" key={group.heading}>
           <p>{group.heading}</p>
           {group.items.map((item) => <button key={item} type="button" className={`nav-item ${active === item ? "selected" : ""}`}
-            aria-current={active === item ? "page" : undefined} onClick={() => setActive(item)}>
+            aria-current={active === item ? "page" : undefined} onClick={() => {setLaunch(null);setActive(item);}}>
             <span>{item}</span>{!implemented.has(item) && <span className="planned-label">Planned</span>}
           </button>)}
         </div>)}
@@ -158,7 +160,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <header className="topbar">
         <div><p className="topbar-label">Organisation</p><strong>{currentUser.organisationId}</strong></div>
         <div className="topbar-actions">
-          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => setWorkspaceId(event.target.value)}>
+          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => {setLaunch(null);setWorkspaceId(event.target.value);}}>
             {!workspace && <option value="">No accessible workspace</option>}
             {workspaces.data?.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.access.canAccessResources ? " (admin only)" : ""}</option>)}
           </select></label>
@@ -186,8 +188,9 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
-        {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} catalog={()=>setActive("Agent Catalog")} />}
+        {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} catalog={()=>setActive("Agent Catalog")} />}
         {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active}/>}
+        {["My Agents","Executions"].includes(active) && (workspace?.type==="agent" && workspace.access.canAccessResources ? <ExecutionExperience key={workspace.id+active} client={client} ws={workspace.id} mode={runtimeMode} profile={launch?.ws===workspace.id?launch.id:undefined} history={active==="Executions"} manage={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}/>:<p>Select an accessible Agent Workspace.</p>)}
         {active === "AWS connectors" && <AgentConnectors key={workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} orgAdmin={currentUser.organisationRole==="organisation-owner"}/>}
         {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
@@ -248,9 +251,9 @@ function DemoPanel({ runtimeMode, owner, busy, reset, load, signOut, client }: {
   </section>;
 }
 
-function AgentsPanel({ client, workspace, catalog }: { catalog:()=>void; client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {
+function AgentsPanel({ client, workspace, catalog, initial,execute }: { initial:string|undefined; execute:(id:string)=>void; catalog:()=>void; client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {
   const [name, setName] = useState("");
-  const [selected,setSelected] = useState("");
+  const [selected,setSelected] = useState(initial??"");
   const [filter,setFilter] = useState("");
   const [archetype, setArchetype] = useState<(typeof AgentArchetype.options)[number]>("investigator");
   const queryClient = useQueryClient();
@@ -263,7 +266,7 @@ function AgentsPanel({ client, workspace, catalog }: { catalog:()=>void; client:
     onSuccess: async () => { setName(""); await queryClient.invalidateQueries({ queryKey: ["agents"] }); }
   });
   function submit(event: FormEvent) { event.preventDefault(); create.mutate(); }
-  if (selected) return <ManagementPages page="Agents" profileId={selected} client={client} workspace={workspace} back={()=>setSelected("")}/>;
+  if (selected) return <ManagementPages page="Agents" execute={execute} profileId={selected} client={client} workspace={workspace} back={()=>setSelected("")}/>;
   return <section><div className="page-heading"><div><p className="eyebrow">AGENT WORKSPACE</p><h2>Agents</h2><p>Profiles in {workspace?.name ?? "your selected workspace"}.</p></div></div>
     {workspace?.type === "agent" && workspace.access.canAccessResources ? <>
       {agents.data && !agents.isError && <div className="metric-grid"><div className="metric">Accessible profiles<strong>{agents.data.length}</strong></div>

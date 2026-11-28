@@ -66,6 +66,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
   private readonly executions = new Map<string, Accounting>();
 
   constructor(private readonly deps: {
+    activity?(id:string,type:"tool-admitted"|"tool-succeeded"|"tool-failed"|"tool-outcome-unknown",at:string,ordinal:number):void;
     execution(scope: CheckpointScope): ExecutionRecord | null;
     advance(authority: ToolInvocationAuthority): Advance;
     checkpointHead(scope: CheckpointScope, namespace: string): string | null;
@@ -162,6 +163,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       ...record, revision, status: "running", updatedAt: at,
       attempts: [...record.attempts, { ...receipt, admittedAt: at, completedAt: null, evidence: null }]
     };
+    this.deps.activity?.(execution.id,"tool-admitted",at,ordinal);
     account.attempts += 1;
     if (ordinal > 1) account.retries += 1;
     return { status: "admitted", receipt: structuredClone(receipt), idempotencyKey: record.idempotencyKey, revision };
@@ -191,6 +193,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       }]
     };
     entry.resultRef = resultRef;
+    this.deps.activity?.(record.executionId, outcome.effect === "completed" ? "tool-succeeded" : outcome.effect === "unknown" ? "tool-outcome-unknown" : "tool-failed", at, receipt.ordinal);
     return "recorded";
   }
 
@@ -213,6 +216,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       if ("status" in abandoned) return abandoned;
       record = abandoned.record;
       entry.record = record;
+      this.deps.activity?.(record.executionId,"tool-outcome-unknown",record.updatedAt,record.attempts.length);
     }
     return {
       status: "decision", decision: this.recoveryDecision(authority.scope, record, this.budget(checked.execution)),
@@ -277,7 +281,10 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       updates.push({ entry, record: abandoned.record });
     }
     return () => {
-      for (const { entry, record } of updates) entry.record = record;
+      for (const { entry, record } of updates) {
+        entry.record = record;
+        this.deps.activity?.(executionId,"tool-outcome-unknown",record.updatedAt,record.attempts.length);
+      }
     };
   }
 

@@ -83,3 +83,7 @@ Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the
 simulated backend uses HTTP-only session cookies and a local identity file.
 Browser mock ownership persistence lasts only until the page is reloaded.
+
+### M3.13 execution observation
+
+Both transports use the canonical start, history, replay, original-question and cancellation operations. The simulated Fastify API additionally negotiates SSE on the event route. Browser mock reads the same bounded JSON pages and renders labelled replay results. The compiled graph and protected provider evidence run in the simulated API. See the [execution contract and acceptance evidence](milestone-3/m3.13-agent-execution-experience.md).

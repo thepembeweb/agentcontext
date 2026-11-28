@@ -50,6 +50,8 @@ export class SystemClock implements Clock {
   now(): Date { return new Date(); }
 }
 
+import { ExecutionPump } from "./execution-pump";
+
 export interface DemoRuntimeOptions {
   clock: Clock;
   hasher: PasswordHasher;
@@ -219,7 +221,7 @@ async function buildState(
     if (result !== "created") throw new Error(`Failed to seed grant: ${result}`);
   }
   const authentication = new AuthenticationService({
-    organisationId: organisation.id, dummyPasswordHash: passwordHashes.dummy, accounts: identity.accounts, sessions: identity.sessions,
+    generationCurrent, organisationId: organisation.id, dummyPasswordHash: passwordHashes.dummy, accounts: identity.accounts, sessions: identity.sessions,
     sessionCreation: identity, passwordRotation: identity, hasher: options.hasher, tokens: options.tokens,
     throttle: new InMemoryLoginThrottle(), audit, clock: options.clock, ids
   });
@@ -427,16 +429,13 @@ async function buildState(
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
+  const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll());
   return {
-    identity, agents, agentService, management, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    stopWorker:()=>pump.stop(), identity, agents, agentService, management, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, authentication, async processQueued() {
-        // Bound this simulated worker tick to the work already queued. A recovery retry cannot spin.
-        const pending = executionQueue.pendingCount();
-        for (let i = 0; i < pending; i++) await executionWorker.processNext();
-      } };
+      return { service: executionService, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };
@@ -491,8 +490,9 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
     const nextGeneration = runtimeGeneration + 1;
     const nextState = await buildState(options, next, repository, nextGeneration, () => runtimeGeneration);
     runtimeGeneration = nextGeneration;
-    state.cancellations.interruptAll();
+    const retired=state;
     state = nextState;
+    await retired.stopWorker();
     scenario = next;
   }
   async function runIngestion(workspaceId: string, id: string, authenticate: (state: DemoRuntimeState) => Promise<RequestActor>) {

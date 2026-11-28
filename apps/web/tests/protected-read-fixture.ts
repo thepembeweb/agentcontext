@@ -1,0 +1,74 @@
+import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
+
+type Operation = "question" | "result";
+type Outcome = "success" | "network" | "denied";
+type Gate = {
+  notify: () => void;
+  ready: Promise<void>;
+  entered: boolean;
+  completed: boolean;
+  signal?: AbortSignal | undefined;
+  release: (outcome: Outcome) => void;
+  wait: Promise<Outcome>;
+};
+export function installProtectedReadBarriers() {
+  const queue: Record<Operation, Gate[]> = { question: [], result: [] };
+  const gates = new Map<string, Gate>();
+  const calls = { question: 0, result: 0 };
+  const prototype = AgentContextApiClient.prototype;
+  const question = prototype.getRunQuestion,
+    result = prototype.runResult;
+  // Delay after the real validated response, including after its transport abort check.
+  async function wait<T>(op: Operation, signal: AbortSignal | undefined, read: () => Promise<T>) {
+    calls[op]++;
+    const value = await read();
+    const gate = !signal?.aborted && queue[op].shift();
+    if (!gate) return value;
+    gate.entered = true;
+    gate.signal = signal;
+    gate.notify();
+    const outcome = await gate.wait;
+    gate.completed = true;
+    if (outcome === "denied")
+      throw new AgentContextApiError({ code: "FORBIDDEN", message: "Access denied", requestId: "browser-test" });
+    if (outcome === "network") throw new TypeError("Connection interrupted");
+    return value;
+  }
+  prototype.getRunQuestion = function (...args) {
+    return wait("question", args[2], () => question.apply(this, args));
+  };
+  prototype.runResult = function (...args) {
+    return wait("result", args[3], () => result.apply(this, args));
+  };
+  return {
+    calls,
+    arm(op: Operation, id: string) {
+      let release!: (outcome: Outcome) => void;
+      const wait = new Promise<Outcome>((r) => {
+        release = r;
+      });
+      let notify!: () => void;
+      const ready = new Promise<void>((r) => {
+        notify = r;
+      });
+      const gate = { entered: false, completed: false, release, wait, ready, notify };
+      gates.set(id, gate);
+      queue[op].push(gate);
+    },
+    whenEntered(id: string) {
+      return gates.get(id)!.ready;
+    },
+    state(id: string) {
+      const g = gates.get(id)!;
+      return { entered: g.entered, completed: g.completed, aborted: g.signal?.aborted ?? false };
+    },
+    release(id: string, outcome: Outcome) {
+      gates.get(id)!.release(outcome);
+    }
+  };
+}
+declare global {
+  interface Window {
+    protectedReads: ReturnType<typeof installProtectedReadBarriers>;
+  }
+}

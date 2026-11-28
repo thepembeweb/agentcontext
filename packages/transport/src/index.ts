@@ -1,4 +1,6 @@
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { runOperations } from "./operations/agent-runs";
+export { prepareRunPage } from "./operations/agent-runs";
 import { managementOperations } from "./operations/agent-management";
 import { investigationOperations } from "./operations/investigations";
 import { z } from "zod";
@@ -43,6 +45,7 @@ export interface TransportRequest {
   requestId: string;
 }
 export interface TransportResponse {
+  sessionCurrent?: () => boolean;
   status: number;
   body: unknown;
   cookies?: { sessionToken: string; csrfToken: string } | { clear: true };
@@ -62,7 +65,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
-  investigationContext: () => Promise<{ service: ExecutionService; authentication: AuthenticationService; processQueued(): Promise<void> }>;
+  investigationContext: () => Promise<{ service: ExecutionService; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
@@ -105,6 +108,14 @@ export function operationWorkspaceScope(operation: Operation, params: unknown): 
   return params.id;
 }
 
+/** Recheck the initiating session synchronously, immediately before serialising mutation receipts. */
+export function discloseResponse(response: TransportResponse, requestId: string): TransportResponse {
+  if (response.sessionCurrent && !response.sessionCurrent()) {
+    return {status:401, body:ApiError.parse({code:"UNAUTHORIZED",message:"Invalid credentials or session",requestId})};
+  }
+  return response;
+}
+
 function validate(operation: Operation, response: TransportResponse): TransportResponse {
   const schemas: Record<number, z.ZodTypeAny> = apiContract[operation].responses;
   const schema = schemas[response.status];
@@ -122,6 +133,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       throw new RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "Content type must be application/json");
     }
     const operations = {
+      ...runOperations(deps),
       ...managementOperations(deps),
       ...investigationOperations(deps),
       ...agentOperations(deps.service, deps.authentication),
@@ -138,7 +150,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;
-    return validate(operation, await operations[operation](request));
+    return validate(operation, discloseResponse(await operations[operation](request), request.requestId));
   } catch (caught) {
     let status: number;
     let code: ApiErrorType["code"];

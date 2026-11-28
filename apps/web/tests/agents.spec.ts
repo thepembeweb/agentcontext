@@ -1,3 +1,4 @@
+import {resultJourney,selectAgent,sendQuestion,knowledgeQuestion} from "./execution-journeys";
 import { configureKnowledge, configureLambda, loadScenario, managedShare, navigate, personalSkill } from "./management-journeys";
 import { expect, test } from "@playwright/test";
 import { waitForAppReady } from "./readiness";
@@ -30,6 +31,126 @@ test.beforeEach(async ({ page }, testInfo) => {
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   await signIn(page, "daniel");
   await expect(page.getByText("Lambda Investigator")).toBeVisible();
+});
+
+for(const kind of ["lambda","knowledge"] as const) {
+  test("opens the "+kind+" result, inspects evidence and reopens pinned execution history",async({page},info)=>{
+    await loadScenario(page,kind==="lambda"?"lambda-investigation":"knowledge-assistant");
+    try{await resultJourney(page,kind,info.project.name,info);}
+    finally{await loadScenario(page,"healthy");}
+  });
+}
+test("retries an accepted submission after response loss and reconnects to the same execution",async({page})=>{
+  await loadScenario(page,"knowledge-assistant");
+  let unblock=()=>{};
+  try{
+    await selectAgent(page,"knowledge");
+    const gate=new Promise<void>(resolve=>{unblock=resolve;});
+    await page.exposeFunction("holdFirstPage",()=>gate);
+    await page.evaluate(()=>{
+      const original=window.fetch.bind(window);
+      let starts=0;
+      window.fetch=async(...args)=>{
+        const raw=args[0], path=raw instanceof Request?raw.url:String(raw);
+        const response=await original(...args);
+        if(path.endsWith("/agent-executions") && args[1]?.method==="POST" && ++starts===1)throw new TypeError("Response interrupted");
+        if(path.includes("/events"))await (window as unknown as {holdFirstPage():Promise<void>}).holdFirstPage();
+        return response;
+      };
+    });
+    await sendQuestion(page,knowledgeQuestion);
+    await expect(page.getByRole("alert").last()).toBeVisible();
+    await page.getByRole("button",{name:"Send question"}).click();
+    await expect(page.getByRole("button",{name:"Disconnect progress"})).toBeVisible();
+    await page.getByRole("button",{name:"Disconnect progress"}).click();
+    await expect(page.getByRole("button",{name:"Reconnect progress"})).toBeVisible();
+    unblock();
+    await page.getByRole("button",{name:"Reconnect progress"}).click();
+    await expect(page.getByRole("heading",{name:"Knowledge answer"})).toBeVisible();
+    await navigate(page,"Executions");
+    await expect(page.locator(".clean-list button").filter({hasText:"Knowledge Assistant"})).toHaveCount(1);
+  }finally{unblock();await loadScenario(page,"healthy");}
+});
+test("keeps a cancellation race authoritative and removes old execution content on workspace switch",async({page})=>{
+  await loadScenario(page,"knowledge-assistant");
+  let release!:()=>void;
+  const hold=new Promise<void>(r=>{release=r;});
+  await page.exposeFunction("holdRunDelivery",()=>hold);
+  try{
+    await selectAgent(page,"knowledge");
+    await page.evaluate(()=>{
+      const original=window.fetch.bind(window);
+      window.fetch=async(...args)=>{
+        const response=await original(...args),target=args[0],path=target instanceof Request?target.url:String(target);
+        if(path.includes("/events"))await (window as unknown as {holdRunDelivery():Promise<void>}).holdRunDelivery();
+        return response;
+      };
+    });
+    await sendQuestion(page,knowledgeQuestion);
+    await page.getByRole("button",{name:"Request cancellation"}).click();
+    await expect(page.getByText(/^(Execution already completed|Cancellation requested|Cancellation confirmed)\./)).toBeVisible();
+    await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-cloud");
+    release();
+    await expect(page.getByRole("region",{name:"Execution interaction"})).toHaveCount(0);
+    await expect(page.getByText(knowledgeQuestion,{exact:true})).toHaveCount(0);
+  }finally{release();await loadScenario(page,"healthy");}
+});
+test("presents supported and missing knowledge facets together in a partial answer",async({page},info)=>{
+  test.skip(info.project.name!=="simulated","Grounded knowledge claims require the simulated graph.");
+  await loadScenario(page,"knowledge-assistant");
+  try{
+    await selectAgent(page,"knowledge");
+    await sendQuestion(page,"Which queue does checkout use, and how is its retry configured?");
+    const result=page.locator(".run-result");
+    await expect(result).toContainText("partial");
+    await expect(result).toContainText("missing");
+    await expect(result).toContainText("supported");
+    await expect(result.getByRole("button",{name:"Inspect citation"}).first()).toBeVisible();
+  }finally{await loadScenario(page,"healthy");}
+});
+test("withdraws a completed answer and its citation when execution access is revoked",async({page},info)=>{
+  await loadScenario(page,"knowledge-assistant");
+  try {
+    await navigate(page,"Agents");
+    await page.getByRole("button",{name:"Knowledge Assistant",exact:true}).click();
+    await page.getByRole("button",{name:"Execute agent"}).click();
+    await sendQuestion(page,knowledgeQuestion);
+    const result=page.locator(".run-result");
+    await expect(result).toBeVisible();
+    if(info.project.name==="simulated"){
+      await result.getByRole("button",{name:"Inspect citation"}).first().click();
+      await expect(page.getByRole("region",{name:"Exact citation"})).toBeVisible();
+    }
+    const status=await page.evaluate(async()=>{
+      const csrf=document.cookie.split("; ").find(c=>c.startsWith("agentcontext_csrf="))!.split("=")[1]!;
+      const response=await fetch("/api/v1/workspaces/workspace-platform/resource-grants",{method:"POST",
+        headers:{"content-type":"application/json","x-csrf-token":csrf},body:JSON.stringify({resourceId:"agent-knowledge-assistant",resourceType:"agent",subjectType:"user",subjectId:"user-daniel",effect:"deny",actions:["agent:execute"],expiresAt:null})});
+      window.dispatchEvent(new Event("focus"));
+      return response.status;
+    });
+    expect(status).toBe(201);
+    await expect(page.getByText(/Protected execution content has been cleared/)).toBeVisible();
+    await expect(result).toHaveCount(0);
+    await expect(page.getByText(knowledgeQuestion,{exact:true})).toHaveCount(0);
+  }finally{await loadScenario(page,"healthy");}
+});
+test("clears an open protected result when its session ends",async({page})=>{
+  await loadScenario(page,"knowledge-assistant");
+  try{
+    await selectAgent(page,"knowledge");
+    await sendQuestion(page,knowledgeQuestion);
+    await expect(page.getByRole("heading",{name:"Knowledge answer"})).toBeVisible();
+    await page.evaluate(async()=>{
+      const csrf=document.cookie.split("; ").find(c=>c.startsWith("agentcontext_csrf="))!.split("=")[1]!;
+      await fetch("/api/v1/auth/logout",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrf},body:"{}"});
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(page.getByRole("heading",{name:"Knowledge answer"})).toHaveCount(0);
+    await expect(page.getByText(knowledgeQuestion,{exact:true})).toHaveCount(0);
+  }finally{
+    if(await page.getByRole("heading",{name:"Welcome back"}).isVisible())await signIn(page,"daniel");
+    await loadScenario(page,"healthy");
+  }
 });
 
 test("configures Knowledge Assistant, publishes a new version and inspects history", async ({ page }) => {
@@ -83,6 +204,11 @@ test("resolves an incompatible saved personal skill after a shared profile updat
     await expect(page.getByText("Version 2 · Current", {exact:true})).toBeVisible();
     await expect(page.getByRole("alert")).toContainText("incompatible with the current profile");
     await expect(page.getByText("Effective execution readiness · Unavailable")).toBeVisible();
+    await navigate(page,"My Agents");
+    await page.getByLabel("Agent profile").selectOption({label:"Checkout latency investigator · active"});
+    await expect(page.getByText("Execution unavailable",{exact:true})).toBeVisible();
+    await expect(page.getByRole("button",{name:"Send question"})).toHaveCount(0);
+    await page.getByRole("button",{name:"Review profile configuration"}).click();
     await choice.selectOption({label:"Use shared configuration"});
     await expect(page.getByRole("alert")).toContainText("incompatible");
     await save.click();
