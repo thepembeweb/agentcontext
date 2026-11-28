@@ -24,10 +24,10 @@ export function investigationOperations(deps: Pick<TransportDependencies, "inves
     };
   const result = (kind: "investigation" | "knowledgeQuestion"): Handler => async request => {
       const { service, authentication } = await deps.investigationContext();
-      const user = await actor(request, authentication, false);
+      const {user,current}=await authentication.observationSession(request.sessionToken ?? "");
       const params = apiContract.getInvestigationResult.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
-      return { status: 200, body: { data: await service.getResult(user, params.data.id, params.data.executionId,kind) } };
+      return { status: 200, body: { data: await service.getResult({principalId:user.id,organisationId:user.organisationId,requestId:request.requestId}, params.data.id, params.data.executionId,kind,current) } };
     };
   return {startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
     startKnowledgeQuestion:start(apiContract.startKnowledgeQuestion), getKnowledgeAnswer:result("knowledgeQuestion")};

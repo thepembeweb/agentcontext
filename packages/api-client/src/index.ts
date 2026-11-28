@@ -1,3 +1,6 @@
+import {consumeRunStream, RunAccessLost} from "./execution-stream";
+export {RunAccessLost} from "./execution-stream";
+import {RunStartDto,type RunPage} from "@agentcontext/contracts";
 import { initClient, type ApiFetcher } from "@ts-rest/core";
 import { z } from "zod";
 import {
@@ -39,7 +42,7 @@ export class AgentContextApiClient {
   private authenticated = false;
   onSessionInvalidated: (() => void) | undefined;
 
-  constructor(options: ApiClientOptions = {}) {
+  constructor(private readonly options: ApiClientOptions = {}) {
     const contractFetch: ApiFetcher = async ({ route, path, method, headers, body }) => {
       const csrf = typeof document === "undefined" ? undefined : document.cookie.split("; ")
         .find((cookie) => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
@@ -256,6 +259,48 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async startAgentRun(id:string,input:z.infer<typeof RunStartDto>) {
+    const r=await this.client.startAgentRun({params:{id},body:RunStartDto.parse(input)});
+    if(r.status!==202) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async listAgentRuns(id:string,after?:string) {
+    const r=await this.client.listAgentRuns({params:{id},query:after?{after}:{}});
+    if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async getRunQuestion(id:string,executionId:string) {
+    const r=await this.client.getRunQuestion({params:{id,executionId}});
+    if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async runEvents(id:string,executionId:string,after?:string) {
+    const r=await this.client.readRunEvents({params:{id,executionId},query:after?{after}:{}});
+    if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async streamRun(id:string,executionId:string,after:string|undefined,signal:AbortSignal,onPage:(p:RunPage)=>void) {
+    const path=apiContract.readRunEvents.path.replace(":id",encodeURIComponent(id)).replace(":executionId",encodeURIComponent(executionId));
+    const response=await fetch((this.options.baseUrl??"")+path,{credentials:"same-origin",cache:"no-store",
+      signal:AbortSignal.any([signal,this.controller.signal]),headers:{Accept:"text/event-stream",...(after?{"Last-Event-ID":after}:{})}});
+    if(response.status===401 && this.authenticated && !this.controller.signal.aborted) this.onSessionInvalidated?.();
+    if([401,403,404].includes(response.status)) throw new RunAccessLost();
+    if(!response.ok) throw new AgentContextApiError(ApiError.parse(await response.json()));
+    if(!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new Error("Execution stream unavailable");
+    await consumeRunStream(response.body,onPage);
+  }
+  async cancelAgentRun(id:string,executionId:string) {
+    const r=await this.client.cancelAgentRun({params:{id,executionId},body:{}});
+    if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion") {
+    const params={id,executionId};
+    const r=kind==="investigation"?await this.client.getInvestigationResult({params}):await this.client.getKnowledgeAnswer({params});
+    if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+
   async getProfileConfiguration(id: string, agentId: string) {
     const response = await this.client.getProfileConfiguration({ params: { id, agentId } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

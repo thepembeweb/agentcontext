@@ -276,6 +276,44 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("startKnowledgeQuestion",409,{...member,body:JSON.stringify({...start,knowledgeQuestion:{question:"Changed?"}})});
     });
 
+    it.each(["investigation","knowledgeQuestion"] as const)("queues and reopens an authorised %s interaction",async kind=>{
+      const login=async(name:string)=>session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      const admin=await login("olivia");
+      await check("loadDemoScenario",204,{...admin,id:kind==="investigation"?"lambda-investigation":"knowledge-assistant",body:"{}"});
+      const member=await login("daniel"),other=await login("alex");
+      const question=kind==="investigation"?"Why has checkout Lambda duration increased?":"Which service handles checkout order processing?";
+      const input={agentProfileId:kind==="investigation"?"agent-lambda-investigator":"agent-knowledge-assistant",idempotencyKey:"first-ui", [kind]:{question}};
+      const body=JSON.stringify(input);
+      await check("startAgentRun",403,{cookie:member.cookie,body});
+      const run=apiContract.startAgentRun.responses[202].parse(await check("startAgentRun",202,{...member,body})).data;
+      expect(run.status).toBe("queued");
+      const own={...member,executionId:run.id};
+      expect(await check("getRunQuestion",200,own)).toEqual({data:{question}});
+      expect(await check("startAgentRun",202,{...member,body})).toMatchObject({data:{id:run.id}});
+      await check("startAgentRun",409,{...member,body:JSON.stringify({...input,[kind]:{question:"Different input"}})});
+      await check("readRunEvents",401,{executionId:run.id});
+      await check("readRunEvents",404,{...other,executionId:run.id});
+      await check("getRunQuestion",404,{...other,executionId:run.id});
+      await check("cancelAgentRun",404,{...other,executionId:run.id,body:"{}"});
+      await check("getRunQuestion",404,{...own,id:"workspace-cloud"});
+      await check("readRunEvents",400,{...own,query:"?after=wrong"});
+      await check("readRunEvents",409,{...own,query:"?after="+run.simulationGeneration+".99999."+run.id});
+      const fetchPage=async(after?:string)=>apiContract.readRunEvents.responses[200].parse(await check("readRunEvents",200,{...own,...(after && {query:"?after="+after})})).data;
+      await expect.poll(async()=>(await fetchPage()).run.status).toBe("succeeded");
+      const first=await fetchPage();
+      let page=first;
+      const events=[...page.events];
+      while(page.more){page=await fetchPage(events.at(-1)!.eventId);events.push(...page.events);}
+      expect(events.map(e=>e.sequence)).toEqual(events.map((_,i)=>i+1));
+      expect(events[0]?.type).toBe("queued");expect(events.at(-1)?.type).toBe("succeeded");
+      expect(events.some(e=>e.type==="tool-succeeded")).toBe(mode==="simulated");
+      expect(JSON.stringify(events)).not.toContain(question);
+      expect(await fetchPage(events.at(-1)!.eventId)).toMatchObject({events:[],more:false});
+      expect(await check("cancelAgentRun",200,{...own,body:"{}"})).toMatchObject({data:{status:"succeeded"}});
+      expect(await check("listAgentRuns",200,other)).toMatchObject({data:{runs:[]}});
+      expect(await check("listAgentRuns",200,member)).toMatchObject({data:{runs:[{id:run.id,profileVersion:run.profileVersion}]}});
+    });
+
     it("onboards, verifies, shares and revokes simulated AWS in both transport modes", async () => {
       const org = session(await send("login", { body: JSON.stringify({ email: "olivia@example.test", password: demoPassword }) }));
       const member = session(await send("login", { body: JSON.stringify({ email: "alex@example.test", password: demoPassword }) }));
@@ -327,6 +365,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
+        "startAgentRun","listAgentRuns","readRunEvents","getRunQuestion","cancelAgentRun",
         "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",

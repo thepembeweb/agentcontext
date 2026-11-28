@@ -1,0 +1,83 @@
+import { apiContract } from "@agentcontext/contracts";
+import type { Handler, TransportDependencies, TransportRequest } from "../index";
+import { actor, invalid, parseBody } from "../validation";
+
+type Dependencies = Pick<TransportDependencies, "investigationContext">;
+export async function prepareRunPage(request: TransportRequest, deps: Dependencies) {
+  const { authentication, service } = await deps.investigationContext();
+  const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
+  const params = apiContract.readRunEvents.pathParams.safeParse(request.params),
+    query = apiContract.readRunEvents.query.safeParse(request.query ?? {});
+  if (!params.success || !query.success) return invalid();
+  return service.observation(
+    { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId },
+    params.data.id,
+    params.data.executionId,
+    query.data.after,
+    current
+  );
+}
+export function runOperations(
+  deps: Dependencies
+): Record<"startAgentRun" | "listAgentRuns" | "readRunEvents" | "getRunQuestion" | "cancelAgentRun", Handler> {
+  return {
+    startAgentRun: async (request) => {
+      const context = await deps.investigationContext(),
+        user = await actor(request, context.authentication, true);
+      const params = apiContract.startAgentRun.pathParams.safeParse(request.params),
+        input = apiContract.startAgentRun.body.safeParse(parseBody(request.body));
+      if (!params.success || !input.success) return invalid();
+      const admit = () => context.management.executionAdmission(user, params.data.id, input.data.agentProfileId);
+      const record = await context.service.create(user, params.data.id, input.data, admit);
+      context.wake();
+      return { status: 202, body: { data: context.service.summary(record) } };
+    },
+    listAgentRuns: async (request) => {
+      const context = await deps.investigationContext(),
+        { user, current } = await context.authentication.observationSession(request.sessionToken ?? "");
+      const params = apiContract.listAgentRuns.pathParams.safeParse(request.params),
+        query = apiContract.listAgentRuns.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
+      return {
+        status: 200,
+        body: {
+          data: await context.service.history(
+            { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId },
+            params.data.id,
+            query.data.after,
+            current
+          )
+        }
+      };
+    },
+    readRunEvents: async (request) => ({ status: 200, body: { data: (await prepareRunPage(request, deps))() } }),
+    getRunQuestion: async (request) => {
+      const context = await deps.investigationContext(),
+        { user, current } = await context.authentication.observationSession(request.sessionToken ?? "");
+      const params = apiContract.getRunQuestion.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return {
+        status: 200,
+        body: {
+          data: await context.service.question(
+            { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId },
+            params.data.id,
+            params.data.executionId,
+            current
+          )
+        }
+      };
+    },
+    cancelAgentRun: async (request) => {
+      const context = await deps.investigationContext(),
+        user = await actor(request, context.authentication, true);
+      const params = apiContract.cancelAgentRun.pathParams.safeParse(request.params);
+      if (!params.success || !apiContract.cancelAgentRun.body.safeParse(parseBody(request.body)).success) return invalid();
+      await context.service.owned(user, params.data.id, params.data.executionId);
+      return {
+        status: 200,
+        body: { data: context.service.summary(await context.service.cancel(user, params.data.id, params.data.executionId)) }
+      };
+    }
+  };
+}

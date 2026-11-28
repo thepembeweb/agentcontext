@@ -82,6 +82,11 @@ export class AuthenticationService {
     return account.user;
   }
 
+  async observationSession(token: string) {
+    const {account,session} = await this.requireSession(token);
+    return { user:account.user, current:() => this.deps.sessions.current?.(session.id,this.deps.clock.now()) === true };
+  }
+
   async authenticateMutation(token: string, csrfToken: string): Promise<User> {
     const { account, session } = await this.requireSession(token);
     await this.requireCsrf(session, csrfToken);

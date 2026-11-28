@@ -1,5 +1,6 @@
 import type { CompositionSnapshot, RequestedExecutionLimits } from "./agent-composition";
 import type { ExecutionBudgetSnapshot } from "./execution-budget";
+export * from "./execution-events";
 export * from "./execution-budget";
 export * from "./execution-recovery";
 export * from "./tool-invocation";

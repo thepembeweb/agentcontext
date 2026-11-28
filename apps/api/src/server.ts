@@ -1,3 +1,4 @@
+import { streamExecution } from "./execution-stream";
 import Fastify from "fastify";
 import { apiContract, ApiError } from "@agentcontext/contracts";
 import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
@@ -12,7 +13,7 @@ import { runRefineryGraph } from "@agentcontext/agent-framework";
 const demoHasher = new ScryptPasswordHasher();
 const demoTokens = new CryptoSessionTokenProvider();
 
-export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string } = {}) {
+export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; executionHandlerFactory?: import("@agentcontext/demo-runtime").DemoRuntimeOptions["executionHandlerFactory"] } = {}) {
   const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, genReqId: () => crypto.randomUUID() });
   let identities: Awaited<ReturnType<typeof openIdentityStore>> | undefined;
   const runtime = (async () => {
@@ -20,7 +21,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     try {
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
-        executionHandlerFactory: (catalog, tools) => simulatedGraphHandler(clock, catalog, tools),
+        executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools) => simulatedGraphHandler(clock, catalog, tools)),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})
@@ -30,6 +31,8 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
       throw error;
     }
   })();
+  const streams=new AbortController();
+  app.addHook("preClose",async()=>{streams.abort();await (await runtime).state.stopWorker();});
   app.addHook("onReady", async () => { await runtime; });
   app.addHook("onClose", async () => { if (identities) await identities.close(); });
   const deps = {
@@ -122,6 +125,11 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
           requestId: request.id
         };
         const current = await runtime;
+        if(operation==="readRunEvents" && request.headers.accept?.includes("text/event-stream")) {
+          const resume=request.headers["last-event-id"];
+          if(typeof resume==="string" && resume) requestData.query={after:resume};
+          return streamExecution(reply,requestData,deps,streams.signal);
+        }
         const result = operationCoordinatesExecution(operation) ? await executeOperation(operation, requestData, deps)
           : await current.run(() => executeOperation(operation, requestData, deps), operationWorkspaceScope(operation, requestData.params));
         const cookies = responseCookies(result.cookies, request.protocol === "https", true);

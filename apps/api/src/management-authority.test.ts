@@ -291,7 +291,10 @@ describe("authority over pinned skill instructions", () => {
     const before = await f.inspect(),
       value = await service.getResult(owner, workspace, f.record.id);
     expect((await service.listCheckpoints(owner, workspace, f.record.id)).length).toBeGreaterThan(0);
+    const disclose=await service.observation(owner,workspace,f.record.id,undefined,()=>true);
     const deny = await denySkill(f, shared);
+    expect(disclose).toThrow();
+    await expect(service.question(owner,workspace,f.record.id,()=>true)).rejects.toThrow();
     await expect(service.getResult(owner, workspace, f.record.id)).rejects.toThrow();
     await expect(service.listCheckpoints(owner, workspace, f.record.id)).rejects.toThrow();
     expect(await f.inspect()).toEqual(before);

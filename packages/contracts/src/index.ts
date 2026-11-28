@@ -1,6 +1,8 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
+export * from "./execution-experience";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
@@ -642,6 +644,16 @@ const answerContract = c.router({
     responses: {200:z.object({data:KnowledgeAnswerDto}).strict(),...knowledgeErrors}, summary: "Read the initiating principal's completed knowledge answer under current evidence access"
   }
 });
+const runsPath = "/api/v1/workspaces/:id/agent-executions";
+const runParams = WorkspaceParams.extend({executionId: z.string().min(1).max(128)});
+const cursorQuery = z.object({after: CursorDto.optional()}).strict();
+const runsContract = c.router({
+  startAgentRun: {method:"POST",path:runsPath,pathParams:WorkspaceParams,body:RunStartDto,responses:{202:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Queue one protected single-turn execution"},
+  listAgentRuns: {method:"GET",path:runsPath,pathParams:WorkspaceParams,query:cursorQuery,responses:{200:z.object({data:z.object({runs:z.array(RunSummaryDto).max(25),next:CursorDto.nullable()}).strict()}).strict(),...knowledgeErrors},summary:"Page through the initiating principal's execution history"},
+  readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
+  getRunQuestion: {method:"GET",path:runsPath+"/:executionId/question",pathParams:runParams,responses:{200:z.object({data:RunInputDto}).strict(),...knowledgeErrors},summary:"Read the original protected execution input"},
+  cancelAgentRun: {method:"POST",path:runsPath+"/:executionId/cancel",pathParams:runParams,body:z.object({}).strict(),responses:{200:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Request cooperative cancellation for this execution"}
+});
 const investigationContract = c.router({
   startInvestigation: {
     method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
@@ -749,7 +761,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...runsContract,
   ...managementContract,
   ...awsContract,
   ...publicationContract,

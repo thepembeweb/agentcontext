@@ -41,6 +41,11 @@ export class InMemorySessionRepository implements SessionRepository {
     });
   }
 
+  current(id: string, now: Date) {
+    const session = this.state.sessions.get(id);
+    return !!session && active(session,milliseconds(now));
+  }
+
   async findActiveBySecretHash(secretHash: string, now: Date): Promise<Session | null> {
     const timestamp = milliseconds(now);
     const session = [...this.state.sessions.values()].find((item) => item.secretHash === secretHash && active(item, timestamp));

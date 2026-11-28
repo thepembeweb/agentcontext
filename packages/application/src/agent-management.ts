@@ -448,6 +448,14 @@ export class AgentManagementService {
     return profile;
   }
   async detail(actor: RequestActor, ws: string, id: string) {
+    return (await this.assessedDetail(actor, ws, id)).result;
+  }
+  async executionAdmission(actor: RequestActor, ws: string, id: string) {
+    const {result,current} = await this.assessedDetail(actor, ws, id);
+    if (!result.effectiveReadiness.ready) throw unavailable();
+    return current;
+  }
+  private async assessedDetail(actor: RequestActor, ws: string, id: string) {
     const a = await this.access(actor, ws);
     const agent = await this.d.agents.get(ws, id, actor);
     await a.require("agent:read", resource(ws, "agent", id));
@@ -544,7 +552,7 @@ export class AgentManagementService {
       canSelectPrivate: await a.allow("agent:execute", resource(ws, "agent", id))
     };
     a.check();
-    return result;
+    return {result,current:a.current};
   }
   async lifecycle(
     actor: RequestActor,

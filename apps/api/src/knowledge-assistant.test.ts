@@ -254,7 +254,10 @@ describe("knowledge scope and exact historical evidence", () => {
     const answer2 = KnowledgeAnswerDto.parse(await f.state.executionService.getResult(owner, workspace, fresh.id));
     expect(answer2.claims[0]?.text).toContain("Indigo");
     expect(await f.state.executionService.getResult(owner, workspace, f.record.id)).toEqual(old);
+    const stream=await f.state.executionService.observation(owner,workspace,f.record.id,undefined,()=>true);
     await f.state.knowledge.archiveDocument(reviewer, checkout, doc.id, updated.currentDraftRevisionId!);
+    expect(stream).toThrow();
+    await expect(f.state.executionService.question(owner,workspace,f.record.id,()=>true)).rejects.toThrow();
     await expect(f.state.executionService.getResult(owner, workspace, f.record.id)).rejects.toThrow();
   });
   it("filters pinned documents before ranking and checks exact retained context beyond the search excerpt", async () => {

@@ -1,0 +1,309 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AgentContextApiClient } from "@agentcontext/api-client";
+import { RunStartDto, type RunSummary } from "@agentcontext/contracts";
+import { RunInspector } from "./run-inspector";
+import { ErrorMessage } from "./ui";
+import { Readiness } from "./profile-editor";
+type Props = {
+  client: AgentContextApiClient;
+  ws: string;
+  mode: "mock" | "simulated";
+  history: boolean;
+  profile?: string | undefined;
+  manage: (id: string) => void;
+};
+function Composer({
+  client,
+  ws,
+  id,
+  kind,
+  targets,
+  started
+}: {
+  client: AgentContextApiClient;
+  ws: string;
+  id: string;
+  kind: "knowledge" | "investigator";
+  targets: { region: string; resource: string }[];
+  started: (r: RunSummary) => void;
+}) {
+  const [question, setQuestion] = useState(""),
+    [target, setTarget] = useState(""),
+    [region, setRegion] = useState(""),
+    [windows, setWindows] = useState<string[]>(["", "", "", ""]);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    lock = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const examples =
+    kind === "knowledge"
+      ? [
+          "Which service handles checkout order processing?",
+          "What does our troubleshooting runbook recommend?",
+          "What information is missing about retries?"
+        ]
+      : ["Why has duration increased?", "What is the current Lambda configuration?"];
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (lock.current) return;
+    const resource = targets.find((r) => JSON.stringify([r.region, r.resource]) === target);
+    function utc(value: string | undefined) {
+      const time = Date.parse((value ?? "") + "Z");
+      return Number.isFinite(time) ? new Date(time).toISOString() : "";
+    }
+    function windowAt(i: number) {
+      return windows[i] || windows[i + 1] ? { start: utc(windows[i]), end: utc(windows[i + 1]) } : undefined;
+    }
+    const input =
+      kind === "knowledge"
+        ? { knowledgeQuestion: { question } }
+        : {
+            investigation: {
+              question,
+              resource: resource?.resource,
+              region: resource?.region || region || undefined,
+              incident: windowAt(0),
+              baseline: windowAt(2)
+            }
+          };
+    const signature = JSON.stringify([ws, id, input]);
+    if (attempt.current?.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
+    const parsed = RunStartDto.safeParse({ agentProfileId: id, idempotencyKey: attempt.current.key, ...input });
+    if (!parsed.success) {
+      setError(
+        "Review the question, resource and UTC windows. Each window needs an increasing start and end within two hours."
+      );
+      return;
+    }
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const run = await client.startAgentRun(ws, parsed.data);
+      if (!mounted.current) return;
+      attempt.current = null;
+      setQuestion("");
+      started(run);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Submission unavailable. Retry this question to recover the same execution.");
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="card stack" onSubmit={submit}>
+      <h3>Ask a question</h3>
+      <p>Each question starts a separate execution with its own context and budget.</p>
+      <label>
+        Question
+        <textarea
+          rows={3}
+          maxLength={1200}
+          required
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+      </label>
+      <small>Enter to send · Shift+Enter for a new line</small>
+      <details>
+        <summary>Suggested questions</summary>
+        {examples.map((q) => (
+          <button type="button" key={q} className="quiet" onClick={() => setQuestion(q)}>
+            {q}
+          </button>
+        ))}
+      </details>
+      {kind === "investigator" && (
+        <details>
+          <summary>Investigation scope and UTC windows</summary>
+          <label>
+            Region
+            <select
+              value={region}
+              onChange={(e) => {
+                setRegion(e.target.value);
+                setTarget("");
+              }}
+            >
+              <option value="">Profile regions</option>
+              {[...new Set(targets.map((t) => t.region))].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Function
+            <select value={target} onChange={(e) => setTarget(e.target.value)}>
+              <option value="">Use the question</option>
+              {targets
+                .filter((t) => !region || t.region === region)
+                .map((t) => (
+                  <option key={t.resource + t.region} value={JSON.stringify([t.region, t.resource])}>
+                    {t.resource} · {t.region}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {["Incident start", "Incident end", "Baseline start", "Baseline end"].map((s, i) => (
+            <label key={s}>
+              {s} (UTC)
+              <input
+                type="datetime-local"
+                step={60}
+                value={windows[i]}
+                onChange={(e) => setWindows((w) => w.map((v, n) => (n === i ? e.target.value : v)))}
+              />
+            </label>
+          ))}
+        </details>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <button disabled={busy || !question.trim()}>{busy ? "Submitting…" : "Send question"}</button>
+    </form>
+  );
+}
+export default function ExecutionExperience({ client, ws, mode, history, profile, manage }: Props) {
+  const [selected, select] = useState(profile ?? ""),
+    [run, setRun] = useState<RunSummary | null>(null),
+    [after, setAfter] = useState<string | undefined>();
+  const agents = useQuery({ queryKey: ["agents", ws], queryFn: () => client.listAgents(ws) });
+  const detail = useQuery({
+    queryKey: ["profile-detail", ws, selected],
+    queryFn: () => client.getProfileConfiguration(ws, selected),
+    enabled: !!selected,
+    refetchInterval: 5000
+  });
+  const rows = useQuery({
+    queryKey: ["personal-runs", ws, after],
+    queryFn: () => client.listAgentRuns(ws, after),
+    enabled: history,
+    refetchInterval: 3000
+  });
+  const aws = useQuery({
+    queryKey: ["binding-aws", ws],
+    queryFn: () => client.discoverAwsConnectors(ws),
+    enabled: !!selected && detail.data?.archetype === "investigator",
+    refetchInterval: 5000
+  });
+  const d = detail.isError ? undefined : detail.data;
+  const version = d?.versions.find((v) => v.id === d.profile.currentVersionId)?.configuration;
+  const targets = aws.isError
+    ? []
+    : (aws.data?.flatMap((c) =>
+        c.resources
+          .filter((r) =>
+            version?.connectorBindings.some(
+              (b) =>
+                b.connectorId === c.id &&
+                b.regions?.includes(r.region) &&
+                b.resourceIds.includes(r.providerResourceId) &&
+                b.requiredCapabilities.every((cap) => r.capabilities.some((v) => v === cap))
+            )
+          )
+          .map((r) => ({ region: r.region, resource: r.providerResourceId }))
+      ) ?? []);
+  return (
+    <section className="execution-experience">
+      <div className="page-heading">
+        <div>
+          <h2>{history ? "Executions" : "My Agents"}</h2>
+          <p>
+            {mode === "mock"
+              ? "Browser replay · Synthetic responses without collected tool evidence."
+              : "Simulated execution · Compiled agent graph with scripted providers."}
+          </p>
+        </div>
+      </div>
+      {history ? (
+        <article className="card">
+          <h3>Your execution history</h3>
+          <ErrorMessage error={rows.error} />
+          {!rows.isError &&
+            rows.data &&
+            (rows.data.runs.length === 0 ? (
+              <p>No executions in this workspace.</p>
+            ) : (
+              <ul className="clean-list">
+                {rows.data.runs.map((r) => (
+                  <li key={r.id}>
+                    <button className="quiet" onClick={() => setRun(r)}>
+                      {r.kind === "investigation" ? "Lambda Insights" : "Knowledge Assistant"} · v{r.profileVersion} ·{" "}
+                      {r.status} · {r.createdAt}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          {after && <button onClick={() => setAfter(undefined)}>Newest executions</button>}
+          {rows.data?.next && <button onClick={() => setAfter(rows.data!.next!)}>Older executions</button>}
+        </article>
+      ) : (
+        <>
+          <article className="card">
+            <label>
+              Agent profile
+              <select
+                value={selected}
+                onChange={(e) => {
+                  select(e.target.value);
+                  setRun(null);
+                }}
+              >
+                <option value="">Choose a profile</option>
+                {agents.data?.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} · {a.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ErrorMessage error={agents.error ?? detail.error} />
+            {d && (
+              <>
+                <h3>{d.profile.name}</h3>
+                <p>
+                  {d.archetype} · {d.profile.status} · {version ? "Version " + version.version : "Configuration unavailable"}{" "}
+                  · Personal selection {d.effectiveReadiness.selectionStatus}
+                  {d.privateSelection && " · " + d.privateSelection.id + " v" + d.privateSelection.version}
+                </p>
+                <p role="status">{d.effectiveReadiness.ready ? "Ready to execute" : "Execution unavailable"}</p>
+                {!d.effectiveReadiness.ready && (
+                  <>
+                    <Readiness value={d.readiness} />
+                    <p>{d.effectiveReadiness.issue}</p>
+                    <button onClick={() => manage(selected)}>Review profile configuration</button>
+                  </>
+                )}
+              </>
+            )}
+          </article>
+          {d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator") && (
+            <Composer
+              key={selected}
+              client={client}
+              ws={ws}
+              id={selected}
+              kind={d.archetype}
+              targets={targets}
+              started={setRun}
+            />
+          )}
+        </>
+      )}
+      {run && <RunInspector key={run.id} client={client} ws={ws} initial={run} mode={mode} />}
+    </section>
+  );
+}
