@@ -24,6 +24,7 @@ export type AuditAction =
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
   | "execution:create" | "execution:transition" | "execution:cancel"
+  | `approval:${import("@agentcontext/domain").ApprovalStatus}`
   | "tool-policy:retire" | "tool-policy:create" | "tool-policy:update" | "tool-policy:disable" | "tool-policy:enable"
   | "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve";
 
@@ -37,7 +38,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy";
+    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy" | "approval";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
@@ -52,6 +53,7 @@ export interface AuditInput {
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
+    approvalRevision?: number; requesterId?: string;
     policyStage?: PolicyAuditStage; policyReason?: ToolPolicyDecision["reason"]; policyEvaluatedAt?: number;
     invocationId?: string; attemptId?: string; toolVersion?: number; policyEpoch?: number; policyRevision?: number; policyId?: string; policyEffect?: ToolPolicyEffect; toolId?: string;
   };
@@ -170,14 +172,14 @@ export class AuditService {
         metadata[key] = value;
       }
     }
-    for (const key of ["policyEpoch", "policyRevision"] as const) {
+    for (const key of ["policyEpoch", "policyRevision", "approvalRevision"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
         if (!Number.isSafeInteger(value) || value < (key === "policyEpoch" ? 0 : 1)) throw new Error("Invalid policy revision");
         metadata[key] = value;
       }
     }
-    for (const key of ["policyId", "toolId"] as const) {
+    for (const key of ["policyId", "toolId", "requesterId"] as const) {
       const id = input.metadata?.[key];
       if (id !== undefined) {
         if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) throw new Error("Invalid audit identifier");

@@ -1,4 +1,5 @@
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { approvalOperations } from "./operations/approvals";
 import { toolPolicyOperations } from "./operations/tool-policies";
 import { runOperations } from "./operations/agent-runs";
 export { prepareRunPage } from "./operations/agent-runs";
@@ -67,7 +68,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
-  investigationContext: () => Promise<{ service: ExecutionService; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
+  investigationContext: () => Promise<{ service: ExecutionService; approvals: Pick<import("@agentcontext/application").HumanApprovals, "list" | "detail" | "resolve">; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
@@ -140,6 +141,7 @@ export async function executeOperation(operation: Operation, request: TransportR
     const operations = {
       ...runOperations(deps),
       ...toolPolicyOperations(deps),
+      ...approvalOperations(deps),
       ...managementOperations(deps),
       ...investigationOperations(deps),
       ...agentOperations(deps.service, deps.authentication),

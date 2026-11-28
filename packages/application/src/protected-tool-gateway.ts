@@ -13,12 +13,17 @@ import { toolResourceScope } from "./tool-resource";
 type Decoder<T> = { safeParse(input: unknown): { success: true; data: T } | { success: false } };
 type Dispatch = Parameters<ToolGateway["dispatch"]>[1];
 
+function toolResourceKeyOrNull(resource: ToolResource | undefined) {
+  return resource ? JSON.stringify([toolResourceKey(resource), resource.members?.map(toolResourceKey)]) : null;
+}
+
 function freezeJson(value: ModelJson): void {
   if (typeof value !== "object" || value === null) return;
   Object.freeze(value);
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
+  readonly approvalPreview: (tool: VersionedReference, args: ModelJsonObject) => import("@agentcontext/domain").ApprovalPreview;
   readonly catalog: { readTool(tool: VersionedReference): ToolDefinition | null; toolAccessRevision(): number };
   readonly registry: ToolRegistry;
   readonly execution: (access: ExecutionGraphAccess) => ExecutionRecord;
@@ -98,20 +103,20 @@ export class ProtectedToolGateway implements ToolGateway {
     const { deadlineMs, remainingMs } = access.timeAllowance();
     return deadlineMs - remainingMs;
   }
-  private async authority(e: ExecutionRecord, def: ToolDefinition, discovery: boolean, version: number) {
+  private async authority(e: ExecutionRecord, def: ToolDefinition, discovery: boolean, version: number, review = false) {
     const { workspaceId, organisationId, principalId } = e;
     const binding = e.compositionSnapshot.tools.find(b => sameToolVersion(b.tool, def));
     const internal = this.deps.registry.internal(def);
     if (!binding || (internal ? !!binding.connectorId || !e.compositionSnapshot.knowledgeScopes.length : !binding.connectorId)) throw new ToolGatewayError("UNPINNED_TOOL");
-    const getProof = async (action: "agent:execute" | "tool:read" | "tool:execute" | "connector:read",
+    const getProof = async (action: "agent:read" | "agent:execute" | "tool:read" | "tool:execute" | "connector:read",
       type: "agent" | "tool" | "connector", id: string) => {
       try { return await this.deps.iam.requireForWrite({ workspaceId, organisationId, principalId,
         requestId: e.correlationId, action, resource: { type, id, workspaceId } }); }
       catch { throw new ToolGatewayError(type === "connector" ? "CONNECTOR_PERMISSION" : "TOOL_PERMISSION"); }
     };
-    const proofs = [await getProof("agent:execute", "agent", e.agentProfileId)];
+    const proofs = [await getProof(review ? "agent:read" : "agent:execute", "agent", e.agentProfileId)];
     if (discovery) proofs.push(await getProof("tool:read", "tool", def.id));
-    proofs.push(await getProof("tool:execute", "tool", def.id));
+    proofs.push(await getProof(review ? "tool:read" : "tool:execute", "tool", def.id));
     const membership = await this.deps.memberships.findByWorkspaceAndUser(workspaceId, principalId);
     if (membership?.status !== "active") throw new ToolGatewayError("TOOL_PERMISSION");
     const role = membership.role;
@@ -142,13 +147,45 @@ export class ProtectedToolGateway implements ToolGateway {
   }
 
   private policy(e: ExecutionRecord, allowed: Awaited<ReturnType<ProtectedToolGateway["authority"]>>, def: ToolDefinition,
-    resource: ToolResource | undefined, argumentHash: string, invocationId: string, attemptId: string) {
+    resource: ToolResource | undefined, argumentHash: string, invocationId: string, attemptId: string | null) {
     return this.deps.policies.prepare({ organisationId: e.organisationId, workspaceId: e.workspaceId, principalId: e.principalId,
       role: allowed.role, agentProfileId: e.agentProfileId, profileVersionId: e.compositionSnapshot.agentProfileVersionId,
       graph: e.compositionSnapshot.graph, generation: e.simulationGeneration, executionId: e.id, tool: { id: def.id, version: def.version },
       connectorId: allowed.connectorId, capability: def.connectorRequirement?.capabilities[0] ?? null, resource, argumentHash,
       invocationId, attemptId });
   }
+  /** Trusted worker entry. Reconstruct the operation from canonical arguments and the registered selection. */
+  async approvalArguments(access: ExecutionGraphAccess, intent: import("@agentcontext/domain/execution").ToolInvocationRecord, input: ModelJsonObject) {
+    const parsed = this.deps.codecs.args.safeParse(input);
+    if (!parsed.success) throw new ToolGatewayError("INVALID_ARGUMENTS");
+    const args = structuredClone(parsed.data);
+    const def = this.definition(intent.tool);
+    const internal = this.deps.registry.internal(def);
+    this.checkArguments(internal?.input ?? this.deps.registry.resolve(def).input, args);
+    if (!internal && !this.deps.registry.entry(intent.tool).accepts(args)) throw new ToolGatewayError("INVALID_ARGUMENTS");
+    if (await sha256(canonicalJson(args)) !== intent.argumentsHash) throw new ToolGatewayError("ARGUMENT_HASH");
+    const resource = await this.selectResource({ access, signal: new AbortController().signal, retainLate: async () => {} }, intent.tool, args);
+    if (toolResourceKeyOrNull(resource) !== toolResourceKeyOrNull(intent.resource)) throw new ToolGatewayError("RESOURCE_SCOPE");
+    return { citation: internal?.approvalCitation?.(args) ?? null, preview: this.deps.approvalPreview(def, args) };
+  }
+
+  async approvalAuthority(execution: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord,
+    citation: import("@agentcontext/domain").ApprovalCitation | null, reviewer?: string) {
+    const e = reviewer ? { ...execution, principalId: reviewer } : execution;
+    const def = this.definition(intent.tool);
+    const internal = this.deps.registry.internal(def);
+    if (!internal) this.deps.registry.resolve(def);
+    const allowed = await this.authority(e, def, false, this.deps.catalog.toolAccessRevision(), reviewer !== undefined);
+    if (intent.connectorId !== allowed.connectorId) throw new ToolGatewayError("RESOURCE_SCOPE");
+    if (intent.resource) allowed.resolve(intent.resource);
+    for (const member of intent.resource?.members ?? []) allowed.resolve(member);
+    const exact = internal?.approvalCitationGuard;
+    if (Boolean(exact) !== Boolean(citation)) throw new ToolGatewayError("RESOURCE_SCOPE");
+    const citationCurrent = exact && citation && await exact(e, citation, reviewer !== undefined);
+    return { role: allowed.role, current: (time: number) => allowed.current(time) && (!citationCurrent || citationCurrent(time)),
+      decision: this.policy(execution, allowed, def, intent.resource, intent.argumentsHash, intent.invocationId, intent.attempts.at(-1)?.attemptId ?? null) };
+  }
+
   private enforce(decision: ToolPolicyDecision) {
     if (decision.reason === "TOOL_POLICY_DENIED" || decision.reason === "TOOL_APPROVAL_REQUIRED") throw new ToolGatewayError(decision.reason);
   }

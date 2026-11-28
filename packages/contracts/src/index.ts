@@ -44,6 +44,9 @@ export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
 export * from "./tool-policy";
+export * from "./approval";
+import { ApprovalSummaryDto, ApprovalDetailDto, ResolveApprovalDto, ApprovalParams } from "./approval";
+import { maxWorkspaceApprovals } from "@agentcontext/domain";
 import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto,
   ToolPolicyLifecycleDto, ToolPolicyRetireDto, ToolPolicyRetirementDto } from "./tool-policy";
 import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
@@ -731,6 +734,19 @@ const awsContract = c.router({
 });
 
 const managementContract = c.router({
+  listHumanApprovals: {
+    method: "GET", path: "/api/v1/workspaces/:id/approvals", pathParams: ToolPolicyParams, query: z.object({}).strict(),
+    responses: { 200: z.object({ data: z.array(ApprovalSummaryDto).max(maxWorkspaceApprovals) }).strict(), ...knowledgeErrors },
+    summary: "List approvals visible to the current requester or independent reviewer"
+  },
+  getHumanApproval: {
+    method: "GET", path: "/api/v1/workspaces/:id/approvals/:approvalId", pathParams: ApprovalParams, query: z.object({}).strict(),
+    responses: { 200: z.object({ data: ApprovalDetailDto }).strict(), ...knowledgeErrors }, summary: "Read a protected approval summary"
+  },
+  resolveHumanApproval: {
+    method: "POST", path: "/api/v1/workspaces/:id/approvals/:approvalId/resolve", pathParams: ApprovalParams, body: ResolveApprovalDto,
+    responses: { 200: z.object({ data: ApprovalDetailDto }).strict(), ...knowledgeErrors }, summary: "Approve or deny one exact logical invocation"
+  },
   listToolPolicies: {
     method: "GET", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, query: z.object({}).strict(),
     responses: { 200: z.object({ data: z.array(ToolPermissionPolicyDto).max(maxWorkspaceToolPolicies) }).strict(), ...knowledgeErrors },

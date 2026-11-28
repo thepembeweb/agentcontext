@@ -15,6 +15,7 @@ export interface ToolPolicyInput {
   agentProfileId: string | null;
   scope: { kind: "any" } | { kind: "connector"; connectorId: string } |
     { kind: "resource"; connectorId: string; resourceId: string; region: AwsRegion; capability: AwsCapability };
+  approval?: { minimumRole: WorkspaceRole; lifetimeMs: number } | undefined;
   effect: ToolPolicyEffect;
   status: "active" | "disabled";
   expiresAt: string | null;
@@ -41,7 +42,7 @@ export interface ToolPolicyContext {
   generation: number;
   executionId: string;
   invocationId: string;
-  attemptId: string;
+  attemptId: string | null;
   argumentHash: string;
   tool: VersionedReference;
   connectorId: string | null;

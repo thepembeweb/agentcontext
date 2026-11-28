@@ -460,6 +460,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
+        "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
         "listToolPolicies", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",

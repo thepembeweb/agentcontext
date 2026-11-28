@@ -303,6 +303,22 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
+  async listHumanApprovals(id: string) {
+    const r = await this.client.listHumanApprovals({ params: { id }, query: {} });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async getHumanApproval(id: string, approvalId: string) {
+    const r = await this.client.getHumanApproval({ params: { id, approvalId }, query: {} });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async resolveHumanApproval(id: string, approvalId: string, body: z.infer<typeof apiContract.resolveHumanApproval.body>) {
+    const r = await this.client.resolveHumanApproval({ params: { id, approvalId }, body });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+
   async listToolPolicies(id: string) {
     const r = await this.client.listToolPolicies({ params: { id }, query: {} });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
