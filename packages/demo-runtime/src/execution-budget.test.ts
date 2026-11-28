@@ -243,6 +243,32 @@ describe("M3.3 execution budget accounting", () => {
     });
   });
 
+  it("preserves reservations and settlements at the last representable accounting revision", async () => {
+    const allowance = { maxTotalTokens: 2, maxCostUsdMicros: 2 };
+    let verified = false;
+    const lifecycle = await setup(async ({ budget, execution }) => {
+      const completed = report(execution, "settled", [usage(1, 1)]);
+      expect(await budget.reserve("settled", allowance)).toBe("reserved");
+      expect(await budget.reserve("pending", allowance)).toBe("reserved");
+      // A persisted counter one write from exhaustion cannot be reached by iterating in a test.
+      const account = lifecycle.repository["accounting"].get(execution.id)!;
+      account.revision = Number.MAX_SAFE_INTEGER - 1;
+      expect(await budget.reconcile("settled", completed)).toBe("reconciled");
+      const before = await lifecycle.read();
+      expect(before.budget.revision).toBe(Number.MAX_SAFE_INTEGER);
+      expect(await budget.reserve("new", allowance)).toBe("revision_exhausted");
+      expect(await budget.reconcile("pending", report(execution, "pending", [usage(1, 1)]))).toBe("revision_exhausted");
+      expect(await budget.reserve("pending", allowance)).toBe("unchanged");
+      expect(await budget.reconcile("settled", completed)).toBe("unchanged");
+      expect(await lifecycle.read()).toEqual(before);
+      verified = true;
+      return { status: "failed" };
+    });
+    expect(await lifecycle.run()).toBe("processed");
+    expect(verified).toBe(true);
+    expect((await lifecycle.read()).budget.revision).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it("settles previously reserved usage after cancellation without changing terminal lifecycle state", async () => {
     let onStarted: (input: Parameters<ExecutionHandler["execute"]>[0]) => void = () => {};
     const started = new Promise<Parameters<ExecutionHandler["execute"]>[0]>((resolve) => { onStarted = resolve; });

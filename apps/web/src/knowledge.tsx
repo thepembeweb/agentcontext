@@ -176,7 +176,7 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
   if (collections.error || documents.error) return <section><h2>Collections</h2>
     <ErrorMessage error={collections.error || documents.error} /></section>;
   return <section><h2>Collections and documents</h2>
-    <p>Drafts are private to authorised workspace members. Publications are not searchable.</p>
+    <p>Authorised workspace members can review drafts here. Published revisions become searchable after indexing.</p>
     {(collections.isLoading || documents.isLoading) && <p>Loading knowledge...</p>}
     <ErrorMessage error={permissions.error} />
     <div className="card"><h3>Review queue</h3>
