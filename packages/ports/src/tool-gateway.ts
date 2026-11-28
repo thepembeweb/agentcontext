@@ -51,6 +51,8 @@ export interface ProtectedKnowledgeTool {
   readonly outputSchema: VersionedReference;
   readonly input: ModelSchema;
   readonly output: ModelSchema;
+  approvalCitation?(args: ModelJsonObject): import("@agentcontext/domain").ApprovalCitation;
+  approvalCitationGuard?(execution: ExecutionRecord, pointer: import("@agentcontext/domain").ApprovalCitation, reviewer: boolean): Promise<(time: number) => boolean>;
   read(execution: ExecutionRecord, args: ModelJsonObject): Promise<unknown>;
   authorise(execution: ExecutionRecord, value?: ModelJson, historical?: boolean): Promise<(time: number) => boolean>;
 }

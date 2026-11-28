@@ -41,6 +41,18 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
   }): ProtectedKnowledgeTool {
   return {
     ...registration,
+    ...(decode.kind === "exact" && {
+      approvalCitation: decode.pointer,
+      async approvalCitationGuard(e: ExecutionRecord, pointer: Pointer, reviewer: boolean) {
+        const { actor, permits } = selection(e, false);
+        if (!permits(pointer.workspaceId, pointer.documentId, pointer.collectionId) || (!reviewer && !decode.discovered(e, pointer))) throw new ToolGatewayError("RESOURCE_SCOPE");
+        const citation = await deps.retrieval.getCitation(actor, pointer.workspaceId, pointer.documentId, pointer.revisionId, pointer.chunkId);
+        if (citation.collectionId !== pointer.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
+        const proof = await deps.knowledge.citationReadProof(actor, pointer.workspaceId, pointer.documentId);
+        const source = deps.sourceGuard(citation);
+        return (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical");
+      }
+    }),
     async read(execution, args) {
       const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
       if (decode.kind === "exact") {

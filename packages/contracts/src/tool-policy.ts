@@ -5,7 +5,7 @@ import { VersionedReferenceDto } from "./agent-composition";
 
 const id = VersionedReferenceDto.shape.id;
 const revision = VersionedReferenceDto.shape.version;
-export const ToolPolicyInputDto = z.object({
+const policyInput = z.object({
   name: z.string().trim().min(1).max(100),
   subject: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("members") }).strict(),
@@ -23,18 +23,22 @@ export const ToolPolicyInputDto = z.object({
     z.object({ kind: z.literal("resource"), connectorId: id, resourceId: AwsResourceScopeDto.shape.providerResourceId,
       region: AwsResourceScopeDto.shape.region, capability: z.enum(awsReadCapabilities) }).strict()
   ]),
+  approval: z.object({ minimumRole: z.enum(WorkspaceRoles), lifetimeMs: z.number().int().min(1).max(3_600_000) }).strict().optional(),
   effect: z.enum(toolPolicyEffects),
   status: z.enum(["active", "disabled"]),
   expiresAt: z.string().max(32).datetime().nullable()
 }).strict();
-export const ToolPermissionPolicyDto = ToolPolicyInputDto.extend({
+const validApproval = (policy: z.infer<typeof policyInput>) => !policy.approval || policy.effect === "approval-required";
+export const ToolPolicyInputDto = policyInput.refine(validApproval, "Approval settings require an approval policy");
+const policyRecord = policyInput.extend({
   id, organisationId: id, workspaceId: id, revision, createdBy: id, createdAt: z.string().datetime(),
   updatedBy: id, updatedAt: z.string().datetime()
 }).strict();
+export const ToolPermissionPolicyDto = policyRecord.refine(validApproval, "Invalid approval configuration");
 export const ToolPolicyUpdateDto = z.object({ expectedRevision: revision, policy: ToolPolicyInputDto }).strict();
-export const ToolPolicyLifecycleDto = ToolPermissionPolicyDto.pick({ id: true, revision: true, status: true, effect: true })
+export const ToolPolicyLifecycleDto = policyRecord.pick({ id: true, revision: true, status: true, effect: true })
   .extend({ selectorsAvailable: z.boolean() }).strict();
 export const ToolPolicyRetireDto = ToolPolicyUpdateDto.pick({ expectedRevision: true }).strict();
-export const ToolPolicyRetirementDto = ToolPermissionPolicyDto.pick({ id: true, revision: true }).extend({ status: z.literal("retired") }).strict();
+export const ToolPolicyRetirementDto = policyRecord.pick({ id: true, revision: true }).extend({ status: z.literal("retired") }).strict();
 export const ToolPolicyParams = z.object({ id }).strict();
 export const ToolPolicyItemParams = ToolPolicyParams.extend({ policyId: id }).strict();

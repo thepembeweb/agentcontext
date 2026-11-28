@@ -79,6 +79,14 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     return resolve();
   }
 
+  approvalSubject(scope: CheckpointScope, invocationId: string) {
+    const execution = this.inCheckpointScope(scope);
+    const intent = this.invocationState.approvalIntent(scope, invocationId);
+    if (!execution || !intent) return null;
+    return { execution: this.view(execution), invocation: intent.invocation,
+      current: () => this.inCheckpointScope(scope) === execution && intent.current() };
+  }
+
   get toolInvocations(): ToolInvocationRepository { return this.invocationState; }
   private readonly executions = new Map<string, ExecutionRecord>();
   private readonly accounting = new Map<string, ExecutionAccounting>();

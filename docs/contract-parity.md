@@ -32,6 +32,7 @@ response against the schema registered for its actual status.
 | Governance overview and audit-event list/detail | 200 |
 | List eligible tool policies, create and replace a policy | 200, 201, 200 |
 | List redacted tool policy lifecycle records and retire a policy by expected revision | 200, 200 |
+| List human approvals, retrieve protected detail and resolve an approval or denial | 200 |
 | Retry failed publication indexing | 200 |
 | Search knowledge with diagnostics and evidence availability | 200 |
 | Resolve exact historical citations | 200 |
@@ -58,6 +59,8 @@ Resource grant management requires an active
 workspace owner membership, including for organisation owners.
 
 Both transports validate tool policy lifecycle responses against the canonical strict DTOs. When a target member leaves the workspace, detailed listing omits the restricted policy and the owner receives only its ID, revision, status, effect and selector availability through the lifecycle list. Retirement returns its ID, advanced revision and retired status. Shared cases exercise CSRF, roles, workspace isolation, stale revisions and logout during the mutation.
+
+The M4.2 HTTP suite seeds a trusted, unadmitted ledger intent through a real simulated worker. Fastify and MSW serve the same canonical list, detail and resolution requests. The suite checks independent reviewer eligibility, current session, trusted origin, CSRF, stale revisions, equivalent and conflicting retries, scope, redaction and exclusive expiry at commit. Both modes reject logout and credential rotation injected between preparation and the write.
 
 The shared publication journey exercises indexing failure, retry and retrieval
 continuity against both browser mock and simulated HTTP transports. Dedicated

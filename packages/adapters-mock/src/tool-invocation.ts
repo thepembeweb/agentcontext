@@ -131,6 +131,11 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return { status: "created", record: structuredClone(created) };
   }
 
+  approvalIntent(scope: CheckpointScope, invocationId: string) {
+    const record = this.entry(scope, invocationId)?.record;
+    return record && { invocation: structuredClone(record), current: () => this.entry(scope, invocationId)?.record === record };
+  }
+
   async findInvocation(scope: CheckpointScope, invocationId: string): Promise<ToolInvocationRecord | null> {
     const entry = this.entry(scope, invocationId);
     return entry ? structuredClone(entry.record) : null;

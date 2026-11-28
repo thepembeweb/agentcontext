@@ -1,0 +1,280 @@
+import { defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
+  type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
+import type { CheckpointScope, ExecutionRecord, ToolAttemptReceipt } from "@agentcontext/domain/execution";
+import type { ApprovalRepository, ApprovalSubject, ApprovalSubjectReader, RuntimeApprovals, AuthorisationService, AuthorisationWriteProof,
+  CompositionRepository, IdGenerator, MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
+import type { ExecutionGraphAccess } from "@agentcontext/ports/execution";
+import type { AuditService } from "./audit";
+import { AuthenticationError } from "./authentication";
+import { withSkillReadProof } from "./execution-skill-access";
+import type { ProtectedToolGateway } from "./protected-tool-gateway";
+import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+
+type Resolution = Pick<NonNullable<HumanApproval["resolution"]>, "decision" | "reason" | "expectedRevision">;
+interface Dependencies {
+  repo: ApprovalRepository;
+  subject: ApprovalSubjectReader;
+  execution(access: ExecutionGraphAccess): ExecutionRecord;
+  gateway: Pick<ProtectedToolGateway, "approvalArguments" | "approvalAuthority">;
+  policies: ToolPolicyRepository;
+  catalog: CompositionRepository;
+  memberships: MembershipRepository;
+  workspaces: WorkspaceDirectory;
+  generationCurrent(): boolean;
+  iam: AuthorisationService;
+  current(proof: AuthorisationWriteProof, time: number): boolean;
+  generation(): number;
+  now(): number;
+  binding(raw: unknown): ApprovalBinding;
+  resolution(raw: unknown): Resolution;
+  receipt(raw: unknown): ToolAttemptReceipt;
+  ids: IdGenerator;
+  audit: AuditService;
+}
+const hidden = () => new PlatformNotFoundError("Approval unavailable");
+const conflict = () => new PlatformConflictError("Approval state or authority changed");
+const scopeOf = (e: ExecutionRecord): CheckpointScope => ({ executionId: e.id, workspaceId: e.workspaceId, organisationId: e.organisationId, simulationGeneration: e.simulationGeneration });
+const actorOf = (e: ExecutionRecord): RequestActor => ({ principalId: e.principalId, organisationId: e.organisationId, requestId: e.correlationId });
+const eligibleRole = (role: typeof WorkspaceRoles[number], minimum: typeof role) => WorkspaceRoles.indexOf(role) <= WorkspaceRoles.indexOf(minimum);
+
+export class HumanApprovals implements RuntimeApprovals {
+  constructor(private readonly d: Dependencies) {}
+
+  private rows(org: string, ws: string) { return this.d.repo.list(org, ws, this.d.generation()); }
+  private subject(row: HumanApproval) {
+    const b = row.binding;
+    const op = this.d.subject({ organisationId: b.organisationId, workspaceId: b.workspaceId, simulationGeneration: b.generation, executionId: b.executionId }, b.invocationId);
+    if (!op) throw hidden();
+    return op;
+  }
+  private status(row: HumanApproval) {
+    const b = row.binding;
+    const status = effectiveApprovalStatus(row, this.d.now(), this.d.policies.epoch(b.organisationId, b.workspaceId));
+    if (status !== "pending" && status !== "approved") return status;
+    const { execution, invocation } = this.subject(row);
+    return execution.cancellationRequestedAt || !["running", "waiting-human", "queued"].includes(execution.status) ||
+      !["pending", "running"].includes(invocation.status) ? "invalidated" : status;
+  }
+  private async requester(op: ApprovalSubject, citation: ApprovalCitation | null) {
+    const e = op.execution, actor = actorOf(e);
+    const authority = await this.d.gateway.approvalAuthority(e, op.invocation, citation);
+    const agent = await this.d.iam.requireForWrite({ ...actor, workspaceId: e.workspaceId, action: "agent:execute",
+      resource: { type: "agent", id: e.agentProfileId, workspaceId: e.workspaceId } });
+    const proof = await withSkillReadProof(agent, this.d.iam, this.d.catalog, actor, e.workspaceId, e.compositionSnapshot.skills);
+    return { decision: authority.decision, current: (time: number) => op.current() && authority.current(time) && this.d.current(proof, time) &&
+      e.compositionSnapshot.skills.every(s => this.d.catalog.skillAvailable?.(s) !== false) };
+  }
+  private async review(op: ApprovalSubject, row: Pick<HumanApproval, "minimumRole" | "binding">, principal: string) {
+    if (principal === op.execution.principalId) throw hidden();
+    const authority = await this.d.gateway.approvalAuthority(op.execution, op.invocation, row.binding.citation, principal);
+    if (!eligibleRole(authority.role, row.minimumRole)) throw hidden();
+    return authority.current;
+  }
+  private async operation(op: ApprovalSubject, citation: ApprovalCitation | null) {
+    const { execution: e, invocation: i } = op;
+    if (!e.startedAt || e.cancellationRequestedAt || !["running","waiting-human"].includes(e.status) ||
+        !["running","pending"].includes(i.status) || i.effect !== "read-only") throw conflict();
+    const proof = await this.requester(op, citation);
+    const initial = this.d.now(), decision = proof.decision(initial);
+    if (decision.effect !== "approval-required" || !decision.governing) throw conflict();
+    const rows = this.d.policies.policies(e.organisationId, e.workspaceId);
+    const obligations = decision.applicable.flatMap(ref => {
+      const r = rows.find(p => p.id === ref.id && p.revision === ref.version);
+      if (!r) throw conflict();
+      return r.effect === "approval-required" ? [r] : [];
+    });
+    if (!obligations.length) throw conflict();
+    const rules = obligations.map(p => p.approval ?? defaultApprovalRule);
+    const minimumRole = WorkspaceRoles[Math.min(...rules.map(r => WorkspaceRoles.indexOf(r.minimumRole)))]!;
+    const deadline = Date.parse(e.startedAt) + e.effectiveLimits.maxDurationMs;
+    const expires = Math.min(deadline, ...rules.map(r => initial + r.lifetimeMs),
+      ...obligations.map(p => p.expiresAt ? Date.parse(p.expiresAt) : Infinity));
+    const b = decision.context;
+    const binding = this.d.binding({ organisationId: e.organisationId, workspaceId: e.workspaceId, generation: b.generation, principalId: e.principalId,
+      executionId: e.id, agentProfileId: e.agentProfileId, profileVersionId: b.profileVersionId, graph: b.graph, invocationId: i.invocationId, tool: i.tool,
+      argumentHash: i.argumentsHash, hashAlgorithm: i.argumentHashAlgorithm, connectorId: i.connectorId, capability: b.capability,
+      resource: i.resource ?? null, knowledgeScopes: i.connectorId ? [] : e.compositionSnapshot.knowledgeScopes, citation,
+      obligations: obligations.map(p => ({ id: p.id, version: p.revision })) });
+    const current = (time: number) => {
+      if (time >= expires || !proof.current(time)) return false;
+      const now = proof.decision(time);
+      return now.epoch === decision.epoch && now.effect === "approval-required" &&
+        binding.obligations.every(ref => now.applicable.some(p => p.id === ref.id && p.version === ref.version));
+    };
+    if (!current(initial)) throw conflict();
+    return { binding, epoch: decision.epoch, minimumRole, expiresAt: new Date(expires).toISOString(), current };
+  }
+  private async worker(access: ExecutionGraphAccess, invocationId: string, args: ModelJsonObject) {
+    const e = this.d.execution(access);
+    const op = this.d.subject(scopeOf(e), invocationId);
+    if (!op || op.execution.id !== e.id || op.execution.principalId !== e.principalId ||
+        op.execution.workspaceId !== e.workspaceId || op.execution.organisationId !== e.organisationId ||
+        op.execution.simulationGeneration !== e.simulationGeneration || op.invocation.invocationId !== invocationId ||
+        op.invocation.executionId !== e.id || op.invocation.principalId !== e.principalId ||
+        op.invocation.organisationId !== e.organisationId || op.invocation.workspaceId !== e.workspaceId ||
+        op.invocation.simulationGeneration !== e.simulationGeneration || op.invocation.graph.id !== e.compositionSnapshot.graph.id ||
+        op.invocation.graph.version !== e.compositionSnapshot.graph.version || op.execution.agentProfileId !== e.agentProfileId ||
+        op.execution.compositionSnapshot.agentProfileVersionId !== e.compositionSnapshot.agentProfileVersionId ||
+        op.execution.compositionSnapshot.graph.id !== e.compositionSnapshot.graph.id ||
+        op.execution.compositionSnapshot.graph.version !== e.compositionSnapshot.graph.version) throw hidden();
+    const citation = await this.d.gateway.approvalArguments(access, op.invocation, args);
+    return { op, prepared: await this.operation(op, citation) };
+  }
+  private async commit(row: HumanApproval, actor: RequestActor, guard: () => boolean, committed?: () => undefined) {
+    if (!Number.isSafeInteger(row.revision)) throw conflict();
+    const b = row.binding, governing = b.obligations[0]!;
+    const reasonCode = { pending: "POLICY_REQUIRED", approved: row.resolution?.reason, denied: row.resolution?.reason,
+      expired: "APPROVAL_EXPIRED", invalidated: "APPROVAL_INVALIDATED", consumed: "EXACT_INVOCATION" }[row.status];
+    if (!reasonCode) throw conflict();
+    const event = this.d.audit.createEvent({ ...actor, actorId: actor.principalId, workspaceId: b.workspaceId, resourceType: "approval", resourceId: row.id,
+      action: `approval:${row.status}`, outcome: "success", metadata: { requesterId: b.principalId, approvalRevision: row.revision,
+        correlationId: b.executionId, invocationId: b.invocationId, toolId: b.tool.id, toolVersion: b.tool.version, policyEpoch: row.epoch,
+        policyId: governing.id, policyRevision: governing.version, reasonCode: reasonCode.toUpperCase().replaceAll("-","_"),
+        ...(row.consumption && { attemptId: row.consumption.receipt.attemptId }) } });
+    return this.d.repo.commit(row, row.revision - 1, event, guard, committed);
+  }
+
+  async request(access: ExecutionGraphAccess, invocationId: string, args: ModelJsonObject) {
+    const { op, prepared } = await this.worker(access, invocationId, args);
+    if (op.invocation.status !== "pending") throw conflict();
+    const { binding, epoch, minimumRole, expiresAt } = prepared, e = op.execution;
+    const existing = () => this.rows(e.organisationId, e.workspaceId).find(r => r.binding.executionId === e.id && r.binding.invocationId === invocationId);
+    let reviewer: ((time: number) => boolean) | undefined;
+    for (const member of await this.d.memberships.listByWorkspace(e.workspaceId)) {
+      if (member.status !== "active" || member.userId === e.principalId || !eligibleRole(member.role, minimumRole)) continue;
+      try { reviewer = await this.review(op, prepared, member.userId); break; } catch { /* Only currently visible reviewers qualify. */ }
+    }
+    if (!reviewer) throw hidden();
+    const current = () => { access.check(); const t = this.d.now(); return prepared.current(t) && reviewer(t); };
+    const reuse = (r: HumanApproval) => {
+      if (!current() || this.status(r) !== "pending" || r.epoch !== epoch || JSON.stringify(r.binding) !== JSON.stringify(binding)) throw conflict();
+      return r;
+    };
+    const prior = existing();
+    if (prior) return reuse(prior);
+    const row: HumanApproval = { id: "g" + binding.generation + "-" + this.d.ids.next("approval"), binding, epoch, minimumRole, expiresAt,
+      revision: 1, createdAt: new Date(this.d.now()).toISOString(), status: "pending", resolution: null, consumption: null };
+    if (!await this.commit(row, actorOf(e), current)) {
+      const winner = existing();
+      if (winner) return reuse(winner);
+      throw conflict();
+    }
+    return row;
+  }
+
+  private async workspace(actor: RequestActor, ws: string, session: () => boolean) {
+    if (!session()) throw new AuthenticationError();
+    if (!this.d.generationCurrent()) throw hidden();
+    const scope = await this.d.workspaces.findById(ws);
+    if (scope?.type !== "agent" || scope.organisationId !== actor.organisationId || scope.status !== "active") throw hidden();
+    const generation = this.d.generation();
+    const proof = await this.d.iam.requireForWrite({ ...actor, workspaceId: ws, action: "workspace:read" });
+    return () => session() && this.d.generationCurrent() && generation === this.d.generation() && this.d.current(proof, this.d.now());
+  }
+  private async visible(actor: RequestActor, row: HumanApproval) {
+    try {
+      const op = this.subject(row);
+      const authority = await this.requester(op, row.binding.citation);
+      const isReviewer = actor.principalId !== row.binding.principalId;
+      const review = isReviewer && await this.review(op, row, actor.principalId);
+      return (time: number) => authority.current(time) && (!review || (review(time) &&
+        this.d.policies.epoch(row.binding.organisationId, row.binding.workspaceId) === row.epoch));
+    } catch { throw hidden(); }
+  }
+  private summary(row: HumanApproval) {
+    return { id: row.id, revision: row.revision, status: this.status(row), createdAt: row.createdAt, expiresAt: row.expiresAt };
+  }
+  async list(actor: RequestActor, ws: string, session: () => boolean) {
+    const workspace = await this.workspace(actor, ws, session), data = [], checks: (() => boolean)[] = [];
+    for (const row of this.rows(actor.organisationId, ws)) {
+      try {
+        const guard = await this.visible(actor, row), summary = this.summary(row);
+        if (!guard(this.d.now())) continue;
+        data.push(summary);
+        checks.push(() => guard(this.d.now()) && this.status(row) === summary.status && this.row(actor, ws, row.id).revision === row.revision);
+      } catch { /* Hidden rows contribute no metadata to this response. */ }
+    }
+    const current = () => workspace() && checks.every(check => check());
+    if (!current()) throw conflict();
+    return { data, current };
+  }
+  private row(actor: RequestActor, ws: string, id: string) {
+    const row = this.rows(actor.organisationId, ws).find(r => r.id === id);
+    if (!row) throw hidden();
+    return row;
+  }
+  async detail(actor: RequestActor, ws: string, id: string, session: () => boolean) {
+    const workspace = await this.workspace(actor, ws, session), row = this.row(actor, ws, id);
+    const guard = await this.visible(actor, row), summary = this.summary(row);
+    const current = () => workspace() && guard(this.d.now()) && this.status(row) === summary.status && this.row(actor, ws, id).revision === row.revision;
+    if (!current()) throw hidden();
+    const b = row.binding;
+    const target = b.resource && b.capability ? { kind: "connector" as const, capability: b.capability, resource: b.resource } :
+      { kind: "knowledge" as const, workspaceCount: new Set(b.knowledgeScopes.map(s => s.workspaceId)).size, citation: b.citation };
+    const relationship = actor.principalId === b.principalId ? "requester" as const : "eligible-reviewer" as const;
+    return { data: { ...summary, executionId: b.executionId, tool: b.tool, relationship, target, minimumRole: row.minimumRole,
+      resolution: row.resolution && { at: row.resolution.at, reason: row.resolution.reason, decision: row.resolution.decision } }, current };
+  }
+
+  async resolve(actor: RequestActor, ws: string, id: string, raw: Resolution, session: () => boolean) {
+    const workspace = await this.workspace(actor, ws, session), row = this.row(actor, ws, id), op = this.subject(row);
+    const input = this.d.resolution(raw);
+    let reviewer;
+    try { reviewer = await this.review(op, row, actor.principalId); } catch { throw hidden(); }
+    const equivalent = (r: HumanApproval) => r.resolution?.actorId === actor.principalId && r.resolution.decision === input.decision &&
+      r.resolution.reason === input.reason && r.resolution.expectedRevision === input.expectedRevision;
+    if (equivalent(row)) return this.detail(actor, ws, id, session);
+    if (row.revision !== input.expectedRevision || this.status(row) !== "pending") throw conflict();
+    const prepared = await this.operation(op, row.binding.citation).catch(() => { throw conflict(); });
+    if (prepared.epoch !== row.epoch || JSON.stringify(prepared.binding) !== JSON.stringify(row.binding)) throw conflict();
+    const next = { ...row, status: input.decision, revision: row.revision + 1,
+      resolution: { ...input, actorId: actor.principalId, at: new Date(this.d.now()).toISOString() } };
+    if (!await this.commit(next, actor, () => {
+      const time = this.d.now();
+      return workspace() && reviewer(time) && prepared.current(time) && this.status(row) === "pending";
+    })) {
+      if (!session()) throw new AuthenticationError();
+      if (!equivalent(this.row(actor, ws, id))) throw conflict();
+    }
+    return this.detail(actor, ws, id, session);
+  }
+
+  /** A trusted worker may persist a derived terminal assessment. Reads also enforce it before materialisation. */
+  async refresh(access: ExecutionGraphAccess, id: string) {
+    const e = this.d.execution(access), actor = actorOf(e), row = this.row(actor, e.workspaceId, id);
+    if (row.binding.executionId !== e.id || row.binding.principalId !== e.principalId) throw hidden();
+    const status = this.status(row);
+    if (status === row.status) return row;
+    const next = { ...row, status, revision: row.revision + 1 };
+    if (!await this.commit(next, actor, () => {
+      access.check();
+      return this.status(row) === status;
+    })) throw conflict();
+    return next;
+  }
+
+  async consume(access: ExecutionGraphAccess, id: string, raw: ToolAttemptReceipt, args: ModelJsonObject, atCommit?: () => undefined) {
+    const receipt = this.d.receipt(raw);
+    const { op, prepared } = await this.worker(access, receipt.invocationId, args);
+    const e = op.execution, actor = actorOf(e), row = this.row(actor, e.workspaceId, id);
+    const admission = () => access.checkAdmission(receipt, op.invocation.idempotencyKey, op.invocation.tool, op.invocation.resource, op.invocation.argumentsHash);
+    admission();
+    if (row.epoch !== prepared.epoch || JSON.stringify(row.binding) !== JSON.stringify(prepared.binding) || !row.resolution) throw conflict();
+    const reviewer = await this.review(op, row, row.resolution.actorId);
+    const sameReceipt = (r: HumanApproval) => r.status === "consumed" && r.consumption?.receipt.attemptId === receipt.attemptId &&
+      r.consumption.receipt.fence.fencingToken === receipt.fence.fencingToken;
+    if (sameReceipt(row)) return { kind: "historical" as const, consumption: row.consumption! };
+    if (this.status(row) !== "approved") throw conflict();
+    const consumption = { receipt, at: new Date(this.d.now()).toISOString() };
+    if (!await this.commit({ ...row, status: "consumed", revision: row.revision + 1, consumption }, actor, () => {
+      admission();
+      const time = this.d.now();
+      return prepared.current(time) && reviewer(time) && this.status(row) === "approved";
+    }, atCommit)) {
+      const winner = this.row(actor, e.workspaceId, id);
+      if (sameReceipt(winner)) return { kind: "historical" as const, consumption: winner.consumption! };
+      throw conflict();
+    }
+    return { kind: "recorded" as const, consumption };
+  }
+}

@@ -1,5 +1,6 @@
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
+import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
 import { seedKnowledgeScenario, knowledgeReplay } from "./knowledge-scenario";
@@ -7,10 +8,10 @@ import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { investigationReplay } from "./investigation-replay";
 import { publishedKnowledgeTool } from "./published-tool";
 import {
-  InMemoryToolPolicies, InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
+  InMemoryApprovals, InMemoryToolPolicies, InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  ToolPolicyEvaluation, ToolPolicyManagement, AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
+  HumanApprovals, ToolPolicyEvaluation, ToolPolicyManagement, AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
   PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
   EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
@@ -18,7 +19,7 @@ import {
   ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
-  ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
 import {
@@ -43,6 +44,7 @@ import { createToolGateway } from "./tool-gateway";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
+export * from "./approval-fixtures";
 export * from "./tool-policy-fixtures";
 export * from "./browser-security";
 export * from "./fixtures";
@@ -354,6 +356,15 @@ async function buildState(
     policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
+  const approvals = new HumanApprovals({
+    repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply, committed)),
+    subject: (scope, invocationId) => executionRepository.approvalSubject(scope, invocationId),
+    execution: access => executionRepository.resolveToolExecution(access), gateway: toolGateway, policies: policyRepository,
+    catalog: compositionRepository, memberships: identity.memberships, workspaces: identity.workspaces, generationCurrent,
+    iam: authorisation, current: authorisationCurrent,
+    generation: currentGeneration, now: () => policies.now(options.clock.now().getTime()),
+    binding: raw => ApprovalBindingDto.parse(raw), receipt: raw => ToolAttemptReceiptDto.parse(raw), resolution: raw => ResolveApprovalDto.parse(raw), ids, audit
+  });
   const policyStamp = () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), awsRepository.revision()].join("/");
   const toolPolicies = new ToolPolicyManagement({ repository: policyRepository, definitions: compositionRepository, supports: t => toolGateway.supports(t),
     accounts: identity.accounts, memberships: identity.memberships, workspaces: identity.workspaces, iam: authorisation, aws: awsConnectors,
@@ -438,11 +449,11 @@ async function buildState(
   });
   const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll());
   return {
-    stopWorker:()=>pump.stop(), identity, agents, agentService, management, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    stopWorker:()=>pump.stop(), identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };
