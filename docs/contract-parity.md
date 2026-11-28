@@ -12,6 +12,7 @@ response against the schema registered for its actual status.
 | Login, current user, change password | 200 |
 | Logout | 204 |
 | List and retrieve agents | 200 |
+| Agent catalog, knowledge options, profile detail, validation, immutable profile/skill publication, lifecycle and personal selection | 200 |
 | Create agent | 201 |
 | Start a Lambda investigation and retrieve its protected report | 202, 200 |
 | Reset demo | 204 |
@@ -73,6 +74,8 @@ The Knowledge Assistant scenario exercises the authenticated knowledge-question 
 routes in both transports. The shared tests cover principal and workspace isolation, CSRF, graph-specific
 result routes and start-key conflicts. Fastify returns actual cited graph evidence. MSW labels its
 single-turn response as a browser replay and returns an empty evidence registry.
+
+The management scenarios publish and inspect versioned profiles, update the current pointer, change availability and select scoped skills. They check current membership, viewer denials and cross-organisation isolation through the same strict contracts.
 
 Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the

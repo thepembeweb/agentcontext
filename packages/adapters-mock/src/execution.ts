@@ -656,12 +656,13 @@ export type ScriptedExecutionPlan =
 export class ScriptedExecutionHandler implements ExecutionHandler {
   private readonly invocationCounts = new Map<string, number>();
 
-  constructor(private readonly plans: ReadonlyMap<string, ScriptedExecutionPlan> = new Map()) {}
+  constructor(private readonly plans: ReadonlyMap<string, ScriptedExecutionPlan> = new Map(),
+    private readonly selectReplay?: (input: Parameters<ExecutionHandler["execute"]>[0]) => ExecutionHandler | undefined) {}
 
   async execute(input: Parameters<ExecutionHandler["execute"]>[0]): Promise<ExecutionHandlerResult> {
     const executionId = input.execution.id;
     this.invocationCounts.set(executionId, (this.invocationCounts.get(executionId) ?? 0) + 1);
-    const plan = this.plans.get(executionId) ?? { status: "succeeded", summary: "Simulated execution completed." };
+    const plan = this.plans.get(executionId) ?? this.selectReplay?.(input)?.execute ?? { status: "succeeded", summary: "Simulated execution completed." };
     if (typeof plan === "function") return plan(input);
     if (plan === "timeout") return new Promise<ExecutionHandlerResult>(() => {});
     if (plan === "wait-for-cancellation") {

@@ -187,6 +187,37 @@ for (const mode of ["mock", "simulated"] as const) {
       return { cookie, csrf: data.data.csrfToken };
     }
 
+    it("publishes and inspects immutable management resources through authenticated canonical operations", async () => {
+      const login = async (name:string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      const admin=await login("olivia");
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      const user=await login("daniel"),viewer=await login("jordan");
+      await check("getAgentCatalog",401);
+      const catalog=apiContract.getAgentCatalog.responses[200].parse(await check("getAgentCatalog",200,user)).data;
+      const entry=catalog.archetypes.find(a=>a.template?.name==="Knowledge Assistant")!;
+      const options=apiContract.getBindingOptions.responses[200].parse(await check("getBindingOptions",200,user)).data;
+      const t=entry.template!, scope=options.find(o=>o.scope.type==="collection")!.scope;
+      const proposal={name:"Transport management",description:"",profileId:null,expectedVersionId:null,expectedRevision:0,composition:{
+        archetype:{id:entry.definition.id,version:entry.definition.version},tools:t.requiredTools.map(tool=>({tool})),skills:t.defaultSkills,knowledgeScopes:[scope],
+        connectorBindings:[],executionLimits:t.executionLimits,modelConfiguration:t.modelConfiguration,policyReferences:t.policyReferences}};
+      const body=JSON.stringify(proposal);
+      await check("publishAgentProfile",403,{cookie:user.cookie,body});
+      await check("publishAgentProfile",403,{...viewer,body});
+      await check("validateAgentProfile",200,{...user,body});
+      const profile=apiContract.publishAgentProfile.responses[200].parse(await check("publishAgentProfile",200,{...user,body})).data;
+      const agent={...user,agentId:profile.id};
+      await check("getProfileConfiguration",404,{...agent,id:"workspace-cloud"});
+      const view=apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,{...viewer,agentId:profile.id})).data;
+      expect(view.canEdit).toBe(false);
+      const skill=apiContract.publishAgentSkill.responses[200].parse(await check("publishAgentSkill",200,{...user,body:JSON.stringify({
+        skillId:null,expectedVersion:0,scope:"user",status:"active",tools:[],name:"My skill",description:"",instructions:"Private HTTP fixture"})})).data;
+      expect(JSON.stringify(await check("getAgentCatalog",200,viewer))).not.toContain("Private HTTP fixture");
+      await check("selectPrivateSkill",200,{...agent,body:JSON.stringify({expectedVersionId:profile.currentVersionId,expectedRevision:0,skill:{id:skill.id,version:1}})});
+      const change=JSON.stringify({status:"disabled",expectedRevision:1,expectedVersionId:profile.currentVersionId});
+      await check("changeAgentLifecycle",200,{...agent,body:change});
+      await check("changeAgentLifecycle",409,{...agent,body:change});
+    });
+
     it("starts a protected investigation, checks principal and CSRF, and discloses the correct execution mode", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
       await check("startInvestigation",401,{ body: "{}" });
@@ -298,6 +329,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
+        "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",
         "createManagedAwsConnector",
         "inspectManagedAwsConnector",

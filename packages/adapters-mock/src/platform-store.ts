@@ -1544,6 +1544,36 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   currentAccessRevision() { return this.state.accessRevision; }
 
+  managementScopeCurrent(scope: import("@agentcontext/domain").KnowledgeScope) {
+    const workspace = this.state.workspaces.get(scope.workspaceId);
+    if (workspace?.type !== "knowledge" || workspace.status !== "active") return false;
+    if (scope.type === "workspace") return true;
+    const doc = scope.type === "document" ? this.state.documents.get(scope.documentId) : undefined;
+    if (scope.type === "document" && (!doc || doc.workspaceId !== scope.workspaceId || doc.status === "archived" || !doc.searchableRevisionId)) return false;
+    const collection = this.state.collections.get(scope.type === "collection" ? scope.collectionId : doc!.collectionId);
+    return collection?.workspaceId === workspace.id && collection.status !== "archived";
+  }
+
+  async commitManagementEvent(event: AuditEvent, agent: Agent | null, previousStatus: Agent["status"] | null, apply: () => boolean) {
+    const audit = copyEvent(event);
+    const next = agent && structuredClone(agent);
+    return this.state.write(() => {
+      const workspace = audit.workspaceId && this.state.workspaces.get(audit.workspaceId);
+      if (!workspace || workspace.status !== "active" || workspace.type !== "agent") return false;
+      this.validateAudit(audit, workspace);
+      if (next) {
+        const previous = this.state.agents.get(next.id);
+        if (next.workspaceId !== workspace.id || (previous?.status ?? null) !== previousStatus ||
+          (previous && previous.workspaceId !== workspace.id) || [...this.state.agents.values()].some(a =>
+            a.id !== next.id && a.workspaceId === next.workspaceId && a.name.toLowerCase() === next.name.toLowerCase())) return false;
+      }
+      if (!apply()) return false;
+      if (next) this.state.agents.set(next.id, next);
+      this.state.auditEvents.set(audit.id, audit);
+      return true;
+    });
+  }
+
   commitAwsConnectorEvent(event: AuditEvent, apply: () => AwsWriteFailure | null): AwsWriteFailure | null {
     const entry = copyEvent(event);
     if (!entry.id || this.state.auditEvents.has(entry.id)) throw new Error("Duplicate connector audit event");

@@ -13,6 +13,7 @@ export type AuditAction =
   | "publication:submit" | "publication:changes-requested" | "publication:approve" | "publication:approval:invalidate"
   | "publication:publish" | "publication:archive"
   | "membership:add" | "membership:update" | "membership:remove"
+  | "agent:version" | "agent:lifecycle" | "agent:personal-skill" | "skill:version"
   | "resource-grant:add" | "resource-grant:remove" | "permission:deny" | "agent:create"
   | "knowledge-collection:create" | "knowledge-collection:update" | "knowledge-collection:archive"
   | "knowledge-document:create" | "knowledge-document:archive" | "knowledge-revision:create"
@@ -32,7 +33,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool";
+    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;

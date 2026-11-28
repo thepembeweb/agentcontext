@@ -1,3 +1,4 @@
+import { configureKnowledge, configureLambda, knowledgeScenario, managedShare, navigate, personalSkill } from "./management-journeys";
 import { expect, test } from "@playwright/test";
 import { waitForAppReady } from "./readiness";
 
@@ -9,7 +10,7 @@ async function signIn(page: import("@playwright/test").Page, name: string) {
 }
 
 async function signOut(page: import("@playwright/test").Page) {
-  await page.locator("summary").click();
+  await page.locator(".profile-menu summary").click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 }
@@ -29,6 +30,114 @@ test.beforeEach(async ({ page }, testInfo) => {
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   await signIn(page, "daniel");
   await expect(page.getByText("Lambda Investigator")).toBeVisible();
+});
+
+test("configures Knowledge Assistant, publishes a new version and inspects history",async({page})=>{
+  await knowledgeScenario(page);
+  await configureKnowledge(page);
+  await page.getByRole("button",{name:"Edit configuration"}).click();
+  await page.getByLabel("Description",{exact:true}).fill("Includes reviewed checkout documentation");
+  await page.getByRole("button",{name:"Review configuration"}).click();
+  await page.getByRole("button",{name:"Save profile version"}).click();
+  await expect(page.getByText("Version 2 · Current",{exact:true})).toBeVisible();
+  await page.locator("summary").filter({hasText:/^Version 1$/}).click();
+  await expect(page.locator("details[open] pre")).toContainText("search-published");
+});
+test("binds Lambda Insights to verified Managed resources and selects a personal skill",async({page})=>{
+  await configureLambda(page);
+  await personalSkill(page);
+  await navigate(page,"Agents");
+  await page.getByRole("button",{name:"Checkout latency investigator",exact:true}).click();
+  await page.getByRole("combobox",{name:"Personal skill"}).selectOption({label:"Personal latency triage v1"});
+  await page.getByRole("button",{name:"Save my selection"}).click();
+  await expect(page.getByRole("status")).toContainText("Personal selection saved");
+  await signOut(page);await signIn(page,"jordan");await navigate(page,"Skills");
+  await expect(page.getByRole("heading",{name:"Skills",exact:true})).toBeVisible();
+  await expect(page.getByText("Personal latency triage",{exact:false})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"New skill"})).toHaveCount(0);
+  await navigate(page,"Agents");await page.getByRole("button",{name:"Checkout latency investigator",exact:true}).click();
+  await expect(page.getByText(/Read-only access/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Edit configuration"})).toHaveCount(0);
+});
+test("verifies a Managed connector, shares one resource and revokes the share",async({page})=>{
+  await managedShare(page);
+});
+test("verifies an Independent connector and explicitly renews its synthetic configuration",async({page})=>{
+  await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-cloud");
+  await navigate(page,"Workspace settings");
+  await page.getByLabel("Connector access mode").selectOption("independent");
+  await page.getByRole("button",{name:"Save workspace",exact:true}).click();
+  await navigate(page,"AWS connectors");
+  await page.getByRole("button",{name:"Independent setup"}).click();
+  await page.getByLabel("Connector name").fill("Workspace Lambda");
+  await page.getByLabel("Synthetic account ID").fill("000000000000");
+  await page.getByRole("combobox",{name:"Authentication"}).selectOption("temporary-session");
+  await page.getByRole("button",{name:"Create synthetic connector"}).click();
+  await page.getByRole("button",{name:"Verify connector"}).click();
+  await expect(page.getByRole("heading",{name:"Workspace Lambda · connected"})).toBeVisible();
+  await expect(page.getByText(/Session expires/)).toBeVisible();
+  await page.getByRole("button",{name:"Configure or renew"}).click();
+  page.once("dialog",d=>void d.accept());
+  await page.getByRole("button",{name:"Apply configuration"}).click();
+  await expect(page.getByRole("heading",{name:"Workspace Lambda · pending_setup"})).toBeVisible();
+  await page.getByRole("button",{name:"Verify connector"}).click();
+  await expect(page.getByRole("heading",{name:"Workspace Lambda · connected"})).toBeVisible();
+});
+test("isolates a delayed catalog response when switching Agent Workspaces",async({page})=>{
+  let observed!:()=>void;
+  const received=new Promise<void>(resolve=>{observed=resolve;});
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  let done!:()=>void;
+  const completed=new Promise<void>(resolve=>{done=resolve;});
+  await page.exposeFunction("holdCatalog",()=>{observed();return gate;});
+  await page.exposeFunction("catalogReturned",done);
+  await page.evaluate(()=>{
+    const fetchOriginal=window.fetch.bind(window);
+    const signals=window as unknown as Window & {holdCatalog():Promise<void>;catalogReturned():Promise<void>};
+    window.fetch=async(...args)=>{
+      const result=await fetchOriginal(...args);
+      const request=args[0];
+      const path=request instanceof Request ? request.url : String(request);
+      if(path.endsWith("/workspace-platform/agent-catalog")){
+        await signals.holdCatalog();
+        await signals.catalogReturned();
+      }
+      return result;
+    };
+  });
+  try {
+    await navigate(page,"Agent Catalog");
+    await received;
+    await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-cloud");
+    await expect(page.getByText(/Choose a versioned agent type for Cloud Operations Agents/)).toBeVisible();
+    release();
+    await completed;
+    await expect(page.getByText(/Choose a versioned agent type for Cloud Operations Agents/)).toBeVisible();
+    await expect(page.getByText(/Choose a versioned agent type for Platform Engineering Agents/)).toHaveCount(0);
+  } finally {release();}
+});
+test("rejects a stale browser edit without replacing the winning version",async({page})=>{
+  await configureLambda(page);
+  await page.getByRole("button",{name:"Edit configuration"}).click();
+  await page.getByLabel("Description",{exact:true}).fill("Stale edit");
+  await page.getByRole("button",{name:"Review configuration"}).click();
+  await expect(page.getByRole("button",{name:"Save profile version"})).toBeEnabled();
+  const winner=await page.evaluate(async()=>{
+    const root="/api/v1/workspaces/workspace-platform";
+    const agents=await (await fetch(root+"/agents")).json() as {data:{id:string;name:string}[]};
+    const id=agents.data.find(a=>a.name==="Checkout latency investigator")!.id;
+    const detail=await (await fetch(root+"/agents/"+id+"/configuration")).json() as {data:{revision:number;profile:{currentVersionId:string};versions:{configuration:Record<string,unknown>}[]}};
+    const {id:_id,version:_version,agentProfileId:_profile,createdAt:_at,createdBy:_by,...composition}=detail.data.versions[0]!.configuration;
+    const csrf=document.cookie.split("; ").find(v=>v.startsWith("agentcontext_csrf="))!.slice("agentcontext_csrf=".length);
+    const response=await fetch(root+"/agent-profiles",{method:"POST",headers:{"content-type":"application/json","x-csrf-token":csrf},
+      body:JSON.stringify({profileId:id,expectedRevision:detail.data.revision,expectedVersionId:detail.data.profile.currentVersionId,
+        name:"Checkout latency investigator",description:"Winning edit",composition})});
+    return response.status;
+  });
+  expect(winner).toBe(200);
+  await page.getByRole("button",{name:"Save profile version"}).click();
+  await expect(page.getByRole("alert").first()).toContainText(/refresh|newer|changed/i);
 });
 
 test("lists seeded agents and creates a subsequent read", async ({ page }) => {

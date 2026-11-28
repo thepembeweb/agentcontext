@@ -104,7 +104,13 @@ export class ExecutionService {
       throw new ExecutionProfileUnavailableError();
     }
 
-    const compositionSnapshot = await this.deps.validator.pin(agentProfileId, workspaceId, actor);
+    const profileRevision = this.deps.compositions.profileRevision?.(agentProfileId);
+    const selection = this.deps.compositions.selection?.(agentProfileId, actor.principalId);
+    const skillProof = selection?.skill && await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "skill:read",
+      resource: { id: selection.skill.id, workspaceId, type: "skill" } });
+    const compositionSnapshot = selection?.skill
+      ? await this.deps.validator.pin(agentProfileId, workspaceId, actor, undefined, selection.skill)
+      : await this.deps.validator.pin(agentProfileId, workspaceId, actor);
     if (compositionSnapshot.agentProfileId !== agentProfileId || compositionSnapshot.workspaceId !== workspaceId ||
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
@@ -144,6 +150,10 @@ export class ExecutionService {
 
     const created = await this.deps.repository.create(execution, () =>
       this.deps.simulationGeneration() === simulationGeneration &&
+      this.deps.compositions.profileRevision?.(agentProfileId) === profileRevision &&
+      compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false) &&
+      (!skillProof || this.deps.authorisationCurrent(skillProof)) &&
+      this.deps.compositions.selection?.(agentProfileId,actor.principalId).revision === selection?.revision &&
       this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey,
       protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput)));
     if (created === "input_conflict") throw new ExecutionConflictError("Execution start key is already in use");

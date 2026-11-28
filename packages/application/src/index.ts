@@ -5,6 +5,7 @@ import type { RequestActor } from "./workspaces";
 
 export * from "./permission-policy";
 export * from "./agent-composition";
+export * from "./agent-management";
 export * from "./model-gateway";
 export * from "./audit";
 export * from "./aws-connectors";

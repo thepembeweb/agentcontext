@@ -45,7 +45,14 @@ export class InMemoryCompositionRepository implements CompositionRepository {
   private readonly models: Map<string, CompositionSeed["models"][number]>;
   private readonly policies: Map<string, CompositionSeed["policies"][number]>;
 
-  constructor(seed: CompositionSeed) {
+  private revision = 0;
+  private readonly profileRevisions = new Map<string, number>();
+  private readonly preferences = new Map<string, import("@agentcontext/domain").SkillSelection>();
+
+  constructor(seed: CompositionSeed, private readonly atomic?: (
+    event: import("@agentcontext/domain").AuditEvent, agent: import("@agentcontext/domain").Agent | null,
+    previousStatus: import("@agentcontext/domain").AgentStatus | null, apply: () => boolean
+  ) => Promise<boolean>) {
     this.profiles = indexBy(seed.profiles, (profile) => profile.id);
     this.versions = indexBy(seed.versions, (version) => key(version.agentProfileId, version.id));
     this.archetypes = indexBy(seed.archetypes, definitionKey);
@@ -74,10 +81,62 @@ export class InMemoryCompositionRepository implements CompositionRepository {
     }
   }
 
+  catalog() {
+    return structuredClone({ archetypes: [...this.archetypes.values()], skills: [...this.skills.values()],
+      tools: [...this.tools.values()], models: [...this.models.values()] });
+  }
+  managementRevision() { return this.revision; }
+  profileRevision(id: string) { return this.profileRevisions.get(id) ?? (this.profiles.has(id) ? 1 : 0); }
+  history(id: string) { return structuredClone([...this.versions.values()].filter(v => v.agentProfileId === id).sort((a,b) => b.version - a.version)); }
+  selection(profileId: string, principalId: string) {
+    return structuredClone(this.preferences.get(key(profileId, principalId)) ?? { revision: 0, skill: null });
+  }
+  async commitManagement(write: import("@agentcontext/domain").ManagementWrite) {
+    const change = structuredClone(write.change);
+    const agent = change.kind === "profile" ? { id: change.profile.id, workspaceId: change.profile.workspaceId,
+      name: change.profile.name, status: change.profile.status, archetype: change.archetype } : null;
+    if (!this.atomic) throw new Error("Management transaction unavailable");
+    return this.atomic(write.audit, agent, change.kind === "profile" ? change.previousStatus : null, () => {
+      if (!Number.isSafeInteger(this.revision + 1) || !write.current()) return false;
+      if (change.kind === "profile") {
+        const { profile, version, expectedRevision, expectedVersionId } = change;
+        const last = this.profiles.get(profile.id);
+        if ((last?.currentVersionId ?? null) !== expectedVersionId || this.profileRevision(profile.id) !== expectedRevision ||
+          !Number.isSafeInteger(expectedRevision + 1) || (last && last.workspaceId !== profile.workspaceId)) return false;
+        if (version) {
+          const ordinal = expectedVersionId ? this.versions.get(key(profile.id, expectedVersionId))?.version : 0;
+          if (ordinal === undefined || version.version !== ordinal + 1 || !Number.isSafeInteger(version.version) ||
+            version.agentProfileId !== profile.id || profile.currentVersionId !== version.id || this.versions.has(key(profile.id, version.id))) return false;
+          this.versions.set(key(profile.id, version.id), version);
+        } else if (!last || profile.currentVersionId !== last.currentVersionId) return false;
+        this.profiles.set(profile.id, profile);
+        this.profileRevisions.set(profile.id, expectedRevision + 1);
+      } else if (change.kind === "skill") {
+        const { definition, expectedVersion } = change;
+        if (!Number.isSafeInteger(definition.version) || definition.version !== expectedVersion + 1 ||
+          this.skills.has(definitionKey(definition)) || (expectedVersion && !this.skills.has(key(definition.id, expectedVersion)))) return false;
+        this.skills.set(definitionKey(definition), definition);
+      } else {
+        const profile = this.profiles.get(change.profileId);
+        const current = this.selection(change.profileId, change.principalId);
+        if (!profile || profile.currentVersionId !== change.expectedVersionId || current.revision !== change.expectedRevision ||
+          !Number.isSafeInteger(current.revision + 1)) return false;
+        this.preferences.set(key(change.profileId, change.principalId), { revision: current.revision + 1, skill: change.skill });
+      }
+      this.revision++;
+      return true;
+    });
+  }
+
   async findArchetype(reference: VersionedReference) {
     return read(this.archetypes.get(definitionKey(reference)));
   }
 
+  skillAvailable(reference: VersionedReference) {
+    const exact = this.skills.get(definitionKey(reference));
+    const latest = [...this.skills.values()].filter(s => s.id === reference.id).sort((a,b) => b.version-a.version)[0];
+    return exact?.status === "active" && latest?.status === "active";
+  }
   async findSkill(reference: VersionedReference) {
     return read(this.skills.get(definitionKey(reference)));
   }

@@ -92,7 +92,7 @@ export class AwsConnectorService {
     return record;
   }
   private view(r: AwsConfiguration, policyBlocked = false) {
-    const { externalId, stackName, stackRegion, expectedRoleArn, templateVersion, sessionExpiresAt: _expiry, ...rest } = r;
+    const { externalId, stackName, stackRegion, expectedRoleArn, templateVersion, ...rest } = r;
     return { ...rest, eligibility: this.summary(r, policyBlocked).eligibility,
       setup: { simulated: true as const, expectedRoleArn, externalId, stackName, stackRegion, templateVersion } };
   }
