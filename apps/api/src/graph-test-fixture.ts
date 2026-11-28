@@ -31,6 +31,8 @@ export async function fixture(options: {
   independent?: boolean;
   sessionRemainingMs?: number;
   configure?: (state: DemoRuntimeState, advance: (ms: number) => void) => Promise<void>;
+  modelUsage?: import("@agentcontext/domain").ModelUsage;
+  modelExposure?: import("@agentcontext/domain").ModelExposure;
   script?: (request: ModelRequest) => ProviderModelOutcome;
   lambdaData?: LambdaDataProvider;
 
@@ -47,8 +49,8 @@ export async function fixture(options: {
     requests.push(request);
     const scenario = request.modelCallId === "turn-1" ? options.first ?? "multiple-tools" : "structured";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
-    const scripted = options.script && { ...assignment, steps: [{ result: {
-      outcome: options.script(request), usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
+    const scripted = options.script && { ...assignment, exposure: options.modelExposure ?? assignment.exposure, steps: [{ result: {
+      outcome: options.script(request), usage: options.modelUsage ?? { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
     } }] };
     return createScriptedModelGateway({ clock, scheduler, ...(options.investigation && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
   } };

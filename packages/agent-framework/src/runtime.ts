@@ -1,10 +1,9 @@
 import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
-import { canonicalJson } from "@agentcontext/domain";
-import { investigationContext, investigationDecision, investigationMessages } from "./investigation-plan";
+import { investigationContext, validateInvestigationCalls, investigationMessages } from "./investigation-plan";
 import { buildInvestigationReport } from "./investigation-report";
 import { Annotation, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
 import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
-import { GraphExecutionError } from "@agentcontext/domain/execution";
+import { canReserveModelCall, GraphExecutionError } from "@agentcontext/domain/execution";
 import { RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import { ArchetypeDefinitionDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import type { CompositionDefinitions, ModelGateway } from "@agentcontext/ports";
@@ -87,10 +86,22 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
       }
       const data = await runModelNode(run, deps.model, current, available, deps.barrier);
       if (investigation && data.outcome.kind === "tool-calls") {
-        const planned = investigationDecision({ messages: current.messages, tools: available, modelCallId: "turn-" + data.turn });
-        const proposals = data.outcome.calls.map(({ id,tool,arguments: args }) => ({ id,tool,arguments: args }));
-        if (planned.kind !== "tool-calls" || canonicalJson(proposals) !== canonicalJson(planned.calls.map(c => ({ ...c,tool: { ...c.tool } })))) {
-          throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+        const logical = await run.toolLedger.invocationBudget();
+        if (!logical || data.outcome.calls.length > logical.logicalLimit - logical.logicalInvocations) {
+          throw new GraphExecutionError("TOOL_BUDGET_EXHAUSTED");
+        }
+        const context = investigationContext(current.messages);
+        validateInvestigationCalls(context, data.outcome.calls, available, data.turn, current.steps);
+        const authority = await toolContext(run);
+        for (const call of data.outcome.calls) {
+          const member = context.targets.find(r => r.resourceId === call.arguments.resourceId && r.region === call.arguments.region);
+          const scope = member ? [{ id: member.resourceId, region: member.region }] : [];
+          if (!await deps.tools.eligible(authority, call.tool, scope)) throw new GraphExecutionError("AUTHORIZATION_REVOKED");
+        }
+        const access = await run.graphAccess();
+        access.timeAllowance();
+        if (!canReserveModelCall(access.budget(), { maxTotalTokens: 1, maxCostUsdMicros: 1 })) {
+          throw new GraphExecutionError("MODEL_BUDGET_EXHAUSTED");
         }
       }
       return { data };

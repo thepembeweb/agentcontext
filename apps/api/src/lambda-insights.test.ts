@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { InvestigationInputDto, InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
-import { investigationDecision } from "@agentcontext/agent-framework";
+import { investigationDecision } from "./scripted-investigation";
 import { fixture, investigator, latch, owner, workspace } from "./graph-test-fixture";
 
 const incident = { start: "2025-12-31T23:10:00.000Z", end: "2025-12-31T23:25:00.000Z" };

@@ -1,37 +1,28 @@
 import {
-  anchoredLambdaWindow, type LambdaMetric, type LambdaResource, type LambdaWindow, type ModelJsonObject, type ModelMessage,
-  type ModelRequest, type ModelToolCall, type ProviderModelOutcome, type RequestedExecutionLimits
+  type LambdaWindow, type ModelJson, type ModelMessage, type ModelToolCall, type RequestedExecutionLimits, type VersionedReference
 } from "@agentcontext/domain";
-import { InvestigationInputDto, type InvestigationInput, type InvestigationReport } from "@agentcontext/contracts/investigation";
-import { LambdaListOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
+import { InvestigationInputDto, PublishedSearchInputDto, type InvestigationInput, type InvestigationReport } from "@agentcontext/contracts/investigation";
+import { LambdaConfigInputDto, LambdaListInputDto, LambdaListOutputDto, LambdaLogsInputDto, LambdaMetricsV2InputDto } from "@agentcontext/contracts/lambda-tools";
+import { GraphExecutionError } from "@agentcontext/domain/execution";
+import { investigationWindows } from "./investigation-window";
 
 export function investigationMessages(input: InvestigationInput, observedAt: string, limits: RequestedExecutionLimits): { role: "system" | "user"; text: string }[] {
   const { question, ...scope } = input;
-  // This graph pins the scripted adapter. Its declared exposure is 8 input tokens and
-  // 5 base microdollars + 2 per output token. Each scripted turn uses 6 + 4 tokens and 9 microdollars.
-  const turns = Math.min(4, 1 + Math.floor(((limits.maxTotalTokens ?? Infinity) - 12) / 10),
-    1 + Math.floor(((limits.maxCostUsdMicros ?? Infinity) - 13) / 9));
-  return [{ role: "system", text: JSON.stringify({ scope, observedAt, turns, maxTools: limits.maxToolInvocations, maxSteps: limits.maxSteps }) },
+  const objective = interpret(question);
+  const observation = investigationWindows(input, observedAt, objective === "duration");
+  return [{ role: "system", text: JSON.stringify({ scope, observedAt, objective, observation,
+    maxTools: limits.maxToolInvocations, maxSteps: limits.maxSteps }) },
   { role: "user", text: question }];
 }
 function interpret(question: string): InvestigationReport["objective"] {
   if (/runbook|published|knowledge/i.test(question)) return "knowledge";
+  if (/last modifi(?:ed|cation)|(?:current|configured) reserved concurrency/i.test(question) && !/throttl/i.test(question)) return "configuration";
   if (/throttl|concurren/i.test(question)) return "throttling";
   if (/error|fail|application timeout/i.test(question)) return "errors";
   if (/duration|slower|latency|initializ|cold start/i.test(question)) return "duration";
   if (/config|memory|runtime/i.test(question)) return "configuration";
   if (/telemetry|sufficien|additional evidence|overview/i.test(question)) return "telemetry";
   return "unsupported";
-}
-function windows(input: InvestigationInput, anchor: string) {
-  const incident = input.incident ?? anchoredLambdaWindow({ minutes: 15 }, anchor, 300);
-  const span = Date.parse(incident.end) - Date.parse(incident.start);
-  const baseline = input.baseline ?? { start: new Date(Date.parse(incident.start) - span).toISOString(), end: incident.start };
-  const periodSeconds = ([60, 300, 900] as const).find(seconds => span / (seconds * 1000) <= 24 &&
-    span % (seconds * 1000) === 0 && Date.parse(incident.start) % (seconds * 1000) === 0 &&
-    Date.parse(baseline.start) % (seconds * 1000) === 0);
-  const comparable = Date.parse(baseline.end) <= Date.parse(incident.start) && Date.parse(baseline.end) - Date.parse(baseline.start) === span;
-  return { incident, baseline, periodSeconds, comparable };
 }
 const hasWord = (sentence: string, word: string) => sentence.toLowerCase().split(/[^a-z0-9_-]+/u).includes(word.toLowerCase());
 export function assessTarget(input: InvestigationInput, inventory: ReturnType<typeof LambdaListOutputDto.parse> | null) {
@@ -44,76 +35,127 @@ export function assessTarget(input: InvestigationInput, inventory: ReturnType<ty
     fleet || hasWord(input.question, r.name) || input.question.includes(r.resourceId));
   return { targets, fleet, resolved: fleet ? targets.length > 0 : targets.length === 1 };
 }
-export function investigationContext(messages: readonly ModelMessage[]) {
+function initialContext(messages: readonly ModelMessage[]) {
   const question = messages.find(m => m.role === "user");
   const frame = [...messages].reverse().find(m => m.role === "system");
-  if (question?.role !== "user" || frame?.role !== "system") throw new Error("Missing investigation input");
-  const { scope, observedAt, maxTools, maxSteps, turns } = JSON.parse(frame.text) as {
-    scope: Omit<InvestigationInput, "question">; observedAt: string; maxTools: number; maxSteps: number; turns: number
+  if (question?.role !== "user" || frame?.role !== "system") throw new GraphExecutionError("INVALID_GRAPH_STATE");
+  const { scope, observedAt, maxTools, maxSteps } = JSON.parse(frame.text) as {
+    scope: Omit<InvestigationInput, "question">; observedAt: string; maxTools: number; maxSteps: number
   };
   const input = InvestigationInputDto.parse({ ...scope, question: question.text });
   const objective = interpret(input.question);
-  const values = new Map(messages.flatMap(m => m.role === "tool" ? [[m.toolCallId, m.value] as const] : []));
-  const inventory = LambdaListOutputDto.safeParse(values.get("inventory"));
-  const selection = assessTarget(input, inventory.success ? inventory.data : null);
-  const window = windows(input, observedAt);
-  const valid = !!window.periodSeconds && Date.parse(window.incident.end) <= Date.parse(observedAt) &&
-    (!(objective === "duration" || input.baseline) || window.comparable);
-  return { input, observedAt, turns, maxTools, maxSteps, objective, values, ...selection, ...window, valid };
+  const window = investigationWindows(input, observedAt, objective === "duration");
+  return { input, observedAt, maxTools, maxSteps, objective, ...window, ...assessTarget(input, null),
+    evidenceIds: new Map<string, string>(), values: new Map<string, ModelJson>() };
+}
+type Context = ReturnType<typeof initialContext>;
+const reject = (): never => { throw new GraphExecutionError("INVALID_TOOL_RESPONSE"); };
+
+function sameWindow(left: unknown, right: LambdaWindow) {
+  return typeof left === "object" && left !== null && "start" in left && left.start === right.start &&
+    "end" in left && left.end === right.end;
 }
 
-const versions: Record<string, number> = { "lambda-list": 2, "lambda-config": 2, "lambda-metrics": 2, "lambda-logs": 1, "search-published": 2 };
-type Proposal = Omit<ModelToolCall, "modelCallId">;
-/** Offline decisions are functions of the user input, authorised declarations and observed evidence. */
-export function investigationDecision(request: Pick<ModelRequest, "messages" | "tools" | "modelCallId">): ProviderModelOutcome {
-  const c = investigationContext(request.messages);
-  const next: Proposal[] = [];
-  const turn = Number(request.modelCallId.slice(5));
-  const finish = { kind: "structured", value: { action: "synthesize" } } as const;
-  // Inventory, primary observations, one supporting-evidence replan, then synthesis.
-  if (turn >= c.turns || turn * 2 + 3 > c.maxSteps || !c.valid || c.objective === "unsupported") return finish;
-  function propose(id: string, name: string, args: ModelJsonObject) {
-    const tool = request.tools.find(t => t.id === name && t.version === versions[name]);
-    if (tool && !c.values.has(id) && c.values.size + next.length < c.maxTools) next.push({ id, tool, arguments: args });
+// Roles describe one piece of evidence for one resolved member. Caller-selected proposal IDs are opaque.
+function evidenceRole(c: Context, call: ModelToolCall): string {
+  if (!c.valid || c.objective === "unsupported") return reject();
+  const args = call.arguments;
+  if (call.tool.id === "lambda-list" && call.tool.version === 2) {
+    const parsed = LambdaListInputDto.safeParse(args);
+    if (!parsed.success || parsed.data.region !== c.input.region) return reject();
+    return "inventory";
   }
-  if (!c.values.has("inventory")) propose("inventory", "lambda-list", c.input.region ? { region: c.input.region } : {});
-  else if (c.resolved) {
-    c.targets.forEach((resource: LambdaResource, i) => {
-      const target = { resourceId: resource.resourceId, region: resource.region };
-      const metric = (label: string, name: LambdaMetric, window: LambdaWindow) => propose(label + i, "lambda-metrics", {
-        ...target,
-        metric: name, statistic: name === "Duration" ? "p95" : name === "ConcurrentExecutions" ? "Maximum" : "Sum",
-        periodSeconds: c.periodSeconds!, window: { ...window }
-      });
-      const config = () => propose("config" + i, "lambda-config", target);
-      const logs = (category?: string) => propose("logs" + i, "lambda-logs", { ...target, window: { ...c.incident }, limit: 6, ...(category && { category }) });
-      const primary = LambdaMetricsV2OutputDto.safeParse(c.values.get("incident" + i));
-      const value = primary.success ? primary.data.summary.value : null;
-      switch (c.objective) {
-        case "duration": {
-          metric("incident", "Duration", c.incident);
-          metric("baseline", "Duration", c.baseline);
-          config();
-          const baseline = LambdaMetricsV2OutputDto.safeParse(c.values.get("baseline" + i));
-          if (primary.success && (value === null || (baseline.success && baseline.data.summary.value !== null && value > baseline.data.summary.value))) logs("initialization");
-          break;
-        }
-        case "errors":
-          metric("incident", "Errors", c.incident);
-          metric("denominator", "Invocations", c.incident);
-          if (primary.success && !c.fleet && (value === null || value > 0)) logs(/timeout/i.test(c.input.question) ? "application-timeout" : undefined);
-          break;
-        case "throttling":
-          metric("incident", "Throttles", c.incident);
-          if (primary.success && value !== 0) { metric("concurrency", "ConcurrentExecutions", c.incident); config(); }
-          break;
-        case "telemetry": metric("incident", "Invocations", c.incident); if (primary.success) logs(); break;
-        case "configuration": config(); break;
+  if (!c.resolved) return reject();
+  if (call.tool.id === "search-published" && call.tool.version === 2) {
+    const parsed = PublishedSearchInputDto.safeParse(args);
+    if (!parsed.success || !["knowledge", "duration", "errors", "throttling", "telemetry"].includes(c.objective) ||
+        !c.targets.some(r => hasWord(parsed.data.query, r.name))) return reject();
+    const topics: Partial<Record<Context["objective"], RegExp>> = {
+      duration: /duration|latency|initialization|cold[- ]start|performance/i,
+      errors: /error|failure|timeout/i, throttling: /throttl|concurrency|capacity/i,
+      telemetry: /metric|telemetry|monitor|logs?/i, knowledge: /architecture|lambda|duration|operat|published/i
+    };
+    if (!/runbook|troubleshoot|guidance/i.test(parsed.data.query) &&
+        !topics[c.objective]?.test(parsed.data.query)) return reject();
+    return "knowledge";
+  }
+  const i = c.targets.findIndex(r => r.resourceId === args.resourceId && r.region === args.region);
+  if (i < 0) return reject();
+  switch (call.tool.id + "@" + call.tool.version) {
+    case "lambda-config@2":
+      if (!LambdaConfigInputDto.safeParse(args).success || c.objective === "knowledge") return reject();
+      return "config" + i;
+    case "lambda-logs@1": {
+      const parsed = LambdaLogsInputDto.safeParse(args);
+      if (!parsed.success || !sameWindow(parsed.data.window, c.incident)) return reject();
+      const allowed: readonly string[] = { duration: ["report", "initialization"], errors: ["report", "application-timeout", "application-error"],
+        throttling: ["report", "throttle"], telemetry: ["report", "application-timeout", "application-error", "initialization", "throttle"],
+        configuration: [], knowledge: [] }[c.objective];
+      const category = parsed.data.category;
+      if (category ? !allowed.includes(category) : !["errors", "telemetry"].includes(c.objective)) return reject();
+      return "logs" + i;
+    }
+    case "lambda-metrics@2": {
+      const parsed = LambdaMetricsV2InputDto.safeParse(args);
+      if (!parsed.success || parsed.data.periodSeconds !== c.periodSeconds) return reject();
+      const { metric, statistic, window } = parsed.data;
+      if (metric === "Duration" && statistic === "p95" && c.objective === "duration" && sameWindow(window, c.baseline)) return "baseline" + i;
+      if (!sameWindow(window, c.incident)) return reject();
+      if ((c.objective === "duration" && metric === "Duration" && statistic === "p95") ||
+          (c.objective === "errors" && metric === "Errors") || (c.objective === "throttling" && metric === "Throttles") ||
+          (c.objective === "telemetry" && metric === "Invocations")) return "incident" + i;
+      if (metric === "Invocations" && ["duration", "errors", "throttling"].includes(c.objective)) return "denominator" + i;
+      if (metric === "Errors" && c.objective === "duration") return "errors" + i;
+      if (metric === "ConcurrentExecutions" && c.objective === "throttling") return "concurrency" + i;
+      return reject();
+    }
+    default: return reject();
+  }
+}
+
+function classifyBatch(c: Context, calls: readonly ModelToolCall[], turn: number, steps: number) {
+  if (!calls.length || turn >= 4 || steps + 3 > c.maxSteps || c.evidenceIds.size + calls.length > c.maxTools) return reject();
+  const ids = new Set(c.evidenceIds.keys()), roles = new Set(c.evidenceIds.values());
+  return calls.map(call => {
+    if (call.modelCallId !== "turn-" + turn || ids.has(call.id)) return reject();
+    const role = evidenceRole(c, call);
+    if (roles.has(role)) return reject();
+    ids.add(call.id);
+    roles.add(role);
+    return role;
+  });
+}
+
+export function validateInvestigationCalls(c: Context, calls: readonly ModelToolCall[], declarations: readonly VersionedReference[],
+  turn: number, steps: number) {
+  for (const { tool } of calls) {
+    if (!declarations.some(t => t.id === tool.id && t.version === tool.version)) return reject();
+  }
+  classifyBatch(c, calls, turn, steps);
+}
+
+/** Rebuild semantic roles from correlated declarations and results in checkpoint order. */
+export function investigationContext(messages: readonly ModelMessage[]) {
+  const c = initialContext(messages);
+  const pending = new Map<string, string>();
+  let batches = 0;
+  for (const message of messages) {
+    if (message.role === "assistant" && "toolCalls" in message) {
+      if (pending.size) return reject();
+      batches++;
+      const roles = classifyBatch(c, message.toolCalls, batches, 2 * batches);
+      for (const [i, call] of message.toolCalls.entries()) {
+        pending.set(call.id, roles[i]!);
+        c.evidenceIds.set(call.id, roles[i]!);
       }
-    });
-    if (c.objective === "knowledge" || (c.objective === "duration" && c.values.has("incident0"))) {
-      propose("knowledge", "search-published", { query: c.targets.map(r => r.name).join(" ") + " duration runbook" });
+    } else if (message.role === "tool") {
+      const role = pending.get(message.toolCallId);
+      if (!role) return reject();
+      pending.delete(message.toolCallId);
+      c.values.set(role, message.value);
+      if (role === "inventory") Object.assign(c, assessTarget(c.input, LambdaListOutputDto.parse(message.value)));
     }
   }
-  return next.length ? { kind: "tool-calls", calls: next } : finish;
+  if (pending.size) return reject();
+  return c;
 }
