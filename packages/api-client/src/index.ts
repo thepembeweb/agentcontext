@@ -303,6 +303,32 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
+  async listToolPolicies(id: string) {
+    const r = await this.client.listToolPolicies({ params: { id }, query: {} });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async listToolPolicyLifecycle(id: string) {
+    const r = await this.client.listToolPolicyLifecycle({ params: { id }, query: {} });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async retireToolPolicy(id: string, policyId: string, expectedRevision: number) {
+    const r = await this.client.retireToolPolicy({ params: { id, policyId }, body: { expectedRevision } });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async createToolPolicy(id: string, body: z.infer<typeof apiContract.createToolPolicy.body>) {
+    const r = await this.client.createToolPolicy({ params: { id }, body });
+    if (r.status !== 201) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async updateToolPolicy(id: string, policyId: string, body: z.infer<typeof apiContract.updateToolPolicy.body>) {
+    const r = await this.client.updateToolPolicy({ params: { id, policyId }, body });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+
   async getProfileConfiguration(id: string, agentId: string) {
     const response = await this.client.getProfileConfiguration({ params: { id, agentId } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

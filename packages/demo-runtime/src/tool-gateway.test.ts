@@ -41,7 +41,7 @@ describe("M3.7 scoped protected results", () => {
     const results = new InMemoryToolResults();
     const scope = { id: "execution-a", simulationGeneration: 1, workspaceId: "ws-a", organisationId: "org-a" } as ExecutionRecord;
     const result = { tool: def, connectorId: "connector", resource: metricsRegistration.resource,
-      attemptId: "attempt", value: { synthetic: true } };
+      attemptId: "attempt", argumentHash: "a".repeat(64), value: { synthetic: true } };
     results.put(scope, "invocation", "ref", result);
     expect(results.get(scope, "invocation", "ref")).toEqual(result);
     for (const change of [{ id: "other" }, { simulationGeneration: 2 }, { workspaceId: "other" }, { organisationId: "other" }]) {

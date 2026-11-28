@@ -1,6 +1,7 @@
 import type { Agent, DemoPrincipal } from "@agentcontext/domain";
 import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepository } from "@agentcontext/ports";
 
+export * from "./tool-policy";
 export * from "./sessions";
 export * from "./accounts";
 export * from "./audit";

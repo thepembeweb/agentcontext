@@ -30,6 +30,8 @@ response against the schema registered for its actual status.
 | Create and remove resource grants | 201, 204 |
 | Evaluate resource access | 200 |
 | Governance overview and audit-event list/detail | 200 |
+| List eligible tool policies, create and replace a policy | 200, 201, 200 |
+| List redacted tool policy lifecycle records and retire a policy by expected revision | 200, 200 |
 | Retry failed publication indexing | 200 |
 | Search knowledge with diagnostics and evidence availability | 200 |
 | Resolve exact historical citations | 200 |
@@ -54,6 +56,8 @@ Workspace listings include membership, administration, resource eligibility and
 effective workspace-level permissions; resource decisions remain separate.
 Resource grant management requires an active
 workspace owner membership, including for organisation owners.
+
+Both transports validate tool policy lifecycle responses against the canonical strict DTOs. When a target member leaves the workspace, detailed listing omits the restricted policy and the owner receives only its ID, revision, status, effect and selector availability through the lifecycle list. Retirement returns its ID, advanced revision and retired status. Shared cases exercise CSRF, roles, workspace isolation, stale revisions and logout during the mutation.
 
 The shared publication journey exercises indexing failure, retry and retrieval
 continuity against both browser mock and simulated HTTP transports. Dedicated

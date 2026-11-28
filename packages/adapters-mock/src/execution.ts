@@ -473,9 +473,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         if (start === null) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
         return { firstAdmissionMs: start, nowMs: time };
       },
-      checkResult: (id, ref) => {
+      checkResult: (id, ref, result) => {
         check();
-        if (!this.invocationState.canReadResult(scope, id, ref)) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+        if (!this.invocationState.canReadResult(scope, id, ref, result)) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
       },
       budget: () => this.view(check().execution).budget,
       checkpoints: () => { check(); return copy(chain()?.history ?? []); },
