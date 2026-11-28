@@ -5,6 +5,7 @@ import type { ToolInvocationResource, ToolResourceIdentity } from "./tool-invoca
 
 export const toolPolicyEffects = ["allow", "approval-required", "deny"] as const;
 export type ToolPolicyEffect = typeof toolPolicyEffects[number];
+export const toolPolicyReasons = ["NO_MATCH", "POLICY_ALLOWED", "TOOL_POLICY_DENIED", "TOOL_APPROVAL_REQUIRED"] as const;
 export const maxWorkspaceToolPolicies = 64;
 
 export interface ToolPolicyInput {
@@ -28,6 +29,7 @@ export interface ToolPermissionPolicy extends ToolPolicyInput {
   updatedBy: string;
   updatedAt: string;
 }
+export type RetiredToolPolicy = Pick<ToolPermissionPolicy, "id" | "organisationId" | "workspaceId" | "revision"> & { status: "retired" };
 export interface ToolPolicyContext {
   organisationId: string;
   workspaceId: string;
@@ -54,7 +56,7 @@ export interface ToolPolicyDecision {
   applicable: VersionedReference[];
   governing: VersionedReference | null;
   effect: ToolPolicyEffect;
-  reason: "NO_MATCH" | "POLICY_ALLOWED" | "TOOL_POLICY_DENIED" | "TOOL_APPROVAL_REQUIRED";
+  reason: typeof toolPolicyReasons[number];
 }
 export function evaluateToolPolicies(context: ToolPolicyContext, policies: readonly ToolPermissionPolicy[], epoch: number, time: number): ToolPolicyDecision {
   const applicable: VersionedReference[] = [];

@@ -216,11 +216,42 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("updateToolPolicy", 401, edit);
     });
 
-    it("rejects revocation of the real initiating session between policy preparation and commit", async () => {
+    it("exposes only redacted lifecycle metadata and retires an unavailable policy through the canonical routes", async () => {
+      const login = async (name: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: name + "@example.test", password: demoPassword })
+      }));
+      const manager = await login("daniel"), editor = await login("alex"), viewer = await login("jordan"), nonmember = await login("olivia");
+      const policy = { name: "Protected name for selected user", subject: { kind: "user", userId: "user-alex" },
+        tool: { kind: "family", id: "lambda-metrics" }, agentProfileId: null, scope: { kind: "any" }, status: "active", effect: "deny", expiresAt: null };
+      const created = apiContract.createToolPolicy.responses[201].parse(await check("createToolPolicy", 201,
+        { ...manager, body: JSON.stringify(policy) })).data;
+      const body = JSON.stringify({ expectedRevision: 1 }), policyId = created.id;
+      const summary = { id: policyId, revision: 1, status: "active", effect: "deny", selectorsAvailable: true };
+      expect(await check("listToolPolicyLifecycle", 200, manager)).toEqual({ data: [summary] });
+      await check("listToolPolicyLifecycle", 401);
+      for (const actor of [editor, viewer, nonmember]) {
+        await check("listToolPolicyLifecycle", 403, actor);
+        await check("retireToolPolicy", 403, { ...actor, policyId, body });
+      }
+      await check("retireToolPolicy", 403, { cookie: manager.cookie, body, policyId });
+      await check("retireToolPolicy", 404, { ...manager, id: "workspace-cloud", policyId, body });
+      await check("removeMember", 204, { ...manager, memberId: "membership-workspace-platform-alex" });
+      expect(await check("listToolPolicies", 200, manager)).toEqual({ data: [] });
+      expect(await check("listToolPolicyLifecycle", 200, manager)).toEqual({ data: [{ ...summary, selectorsAvailable: false }] });
+      await check("retireToolPolicy", 409, { ...manager, policyId, body: JSON.stringify({ expectedRevision: 2 }) });
+      await check("retireToolPolicy", 400, { ...manager, policyId, body: JSON.stringify({ expectedRevision: 1, policy }) });
+      expect(await check("retireToolPolicy", 200, { ...manager, policyId, body })).toEqual({ data: { id: policyId, revision: 2, status: "retired" } });
+      expect(await check("listToolPolicyLifecycle", 200, manager)).toEqual({ data: [] });
+      await check("retireToolPolicy", 404, { ...manager, policyId, body });
+    });
+
+    it.each(["create", "retire"] as const)("rejects revocation of the real initiating session between policy preparation and commit for %s", async operation => {
       const login = () => checkResponse("login", 200, { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) });
       const manager = session(await login());
       const policy = { name: "Current session", subject: { kind: "members" }, tool: { kind: "family", id: "lambda-metrics" },
         agentProfileId: null, scope: { kind: "any" }, status: "active", effect: "deny", expiresAt: null };
+      const existing = operation === "retire" ? apiContract.createToolPolicy.responses[201].parse(await check("createToolPolicy", 201,
+        { ...manager, body: JSON.stringify(policy) })).data : undefined;
       let logout: (() => Promise<void>) | undefined;
       const mutationSession = AuthenticationService.prototype.mutationSession;
       const auth = vi.spyOn(AuthenticationService.prototype, "mutationSession").mockImplementation(function (this: AuthenticationService, token, csrf) {
@@ -234,9 +265,10 @@ for (const mode of ["mock", "simulated"] as const) {
         return commit.call(this, ...args);
       });
       try {
-        await check("createToolPolicy", 401, { ...manager, body: JSON.stringify(policy) });
+        if (existing) await check("retireToolPolicy", 401, { ...manager, policyId: existing.id, body: JSON.stringify({ expectedRevision: 1 }) });
+        else await check("createToolPolicy", 401, { ...manager, body: JSON.stringify(policy) });
         expect(repository).toHaveBeenCalledTimes(1);
-        expect(await check("listToolPolicies", 200, session(await login()))).toEqual({ data: [] });
+        expect(await check("listToolPolicies", 200, session(await login()))).toEqual({ data: existing ? [existing] : [] });
       } finally { auth.mockRestore(); repository.mockRestore(); }
     });
 
@@ -428,7 +460,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listEvaluationDatasets", "createEvaluationDataset", "listEvaluationDatasetVersions", "updateEvaluationDataset",
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
-        "listToolPolicies", "createToolPolicy", "updateToolPolicy",
+        "listToolPolicies", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",
         "createManagedAwsConnector",

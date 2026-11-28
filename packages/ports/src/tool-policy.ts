@@ -1,9 +1,9 @@
-import type { AuditEvent, ToolPermissionPolicy, ToolPolicyContext, ToolPolicyDecision } from "@agentcontext/domain";
+import type { AuditEvent, RetiredToolPolicy, ToolPermissionPolicy, ToolPolicyContext, ToolPolicyDecision } from "@agentcontext/domain";
 
 export interface ToolPolicyRepository {
   epoch(org: string, workspace: string): number;
   policies(org: string, workspace: string): ToolPermissionPolicy[];
-  commit(policy: ToolPermissionPolicy, expectedEpoch: number, expectedRevision: number,
+  commit(policy: ToolPermissionPolicy | RetiredToolPolicy, expectedEpoch: number, expectedRevision: number,
     event: AuditEvent, current: () => boolean): Promise<boolean>;
 }
 export interface ToolPolicyAuthority {

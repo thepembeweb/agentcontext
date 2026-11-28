@@ -44,7 +44,8 @@ export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
 export * from "./tool-policy";
-import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto } from "./tool-policy";
+import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto,
+  ToolPolicyLifecycleDto, ToolPolicyRetireDto, ToolPolicyRetirementDto } from "./tool-policy";
 import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
 export * from "./aws-connector";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
@@ -734,6 +735,15 @@ const managementContract = c.router({
     method: "GET", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, query: z.object({}).strict(),
     responses: { 200: z.object({ data: z.array(ToolPermissionPolicyDto).max(maxWorkspaceToolPolicies) }).strict(), ...knowledgeErrors },
     summary: "List current workspace tool policies with visible selectors"
+  },
+  listToolPolicyLifecycle: {
+    method: "GET", path: "/api/v1/workspaces/:id/tool-policies/lifecycle", pathParams: ToolPolicyParams, query: z.object({}).strict(),
+    responses: { 200: z.object({ data: z.array(ToolPolicyLifecycleDto).max(maxWorkspaceToolPolicies) }).strict(), ...knowledgeErrors },
+    summary: "List redacted workspace policy lifecycle metadata"
+  },
+  retireToolPolicy: {
+    method: "POST", path: "/api/v1/workspaces/:id/tool-policies/:policyId/retire", pathParams: ToolPolicyItemParams, body: ToolPolicyRetireDto,
+    responses: { 200: z.object({ data: ToolPolicyRetirementDto }).strict(), ...knowledgeErrors }, summary: "Retire a workspace policy at its expected revision"
   },
   createToolPolicy: {
     method: "POST", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, body: ToolPolicyInputDto,

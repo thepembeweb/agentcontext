@@ -3,13 +3,28 @@ import type { Handler, TransportDependencies } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
 
 export function toolPolicyOperations(deps: Pick<TransportDependencies, "investigationContext">) {
+  const list = (operation: "listToolPolicies" | "listToolPolicyLifecycle"): Handler => async request => {
+    const { authentication, toolPolicies } = await deps.investigationContext();
+    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
+    const route = apiContract[operation];
+    const path = route.pathParams.safeParse(request.params);
+    if (!path.success || !route.query.safeParse(request.query ?? {}).success) return invalid();
+    const actor = { organisationId: user.organisationId, principalId: user.id, requestId: request.requestId };
+    const result = operation === "listToolPolicyLifecycle"
+      ? await toolPolicies.listLifecycle(actor, path.data.id, current)
+      : await toolPolicies.list(actor, path.data.id, current);
+    return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
+  };
   return {
-    listToolPolicies: async request => {
+    listToolPolicies: list("listToolPolicies"),
+    listToolPolicyLifecycle: list("listToolPolicyLifecycle"),
+    retireToolPolicy: async request => {
       const { authentication, toolPolicies } = await deps.investigationContext();
-      const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-      const path = apiContract.listToolPolicies.pathParams.safeParse(request.params);
-      if (!path.success || !apiContract.listToolPolicies.query.safeParse(request.query ?? {}).success) return invalid();
-      const result = await toolPolicies.list({ organisationId: user.organisationId, principalId: user.id, requestId: request.requestId }, path.data.id, current);
+      const { actor, current } = await executionMutationActor(request, authentication);
+      const path = apiContract.retireToolPolicy.pathParams.safeParse(request.params);
+      const input = apiContract.retireToolPolicy.body.safeParse(parseBody(request.body));
+      if (!path.success || !input.success) return invalid();
+      const result = await toolPolicies.retire(actor, path.data.id, path.data.policyId, input.data.expectedRevision, current);
       return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
     },
     createToolPolicy: async request => {
@@ -31,5 +46,5 @@ export function toolPolicyOperations(deps: Pick<TransportDependencies, "investig
         { id: path.data.policyId, expectedRevision: input.data.expectedRevision });
       return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
     }
-  } satisfies Record<"listToolPolicies" | "createToolPolicy" | "updateToolPolicy", Handler>;
+  } satisfies Record<"listToolPolicies" | "listToolPolicyLifecycle" | "retireToolPolicy" | "createToolPolicy" | "updateToolPolicy", Handler>;
 }

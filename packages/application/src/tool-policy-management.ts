@@ -33,16 +33,17 @@ export class ToolPolicyManagement {
 
   private async access(actor: RequestActor, ws: string, session: () => boolean) {
     if (!session()) throw new AuthenticationError();
-    const stamp = this.d.stamp();
+    let selectorStamp: string | undefined;
     const proofs = [await this.d.iam.requireForWrite({ ...actor, workspaceId: ws, action: "permission:manage" })];
     const workspace = await this.d.workspaces.findById(ws);
     if (workspace?.type !== "agent" || workspace.organisationId !== actor.organisationId || workspace.status !== "active") throw unavailable();
     const now = () => this.d.now(this.d.clock.now().getTime());
     const current = () => {
       const time = now();
-      return session() && this.d.generationCurrent() && stamp === this.d.stamp() && proofs.every(p => this.d.current(p, time));
+      return session() && this.d.generationCurrent() && (selectorStamp === undefined || selectorStamp === this.d.stamp()) && proofs.every(p => this.d.current(p, time));
     };
     const visible = async (input: ToolPolicyInput) => {
+      selectorStamp ??= this.d.stamp();
       const allow = async (type: "agent" | "tool" | "connector", id: string) => {
         const result = await this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: `${type}:read`,
           resource: { type, id, workspaceId: ws } });
@@ -75,16 +76,48 @@ export class ToolPolicyManagement {
     return { current, visible, now };
   }
 
-  async list(actor: RequestActor, ws: string, session: () => boolean) {
+  private async inspect(actor: RequestActor, ws: string, session: () => boolean) {
     const access = await this.access(actor, ws, session);
     const epoch = this.d.repository.epoch(actor.organisationId, ws);
-    const rows = [];
+    const details = [], summaries = [];
     for (const row of this.d.repository.policies(actor.organisationId, ws)) {
-      if (await access.visible(row)) rows.push(row);
+      const selectorsAvailable = await access.visible(row);
+      if (selectorsAvailable) details.push(row);
+      summaries.push({ id: row.id, revision: row.revision, status: row.status, effect: row.effect, selectorsAvailable });
     }
     const current = () => access.current() && epoch === this.d.repository.epoch(actor.organisationId, ws);
     if (!current()) throw conflict();
-    return { data: rows, current };
+    return { details, summaries, current };
+  }
+
+  async list(actor: RequestActor, ws: string, session: () => boolean) {
+    const { details, current } = await this.inspect(actor, ws, session);
+    return { data: details, current };
+  }
+
+  async listLifecycle(actor: RequestActor, ws: string, session: () => boolean) {
+    const { summaries, current } = await this.inspect(actor, ws, session);
+    return { data: summaries, current };
+  }
+
+  async retire(actor: RequestActor, ws: string, id: string, expectedRevision: number, session: () => boolean) {
+    const access = await this.access(actor, ws, session);
+    const org = actor.organisationId;
+    const epoch = this.d.repository.epoch(org, ws);
+    const row = this.d.repository.policies(org, ws).find(policy => policy.id === id);
+    if (!row) throw unavailable();
+    if (row.revision !== expectedRevision) throw conflict();
+    const revision = expectedRevision + 1;
+    if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(epoch + 1)) throw new PlatformConflictError("Policy revision exhausted");
+    const receipt = { id, revision, status: "retired" as const };
+    const audit = this.d.audit.createEvent({ organisationId: org, workspaceId: ws, resourceType: "tool-policy", resourceId: id,
+      actorId: actor.principalId, requestId: actor.requestId, action: "tool-policy:retire", outcome: "success",
+      metadata: { policyEpoch: epoch + 1, policyRevision: revision, policyEffect: row.effect } });
+    if (!await this.d.repository.commit({ ...receipt, organisationId: org, workspaceId: ws }, epoch, expectedRevision, audit, access.current)) {
+      if (!session()) throw new AuthenticationError();
+      throw conflict();
+    }
+    return { data: receipt, current: access.current };
   }
 
   async save(actor: RequestActor, ws: string, raw: unknown, session: () => boolean,

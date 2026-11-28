@@ -308,6 +308,16 @@ export class AgentContextApiClient {
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
+  async listToolPolicyLifecycle(id: string) {
+    const r = await this.client.listToolPolicyLifecycle({ params: { id }, query: {} });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
+  async retireToolPolicy(id: string, policyId: string, expectedRevision: number) {
+    const r = await this.client.retireToolPolicy({ params: { id, policyId }, body: { expectedRevision } });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
   async createToolPolicy(id: string, body: z.infer<typeof apiContract.createToolPolicy.body>) {
     const r = await this.client.createToolPolicy({ params: { id }, body });
     if (r.status !== 201) throw new AgentContextApiError(ApiError.parse(r.body));

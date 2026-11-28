@@ -1,4 +1,4 @@
-import { maxWorkspaceToolPolicies, type AuditEvent, type ToolPermissionPolicy } from "@agentcontext/domain";
+import { maxWorkspaceToolPolicies, type AuditEvent, type RetiredToolPolicy, type ToolPermissionPolicy } from "@agentcontext/domain";
 import type { ToolPolicyRepository } from "@agentcontext/ports";
 
 interface PolicySet { epoch: number; rows: Map<string, ToolPermissionPolicy> }
@@ -9,7 +9,7 @@ export class InMemoryToolPolicies implements ToolPolicyRepository {
   policies(org: string, workspace: string) {
     return Array.from(this.sets.get(JSON.stringify([org, workspace]))?.rows.values() ?? [], p => structuredClone(p));
   }
-  commit(policy: ToolPermissionPolicy, expectedEpoch: number, expectedRevision: number, event: AuditEvent, current: () => boolean) {
+  commit(policy: ToolPermissionPolicy | RetiredToolPolicy, expectedEpoch: number, expectedRevision: number, event: AuditEvent, current: () => boolean) {
     const next = structuredClone(policy);
     const key = JSON.stringify([next.organisationId, next.workspaceId]);
     return this.transaction(event, () => {
@@ -19,8 +19,10 @@ export class InMemoryToolPolicies implements ToolPolicyRepository {
           next.revision !== expectedRevision + 1 || !Number.isSafeInteger(next.revision) ||
           (expectedRevision === 0 && set.rows.size >= maxWorkspaceToolPolicies) ||
           event.resourceId !== next.id || event.workspaceId !== next.workspaceId || event.organisationId !== next.organisationId ||
+          (next.status === "retired" && (expectedRevision === 0 || event.action !== "tool-policy:retire")) ||
           !current()) return false;
-      set.rows.set(next.id, next);
+      if (next.status === "retired") set.rows.delete(next.id);
+      else set.rows.set(next.id, next);
       set.epoch++;
       this.sets.set(key, set);
       return true;

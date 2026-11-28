@@ -32,5 +32,9 @@ export const ToolPermissionPolicyDto = ToolPolicyInputDto.extend({
   updatedBy: id, updatedAt: z.string().datetime()
 }).strict();
 export const ToolPolicyUpdateDto = z.object({ expectedRevision: revision, policy: ToolPolicyInputDto }).strict();
+export const ToolPolicyLifecycleDto = ToolPermissionPolicyDto.pick({ id: true, revision: true, status: true, effect: true })
+  .extend({ selectorsAvailable: z.boolean() }).strict();
+export const ToolPolicyRetireDto = ToolPolicyUpdateDto.pick({ expectedRevision: true }).strict();
+export const ToolPolicyRetirementDto = ToolPermissionPolicyDto.pick({ id: true, revision: true }).extend({ status: z.literal("retired") }).strict();
 export const ToolPolicyParams = z.object({ id }).strict();
 export const ToolPolicyItemParams = ToolPolicyParams.extend({ policyId: id }).strict();

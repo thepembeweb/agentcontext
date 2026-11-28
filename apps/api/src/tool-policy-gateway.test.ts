@@ -19,6 +19,70 @@ const save = (f: Env, input: Partial<ToolPolicyInput>) => f.state.toolPolicies.s
 const ledger = (f: Env) => f.state.executionRepository.toolInvocations.listInvocations(f.scope);
 const outcome = async (f: Env) => (await f.inspect())?.terminalOutcome;
 
+describe("governing policy audit at the actual gateway boundaries", () => {
+  it("attributes each boundary to its own governing revision across asynchronous preparation and review", async () => {
+    const f = await fixture({ first: "single-tool" });
+    const input = { ...metrics, name: "private configuration label" };
+    const { data: rule } = await save(f, input);
+    let revision = rule.revision;
+    const record = f.state.audit.record.bind(f.state.audit);
+    vi.spyOn(f.state.audit, "record").mockImplementation(async event => {
+      await record(event);
+      if (["ALLOWED", "VALIDATED", "AUTHORISED"].includes(event.metadata?.reasonCode ?? "")) {
+        const { data } = await f.state.toolPolicies.save(owner, workspace, input, current, { id: rule.id, expectedRevision: revision });
+        revision = data.revision;
+      }
+    });
+    await f.process();
+    expect(await outcome(f)).toMatchObject({ status: "succeeded" });
+    expect(f.adapter.dispatchCount).toBe(1);
+    const [row] = await ledger(f);
+    const audit = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action.startsWith("tool:"));
+    const boundaries = [
+      ["ALLOWED", "preparation", 1], ["ISSUED", "issue", 2], ["VALIDATED", "publication", 2],
+      ["PUBLISHED", "publication", 3], ["AUTHORISED", "consumption", 3], ["CONSUMED", "consumption", 4]
+    ] as const;
+    for (const [reasonCode, policyStage, version] of boundaries) {
+      const matches = audit.filter(event => event.metadata.reasonCode === reasonCode);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toMatchObject({ organisationId: owner.organisationId, workspaceId: workspace, actorId: f.actor.principalId,
+        requestId: f.record.correlationId, resourceId: metrics.tool.id, timestamp: f.record.createdAt, outcome: "success" });
+      expect(matches[0]!.metadata).toEqual({ correlationId: f.record.id, invocationId: row!.invocationId,
+        attemptId: row!.attempts[0]!.attemptId, toolVersion: 1, reasonCode, policyStage,
+        policyId: rule.id, policyRevision: version, policyEpoch: version, policyEffect: "allow",
+        policyReason: "POLICY_ALLOWED", policyEvaluatedAt: Date.parse(f.record.createdAt) });
+    }
+  });
+
+  it.each([false, true])("records a no-match allow without a fabricated policy, other policy present=%s", async other => {
+    const f = await fixture({ first: "single-tool" });
+    if (other) await save(f, { subject: { kind: "user", userId: "user-alex" }, effect: "deny" });
+    await f.process();
+    expect(f.adapter.dispatchCount).toBe(1);
+    const audit = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action.startsWith("tool:"));
+    expect(audit.map(e => e.metadata.reasonCode)).toEqual(expect.arrayContaining(["ALLOWED", "ISSUED", "PUBLISHED", "CONSUMED"]));
+    for (const { metadata } of audit) {
+      expect(metadata).toMatchObject({ policyEffect: "allow", policyReason: "NO_MATCH", policyEpoch: Number(other) });
+      expect(metadata).not.toHaveProperty("policyId");
+      expect(metadata).not.toHaveProperty("policyRevision");
+    }
+  });
+
+  it.each(["deny", "approval-required"] as const)("records the governing %s across multiple matching policies", async effect => {
+    const f = await fixture({ first: "single-tool" });
+    const { data } = await save(f, { effect });
+    if (effect === "deny") await save(f, { effect: "approval-required" });
+    await save(f, { subject: { kind: "user", userId: owner.principalId } });
+    await f.process();
+    expect(f.adapter.dispatchCount).toBe(0);
+    const audit = await f.state.identity.audit.listByOrganisation(owner.organisationId);
+    expect(audit).toContainEqual(expect.objectContaining({ action: "tool:dispatch", outcome: "denied",
+      metadata: expect.objectContaining({ policyId: data.id, policyRevision: 1, policyEpoch: effect === "deny" ? 3 : 2,
+        policyStage: "preparation", policyEffect: effect, policyReason: effect === "deny" ? "TOOL_POLICY_DENIED" : "TOOL_APPROVAL_REQUIRED" }) }));
+    expect(audit.filter(e => e.action === "tool:issue")).toEqual([]);
+  });
+});
+
 describe("current policy at the protected gateway", () => {
   it.each([["allow", 1, undefined], ["deny", 0, "TOOL_POLICY_DENIED"], ["approval-required", 0, "TOOL_APPROVAL_REQUIRED"]] as const)(
     "%s preserves exact issue count and admitted accounting", async (effect, count, code) => {
@@ -62,6 +126,14 @@ describe("current policy at the protected gateway", () => {
     expect((await ledger(f))[0]?.attempts[0]?.evidence).toMatchObject({
       effect: point === "after-issue" ? "completed-failure" : "not-executed", code: "rejected"
     });
+    const audit = await f.state.identity.audit.listByOrganisation(owner.organisationId);
+    const issued = audit.filter(event => event.action === "tool:issue");
+    expect(issued).toHaveLength(point === "after-issue" ? 1 : 0);
+    if (point === "after-issue") expect(issued[0]?.metadata).toMatchObject({ policyEpoch: 0, policyReason: "NO_MATCH" });
+    expect(audit).toContainEqual(expect.objectContaining({ metadata: expect.objectContaining({
+      policyReason: "TOOL_POLICY_DENIED", policyEpoch: 1, policyStage: point === "after-issue" ? "publication" : point === "after-admission" ? "preparation" : "issue"
+    }) }));
+    expect(audit.some(event => event.metadata.reasonCode === "PUBLISHED")).toBe(false);
     expect(f.requests).toHaveLength(1);
   });
 

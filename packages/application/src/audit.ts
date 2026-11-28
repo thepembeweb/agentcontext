@@ -1,5 +1,5 @@
 import {
-  toolPolicyEffects, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
+  toolPolicyEffects, toolPolicyReasons, type ToolPolicyDecision, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type AuditEvent, type ConnectorAccessMode, type OrganisationRole, type Permission, type PublicationPolicy, type UserStatus, type WorkspaceRole, type WorkspaceType
 } from "@agentcontext/domain";
 import { ExecutionStatuses } from "@agentcontext/domain/execution";
@@ -24,8 +24,11 @@ export type AuditAction =
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
   | "execution:create" | "execution:transition" | "execution:cancel"
-  | "tool-policy:create" | "tool-policy:update" | "tool-policy:disable" | "tool-policy:enable"
+  | "tool-policy:retire" | "tool-policy:create" | "tool-policy:update" | "tool-policy:disable" | "tool-policy:enable"
   | "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve";
+
+export const policyAuditStages = ["preparation", "issue", "publication", "consumption"] as const;
+export type PolicyAuditStage = typeof policyAuditStages[number];
 
 export interface AuditInput {
   organisationId: string;
@@ -49,6 +52,7 @@ export interface AuditInput {
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
+    policyStage?: PolicyAuditStage; policyReason?: ToolPolicyDecision["reason"]; policyEvaluatedAt?: number;
     invocationId?: string; attemptId?: string; toolVersion?: number; policyEpoch?: number; policyRevision?: number; policyId?: string; policyEffect?: ToolPolicyEffect; toolId?: string;
   };
 }
@@ -169,7 +173,7 @@ export class AuditService {
     for (const key of ["policyEpoch", "policyRevision"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
-        if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid policy revision");
+        if (!Number.isSafeInteger(value) || value < (key === "policyEpoch" ? 0 : 1)) throw new Error("Invalid policy revision");
         metadata[key] = value;
       }
     }
@@ -179,6 +183,18 @@ export class AuditService {
         if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) throw new Error("Invalid audit identifier");
         metadata[key] = id;
       }
+    }
+    if (input.metadata?.policyStage !== undefined) {
+      if (!policyAuditStages.includes(input.metadata.policyStage)) throw new Error("Invalid policy audit stage");
+      metadata.policyStage = input.metadata.policyStage;
+    }
+    if (input.metadata?.policyReason !== undefined) {
+      if (!toolPolicyReasons.includes(input.metadata.policyReason)) throw new Error("Invalid policy decision reason");
+      metadata.policyReason = input.metadata.policyReason;
+    }
+    if (input.metadata?.policyEvaluatedAt !== undefined) {
+      if (!Number.isSafeInteger(input.metadata.policyEvaluatedAt)) throw new Error("Invalid policy decision time");
+      metadata.policyEvaluatedAt = input.metadata.policyEvaluatedAt;
     }
     if (input.metadata?.policyEffect !== undefined) {
       if (!toolPolicyEffects.includes(input.metadata.policyEffect)) throw new Error("Invalid audit policy effect");
