@@ -65,7 +65,7 @@ export interface ToolResultStore {
   claim(execution: ExecutionRecord, receipt: ToolAttemptReceipt): boolean;
   put(execution: ExecutionRecord, invocationId: string, ref: string, result: ProtectedToolResult): void;
   get(execution: ExecutionRecord, invocationId: string, ref: string): ProtectedToolResult | null;
-  depend(execution: ExecutionRecord, ref: string, current: (time: number) => boolean,
+  depend(execution: ExecutionRecord, invocationId: string, ref: string, current: (time: number) => boolean,
     refresh?: () => Promise<(time: number) => boolean>): void;
   current(execution: ExecutionRecord, time: number): boolean;
 }

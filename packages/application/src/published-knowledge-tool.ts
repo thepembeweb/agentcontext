@@ -1,4 +1,4 @@
-import type { KnowledgeCitation, KnowledgeScope, ModelJson, ModelJsonObject } from "@agentcontext/domain";
+import type { KnowledgeCitation, ModelJson, ModelJsonObject } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { AuthorisationService, AuthorisationWriteProof } from "@agentcontext/ports";
@@ -6,14 +6,15 @@ import type { ProtectedKnowledgeTool } from "@agentcontext/ports/execution";
 import type { KnowledgeService } from "./knowledge";
 import type { RetrievalService } from "./retrieval";
 
-function selection(execution: ExecutionRecord) {
+function selection(execution: ExecutionRecord, legacy: boolean) {
   const scopes = execution.compositionSnapshot.knowledgeScopes;
-  const workspaceId = scopes[0]?.workspaceId;
-  if (!workspaceId || scopes.some(s => s.workspaceId !== workspaceId || s.type === "workspace")) throw new ToolGatewayError("RESOURCE_SCOPE");
-  const permits = (documentId: string, collectionId: string) => scopes.some((s: KnowledgeScope) =>
-    s.type === "document" ? s.documentId === documentId : s.type === "collection" && s.collectionId === collectionId);
+  const workspaces = [...new Set(scopes.map(scope => scope.workspaceId))].sort();
+  if (!workspaces.length || (legacy ? workspaces.length !== 1 || scopes.some(s => s.type === "workspace") :
+      workspaces.length > 4 || scopes.length > 16)) throw new ToolGatewayError("RESOURCE_SCOPE");
+  const permits = (workspaceId: string, documentId: string, collectionId: string) => scopes.some(s =>
+    s.workspaceId === workspaceId && (s.type === "workspace" || (s.type === "document" ? s.documentId === documentId : s.collectionId === collectionId)));
   return {
-    workspaceId, permits, actor: {
+    workspaces, permits, actor: {
       organisationId: execution.organisationId, principalId: execution.principalId,
       requestId: execution.correlationId
     }
@@ -24,38 +25,63 @@ export interface PublishedKnowledgeDependencies {
   knowledge: KnowledgeService; retrieval: RetrievalService; iam: AuthorisationService;
   current(proof: AuthorisationWriteProof, time: number): boolean;
   sourceGuard(citation: KnowledgeCitation): () => boolean;
-  retained(citation: KnowledgeCitation, historical: boolean): boolean;
+  retained(citation: KnowledgeCitation, mode: "published" | "searchable" | "historical"): boolean;
 }
 
+type Pointer = Pick<KnowledgeCitation, "workspaceId" | "collectionId" | "documentId" | "revisionId" | "chunkId">;
+type Operation =
+  | { kind: "lexical"; query(args: ModelJsonObject): string }
+  | { kind: "search"; parameters(args: ModelJsonObject): { query: string; strategy: "lexical" | "vector" | "hybrid"; topK: number; rerank: boolean } }
+  | { kind: "exact"; pointer(args: ModelJsonObject): Pointer; discovered(execution: ExecutionRecord, pointer: Pointer): boolean };
+const bounded = (citation: KnowledgeCitation, length = 1200) => ({ ...citation, excerpt: citation.excerpt.slice(0, length) });
+
 export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencies,
-  registration: Omit<ProtectedKnowledgeTool, "read" | "authorise">, decode: {
-    query(args: ModelJsonObject): string;
+  registration: Omit<ProtectedKnowledgeTool, "read" | "authorise">, decode: Operation & {
     citations(value: ModelJson): KnowledgeCitation[];
   }): ProtectedKnowledgeTool {
   return {
     ...registration,
     async read(execution, args) {
-      const { workspaceId, permits, actor } = selection(execution);
-      const query = decode.query(args);
-      const results = await deps.retrieval.search(actor, workspaceId, {
-        query, strategy: "lexical", topK: 3, rerank: true,
-        documentScope: doc => permits(doc.id, doc.collectionId)
-      });
-      return { citations: results.map(({ citation }) => ({ ...citation, excerpt: citation.excerpt.slice(0, 1200) })) };
+      const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
+      if (decode.kind === "exact") {
+        const p = decode.pointer(args);
+        if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
+        const citation = await deps.retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
+        if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
+        return { citation: bounded(citation, 2400) };
+      }
+      const parameters = decode.kind === "search" ? decode.parameters(args) :
+        { query: decode.query(args), strategy: "lexical" as const, topK: 3, rerank: true };
+      const lists = await Promise.all(workspaces.map(workspaceId => deps.retrieval.search(actor, workspaceId, {
+        ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
+      })));
+      if (decode.kind === "lexical") return { citations: lists[0]!.map(hit => bounded(hit.citation)) };
+      // Interleave workspace-local ranks. Scores retain their original M2 meaning.
+      const hits = [];
+      for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
+        const hit = list[i];
+        if (hit && hits.length < parameters.topK) {
+          const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
+          hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation: bounded(hit.citation) });
+        }
+      }
+      return { hits };
     },
     async authorise(execution, value, historical = false) {
       try {
-        const { workspaceId, permits, actor } = selection(execution);
-        const proofs = [await deps.iam.requireForWrite({ ...actor, workspaceId, action: "knowledge:read" })];
+        const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
+        const proofs = await Promise.all(workspaces.map(workspaceId => deps.iam.requireForWrite({ ...actor, workspaceId, action: "knowledge:read" })));
         const citations = value === undefined ? [] : decode.citations(value);
         const sources = citations.map(c => deps.sourceGuard(c));
         for (const c of citations) {
-          if (c.workspaceId !== workspaceId || !permits(c.documentId, c.collectionId)) throw new ToolGatewayError("RESOURCE_SCOPE");
+          const { workspaceId } = c;
+          if (!permits(workspaceId, c.documentId, c.collectionId)) throw new ToolGatewayError("RESOURCE_SCOPE");
           const exact = await deps.retrieval.getCitation(actor, workspaceId, c.documentId, c.revisionId, c.chunkId);
-          if (JSON.stringify({ ...exact, excerpt: exact.excerpt.slice(0, 1200) }) !== JSON.stringify(c)) throw new ToolGatewayError("RESULT_ACCESS");
+          if (JSON.stringify(bounded(exact, decode.kind === "exact" ? 2400 : 1200)) !== JSON.stringify(c)) throw new ToolGatewayError("RESULT_ACCESS");
           proofs.push(await deps.knowledge.citationReadProof(actor, workspaceId, c.documentId));
         }
-        return time => sources.every(current => current()) && proofs.every(p => deps.current(p, time)) && citations.every(c => deps.retained(c, historical));
+        const retention = historical || decode.kind === "exact" ? "historical" : decode.kind === "search" ? "searchable" : "published";
+        return time => sources.every(current => current()) && proofs.every(p => deps.current(p, time)) && citations.every(c => deps.retained(c, retention));
       } catch { throw new ToolGatewayError("RESULT_ACCESS"); }
     }
   };

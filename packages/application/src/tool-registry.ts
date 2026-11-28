@@ -9,8 +9,13 @@ export const sameToolVersion = (a: VersionedReference, b: VersionedReference) =>
 export class ToolRegistry {
   private readonly entries = new Map<string, ExecutableTool>();
   private readonly adapters = new Map<string, ReadToolAdapter>();
+  private readonly knowledge = new Map<string, ProtectedKnowledgeTool>();
   constructor(entries: readonly ExecutableTool[], adapters: readonly ReadToolAdapter[], private readonly schemas: ModelSchemaRegistry,
-    private readonly knowledge?: ProtectedKnowledgeTool) {
+    knowledge: readonly ProtectedKnowledgeTool[] = []) {
+    for (const op of knowledge) {
+      if (this.isInternal(op.tool)) throw new Error("Duplicate internal tool registration");
+      this.knowledge.set(key(op.tool), op);
+    }
     for (const adapter of adapters) {
       if (this.adapters.has(adapter.id)) throw new Error("Duplicate tool adapter");
       this.adapters.set(adapter.id, adapter);
@@ -21,9 +26,9 @@ export class ToolRegistry {
       this.entries.set(key(entry.tool), entry);
     }
   }
-  isInternal(tool: VersionedReference) { return !!this.knowledge && sameToolVersion(this.knowledge.tool, tool); }
+  isInternal(tool: VersionedReference) { return this.knowledge.has(key(tool)); }
   internal(def: ToolDefinition) {
-    const op = this.knowledge;
+    const op = this.knowledge.get(key(def));
     if (!op || !sameToolVersion(def, op.tool)) return null;
     if (def.status !== "active" || def.sideEffect !== "read-only" || def.connectorRequirement ||
         def.capabilities.length !== 1 || def.capabilities[0] !== "knowledge" ||

@@ -21,7 +21,7 @@ export const metricsRegistration = {
     return { synthetic, p95Ms, minutes };
   }
 } satisfies ExecutableTool;
-export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs"> & { knowledge?: ProtectedKnowledgeTool }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
+export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs"> & { knowledge?: readonly ProtectedKnowledgeTool[] }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
   const { registrations, adapters } = lambdaExecutables(data);
   return new ProtectedToolGateway({ ...deps, registry: new ToolRegistry([metricsRegistration, ...registrations], [adapter, ...adapters], modelFixtureSchemas, deps.knowledge),
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto } });

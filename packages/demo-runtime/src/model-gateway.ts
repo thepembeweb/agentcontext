@@ -1,3 +1,5 @@
+import { KnowledgeDecisionDto } from "@agentcontext/contracts/knowledge-assistant";
+import { knowledgeRegistrations } from "./knowledge-tools";
 import { InvestigationDecisionDto, PublishedSearchInputDto, PublishedSearchOutputDto } from "@agentcontext/contracts/investigation";
 import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
 import { DefaultModelGateway } from "@agentcontext/application";
@@ -13,9 +15,15 @@ export const modelFixtureSchemas: ModelSchemaRegistry = {
   resolve(reference) {
     if (reference.version === 2 && reference.id === "schema-search-published-input") return PublishedSearchInputDto;
     if (reference.version === 2 && reference.id === "schema-search-published-output") return PublishedSearchOutputDto;
+    for (const op of knowledgeRegistrations) {
+      if (reference.version !== op.tool.version) continue;
+      if (reference.id === op.inputSchema.id) return op.input;
+      if (reference.id === op.outputSchema.id) return op.output;
+    }
     const library = lambdaToolSchema(reference.id, reference.version);
     if (library || reference.version !== 1) return library;
     switch (reference.id) {
+      case "schema-knowledge-decision": return KnowledgeDecisionDto;
       case "schema-investigation-decision": return InvestigationDecisionDto;
       case "schema-lambda-library-ack": return LambdaLibraryAcknowledgementDto;
       case "schema-investigation-findings": return LambdaFindingsDto;

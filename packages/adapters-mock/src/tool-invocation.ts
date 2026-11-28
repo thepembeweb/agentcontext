@@ -91,6 +91,12 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return entry?.record.status === "succeeded" && entry.resultRef === resultRef;
   }
 
+  resultCheckpoint(scope: CheckpointScope, invocationId: string, resultRef: string, hash: string): string | undefined {
+    const entry = this.entry(scope, invocationId);
+    if (entry?.record.argumentsHash === hash && this.canReadResult(scope, invocationId, resultRef)) return entry.record.checkpointId;
+    return undefined;
+  }
+
   async ensureIntent(authority: ToolInvocationAuthority, intent: ToolInvocationIntent): ReturnType<ToolInvocationRepository["ensureIntent"]> {
     const execution = this.deps.execution(authority.scope);
     if (!execution) return { status: "unavailable" };

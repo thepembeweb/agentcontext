@@ -69,6 +69,11 @@ workspace isolation, idempotent starts, conflicting input and protected report r
 Fastify executes the simulated LangGraph investigation. Browser mock returns a labelled
 synthetic replay through the same report contract.
 
+The Knowledge Assistant scenario exercises the authenticated knowledge-question start and protected answer
+routes in both transports. The shared tests cover principal and workspace isolation, CSRF, graph-specific
+result routes and start-key conflicts. Fastify returns actual cited graph evidence. MSW labels its
+single-turn response as a browser replay and returns an empty evidence registry.
+
 Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the
 simulated backend uses HTTP-only session cookies and a local identity file.

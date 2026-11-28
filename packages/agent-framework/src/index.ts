@@ -55,3 +55,4 @@ export async function runRefineryGraph<T>(transition: () => Promise<T>, awaiting
   return state.result;
 }
 export { investigationContext } from "./investigation-plan";
+export { knowledgeContext, citationPointer, logicalKnowledgeQuery } from "./knowledge-plan";

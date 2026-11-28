@@ -23,3 +23,4 @@ M3 introduces ModelGateway, worker/queue/checkpoint/lease ports and tool invocat
 
 ## Conversational Agent Tasks
 See [Agent Tasks and Notifications V1](15-agent-tasks-notifications.md). Eligible agents can create confirmed scheduled, one-time or conditional tasks from chat, using the shared execution runtime and trigger framework. In-app chat and inbox notifications, task lifecycle and management are M5 scope; no M3/M4 expansion.
+M3.11 runs the versioned Knowledge Assistant on the shared compiled graph, with scoped M2 retrieval, exact citation checks, facet-level assessment and fenced protected publication. The implementation document records the input, limits, authority and recovery guarantees. [M3.11 Knowledge Assistant](../docs/milestone-3/m3.11-knowledge-assistant.md)

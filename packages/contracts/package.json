@@ -12,6 +12,7 @@
     "./graph-runtime": "./src/graph-runtime.ts",
     "./execution": "./src/execution.ts",
     "./lambda-tools": "./src/lambda-tools.ts",
+    "./knowledge-assistant": "./src/knowledge-assistant.ts",
     "./investigation": "./src/investigation.ts"
   },
   "scripts": {

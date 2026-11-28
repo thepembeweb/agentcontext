@@ -10,6 +10,6 @@ export function publishedKnowledgeTool(deps: PublishedKnowledgeDependencies) {
     tool: publishedTool, inputSchema: publishedInput, outputSchema: publishedOutput,
     input: PublishedSearchInputDto, output: PublishedSearchOutputDto
   }, {
-    query: args => PublishedSearchInputDto.parse(args).query, citations: value => PublishedSearchOutputDto.parse(value).citations
+    kind: "lexical", query: args => PublishedSearchInputDto.parse(args).query, citations: value => PublishedSearchOutputDto.parse(value).citations
   });
 }

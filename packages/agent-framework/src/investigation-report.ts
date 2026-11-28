@@ -1,4 +1,4 @@
-import { canonicalJson, sha256, type ModelJson, type ModelMessage, type VersionedReference } from "@agentcontext/domain";
+import { canonicalJson, type ModelJson, type ModelMessage, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { InvestigationInputDto, InvestigationReportDto, PublishedSearchOutputDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
 import { LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
@@ -6,50 +6,26 @@ import type { RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import type { GraphRun } from "./checkpoint-saver";
 import { investigationContext, investigationMessages } from "./investigation-plan";
-import { toolContext } from "./tool-node";
+import { verifiedToolEvidence } from "./verified-evidence";
 
 const invalid = (): never => { throw new GraphExecutionError("INVALID_GRAPH_STATE"); };
 type Evidence = InvestigationReport["evidence"][number];
 async function collect(run: GraphRun, gateway: ToolGateway, messages: readonly ModelMessage[], ids: ReadonlyMap<string, string>) {
   const registry = new Map<string, Evidence>();
-  const checkpoints = (await run.graphAccess()).checkpoints();
-  for (const msg of messages) {
-    if (msg.role !== "assistant" || !("toolCalls" in msg)) continue;
-    for (const [ordinal, call] of msg.toolCalls.entries()) {
-      const occurrence = { namespace: "", nodeId: "tools", occurrence: call.modelCallId, ordinal };
-      const intent = await run.toolLedger.recordedIntent(occurrence);
-      const id = ids.get(call.id);
-      const attempt = intent?.attempts.at(-1);
-      if (!id || !intent || intent.occurrence.namespace !== occurrence.namespace || intent.occurrence.nodeId !== occurrence.nodeId ||
-        intent.occurrence.occurrence !== occurrence.occurrence || intent.occurrence.ordinal !== ordinal ||
-        intent.proposal?.modelCallId !== call.modelCallId || intent.status !== "succeeded" || intent.proposal?.proposalId !== call.id ||
-        intent.tool.id !== call.tool.id || intent.tool.version !== call.tool.version || registry.has(id) ||
-        attempt?.evidence?.effect !== "completed") return invalid();
-      const linked = checkpoints.some(cp => cp.parentId === intent.checkpointId &&
-        cp.invocationResults?.some(link => link.invocationId === intent.invocationId && link.attemptId === attempt.attemptId));
-      if (!linked || attempt.invocationId !== intent.invocationId || intent.organisationId !== run.execution.organisationId ||
-        intent.workspaceId !== run.execution.workspaceId || intent.principalId !== run.execution.principalId ||
-        intent.graph.id !== run.execution.compositionSnapshot.graph.id || intent.graph.version !== run.execution.compositionSnapshot.graph.version ||
-        !run.execution.compositionSnapshot.tools.some(b => b.tool.id === call.tool.id && b.tool.version === call.tool.version) ||
-        await sha256(canonicalJson(call.arguments)) !== intent.argumentsHash || intent.executionId !== run.execution.id ||
-        intent.simulationGeneration !== run.execution.simulationGeneration) return invalid();
-      const resultRef = "tool:" + attempt.attemptId;
-      const value = await gateway.retrieve(await toolContext(run), intent.invocationId, resultRef);
-      const message = messages.find(m => m.role === "tool" && m.toolCallId === call.id);
-      if (message?.role !== "tool" || canonicalJson(message.value) !== canonicalJson(value)) return invalid();
-      const base = { id, tool: intent.tool, invocationId: intent.invocationId, attemptId: attempt.attemptId, resultRef };
-      const op = operational(intent.tool, value);
-      if (op && (op.observedAt !== run.execution.createdAt || op.tool.id !== call.tool.id || op.tool.version !== call.tool.version ||
-        ("resource" in op && (op.resource.resourceId !== intent.resource?.id || op.resource.region !== intent.resource.region ||
-          op.resource.resourceId !== call.arguments.resourceId || op.resource.region !== call.arguments.region)) ||
-        ("window" in op && canonicalJson(op.window) !== canonicalJson(call.arguments.window!)) ||
-        ("metric" in op && (op.metric !== call.arguments.metric || op.statistic !== call.arguments.statistic ||
-          op.periodSeconds !== call.arguments.periodSeconds)))) return invalid();
-      registry.set(id, {
-        ...base, dataset: op?.dataset ?? null, resource: op && "resource" in op ? op.resource : null,
-        window: op && "window" in op ? op.window : null
-      });
-    }
+  for await (const { base, value, call, intent } of verifiedToolEvidence(run,gateway,messages)) {
+    const id = ids.get(call.id);
+    if (!id || registry.has(id)) return invalid();
+    const op = operational(intent.tool, value);
+    if (op && (op.observedAt !== run.execution.createdAt || op.tool.id !== call.tool.id || op.tool.version !== call.tool.version ||
+      ("resource" in op && (op.resource.resourceId !== intent.resource?.id || op.resource.region !== intent.resource.region ||
+        op.resource.resourceId !== call.arguments.resourceId || op.resource.region !== call.arguments.region)) ||
+      ("window" in op && canonicalJson(op.window) !== canonicalJson(call.arguments.window!)) ||
+      ("metric" in op && (op.metric !== call.arguments.metric || op.statistic !== call.arguments.statistic ||
+        op.periodSeconds !== call.arguments.periodSeconds)))) return invalid();
+    registry.set(id, {
+      ...base, id, dataset: op?.dataset ?? null, resource: op && "resource" in op ? op.resource : null,
+      window: op && "window" in op ? op.window : null
+    });
   }
   return [...registry.values()];
 }

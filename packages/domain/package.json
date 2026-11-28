@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./knowledge-assistant": "./src/knowledge-assistant.ts",
     "./execution": "./src/execution.ts",
     "./tool-gateway": "./src/tool-gateway.ts"
   },

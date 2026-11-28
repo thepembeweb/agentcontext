@@ -4,6 +4,7 @@ import type { ProtectedToolResult, ToolResultStore } from "@agentcontext/ports/e
 const scope = (e: ExecutionRecord) => JSON.stringify([e.organisationId, e.workspaceId, e.principalId, e.id, e.simulationGeneration]);
 
 interface Dependency {
+  invocationId: string;
   current(time: number): boolean;
   refresh?: (() => Promise<(time: number) => boolean>) | undefined;
 }
@@ -26,10 +27,18 @@ export class InMemoryToolResults implements ToolResultStore {
   get(e: ExecutionRecord, id: string, ref: string) {
     return structuredClone(this.content.get(JSON.stringify([scope(e), id, ref])) ?? null);
   }
-  depend(e: ExecutionRecord, ref: string, current: (time: number) => boolean, refresh?: Dependency["refresh"]) {
+  consumed(e: ExecutionRecord) {
+    const entries = [];
+    for (const [ref, dependency] of this.dependencies.get(scope(e)) ?? []) {
+      const result = this.get(e, dependency.invocationId, ref);
+      if (result) entries.push({ invocationId: dependency.invocationId, ref, result });
+    }
+    return entries;
+  }
+  depend(e: ExecutionRecord, invocationId: string, ref: string, current: (time: number) => boolean, refresh?: Dependency["refresh"]) {
     const key = scope(e);
     const proofs = this.dependencies.get(key) ?? new Map();
-    proofs.set(ref, { current, refresh });
+    proofs.set(ref, { invocationId, current, refresh });
     this.dependencies.set(key, proofs);
   }
   async refresh(e: ExecutionRecord, time: number) {
