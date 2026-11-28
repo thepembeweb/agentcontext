@@ -92,7 +92,11 @@ function OpenReview({ client, ws }: ReviewProps) {
     setBusy(false);
     setError(null);
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 3000);
+    const timer = window.setInterval(() => {
+      // A slow authorised pair may still finish. Hide the older display while it is outstanding.
+      if (read) publish(empty);
+      else void refresh();
+    }, 3000);
     window.addEventListener("focus", refresh);
     return () => {
       epoch.abort();

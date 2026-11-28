@@ -81,6 +81,20 @@ test("approval disclosure invalidates both reads on " + failed, async ({ page },
   } finally { await cleanup(page); }
 });
 
+test("approval disclosure permits a slow current refresh to finish across polling intervals", async ({ page }, info) => {
+  await setup(page, info); await installBarriers(page);
+  try {
+    await review(page);
+    await arm(page, "approvalList", "list"); await arm(page, "approvalDetail", "detail"); await focus(page);
+    await entered(page, "list"); await entered(page, "detail");
+    await page.clock.fastForward(6500);
+    await expect(preview(page)).toHaveCount(0);
+    expect(await aborted(page, "detail")).toBe(false);
+    await release(page, "list", "success"); await expect(preview(page)).toHaveCount(0);
+    await release(page, "detail", "success"); await expect(preview(page)).toContainText("lambda-list@2");
+  } finally { await cleanup(page); }
+});
+
 for (const change of ["close", "workspace", "identity", "reset", "selection"] as const)
 test("approval disclosure fences a delayed preview across " + change, async ({ page, request }, info) => {
   await setup(page, info);
