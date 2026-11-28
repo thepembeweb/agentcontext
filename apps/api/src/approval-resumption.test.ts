@@ -198,9 +198,10 @@ it.each(["audit", "claim", "claimed before issue", "lost acknowledgement"] as co
   });
 
 
+for (const phase of ["pending", "approved"] as const)
 it.each(["membership", "account", "agent", "shared skill", "private skill", "tool", "new deny", "retired rule", "changed obligation",
   "reviewer role", "reviewer removed", "share", "resource", "late expiry", "deadline"] as const)(
-  "withholds the actual governed read after approval loses %s", async fault => {
+  phase + " approval withholds the actual governed read after losing %s", async fault => {
     let privateId = "";
     const f = await journey("lambda", fault === "private skill" ? { configure: async state => {
       const skill = await state.management.saveSkill(owner, workspace, privateDraft);
@@ -210,8 +211,8 @@ it.each(["membership", "account", "agent", "shared skill", "private skill", "too
         skill: { id: privateId, version: 1 } });
     } } : fault === "account" ? { principal: "user-alex" } : {});
     await f.process();
-    const ref = waiting(f);
-    await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current);
+    const ref = waiting(f), suspended = (await f.inspect())!;
+    if (phase === "approved") await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current);
     const change = async () => {
       switch (fault) {
         case "membership": return f.state.workspaces.removeMember(reviewer, workspace, "membership-workspace-platform-daniel");
@@ -246,6 +247,14 @@ it.each(["membership", "account", "agent", "shared skill", "private skill", "too
       }
     };
     await change();
+    if (phase === "pending" && !["deadline", "late expiry", "new deny", "retired rule", "changed obligation"].includes(fault)) {
+      expect(await f.state.approvals.pendingAuthority(suspended, ref)).toBe("authority-unavailable");
+      expect(await f.state.reconcileApprovals()).toBe(800);
+      expect(waiting(f)).toEqual(ref);
+      expect(await f.inspect()).toMatchObject({ status: "waiting-human", revision: suspended.revision, budget: suspended.budget, startedAt: suspended.startedAt });
+      await expect(f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current)).rejects.toThrow();
+      f.advance(800);
+    }
     await f.state.reconcileApprovals(); await f.process();
     expect(await f.inspect()).toMatchObject({ status: "failed" });
     expect(await f.issueCount()).toBe(0);
@@ -253,22 +262,30 @@ it.each(["membership", "account", "agent", "shared skill", "private skill", "too
     expect((await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "approval:consumed")).toHaveLength(0);
   });
 
-it("rejects an expired Independent connector session at resume", async () => {
+it.each(["pending", "approved"] as const)("rejects an expired Independent connector session while %s", async phase => {
   const f = await batch({ first: "single-tool", independent: true, sessionRemainingMs: 10 });
   await f.process();
   const ref = waiting(f);
-  await f.state.approvals.resolve(owner, workspace, ref.approvalId, accept, current);
+  if (phase === "approved") await f.state.approvals.resolve(owner, workspace, ref.approvalId, accept, current);
   f.advance(10);
+  if (phase === "pending") {
+    expect(await f.state.approvals.pendingAuthority((await f.inspect())!, ref)).toBe("authority-unavailable");
+    await f.state.reconcileApprovals();
+    expect(waiting(f)).toEqual(ref);
+    f.advance(f.record.effectiveLimits.maxDurationMs - 10);
+  }
   await f.state.reconcileApprovals(); await f.process();
   expect((await f.inspect())?.status).toBe("failed");
   expect(f.adapter.dispatchCount).toBe(0);
 });
 
-it.each(["document", "source", "archived citation"] as const)("withholds approved exact retrieval after losing %s", async fault => {
+for (const phase of ["pending", "approved"] as const)
+it.each(["document", "source", "archived citation"] as const)("withholds " + phase + " exact retrieval after losing %s", async fault => {
   const f = await journey("knowledge", { question: "Why was the journal selected?" });
   await f.process();
   const ref = waiting(f);
-  const detail = await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current);
+  const detail = phase === "approved" ? await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current) :
+    await f.state.approvals.detail(reviewer, workspace, ref.approvalId, current);
   const p = detail.data.preview;
   if (p.operation !== "exact-citation@2") throw new Error("Expected exact citation");
   const { workspaceId, documentId } = p.citation, doc = await f.state.knowledge.getDocument(reviewer, workspaceId, documentId);
@@ -276,6 +293,11 @@ it.each(["document", "source", "archived citation"] as const)("withholds approve
   else await f.state.resourceGrants.add(reviewer, workspaceId, { subjectType: "user", subjectId: owner.principalId, effect: "deny", expiresAt: null,
     resourceType: fault === "source" ? "knowledge-source" : "knowledge-document", resourceId: fault === "source" ? doc.refinerySource!.sourceId : documentId,
     actions: ["knowledge:read"] });
+  if (phase === "pending") {
+    expect(await f.state.approvals.pendingAuthority((await f.inspect())!, ref)).toBe("authority-unavailable");
+    await f.state.reconcileApprovals(); expect(waiting(f)).toEqual(ref);
+    f.advance(800);
+  }
   await f.state.reconcileApprovals(); await f.process();
   expect((await f.inspect())?.status).toBe("failed");
   expect(await f.issueCount()).toBe(0);

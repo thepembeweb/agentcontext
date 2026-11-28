@@ -1,6 +1,6 @@
 import type { AuditService } from "./audit";
 import { executionFailure, recordExecutionTransition } from "./execution-worker";
-import type { HumanApprovals } from "./human-approvals";
+import { approvalAuthorityUnavailable, type HumanApprovals } from "./human-approvals";
 import type { ApprovalStatus, ApprovalSuspension } from "@agentcontext/domain";
 import type { ExecutionRecord, ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
 import type { Clock } from "@agentcontext/ports";
@@ -8,7 +8,9 @@ import type { ExecutionMutationResult, ExecutionQueue } from "@agentcontext/port
 
 interface SuspensionRepository {
   findById(id: string): Promise<ExecutionRecord | null>;
+  hasWaitingApprovals(): boolean;
   waitingApprovals(): { execution: ExecutionRecord; ref: ApprovalSuspension }[];
+  inspectSuspension(execution: ExecutionRecord, ref: ApprovalSuspension): { status: ApprovalStatus; expiresAt: string } | null;
   resolveSuspension(execution: ExecutionRecord, ref: ApprovalSuspension, status: ApprovalStatus | null, authorise: (time: number) => boolean,
     failure?: Extract<ExecutionTerminalOutcome, { status: "failed" }>): ExecutionMutationResult;
 }
@@ -25,41 +27,60 @@ export class ApprovalReconciler {
     return this.active ??= this.reconcile().finally(() => { delete this.active; });
   }
 
+  private async assess(execution: ExecutionRecord, ref: ApprovalSuspension): Promise<number> {
+    const state = this.repo.inspectSuspension(execution, ref);
+    let current = (_time: number) => false;
+    let failure: Extract<ExecutionTerminalOutcome, { status: "failed" }> | undefined;
+    if (!state) failure = executionFailure("INCOMPATIBLE_CHECKPOINT");
+    else if (state.status === "pending") {
+      const authority = await this.approvals.pendingAuthority(execution, ref);
+      const interval = authority === "authority-unavailable" ? 2000 : 1000;
+      return Math.max(1, Math.min(interval, Date.parse(state.expiresAt) - this.clock.now().getTime()));
+    } else if (state.status === "approved") {
+      try { current = await this.approvals.resumeAuthority(execution, ref); }
+      catch (error) { if (!approvalAuthorityUnavailable(error)) throw error; }
+      if (!current(this.clock.now().getTime())) failure = executionFailure("AUTHORIZATION_REVOKED");
+    } else {
+      await this.approvals.materialiseWaiting(execution, ref);
+      failure = executionFailure(state.status === "expired" ? "APPROVAL_EXPIRED" :
+        state.status === "denied" ? "APPROVAL_DENIED" : "APPROVAL_INVALIDATED");
+    }
+    const result = this.repo.resolveSuspension(execution, ref, state?.status ?? null, current, failure);
+    if (result.status === "updated") {
+      if (result.execution.status === "queued") this.unpublished.set(execution.id, execution.simulationGeneration);
+      await recordExecutionTransition(this.audit, result.execution);
+    }
+    return 1000;
+  }
+
   private async reconcile(): Promise<number | null> {
     if (!this.current()) return null;
     let next: number | null = null;
-    for (const { execution, ref } of this.repo.waitingApprovals()) {
-      const state = this.approvals.suspensionState(execution, ref);
-      if (!state) {
-        const rejected = this.repo.resolveSuspension(execution, ref, null, () => false, executionFailure("APPROVAL_INVALIDATED"));
-        if (rejected.status === "updated") await recordExecutionTransition(this.audit, rejected.execution);
-        continue;
+    try {
+      for (const { execution, ref } of this.repo.waitingApprovals()) {
+        let delay = 1000;
+        try { delay = await this.assess(execution, ref); }
+        catch { /* An unreadable dependency or failed audit is retryable. Continue the batch. */ }
+        next = Math.min(next ?? delay, delay);
       }
-      next = Math.min(next ?? 1000, 1000);
-      if (state.status === "pending") {
-        next = Math.min(next, Math.max(1, Date.parse(state.expiresAt) - this.clock.now().getTime()));
-        continue;
-      }
-      let current = (_time: number) => false;
-      if (state.status === "approved") {
-        try { current = await this.approvals.resumeAuthority(execution, ref); } catch { /* Fail closed at the waiting revision. */ }
-      } else await this.approvals.materialiseWaiting(execution, ref);
-      const code = state.status === "approved" ? "AUTHORIZATION_REVOKED" : state.status === "expired" ? "APPROVAL_EXPIRED" :
-        state.status === "denied" ? "APPROVAL_DENIED" : "APPROVAL_INVALIDATED";
-      const eligible = state.status === "approved" && current(this.clock.now().getTime());
-      const result = this.repo.resolveSuspension(execution, ref, state.status, current, eligible ? undefined : executionFailure(code));
-      if (result.status === "updated") {
-        if (result.execution.status === "queued") this.unpublished.set(execution.id, execution.simulationGeneration);
-        await recordExecutionTransition(this.audit, result.execution);
-      }
-    }
-    for (const [executionId, simulationGeneration] of [...this.unpublished].slice(0, 32)) {
+      if (next === null && this.repo.hasWaitingApprovals()) next = 1000;
+    } catch { next = 1000; } // A failed listing must still allow publication and ordinary queue work.
+    const pending = this.unpublished.entries();
+    const count = Math.min(32, this.unpublished.size);
+    for (let index = 0; index < count; index++) {
+      const [executionId, simulationGeneration] = pending.next().value!;
       if (!this.current()) return null;
       try {
-        if ((await this.repo.findById(executionId))?.status === "queued") await this.queue.enqueue({ executionId, simulationGeneration });
+        const execution = await this.repo.findById(executionId);
+        if (execution?.status === "queued" && execution.simulationGeneration === simulationGeneration) {
+          await this.queue.enqueue({ executionId, simulationGeneration });
+        }
         this.unpublished.delete(executionId);
-      } catch { return 50; }
+      } catch {
+        this.unpublished.delete(executionId);
+        this.unpublished.set(executionId, simulationGeneration);
+      }
     }
-    return this.unpublished.size ? 50 : next;
+    return this.unpublished.size ? Math.min(next ?? 250, 250) : next;
   }
 }

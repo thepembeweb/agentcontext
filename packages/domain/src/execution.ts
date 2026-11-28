@@ -39,7 +39,7 @@ export type ExecutionStatus = (typeof ExecutionStatuses)[number];
 export type ExecutionFailureCode = (typeof ExecutionFailureCodes)[number];
 
 export class GraphExecutionError extends Error {
-  constructor(readonly code: ExecutionFailureCode) { super(code); }
+  constructor(readonly code: ExecutionFailureCode, options?: ErrorOptions) { super(code, options); }
 }
 
 export function isSuccessfulExecutionAdvance(status: ExecutionStatus): boolean {

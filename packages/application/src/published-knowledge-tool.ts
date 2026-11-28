@@ -94,7 +94,7 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         }
         const retention = historical || decode.kind === "exact" ? "historical" : decode.kind === "search" ? "searchable" : "published";
         return time => sources.every(current => current()) && proofs.every(p => deps.current(p, time)) && citations.every(c => deps.retained(c, retention));
-      } catch { throw new ToolGatewayError("RESULT_ACCESS"); }
+      } catch (cause) { throw new ToolGatewayError("RESULT_ACCESS", undefined, { cause }); }
     }
   };
 }

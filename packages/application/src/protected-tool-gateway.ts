@@ -113,7 +113,7 @@ export class ProtectedToolGateway implements ToolGateway {
       type: "agent" | "tool" | "connector", id: string) => {
       try { return await this.deps.iam.requireForWrite({ workspaceId, organisationId, principalId,
         requestId: e.correlationId, action, resource: { type, id, workspaceId } }); }
-      catch { throw new ToolGatewayError(type === "connector" ? "CONNECTOR_PERMISSION" : "TOOL_PERMISSION"); }
+      catch (cause) { throw new ToolGatewayError(type === "connector" ? "CONNECTOR_PERMISSION" : "TOOL_PERMISSION", undefined, { cause }); }
     };
     const proofs = [await getProof(review ? "agent:read" : "agent:execute", "agent", e.agentProfileId)];
     if (discovery) proofs.push(await getProof("tool:read", "tool", def.id));

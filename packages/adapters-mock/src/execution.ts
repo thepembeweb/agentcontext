@@ -110,6 +110,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     interrupt?(value: ModelJson): ApprovalSuspension | null;
+    validSuspendedProposal?(checkpoint: ExecutionCheckpoint, execution: ExecutionRecord, invocation: import("@agentcontext/domain/execution").ToolInvocationRecord): boolean;
     approvalState?(execution: ExecutionRecord, ref: ApprovalSuspension): { status: ApprovalStatus; expiresAt: string } | null;
     syntheticWriteEffects?: boolean;
     validateResult?: (value: ModelJson, execution: ExecutionRecord, input: ModelJson | undefined,
@@ -214,16 +215,44 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     return ref;
   }
 
+  /** A missing or incompatible persisted link is permanent. Storage/evaluation exceptions propagate for retry. */
+  inspectSuspension(execution: ExecutionRecord, ref: ApprovalSuspension) {
+    const chain = this.checkpoints.get(execution.id)?.get("");
+    const checkpoint = chain?.history.at(-1);
+    const indexed = checkpoint && chain?.byId.get(checkpoint.id);
+    if (!checkpoint || !indexed || checkpoint.id !== ref.checkpointId || indexed.record !== checkpoint ||
+        checkpoint.executionId !== execution.id || checkpoint.threadId !== execution.id || checkpoint.namespace !== "" ||
+        checkpoint.workspaceId !== execution.workspaceId || checkpoint.organisationId !== execution.organisationId ||
+        checkpoint.simulationGeneration !== execution.simulationGeneration || checkpoint.formatVersion !== 1 ||
+        canonicalContent(checkpoint.graph) !== canonicalContent(execution.compositionSnapshot.graph)) return null;
+    const { id, namespace, parentId, formatVersion, graph, state, pendingWrites, invocationResults } = checkpoint;
+    if (indexed.content !== canonicalContent({ id, namespace, parentId, formatVersion, graph, state, pendingWrites, invocationResults })) return null;
+    try {
+      if (canonicalContent(this.nativeInterrupt(execution)) !== canonicalContent(ref)) return null;
+    } catch (error) {
+      if (error instanceof GraphExecutionError && error.code === "INCOMPATIBLE_CHECKPOINT") return null;
+      throw error;
+    }
+    const intent = this.invocationState.approvalIntent({ ...execution, executionId: execution.id }, ref.invocationId);
+    if (!intent || !this.deps.validSuspendedProposal?.(checkpoint, execution, intent.invocation)) return null;
+    return this.deps.approvalState?.(execution, ref) ?? null;
+  }
+
   waitingApprovals() {
     const rows = [];
-    for (const [id, ref] of this.waiting) {
-      rows.push({ execution: this.view(this.executions.get(id)!), ref: copy(ref) });
-      if (rows.length === 32) break;
+    const entries = this.waiting.entries();
+    for (let remaining = Math.min(32, this.waiting.size); remaining > 0; remaining--) {
+      const [id, ref] = entries.next().value!;
+      const execution = this.executions.get(id);
+      if (execution) rows.push({ execution: this.view(execution), ref: copy(ref) });
+      else this.waiting.delete(id);
     }
     // Rotate a bounded batch so pending humans never starve other suspended executions.
     for (const { execution, ref } of rows) { this.waiting.delete(execution.id); this.waiting.set(execution.id, ref); }
     return rows;
   }
+
+  hasWaitingApprovals() { return this.waiting.size > 0; }
 
   approvalEvent(row: import("@agentcontext/domain").HumanApproval, at: string) {
     const type = ({ pending: "approval-requested", approved: "approval-approved", denied: "approval-denied", expired: "approval-expired",
@@ -234,17 +263,21 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   resolveSuspension(e: ExecutionRecord, ref: ApprovalSuspension, expected: ApprovalStatus | null, authorise: (time: number) => boolean,
     failure?: Extract<ExecutionTerminalOutcome, {status:"failed"}>): ExecutionMutationResult {
     const current = this.executions.get(e.id), time = this.now();
-    if (!current || current !== this.inCheckpointScope({ ...e, executionId: e.id }) || current.revision !== e.revision ||
-        current.status !== "waiting-human" || current.cancellationRequestedAt || this.activeLease(e.id, time) ||
-        canonicalContent(this.waiting.get(e.id)) !== canonicalContent(ref)) return { status: "stale" };
+    const registered = this.waiting.get(e.id);
+    if (!current || !registered || canonicalContent(registered) !== canonicalContent(ref)) return { status: "stale" };
+    const stillWaiting = () => current === this.inCheckpointScope({ ...e, executionId: e.id }) &&
+      this.waiting.get(e.id) === registered && current.revision === e.revision && current.status === "waiting-human" &&
+      !current.cancellationRequestedAt && !this.activeLease(e.id, this.now());
+    if (!stillWaiting()) return { status: "stale" };
     const check = () => {
       const at = this.now();
-      const state = this.deps.approvalState?.(current, ref);
-      if (this.executions.get(e.id) !== current || (state?.status ?? null) !== expected) return { status: "stale" } as const;
-      if (!failure && (canonicalContent(this.nativeInterrupt(current)) !== canonicalContent(ref) || state?.status !== "approved" || at >= Date.parse(state.expiresAt) || this.deadlineElapsed(current, at) || !authorise(at))) {
+      const state = this.inspectSuspension(current, ref);
+      if ((state?.status ?? null) !== expected) return { status: "stale" } as const;
+      if ((!state) !== (failure?.code === "INCOMPATIBLE_CHECKPOINT")) return { status: "invalid_transition" } as const;
+      if (!failure && (state?.status !== "approved" || at >= Date.parse(state.expiresAt) || this.deadlineElapsed(current, at) || !authorise(at))) {
         return { status: "stale_authorisation" } as const;
       }
-      return null;
+      return stillWaiting() ? null : { status: "stale" } as const;
     };
     const updated = transitionExecutionRecord(current, failure ? "failed" : "queued", new Date(time).toISOString(), failure ?? null);
     const result = this.storeTransition(updated, check);
@@ -295,7 +328,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
           const latest = this.checkpoints.get(current.id)?.get("")?.history.at(-1);
           const native = latest && this.graphWrites.has(JSON.stringify([current.id, current.simulationGeneration, latest.id]));
           if ((native || ref || command.suspension) && (!ref || !command.suspension || canonicalContent(ref) !== canonicalContent(command.suspension) ||
-              !this.deps.approvalState?.(current, ref))) return { status: "invalid_transition" };
+              !this.inspectSuspension(current, ref))) return { status: "invalid_transition" };
         }
         return unresolved ? { status: "invocation_unresolved" } : null;
       };

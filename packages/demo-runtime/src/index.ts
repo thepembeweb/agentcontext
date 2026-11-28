@@ -1,5 +1,6 @@
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
+import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
@@ -278,6 +279,17 @@ async function buildState(
     interrupt: value => {
       const parsed = NativeApprovalInterruptDto.safeParse(value);
       return parsed.success ? parsed.data.value : null;
+    },
+    validSuspendedProposal(checkpoint, e, invocation) {
+      const envelope = NativeGraphEnvelopeDto.safeParse(checkpoint.state);
+      if (!envelope.success || envelope.data.checkpoint.id !== checkpoint.id) return false;
+      const state = RuntimeGraphStateDto.safeParse(envelope.data.checkpoint.channel_values.data);
+      if (!state.success || state.data.finished || state.data.executionId !== e.id ||
+          state.data.graph.id !== checkpoint.graph.id || state.data.graph.version !== checkpoint.graph.version ||
+          state.data.outcome?.kind !== "tool-calls") return false;
+      const occurrence = invocation.occurrence, call = state.data.outcome.calls[occurrence.ordinal];
+      return occurrence.namespace === "" && occurrence.nodeId === "tools" && occurrence.occurrence === "turn-" + state.data.turn &&
+        call?.tool.id === invocation.tool.id && call.tool.version === invocation.tool.version;
     },
     approvalState: (e, ref) => approvals.suspensionState(e, ref),
     validateResult(value, execution, input, linked) {
