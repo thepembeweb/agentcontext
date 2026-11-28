@@ -44,10 +44,20 @@ export interface CurrentToolConnectors extends CompositionConnectorDirectory {
   revision(): number;
   syntheticConnection(connectorId: string): boolean;
 }
+/** Internal knowledge reads derive their entire target from the execution's immutable scopes. */
+export interface ProtectedKnowledgeTool {
+  readonly tool: VersionedReference;
+  readonly inputSchema: VersionedReference;
+  readonly outputSchema: VersionedReference;
+  readonly input: ModelSchema;
+  readonly output: ModelSchema;
+  read(execution: ExecutionRecord, args: ModelJsonObject): Promise<unknown>;
+  authorise(execution: ExecutionRecord, value?: ModelJson, historical?: boolean): Promise<(time: number) => boolean>;
+}
 export interface ProtectedToolResult {
   readonly tool: VersionedReference;
-  readonly connectorId: string;
-  readonly resource: ToolResource;
+  readonly connectorId: string | null;
+  readonly resource: ToolInvocationInput["resource"];
   readonly attemptId: string;
   readonly value: ModelJson;
 }
@@ -55,6 +65,7 @@ export interface ToolResultStore {
   claim(execution: ExecutionRecord, receipt: ToolAttemptReceipt): boolean;
   put(execution: ExecutionRecord, invocationId: string, ref: string, result: ProtectedToolResult): void;
   get(execution: ExecutionRecord, invocationId: string, ref: string): ProtectedToolResult | null;
-  depend(execution: ExecutionRecord, ref: string, current: (time: number) => boolean): void;
+  depend(execution: ExecutionRecord, ref: string, current: (time: number) => boolean,
+    refresh?: () => Promise<(time: number) => boolean>): void;
   current(execution: ExecutionRecord, time: number): boolean;
 }

@@ -12,6 +12,8 @@ export interface RetrievalInput {
   strategy: "lexical" | "vector" | "hybrid";
   topK: number;
   collectionIds?: string[] | undefined;
+  /** Trusted execution scope, never populated from transport filters. */
+  documentScope?: (document: KnowledgeDocument) => boolean;
   tags?: string[] | undefined;
   rerank?: boolean | undefined;
 }
@@ -303,7 +305,7 @@ export class RetrievalService {
 
   private async rank(workspaceId: string, candidates: EligibleCandidates, input: RetrievalInput): Promise<RankedSearch> {
     const searchable = candidates.documents.filter((document) => document.status !== "archived" && document.archivedAt === null &&
-      document.searchableRevisionId !== null &&
+      document.searchableRevisionId !== null && (!input.documentScope || input.documentScope(document)) &&
       (!input.collectionIds?.length || input.collectionIds.includes(document.collectionId)) &&
       (!input.tags?.length || input.tags.every((tag) =>
         document.tags.some((documentTag) => documentTag.toLowerCase() === tag.toLowerCase()))));

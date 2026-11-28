@@ -1,7 +1,7 @@
 import type { ToolDefinition, VersionedReference } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { ModelSchemaRegistry } from "@agentcontext/ports";
-import type { ExecutableTool, ReadToolAdapter } from "@agentcontext/ports/execution";
+import type { ExecutableTool, ProtectedKnowledgeTool, ReadToolAdapter } from "@agentcontext/ports/execution";
 
 const key = (ref: VersionedReference) => JSON.stringify([ref.id, ref.version]);
 export const sameToolVersion = (a: VersionedReference, b: VersionedReference) => a.id === b.id && a.version === b.version;
@@ -9,15 +9,28 @@ export const sameToolVersion = (a: VersionedReference, b: VersionedReference) =>
 export class ToolRegistry {
   private readonly entries = new Map<string, ExecutableTool>();
   private readonly adapters = new Map<string, ReadToolAdapter>();
-  constructor(entries: readonly ExecutableTool[], adapters: readonly ReadToolAdapter[], private readonly schemas: ModelSchemaRegistry) {
+  constructor(entries: readonly ExecutableTool[], adapters: readonly ReadToolAdapter[], private readonly schemas: ModelSchemaRegistry,
+    private readonly knowledge?: ProtectedKnowledgeTool) {
     for (const adapter of adapters) {
       if (this.adapters.has(adapter.id)) throw new Error("Duplicate tool adapter");
       this.adapters.set(adapter.id, adapter);
     }
     for (const entry of entries) {
+      if (this.isInternal(entry.tool)) throw new Error("Duplicate internal tool registration");
       if (this.entries.has(key(entry.tool))) throw new Error("Duplicate executable tool");
       this.entries.set(key(entry.tool), entry);
     }
+  }
+  isInternal(tool: VersionedReference) { return !!this.knowledge && sameToolVersion(this.knowledge.tool, tool); }
+  internal(def: ToolDefinition) {
+    const op = this.knowledge;
+    if (!op || !sameToolVersion(def, op.tool)) return null;
+    if (def.status !== "active" || def.sideEffect !== "read-only" || def.connectorRequirement ||
+        def.capabilities.length !== 1 || def.capabilities[0] !== "knowledge" ||
+        !sameToolVersion(def.inputSchema, op.inputSchema) || !sameToolVersion(def.outputSchema, op.outputSchema)) {
+      throw new ToolGatewayError("CAPABILITY_SCOPE");
+    }
+    return op;
   }
   entry(tool: VersionedReference) {
     const registration = this.entries.get(key(tool));

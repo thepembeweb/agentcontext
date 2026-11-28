@@ -59,6 +59,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     knowledge: async () => (await runtime).state.knowledge,
     publication: async () => (await runtime).state.publication,
     sources: async () => (await runtime).state.sources,
+    investigationContext: async () => (await runtime).state.investigationContext(),
     awsContext: async () => {
       const { awsConnectors, authentication } = (await runtime).state;
       return { service: awsConnectors, authentication };

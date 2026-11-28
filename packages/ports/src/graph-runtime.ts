@@ -14,6 +14,8 @@ export interface GraphPendingWrite {
 /** Worker-owned root namespace. Every method checks scope and authority synchronously at use. */
 export interface ExecutionGraphAccess {
   check(): void;
+  protectedInput(): ModelJson | null;
+  stageResult(value: ModelJson): void;
   /** Sample the exclusive UTC deadline and remaining duration at the authoritative fence/IAM check. */
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
@@ -35,9 +37,9 @@ export interface ToolGatewayContext {
 }
 
 export interface ToolGateway {
-  selectResource(context: ToolGatewayContext, tool: VersionedReference, args: ModelJsonObject): Promise<NonNullable<ToolInvocationInput["resource"]>>;
+  selectResource(context: ToolGatewayContext, tool: VersionedReference, args: ModelJsonObject): Promise<ToolInvocationInput["resource"]>;
   supports(tool: ToolDefinition): boolean;
-  eligible(context: ToolGatewayContext, tool: VersionedReference): Promise<boolean>;
+  eligible(context: ToolGatewayContext, tool: VersionedReference, targets?: readonly import("@agentcontext/domain/execution").ToolResourceIdentity[]): Promise<boolean>;
   dispatch(context: ToolGatewayContext, request: {
     readonly tool: VersionedReference; readonly arguments: ModelJsonObject; readonly resource: ToolInvocationInput["resource"];
     readonly receipt: ToolAttemptReceipt; readonly idempotencyKey: string;

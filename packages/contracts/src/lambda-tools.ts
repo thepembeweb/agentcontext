@@ -133,4 +133,5 @@ export const LambdaLogsOutputDto = evidence.merge(logObservation).extend({
       (!prior || prior.timestamp < item.timestamp || (prior.timestamp === item.timestamp && prior.eventId < item.eventId));
   })) ctx.addIssue({ code: "custom", path: ["events"], message: "Log events must be ordered and inside the requested window" });
 });
+export { absolute as LambdaWindowDto, coverage as LambdaCoverageDto, identity as LambdaResourceDto, point as LambdaPointDto };
 export const LambdaLibraryAcknowledgementDto = z.object({ complete: z.literal(true) }).strict();

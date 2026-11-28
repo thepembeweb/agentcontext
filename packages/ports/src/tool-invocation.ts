@@ -45,6 +45,7 @@ export interface ToolInvocationRepository {
 }
 
 export interface ExecutionToolLedger {
+  invocationBudget(): Promise<ToolInvocationBudget | null>;
   recordedIntent(occurrence: ToolOccurrence): Promise<ToolInvocationRecord | null>;
   ensureIntent(input: unknown): Promise<ToolIntentResult>;
   admitAttempt(invocationId: string, expectedRevision: number): Promise<ToolDispatchResult>;

@@ -1,6 +1,9 @@
+import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
+import { InvestigationReportDto } from "./investigation";
 import { initContract } from "@ts-rest/core";
 import { z } from "zod";
-import { AgentArchetypes, AgentStatuses, DemoPrincipals } from "@agentcontext/domain";
+import { DemoPrincipals } from "@agentcontext/domain";
+import { AgentArchetype, AgentStatus } from "./agent-composition";
 import {
   AddMemberInput, AddMemberResponse, AuthSessionResponse, ChangePasswordInput, CreateWorkspaceInput,
   AuditEventResponse, AuditEventsResponse, AuditQuery, CreateGrantInput, CurrentUserResponse, DecisionResponse,
@@ -37,8 +40,7 @@ export * from "./knowledge-resources";
 export * from "./aws-connector";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
 
-export const AgentArchetype = z.enum(AgentArchetypes);
-export const AgentStatus = z.enum(AgentStatuses);
+export { AgentArchetype, AgentStatus };
 export const DemoPrincipalSchema = z.enum(DemoPrincipals);
 
 export const AgentDto = z.object({
@@ -72,7 +74,7 @@ export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
 export const DemoScenarioId = z.enum([
   "healthy", "new-organisation", "restricted-user", "suspended-account",
-  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure"
+  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation"
 ]);
 export const DemoScenario = z.object({
   id: DemoScenarioId, name: z.string().min(1), description: z.string().min(1)
@@ -619,6 +621,23 @@ const existingContract = c.router({
     },
     summary: "Reset deterministic demo state"
   },
+});
+
+const investigationContract = c.router({
+  startInvestigation: {
+    method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
+    body: CreateExecutionInputDto.required({ investigation: true }),
+    responses: { 202: z.object({ data: z.object({ executionId: z.string().min(1).max(128), status: ExecutionStatusDto, failureCode: ExecutionFailureCodeDto.nullable() }).strict() }).strict(), ...knowledgeErrors },
+    summary: "Start one bounded investigation using the authenticated principal"
+  },
+  getInvestigationResult: {
+    method: "GET", path: "/api/v1/workspaces/:id/investigations/:executionId/result",
+    pathParams: WorkspaceParams.extend({ executionId: z.string().min(1).max(128) }),
+    responses: { 200: z.object({ data: InvestigationReportDto }).strict(), ...knowledgeErrors },
+    summary: "Read the initiating principal's completed report and charts under current evidence access"
+  }
+});
+const scenarioContract = c.router({
   listDemoScenarios: {
     method: "GET", path: "/api/v1/demo/scenarios",
     responses: { 200: DemoScenariosResponse, 400: ApiError, 401: ApiError, 403: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
@@ -676,9 +695,11 @@ const awsContract = c.router({
   }
 });
 
-export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract = {
+export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract = {
   ...awsContract,
   ...publicationContract,
   ...policyContract,
-  ...existingContract
+  ...existingContract,
+  ...scenarioContract,
+  ...investigationContract
 };

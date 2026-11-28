@@ -1,3 +1,5 @@
+import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { investigationOperations } from "./operations/investigations";
 import { z } from "zod";
 import { apiContract, ApiError, DemoScenarioId, DemoScenariosResponse, type ApiErrorType } from "@agentcontext/contracts";
 import {
@@ -59,6 +61,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
+  investigationContext: () => Promise<{ service: ExecutionService; authentication: AuthenticationService; processQueued(): Promise<void> }>;
   awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
@@ -73,7 +76,7 @@ export interface TransportDependencies {
 export type Handler = (request: TransportRequest) => Promise<TransportResponse>;
 
 export function operationCoordinatesExecution(operation: Operation): boolean {
-  return operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
+  return operation === "startInvestigation" || operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
     operation === "runIngestionJob" || operation === "createRefinementSession" ||
     operation === "answerRefinementQuestion" || operation === "generateRefinementDraft";
 }
@@ -117,6 +120,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       throw new RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "Content type must be application/json");
     }
     const operations = {
+      ...investigationOperations(deps),
       ...agentOperations(deps.service, deps.authentication),
       ...systemOperations(deps),
       ...authenticationOperations(deps.authentication),
@@ -146,11 +150,11 @@ export async function executeOperation(operation: Operation, request: TransportR
       status = 429; code = "TOO_MANY_REQUESTS"; message = caught.message;
     } else if (caught instanceof PasswordPolicyError) {
       status = 400; code = "BAD_REQUEST"; message = caught.message;
-    } else if (caught instanceof WorkspaceNotFoundError || caught instanceof AgentNotFoundError || caught instanceof PlatformNotFoundError) {
+    } else if (caught instanceof ExecutionNotFoundError || caught instanceof ExecutionProfileUnavailableError || caught instanceof WorkspaceNotFoundError || caught instanceof AgentNotFoundError || caught instanceof PlatformNotFoundError) {
       status = 404; code = "NOT_FOUND"; message = caught.message;
     } else if (caught instanceof AuthorisationDeniedError) {
       status = 403; code = "FORBIDDEN"; message = caught.message;
-    } else if (caught instanceof DuplicateAgentError || caught instanceof AgentConflictError ||
+    } else if (caught instanceof ExecutionConflictError || caught instanceof DuplicateAgentError || caught instanceof AgentConflictError ||
         caught instanceof AuthorisationStateChangedError || caught instanceof PlatformConflictError) {
       status = 409; code = "CONFLICT"; message = caught.message;
     } else if (caught instanceof InvalidAgentError || caught instanceof PlatformInvalidInputError) {

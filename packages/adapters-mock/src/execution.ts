@@ -8,7 +8,7 @@ import {
   InvalidExecutionTransitionError, isSuccessfulExecutionAdvance, maxExecutionLeaseMs, nextExecutionRevision,
   nextFencingToken, transitionExecutionRecord
 } from "@agentcontext/domain/execution";
-import type { ModelResult } from "@agentcontext/domain";
+import type { ModelJson, ModelResult } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type {
   ExecutionGraphAccess, GraphPendingWrite, CheckpointMutation, CheckpointRepository, ExecutionLeaseRepository,
@@ -81,6 +81,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   get toolInvocations(): ToolInvocationRepository { return this.invocationState; }
   private readonly executions = new Map<string, ExecutionRecord>();
   private readonly accounting = new Map<string, ExecutionAccounting>();
+  private readonly inputs = new Map<string, ModelJson>();
+  private readonly staged = new Map<string, { fence: number; value: ModelJson }>();
   private readonly starts = new Map<string, string>();
   private readonly leases = new Map<string, LeaseState>();
   private readonly checkpoints = new Map<string, Map<string, CheckpointChain>>();
@@ -95,6 +97,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     syntheticWriteEffects?: boolean;
+    validateResult?: (value: ModelJson, execution: ExecutionRecord) => boolean;
   }) {
     this.clock = observedClock(deps.clock);
     this.invocationState = new InMemoryToolInvocationRepository({
@@ -105,18 +108,20 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     });
   }
 
-  async create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string):
+  async create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string, protectedInput?: ModelJson):
     ReturnType<ExecutionRepository["create"]> {
     if (execution.simulationGeneration !== this.deps.generation() || (authorise && !authorise())) return "stale_authorisation";
     const key = idempotencyKey === undefined ? undefined :
       JSON.stringify([execution.simulationGeneration, execution.organisationId, execution.workspaceId, execution.principalId, idempotencyKey]);
     const existingId = key === undefined ? undefined : this.starts.get(key);
     const existing = existingId === undefined ? undefined : this.executions.get(existingId);
-    if (existing) return { existing: this.view(existing) };
+    if (existing) return canonicalContent(this.inputs.get(existing.id)) === canonicalContent(protectedInput)
+      ? { existing: this.view(existing) } : "input_conflict";
     if (this.executions.has(execution.id)) return "duplicate";
     if (execution.revision !== 1 || execution.status !== "queued" || execution.terminalOutcome !== null) {
       throw new Error("New executions must begin queued at revision 1");
     }
+    if (protectedInput !== undefined) this.inputs.set(execution.id, copy(protectedInput));
     this.executions.set(execution.id, copy(execution));
     this.accounting.set(execution.id, { calls: new Map(), revision: 0 });
     if (key !== undefined) this.starts.set(key, execution.id);
@@ -126,6 +131,14 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   async findById(executionId: string): Promise<ExecutionRecord | null> {
     const execution = this.executions.get(executionId);
     return execution ? this.view(execution) : null;
+  }
+
+  protectedResult(scope: ExecutionRecord, authorise: ExecutionWriteGuard): ModelJson | null {
+    const row = this.executions.get(scope.id);
+    if (!row || row.status !== "succeeded" || row.workspaceId !== scope.workspaceId || row.principalId !== scope.principalId ||
+        row.organisationId !== scope.organisationId || row.simulationGeneration !== scope.simulationGeneration ||
+        row.simulationGeneration !== this.deps.generation() || !authorise(this.now())) return null;
+    return copy(this.staged.get(row.id)?.value ?? null);
   }
 
   async listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]> {
@@ -166,6 +179,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       if ((command.status === "running" || successfulAdvance || command.authorise) && !command.authorise?.()) {
         return { status: "stale_authorisation" };
       }
+      if (command.status === "succeeded" && this.inputs.has(current.id) &&
+          this.staged.get(current.id)?.fence !== command.fence?.fencingToken) return { status: "result_unavailable" };
       const unresolved = command.status === "succeeded" && this.invocationState.hasUnresolved(current.id);
       const finalCheck = (): ExecutionMutationResult | null => {
         if (this.executions.get(current.id) !== current) return { status: "stale" };
@@ -392,6 +407,17 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const key = (id: string) => JSON.stringify([scope.executionId, scope.simulationGeneration, id]);
     const access: ExecutionGraphAccess = {
       check: () => { check(); },
+      protectedInput: () => copy(this.inputs.get(check().execution.id) ?? null),
+      stageResult: value => {
+        const { execution } = check();
+        const prior = this.staged.get(execution.id);
+        if (!this.inputs.has(execution.id) || !this.deps.validateResult?.(value, execution) || (prior && canonicalContent(prior.value) !== canonicalContent(value))) {
+          throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        }
+        const staged = { fence: authority.fence.fencingToken, value: copy(value) };
+        check();
+        this.staged.set(execution.id, staged);
+      },
       timeAllowance: () => {
         const { execution, time } = check();
         const deadlineMs = Date.parse(execution.startedAt!) + execution.effectiveLimits.maxDurationMs;

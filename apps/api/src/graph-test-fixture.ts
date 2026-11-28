@@ -24,12 +24,15 @@ export function latch() {
 }
 
 export async function fixture(options: {
+  investigation?: import("@agentcontext/contracts/investigation").InvestigationInput;
   profile?: string; first?: Scenario; restricted?: boolean; principal?: string; toolGrant?: boolean; grantDuration?: number; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
   barrier?: (stage: string) => Promise<void>;
   scheduler?: ModelScheduler;
   independent?: boolean;
   sessionRemainingMs?: number;
   configure?: (state: DemoRuntimeState, advance: (ms: number) => void) => Promise<void>;
+  modelUsage?: import("@agentcontext/domain").ModelUsage;
+  modelExposure?: import("@agentcontext/domain").ModelExposure;
   script?: (request: ModelRequest) => ProviderModelOutcome;
   lambdaData?: LambdaDataProvider;
 
@@ -41,14 +44,15 @@ export async function fixture(options: {
 
   const requests: ModelRequest[] = [];
   const runs: Run[] = [];
+  let modelCatalog: import("@agentcontext/ports").CompositionDefinitions | undefined;
   const model: ModelGateway = { invoke: (request, controls) => {
     requests.push(request);
     const scenario = request.modelCallId === "turn-1" ? options.first ?? "multiple-tools" : "structured";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
-    const scripted = options.script && { ...assignment, steps: [{ result: {
-      outcome: options.script(request), usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
+    const scripted = options.script && { ...assignment, exposure: options.modelExposure ?? assignment.exposure, steps: [{ result: {
+      outcome: options.script(request), usage: options.modelUsage ?? { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
     } }] };
-    return createScriptedModelGateway({ clock, scheduler, assignments: [scripted || assignment] }).invoke(request, controls);
+    return createScriptedModelGateway({ clock, scheduler, ...(options.investigation && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
   } };
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
@@ -59,11 +63,13 @@ export async function fixture(options: {
     executionCeilings: { maxSteps: 12, maxToolInvocations: 8, maxDurationMs: 1000, maxRetries: 1,
       maxTotalTokens: 4000, maxCostUsdMicros: 10000, ...options.limits },
     executionHandlerFactory: (catalog, tools) => {
+      modelCatalog = catalog;
       const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler) :
         new LangGraphExecutionHandler({ model, tools, catalog, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
       return { execute: (run) => { runs.push(run); return handler.execute(run); } };
     }
   });
+  if (options.investigation) await runtime.load("lambda-investigation");
   const state = runtime.state;
   const actor = { ...owner, principalId: options.principal ?? (options.restricted ? "user-jordan" : owner.principalId) };
   const agentProfileId = options.profile ?? investigator;
@@ -95,7 +101,7 @@ export async function fixture(options: {
     effect: "allow", actions: ["tool:execute"], expiresAt: options.grantDuration ? new Date(clock.now().getTime() + options.grantDuration).toISOString() : null
   });
   await options.configure?.(state, ms => { elapsed += ms; });
-  const record = await state.executionService.create(actor, workspace, { agentProfileId });
+  const record = await state.executionService.create(actor, workspace, { agentProfileId, ...(options.investigation && { investigation: options.investigation }) });
   const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
     simulationGeneration: record.simulationGeneration };
   // Malformed projections are injected only by fault tests, outside the normal management and runtime APIs.

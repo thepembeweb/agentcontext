@@ -100,6 +100,7 @@ export class ExecutionWorker {
     handler: ExecutionHandler;
     authorisation: AuthorisationService;
     authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+    refreshContent?: (e: ExecutionRecord) => Promise<void>;
     protectedContentCurrent?: (execution: ExecutionRecord, time: number) => boolean;
     agents: AgentReader;
     compositions: CompositionRepository;
@@ -248,6 +249,9 @@ export class ExecutionWorker {
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       organisationId: execution.organisationId, workspaceId: execution.workspaceId
     };
+    if (recovering) {
+      try { await this.deps.refreshContent?.(execution); } catch { return "TOOL_ACCESS_DENIED" as const; }
+    }
     if (!this.contentCurrent(execution)) return "TOOL_ACCESS_DENIED" as const;
     const checkpoint = await this.deps.repository.latestCheckpoint(scope, "");
     if (checkpoint) {
@@ -448,6 +452,7 @@ export class ExecutionWorker {
     if (result.status === "deadline_elapsed") {
       return this.finish(execution, "failed", failure("EXECUTION_TIMEOUT"), fence);
     }
+    if (result.status === "result_unavailable") return this.finish(execution, "failed", failure("INVALID_GRAPH_STATE"), fence);
     if (result.status === "invocation_unresolved") {
       return this.finish(execution, "failed", failure("UNRESOLVED_TOOL_INVOCATION"), fence);
     }

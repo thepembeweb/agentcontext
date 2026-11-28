@@ -90,6 +90,9 @@ export function executionToolLedger(deps: {
   }
 
   return {
+    async invocationBudget() {
+      return current() && !signal.aborted ? repository.invocationBudget(scope) : null;
+    },
     async recordedIntent(occurrence) {
       if (!current() || signal.aborted) return null;
       return repository.findInvocation(scope, await invocationFor(occurrence));

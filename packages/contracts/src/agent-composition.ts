@@ -1,13 +1,15 @@
 import { z } from "zod";
 import {
-  CompositionCapabilities, ConnectorAccessModes, DefinitionStatuses, ReasoningEfforts, ToolSideEffects
+  AgentArchetypes, AgentStatuses, CompositionCapabilities, ConnectorAccessModes, DefinitionStatuses, ReasoningEfforts, ToolSideEffects
 } from "@agentcontext/domain";
 import type {
   AgentComposition, AgentProfile, AgentProfileVersion, ArchetypeDefinition, CompositionSnapshot,
   KnowledgeScope, ModelCapabilities, ModelConfiguration, RequestedExecutionLimits, SharedDefinitionScope,
   SkillDefinition, ToolDefinition
 } from "@agentcontext/domain";
-import { AgentArchetype, AgentStatus } from "./index";
+
+export const AgentArchetype = z.enum(AgentArchetypes);
+export const AgentStatus = z.enum(AgentStatuses);
 
 const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/);
 const version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
