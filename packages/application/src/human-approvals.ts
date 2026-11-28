@@ -1,6 +1,6 @@
 import { approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
   type ApprovalWitnessState, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
-import type { CheckpointScope, ExecutionRecord, ToolAttemptReceipt } from "@agentcontext/domain/execution";
+import { GraphExecutionError, type CheckpointScope, type ExecutionRecord, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import type { ApprovalMutation, ApprovalRepository, ApprovalSubject, ApprovalSubjectReader, RuntimeApprovals, AuthorisationService, AuthorisationWriteProof,
   CompositionRepository, IdGenerator, MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { ExecutionGraphAccess } from "@agentcontext/ports/execution";
@@ -13,9 +13,10 @@ import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from 
 type Resolution = Pick<NonNullable<HumanApproval["resolution"]>, "decision" | "reason" | "expectedRevision">;
 interface Dependencies {
   repo: ApprovalRepository;
+  onCommitted?(row: HumanApproval, at: string): void;
   subject: ApprovalSubjectReader;
   execution(access: ExecutionGraphAccess): ExecutionRecord;
-  gateway: Pick<ProtectedToolGateway, "approvalArguments" | "approvalAuthority">;
+  gateway: Pick<ProtectedToolGateway, "approvalArguments" | "approvalAuthority" | "proposalAuthority">;
   policies: ToolPolicyRepository;
   catalog: CompositionRepository;
   memberships: MembershipRepository;
@@ -121,7 +122,85 @@ export class HumanApprovals implements RuntimeApprovals {
     const operation = await this.d.gateway.approvalArguments(access, op.invocation, args);
     return { op, prepared: await this.operation(op, operation) };
   }
-  private async commit(row: ApprovalMutation, actor: RequestActor, guard: () => boolean, committed?: (accepted: HumanApproval) => undefined) {
+  private invocationRow(e: ExecutionRecord, invocationId: string) {
+    return this.rows(e.organisationId, e.workspaceId).find(row => row.binding.executionId === e.id && row.binding.invocationId === invocationId);
+  }
+
+  /** Pre-admission assessment. A previous human decision always governs this occurrence. */
+  async assess(access: ExecutionGraphAccess, invocationId: string, args: ModelJsonObject) {
+    const e = this.d.execution(access), op = this.d.subject(scopeOf(e), invocationId);
+    if (!op) throw hidden();
+    const existing = this.invocationRow(e, invocationId);
+    if (existing) {
+      const proposal = await this.d.gateway.approvalArguments(access, op.invocation, args);
+      if (JSON.stringify(proposal.preview) !== JSON.stringify(existing.binding.preview) ||
+          JSON.stringify(proposal.citation) !== JSON.stringify(existing.binding.citation)) throw conflict();
+      const status = this.status(existing);
+      if (status === "approved") {
+        const ref = { approvalId: existing.id, invocationId, checkpointId: op.invocation.checkpointId };
+        try {
+          const current = await this.resumeAuthority(e, ref);
+          access.check();
+          if (!current(this.d.now())) throw hidden();
+        } catch (error) {
+          if (error instanceof GraphExecutionError) throw error;
+          throw new GraphExecutionError("AUTHORIZATION_REVOKED");
+        }
+      }
+      return { ...existing, status };
+    }
+    if (op.invocation.status !== "pending") return null;
+    const authority = await this.d.gateway.proposalAuthority(access, op.invocation, args);
+    const time = this.d.now();
+    access.check();
+    if (!authority.current(time)) throw hidden();
+    if (authority.decision(time).effect !== "approval-required") return null;
+    return this.request(access, invocationId, args);
+  }
+
+  /** Internal reconciliation reads the immutable checkpoint/ledger pair before acquiring a new worker. */
+  suspensionState(e: ExecutionRecord, ref: import("@agentcontext/domain").ApprovalSuspension) {
+    const row = this.invocationRow(e, ref.invocationId), op = this.d.subject(scopeOf(e), ref.invocationId);
+    if (!op || !row || row.id !== ref.approvalId || row.binding.principalId !== e.principalId ||
+        op.invocation.checkpointId !== ref.checkpointId || row.binding.argumentHash !== op.invocation.argumentsHash) return null;
+    return { status: this.status(row), expiresAt: row.expiresAt };
+  }
+
+  async materialiseWaiting(e: ExecutionRecord, ref: import("@agentcontext/domain").ApprovalSuspension) {
+    const row = this.invocationRow(e, ref.invocationId);
+    if (!row || row.id !== ref.approvalId || e.status !== "waiting-human") return;
+    const status = this.status(row);
+    if (status !== row.status && (status === "expired" || status === "invalidated")) {
+      const op = this.subject(row);
+      await this.commit({ ...row, status, revision: row.revision + 1 }, actorOf(e), () =>
+        op.current() && op.execution.status === "waiting-human" && this.status(row) === status);
+    }
+  }
+
+  async resumeAuthority(e: ExecutionRecord, ref: import("@agentcontext/domain").ApprovalSuspension) {
+    const row = this.invocationRow(e, ref.invocationId);
+    if (!row || row.id !== ref.approvalId || !row.resolution || this.status(row) !== "approved") throw conflict();
+    const op = this.subject(row), prepared = await this.operation(op, row.binding);
+    const reviewer = await this.review(op, row, row.resolution.actorId);
+    return (time: number) => prepared.epoch === row.epoch && this.status(row) === "approved" && prepared.current(time) && reviewer(time);
+  }
+
+  /** Correlates protected historical output with its original consumption. No receipt can be claimed here. */
+  async evidence(e: ExecutionRecord, invocationId: string, attemptId: string, approvalId: string) {
+    const row = this.invocationRow(e, invocationId);
+    if (!row || row.id !== approvalId || row.status !== "consumed" || !row.resolution ||
+        row.consumption?.receipt.attemptId !== attemptId || row.binding.principalId !== e.principalId) throw hidden();
+    const op = this.subject(row);
+    const requester = await this.d.gateway.approvalAuthority(e, op.invocation, row.binding.citation);
+    const reviewer = await this.review(op, row, row.resolution.actorId);
+    return (time: number) => {
+      const decision = requester.decision(time);
+      return requester.current(time) && reviewer(time) && decision.effect === "approval-required" && decision.epoch === row.epoch &&
+        row.binding.obligations.every(ref => decision.applicable.some(p => p.id === ref.id && p.version === ref.version));
+    };
+  }
+
+  private async commit(row: ApprovalMutation, actor: RequestActor, guard: () => boolean, committed?: (accepted: HumanApproval, recordEvent: () => void) => undefined) {
     if (!Number.isSafeInteger(row.revision)) throw conflict();
     const b = row.binding, governing = b.obligations[0]!;
     const reasonCode = { pending: "POLICY_REQUIRED", approved: row.resolution?.reason, denied: row.resolution?.reason,
@@ -132,14 +211,19 @@ export class HumanApprovals implements RuntimeApprovals {
         correlationId: b.executionId, invocationId: b.invocationId, toolId: b.tool.id, toolVersion: b.tool.version, policyEpoch: row.epoch,
         policyId: governing.id, policyRevision: governing.version, reasonCode: reasonCode.toUpperCase().replaceAll("-","_"),
         ...(row.consumption && { attemptId: row.consumption.receipt.attemptId }) } });
-    return this.d.repo.commit(row, row.revision - 1, event, guard, committed);
+    return this.d.repo.commit(row, row.revision - 1, event, guard, (accepted, at) => {
+      const recordEvent = () => this.d.onCommitted?.(accepted, at);
+      if (committed) return committed(accepted, recordEvent);
+      recordEvent();
+      return undefined;
+    });
   }
 
   async request(access: ExecutionGraphAccess, invocationId: string, args: ModelJsonObject) {
     const { op, prepared } = await this.worker(access, invocationId, args);
     if (op.invocation.status !== "pending") throw conflict();
     const { binding, epoch, minimumRole, expiresAt } = prepared, e = op.execution;
-    const existing = () => this.rows(e.organisationId, e.workspaceId).find(r => r.binding.executionId === e.id && r.binding.invocationId === invocationId);
+    const existing = () => this.invocationRow(e, invocationId);
     let reviewer: ((time: number) => boolean) | undefined;
     for (const member of await this.d.memberships.listByWorkspace(e.workspaceId)) {
       if (member.status !== "active" || member.userId === e.principalId || !eligibleRole(member.role, minimumRole)) continue;
@@ -275,15 +359,19 @@ export class HumanApprovals implements RuntimeApprovals {
     if (sameReceipt(row)) return historical(row);
     if (this.status(row) !== "approved") throw conflict();
     let installed: HumanApproval | undefined;
-    let witness: ApprovalWitnessState = "not-requested";
+    let witness: ApprovalWitnessState = atCommit ? "not-entered" : "not-requested";
     try {
       const accepted = await this.commit({ ...row, status: "consumed", revision: row.revision + 1, consumption: { receipt } }, actor, () => {
         admission();
         const time = this.d.now();
         return prepared.current(time) && reviewer(time) && this.status(row) === "approved";
-      }, record => {
+      }, (record, recordEvent) => {
         installed = record;
+        recordEvent();
         if (atCommit) {
+          admission();
+          const issueTime = this.d.now();
+          if (issueTime >= Date.parse(row.expiresAt) || !prepared.current(issueTime) || !reviewer(issueTime)) throw conflict();
           witness = "entered";
           if (atCommit() !== undefined) throw new TypeError("Approval witness must complete synchronously");
           witness = "completed";

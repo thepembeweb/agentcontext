@@ -57,6 +57,7 @@ export interface ProtectedKnowledgeTool {
   authorise(execution: ExecutionRecord, value?: ModelJson, historical?: boolean): Promise<(time: number) => boolean>;
 }
 export interface ProtectedToolResult {
+  readonly approvalId?: string;
   readonly argumentHash: string;
   readonly tool: VersionedReference;
   readonly connectorId: string | null;

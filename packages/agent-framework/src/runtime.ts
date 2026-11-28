@@ -4,13 +4,13 @@ import { buildKnowledgeAnswer } from "./knowledge-answer";
 import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
 import { investigationContext, validateInvestigationCalls, investigationMessages } from "./investigation-plan";
 import { buildInvestigationReport } from "./investigation-report";
-import { Annotation, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
+import { Annotation, Command, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
 import { showcaseGraphs } from "@agentcontext/domain";
 import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
 import { canReserveModelCall, GraphExecutionError } from "@agentcontext/domain/execution";
-import { RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
+import { NativeGraphEnvelopeDto, RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import { ArchetypeDefinitionDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
-import type { CompositionDefinitions, ModelGateway } from "@agentcontext/ports";
+import type { CompositionDefinitions, ModelGateway, RuntimeApprovals } from "@agentcontext/ports";
 import type { ExecutionHandler, ToolGateway } from "@agentcontext/ports/execution";
 import { ExecutionCheckpointSaver, type GraphBarrier, type GraphRun } from "./checkpoint-saver";
 import { runModelNode } from "./model-node";
@@ -24,6 +24,7 @@ interface Dependencies {
   readonly tools: ToolGateway;
   /** Trusted per-invocation defence in addition to the persisted execution step allowance. */
   readonly recursionCeiling?: number;
+  readonly approvals?: RuntimeApprovals | undefined;
   readonly barrier?: GraphBarrier;
 }
 
@@ -119,7 +120,7 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     .addNode("tools", async (state, config) => {
       const parent = config.configurable?.checkpoint_map;
       const current = await enter(state, parent);
-      return { data: await runToolNode(run, deps.tools, current, rootCheckpointId(parent), deps.barrier) };
+      return { data: await runToolNode(run, deps.tools, current, rootCheckpointId(parent), deps.barrier, deps.approvals) };
     })
     .addNode("finalise", async (state, config) => {
       const current = await enter(state, config.configurable?.checkpoint_map);
@@ -145,7 +146,9 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
   async execute(run: GraphRun): ReturnType<ExecutionHandler["execute"]> {
     try {
       // Successful claims are charged atomically, even when no node write survives an interruption.
-      if (run.execution.workerAttempts - 1 > run.execution.effectiveLimits.maxRetries) {
+      const replacements = run.execution.workerAttempts - 1;
+      if (replacements > run.execution.effectiveLimits.maxRetries &&
+          replacements - (await run.graphAccess()).plannedResumes() > run.execution.effectiveLimits.maxRetries) {
         throw new GraphExecutionError("GRAPH_RECOVERY_LIMIT");
       }
       const { graph, messages, tools } = await resolveContext(run, this.deps);
@@ -153,10 +156,33 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       const compiled = graph.compile(run, this.deps, tools, saver, graph.kind);
       const initial: RuntimeGraphState = { format: graph.format, executionId: run.execution.id, graph: run.execution.compositionSnapshot.graph,
         messages, turn: 0, steps: 0, finished: false, edge: null, outcome: null };
-      const final = await compiled.invoke(run.checkpoint ? null : { data: initial }, {
+      const access = await run.graphAccess();
+      const suspension = access.suspension();
+      let command: Command<string, Record<string, never>, never> | undefined;
+      if (suspension) {
+        const checkpoint = access.checkpoint();
+        if (!this.deps.approvals || checkpoint?.id !== suspension.checkpointId) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
+        const state = RuntimeGraphStateDto.parse(NativeGraphEnvelopeDto.parse(checkpoint.state).checkpoint.channel_values.data);
+        const proposal = state.outcome;
+        const ledger = proposal?.kind === "tool-calls" && await Promise.all(proposal.calls.map((_, ordinal) =>
+          run.toolLedger.recordedIntent({ namespace: "", nodeId: "tools", occurrence: "turn-" + state.turn, ordinal })));
+        const index = ledger ? ledger.findIndex(i => i?.invocationId === suspension.invocationId) : -1;
+        if (proposal?.kind !== "tool-calls" || index < 0) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
+        const approval = await this.deps.approvals.assess(access, suspension.invocationId, proposal.calls[index]!.arguments);
+        if (approval?.id !== suspension.approvalId) throw new GraphExecutionError("APPROVAL_INVALIDATED");
+        if (approval.status === "pending") return { status: "waiting-human", suspension };
+        command = new Command({ resume: approval.id });
+      }
+      const final = await compiled.invoke(command ?? (run.checkpoint ? null : { data: initial }), {
         configurable: { thread_id: run.execution.id, checkpoint_ns: "" }, durability: "sync",
         signal: run.signal, recursionLimit: Math.min(this.deps.recursionCeiling ?? 256, run.execution.effectiveLimits.maxSteps + 2)
       });
+      if ("__interrupt__" in final) {
+        const suspended = (await run.graphAccess()).suspension();
+        if (!suspended || !this.deps.approvals) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
+        await this.deps.barrier?.("before-waiting-human");
+        return { status: "waiting-human", suspension: suspended };
+      }
       if (!graph.kind) await this.deps.barrier?.("before-terminal");
       (await run.graphAccess()).check();
       const state = RuntimeGraphStateDto.safeParse(final.data);

@@ -9,6 +9,8 @@ import { ToolInvocationIntentDto } from "./tool-invocation";
 const id = VersionedReferenceDto.shape.id;
 const revision = VersionedReferenceDto.shape.version;
 const intent = ToolInvocationIntentDto.shape;
+export const ApprovalSuspensionDto = z.object({ approvalId: id, invocationId: intent.invocationId, checkpointId: z.string().min(1).max(128) }).strict();
+export const NativeApprovalInterruptDto = z.object({ id: z.string().min(1).max(128), value: ApprovalSuspensionDto }).strict();
 export const ApprovalPreviewDto = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("lambda-list@2"), parameters: LambdaListInputDto }).strict(),
   z.object({ operation: z.literal("lambda-config@2"), parameters: LambdaConfigInputDto }).strict(),

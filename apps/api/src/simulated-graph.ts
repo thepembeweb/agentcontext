@@ -30,7 +30,7 @@ function libraryDemonstration(request: ModelRequest): ProviderModelOutcome | nul
 }
 
 /** Server-only synthetic workload. Each provider assignment is bound to this exact logical request. */
-export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler) {
+export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals) {
   const model: ModelGateway = { invoke(request, controls) {
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
@@ -56,5 +56,5 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
     }] });
     return scripted.invoke(request, controls);
   } };
-  return new LangGraphExecutionHandler({ model, tools, catalog });
+  return new LangGraphExecutionHandler({ model, tools, catalog, approvals });
 }

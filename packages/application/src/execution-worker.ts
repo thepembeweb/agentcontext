@@ -34,6 +34,9 @@ type HandlerRace =
 export type ExecutionWorkerResult = "idle" | "processed" | "ignored";
 
 const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
+  APPROVAL_DENIED: "The reviewer denied the proposed operation.",
+  APPROVAL_EXPIRED: "The approval expired before the operation could proceed.",
+  APPROVAL_INVALIDATED: "The original approval is no longer eligible.",
   UNSUPPORTED_GRAPH: "The pinned graph or its required capabilities are unavailable.",
   INCOMPATIBLE_CHECKPOINT: "The checkpoint format is incompatible with the pinned graph.",
   INVALID_GRAPH_STATE: "The protected graph state or context is invalid.",
@@ -65,7 +68,7 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   UNRESOLVED_TOOL_INVOCATION: "Execution has an unresolved tool invocation."
 };
 
-function failure<Code extends ExecutionFailureCode>(code: Code): { status: "failed"; code: Code; message: string } {
+export function executionFailure<Code extends ExecutionFailureCode>(code: Code): { status: "failed"; code: Code; message: string } {
   return { status: "failed", code, message: failureMessages[code] };
 }
 
@@ -94,6 +97,15 @@ function interruption(signal: AbortSignal): HandlerRace {
   if (signal.reason === leaseLost) return { kind: "lease-lost" };
   if (signal.reason === deadlineElapsed) return { kind: "timeout" };
   return { kind: "cancelled" };
+}
+
+export async function recordExecutionTransition(audit: AuditService, execution: ExecutionRecord) {
+  await audit.record({
+    organisationId: execution.organisationId, workspaceId: execution.workspaceId, actorId: execution.principalId,
+    action: "execution:transition", resourceType: "execution", resourceId: execution.id,
+    outcome: execution.status === "failed" ? "failure" : "success", requestId: execution.correlationId,
+    metadata: { executionStatus: execution.status, correlationId: execution.correlationId }
+  });
 }
 
 export class ExecutionWorker {
@@ -185,7 +197,7 @@ export class ExecutionWorker {
       if (claimed.status !== "updated") {
         return claimed.status === "stale" || claimed.status === "stale_lease" ? "recoverable" : "ignored";
       }
-      await this.recordTransition(claimed.execution);
+      await recordExecutionTransition(this.deps.audit, claimed.execution);
       return await this.runClaim(claimed.execution, lease, execution.startedAt !== null);
     } finally {
       await this.deps.repository.releaseLease(lease);
@@ -209,14 +221,14 @@ export class ExecutionWorker {
       if (latest.cancellationRequestedAt !== null) controller.abort();
       if (controller.signal.aborted) return await this.finish(latest, "cancelled", { status: "cancelled" }, lease);
       const remaining = this.remainingDuration(latest);
-      if (remaining <= 0) return await this.finish(latest, "failed", failure("EXECUTION_TIMEOUT"), lease);
+      if (remaining <= 0) return await this.finish(latest, "failed", executionFailure("EXECUTION_TIMEOUT"), lease);
       stopDeadline = this.deps.scheduler.schedule(remaining, () => controller.abort(deadlineElapsed));
 
       let race: HandlerRace;
       try {
         const prepared = await untilInterrupted(controller.signal, () => this.prepareRunner(latest, lease, recovering));
         if (!prepared) race = interruption(controller.signal);
-        else if (typeof prepared === "string") return await this.finish(latest, "failed", failure(prepared), lease);
+        else if (typeof prepared === "string") return await this.finish(latest, "failed", executionFailure(prepared), lease);
         else race = await this.runHandler(latest, controller, prepared.proof, lease, prepared.checkpoint);
       } catch (error) {
         race = error instanceof AuthorisationDeniedError || error instanceof AuthorisationStateChangedError
@@ -229,16 +241,16 @@ export class ExecutionWorker {
 
       if (race.kind === "timeout") {
         controller.abort();
-        return await this.finish(current, "failed", failure("EXECUTION_TIMEOUT"), lease);
+        return await this.finish(current, "failed", executionFailure("EXECUTION_TIMEOUT"), lease);
       }
-      if (race.kind === "handler-failed") return await this.finish(current, "failed", failure("HANDLER_FAILED"), lease);
-      if (race.kind === "authorisation-revoked") return await this.finish(current, "failed", failure("AUTHORIZATION_REVOKED"), lease);
+      if (race.kind === "handler-failed") return await this.finish(current, "failed", executionFailure("HANDLER_FAILED"), lease);
+      if (race.kind === "authorisation-revoked") return await this.finish(current, "failed", executionFailure("AUTHORIZATION_REVOKED"), lease);
       if (race.kind === "cancelled" || race.result.status === "cancelled" || current.cancellationRequestedAt !== null) {
         return await this.finish(current, "cancelled", { status: "cancelled" }, lease);
       }
-      if (race.result.status === "failed") return await this.finish(current, "failed", failure(race.result.code ?? "EXECUTION_FAILED"), lease);
+      if (race.result.status === "failed") return await this.finish(current, "failed", executionFailure(race.result.code ?? "EXECUTION_FAILED"), lease);
       if (race.result.status === "waiting-human" || race.result.status === "waiting-tool") {
-        return await this.finish(current, race.result.status, null, lease);
+        return await this.finish(current, race.result.status, null, lease, race.result.status === "waiting-human" ? race.result.suspension : undefined);
       }
       return await this.finish(current, "succeeded", { status: "succeeded", summary: sanitiseSummary(race.result.summary) }, lease);
     } finally {
@@ -423,10 +435,10 @@ export class ExecutionWorker {
     const result = await this.deps.repository.rejectUnowned({
       executionId: execution.id, simulationGeneration: execution.simulationGeneration,
       expectedRevision: execution.revision, occurredAt: this.timestamp()
-    }, failure(code));
+    }, executionFailure(code));
     assertTerminalInvocationClassification(result);
     if (result.status !== "updated") return "ignored";
-    await this.recordTransition(result.execution);
+    await recordExecutionTransition(this.deps.audit, result.execution);
     return "processed";
   }
 
@@ -434,12 +446,13 @@ export class ExecutionWorker {
     execution: ExecutionRecord,
     status: ExecutionRecord["status"],
     terminalOutcome: ExecutionTerminalOutcome | null,
-    fence: ExecutionLease
+    fence: ExecutionLease,
+    suspension?: import("@agentcontext/domain").ApprovalSuspension
   ): Promise<DeliveryResult> {
     let authorise: ExecutionWriteGuard | undefined;
     if (isSuccessfulExecutionAdvance(status)) {
       const proof = await this.advancementProof(execution);
-      if (typeof proof === "string") return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
+      if (typeof proof === "string") return this.finish(execution, "failed", executionFailure("AUTHORIZATION_REVOKED"), fence);
       authorise = (commitTime) => this.deps.authorisationCurrent(proof, commitTime) && this.contentCurrent(execution, commitTime);
     }
     const result = await this.deps.repository.transition({
@@ -448,25 +461,26 @@ export class ExecutionWorker {
       expectedRevision: execution.revision,
       status,
       occurredAt: this.timestamp(),
-      terminalOutcome, fence, ...(authorise ? { authorise } : {})
+      terminalOutcome, fence, ...(suspension && { suspension }), ...(authorise ? { authorise } : {})
     });
     assertTerminalInvocationClassification(result);
     if (result.status === "updated") {
-      await this.recordTransition(result.execution);
+      await recordExecutionTransition(this.deps.audit, result.execution);
       return "processed";
     }
     if (result.status === "cancellation_pending") {
       return this.finish(result.execution, "cancelled", { status: "cancelled" }, fence);
     }
     if (result.status === "stale_authorisation" && authorise) {
-      return this.finish(execution, "failed", failure("AUTHORIZATION_REVOKED"), fence);
+      return this.finish(execution, "failed", executionFailure("AUTHORIZATION_REVOKED"), fence);
     }
     if (result.status === "deadline_elapsed") {
-      return this.finish(execution, "failed", failure("EXECUTION_TIMEOUT"), fence);
+      return this.finish(execution, "failed", executionFailure("EXECUTION_TIMEOUT"), fence);
     }
-    if (result.status === "result_unavailable") return this.finish(execution, "failed", failure("INVALID_GRAPH_STATE"), fence);
+    if (result.status === "invalid_transition" && suspension) return this.finish(execution, "failed", executionFailure("INCOMPATIBLE_CHECKPOINT"), fence);
+    if (result.status === "result_unavailable") return this.finish(execution, "failed", executionFailure("INVALID_GRAPH_STATE"), fence);
     if (result.status === "invocation_unresolved") {
-      return this.finish(execution, "failed", failure("UNRESOLVED_TOOL_INVOCATION"), fence);
+      return this.finish(execution, "failed", executionFailure("UNRESOLVED_TOOL_INVOCATION"), fence);
     }
     if (result.status === "stale") {
       const latest = await this.deps.repository.findById(execution.id);
@@ -478,19 +492,6 @@ export class ExecutionWorker {
     return "ignored";
   }
 
-  private async recordTransition(execution: ExecutionRecord): Promise<void> {
-    await this.deps.audit.record({
-      organisationId: execution.organisationId,
-      workspaceId: execution.workspaceId,
-      actorId: execution.principalId,
-      action: "execution:transition",
-      resourceType: "execution",
-      resourceId: execution.id,
-      outcome: execution.status === "failed" ? "failure" : "success",
-      requestId: execution.correlationId,
-      metadata: { executionStatus: execution.status, correlationId: execution.correlationId }
-    });
-  }
 
   private timestamp(): string {
     const now = this.deps.clock.now();

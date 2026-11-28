@@ -1,6 +1,7 @@
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 import { InvestigationInputDto } from "./investigation";
 import { z } from "zod";
+import { ApprovalSuspensionDto } from "./approval";
 import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/execution";
 import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
 import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
@@ -23,7 +24,7 @@ export const ExecutionHandlerResultDto = z.discriminatedUnion("status", [
   z.object({ status: z.literal("succeeded"), summary: z.string().optional() }).strict(),
   z.object({ status: z.literal("failed"), code: z.enum(ExecutionFailureCodes).optional() }).strict(),
   z.object({ status: z.literal("cancelled") }).strict(),
-  z.object({ status: z.literal("waiting-human") }).strict(),
+  z.object({ status: z.literal("waiting-human"), suspension: ApprovalSuspensionDto.optional() }).strict(),
   z.object({ status: z.literal("waiting-tool") }).strict()
 ]);
 

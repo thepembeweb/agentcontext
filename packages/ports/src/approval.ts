@@ -5,6 +5,8 @@ import type { CheckpointScope, ExecutionRecord, ToolInvocationRecord } from "@ag
  * throws ApprovalConsumptionCommittedError with the original receipt and observed witness state.
  * Neither a return value nor witness completion establishes gateway claim, issue or provider outcome. */
 export interface RuntimeApprovals {
+  assess(access: import("./graph-runtime").ExecutionGraphAccess, invocationId: string, args: import("@agentcontext/domain").ModelJsonObject): Promise<HumanApproval | null>;
+  evidence(execution: ExecutionRecord, invocationId: string, attemptId: string, approvalId: string): Promise<(time: number) => boolean>;
   request(access: import("./graph-runtime").ExecutionGraphAccess, invocationId: string, args: import("@agentcontext/domain").ModelJsonObject): Promise<HumanApproval>;
   consume(access: import("./graph-runtime").ExecutionGraphAccess, id: string, receipt: import("@agentcontext/domain/execution").ToolAttemptReceipt,
     args: import("@agentcontext/domain").ModelJsonObject, atCommit?: () => undefined): Promise<
@@ -25,6 +27,6 @@ export type ApprovalMutation = Omit<HumanApproval, "resolution" | "consumption">
 export interface ApprovalRepository {
   list(org: string, workspace: string, generation: number): HumanApproval[];
   commit(next: ApprovalMutation, expectedRevision: number, event: AuditEvent, guard: () => boolean,
-    committed?: (accepted: HumanApproval) => undefined): Promise<HumanApproval | false>;
+    committed?: (accepted: HumanApproval, timestamp: string) => undefined): Promise<HumanApproval | false>;
 }
 export type ApprovalSubjectReader = (scope: CheckpointScope, invocationId: string) => ApprovalSubject | null;
