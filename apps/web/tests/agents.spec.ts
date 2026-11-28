@@ -42,25 +42,26 @@ for(const kind of ["lambda","knowledge"] as const) {
 }
 test("retries an accepted submission after response loss and reconnects to the same execution",async({page})=>{
   await loadScenario(page,"knowledge-assistant");
+  let unblock=()=>{};
   try{
     await selectAgent(page,"knowledge");
-    let unblock!:()=>void;
     const gate=new Promise<void>(resolve=>{unblock=resolve;});
     await page.exposeFunction("holdFirstPage",()=>gate);
     await page.evaluate(()=>{
       const original=window.fetch.bind(window);
-      let starts=0,reads=0;
+      let starts=0;
       window.fetch=async(...args)=>{
         const raw=args[0], path=raw instanceof Request?raw.url:String(raw);
         const response=await original(...args);
         if(path.endsWith("/agent-executions") && args[1]?.method==="POST" && ++starts===1)throw new TypeError("Response interrupted");
-        if(path.includes("/events") && ++reads===1)await (window as unknown as {holdFirstPage():Promise<void>}).holdFirstPage();
+        if(path.includes("/events"))await (window as unknown as {holdFirstPage():Promise<void>}).holdFirstPage();
         return response;
       };
     });
     await sendQuestion(page,knowledgeQuestion);
     await expect(page.getByRole("alert").last()).toBeVisible();
     await page.getByRole("button",{name:"Send question"}).click();
+    await expect(page.getByRole("button",{name:"Disconnect progress"})).toBeVisible();
     await page.getByRole("button",{name:"Disconnect progress"}).click();
     await expect(page.getByRole("button",{name:"Reconnect progress"})).toBeVisible();
     unblock();
@@ -68,7 +69,7 @@ test("retries an accepted submission after response loss and reconnects to the s
     await expect(page.getByRole("heading",{name:"Knowledge answer"})).toBeVisible();
     await navigate(page,"Executions");
     await expect(page.locator(".clean-list button").filter({hasText:"Knowledge Assistant"})).toHaveCount(1);
-  }finally{await loadScenario(page,"healthy");}
+  }finally{unblock();await loadScenario(page,"healthy");}
 });
 test("keeps a cancellation race authoritative and removes old execution content on workspace switch",async({page})=>{
   await loadScenario(page,"knowledge-assistant");
