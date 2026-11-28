@@ -18,6 +18,7 @@ import type {
 } from "@agentcontext/ports/execution";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
 import { observedClock } from "./observed-clock";
+export { SyntheticLambdaData } from "./lambda-data";
 export { SyntheticMetricsAdapter } from "./synthetic-metrics";
 export { InMemoryToolResults } from "./tool-result-store";
 export { ToolConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";

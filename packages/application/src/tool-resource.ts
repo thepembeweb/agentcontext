@@ -1,11 +1,11 @@
 import { matchesConnectorOwner, type ToolDefinition } from "@agentcontext/domain";
-import type { ExecutionRecord } from "@agentcontext/domain/execution";
+import { toolResourceKey, type ToolResourceIdentity, type ExecutionRecord } from "@agentcontext/domain/execution";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { CompositionConnectorResource, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
-import type { CurrentToolConnectors, ToolResource } from "@agentcontext/ports/execution";
+import type { CurrentToolConnectors, VerifiedToolResource } from "@agentcontext/ports/execution";
 import { sameToolVersion } from "./tool-registry";
 
-export async function resolveToolResource(execution: ExecutionRecord, definition: ToolDefinition, resource: ToolResource,
+export async function toolResourceScope(execution: ExecutionRecord, definition: ToolDefinition,
   dirs: { connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory }) {
   const snapshot = execution.compositionSnapshot;
   const tool = snapshot.tools.find(b => sameToolVersion(b.tool, definition));
@@ -24,16 +24,39 @@ export async function resolveToolResource(execution: ExecutionRecord, definition
   const required = definition.connectorRequirement;
   if (!required || required.providerId !== connector.provider ||
       !required.capabilities.every(cap => binding.requiredCapabilities.includes(cap))) throw new ToolGatewayError("CAPABILITY_SCOPE");
-  if (!binding.resourceIds.includes(resource.id)) throw new ToolGatewayError("RESOURCE_SCOPE");
-  if (resource.region ? !binding.regions?.includes(resource.region) : binding.regions !== undefined) throw new ToolGatewayError("REGION_SCOPE");
-  const check = (rows: readonly CompositionConnectorResource[]) => {
-    const ids = rows.filter(r => r.connectorId === connector.id && r.providerResourceId === resource.id);
+  const inventory = await dirs.connectors.listConnectorResources(connector.id);
+  const shared = binding.mode === "managed" ? await dirs.connectors.listSharedResources(workspace.id, connector.id) : inventory;
+  const matchesRegion = (row: CompositionConnectorResource, resource: ToolResourceIdentity) =>
+    resource.region !== undefined ? row.regions?.includes(resource.region) : row.regions === undefined;
+  const check = (rows: readonly CompositionConnectorResource[], resource: ToolResourceIdentity) => {
+    const ids = rows.filter(row => row.connectorId === connector.id && row.providerResourceId === resource.id);
     if (!ids.length) throw new ToolGatewayError("RESOURCE_SCOPE");
-    const paired = ids.filter(r => resource.region ? r.regions?.includes(resource.region) : r.regions === undefined);
+    const paired = ids.filter(row => matchesRegion(row, resource));
     if (!paired.length) throw new ToolGatewayError("REGION_SCOPE");
-    if (!paired.some(r => required.capabilities.every(cap => r.capabilities.includes(cap)))) throw new ToolGatewayError("CAPABILITY_SCOPE");
+    const match = paired.find(row => required.capabilities.every(cap => row.capabilities.includes(cap)));
+    if (!match) throw new ToolGatewayError("CAPABILITY_SCOPE");
+    return match;
   };
-  check(await dirs.connectors.listConnectorResources(connector.id));
-  if (binding.mode === "managed") check(await dirs.connectors.listSharedResources(workspace.id, connector.id));
-  return { connectorId: connector.id, current: () => revision === dirs.connectors.revision() };
+  const resolve = (resource: ToolResourceIdentity): VerifiedToolResource => {
+    if (!binding.resourceIds.includes(resource.id)) throw new ToolGatewayError("RESOURCE_SCOPE");
+    if (resource.region !== undefined ? !binding.regions?.includes(resource.region) : binding.regions !== undefined) {
+      throw new ToolGatewayError("REGION_SCOPE");
+    }
+    const row = check(inventory, resource);
+    if (shared !== inventory) check(shared, resource);
+    return { id: resource.id, ...(resource.region !== undefined && { region: resource.region }),
+      ...(row.inventoryRevision !== undefined && { inventoryRevision: row.inventoryRevision }) };
+  };
+  const eligible = () => {
+    const candidates = new Map<string, VerifiedToolResource>();
+    for (const row of shared) {
+      for (const region of row.regions ?? [undefined]) {
+        const target = { id: row.providerResourceId, region };
+        try { candidates.set(toolResourceKey(target), resolve(target)); }
+        catch (error) { if (!(error instanceof ToolGatewayError)) throw error; }
+      }
+    }
+    return [...candidates.keys()].sort().map(key => candidates.get(key)!);
+  };
+  return { connectorId: connector.id, current: () => revision === dirs.connectors.revision(), resolve, eligible };
 }

@@ -1,6 +1,6 @@
 import { canonicalJson, sha256, type ToolDefinition } from "@agentcontext/domain";
 import {
-  toolArgumentsHashAlgorithm, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
+  toolArgumentsHashAlgorithm, toolResourceMembersKey, type ToolOccurrence, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
   type ToolInvocationInput, type ToolInvocationIntent, type ToolOutcomeEvidence
 } from "@agentcontext/domain/execution";
 import type { AuthorisationWriteProof, CompositionRepository } from "@agentcontext/ports";
@@ -48,6 +48,12 @@ export function executionToolLedger(deps: {
     };
   }
 
+  function invocationFor({ namespace, nodeId, occurrence, ordinal }: ToolOccurrence) {
+    const graph = execution.compositionSnapshot.graph;
+    return sha256(JSON.stringify(["agentcontext-invocation-v1", scope.organisationId, scope.workspaceId,
+      scope.executionId, scope.simulationGeneration, graph.id, graph.version, namespace, nodeId, occurrence, ordinal]));
+  }
+
   async function prepare(raw: unknown): Promise<ToolInvocationIntent | "invalid" | "unpinned_tool"> {
     const parsed = codecs.intentInput.safeParse(raw);
     if (!parsed.success) return "invalid";
@@ -63,16 +69,11 @@ export function executionToolLedger(deps: {
     const connectorId = binding.connectorId ?? null;
     const connector = snapshot.connectorBindings.find((candidate) => candidate.connectorId === connectorId);
     const resource = input.resource;
-    if ((connectorId && !connector) || (resource && (!connector?.resourceIds.includes(resource.id) ||
-        (resource.region !== undefined && !connector.regions?.includes(resource.region))))) return "invalid";
-    const { namespace, nodeId, occurrence, ordinal } = input.occurrence;
-    const [invocationId, argumentsHash] = await Promise.all([
-      sha256(JSON.stringify(["agentcontext-invocation-v1", scope.organisationId, scope.workspaceId,
-        scope.executionId, scope.simulationGeneration, snapshot.graph.id, snapshot.graph.version, namespace, nodeId, occurrence, ordinal])),
-      sha256(canonicalArguments)
-    ]);
+    if ((connectorId && !connector) || (resource && [resource, ...(resource.members ?? [])].some(row =>
+      !connector?.resourceIds.includes(row.id) || (row.region !== undefined && !connector.regions?.includes(row.region))))) return "invalid";
+    const [invocationId, argumentsHash] = await Promise.all([invocationFor(input.occurrence), sha256(canonicalArguments)]);
     const idempotencyKey = await sha256(JSON.stringify(["agentcontext-operation-v1", invocationId,
-      binding.tool.id, binding.tool.version, connectorId, resource?.id, resource?.region, argumentsHash]));
+      binding.tool.id, binding.tool.version, connectorId, resource?.id, resource?.region, argumentsHash, ...(resource?.members ? [toolResourceMembersKey(resource)] : [])]));
     return {
       invocationId, idempotencyKey, occurrence: input.occurrence, checkpointId: input.checkpointId, tool: binding.tool,
       argumentsHash, argumentHashAlgorithm: toolArgumentsHashAlgorithm,
@@ -89,6 +90,10 @@ export function executionToolLedger(deps: {
   }
 
   return {
+    async recordedIntent(occurrence) {
+      if (!current() || signal.aborted) return null;
+      return repository.findInvocation(scope, await invocationFor(occurrence));
+    },
     async ensureIntent(input) {
       const intent = await prepare(input);
       if (typeof intent === "string") return { status: intent };

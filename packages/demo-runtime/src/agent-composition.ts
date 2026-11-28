@@ -5,6 +5,7 @@ import type {
 } from "@agentcontext/domain";
 import type { CompositionConnectorResource } from "@agentcontext/ports";
 import { syntheticCheckoutResource, type SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
+import { lambdaLibraryTools } from "./lambda-tools";
 import { demoOrganisation, demoOrganisationId } from "./fixtures";
 
 const workspaceId = "workspace-platform";
@@ -119,7 +120,7 @@ const profiles = [
   ["agent-lambda-scout", "Lambda Scout", "Summarise changes in checkout latency.", lambdaScoutComposition]
 ] as const;
 
-const tools = [...Object.values(awsTools), ...knowledgeTools];
+const tools = [...Object.values(awsTools), ...lambdaLibraryTools(createdBy, createdAt), ...knowledgeTools];
 
 /** Standalone fixtures for contract tests and later runtime packages. */
 export const compositionSeed: CompositionSeed = {
@@ -128,7 +129,7 @@ export const compositionSeed: CompositionSeed = {
   tools,
   graphs: archetypes.map(({ graph }) => graph),
   schemas: [...tools.flatMap(({ inputSchema, outputSchema }) => [inputSchema, outputSchema]),
-    ...Object.values(modelOutput), ref("schema-investigation-window")],
+    ...Object.values(modelOutput), ref("schema-lambda-library-ack"), ref("schema-investigation-window")],
   profiles: profiles.map(([id, name, description]): AgentProfile => ({
     id, name, description, workspaceId, status: "active", organisationId: demoOrganisationId,
     currentVersionId: `${id}-v1`, createdBy, createdAt, updatedAt: createdAt

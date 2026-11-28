@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ToolSideEffects } from "@agentcontext/domain";
 import {
-  ToolInvocationStatuses, toolArgumentsHashAlgorithm, type ToolAttemptOutcome, type ToolAttemptReceipt,
+  ToolInvocationStatuses, toolArgumentsHashAlgorithm, maxInventoryScope, toolResourceKey, type ToolAttemptOutcome, type ToolAttemptReceipt,
   type ToolInvocationBudget, type ToolInvocationInput, type ToolInvocationIntent, type ToolInvocationRecord,
   type ToolOutcomeEvidence
 } from "@agentcontext/domain/execution";
@@ -15,10 +15,13 @@ const positive = count.min(1);
 const timestamp = z.string().datetime();
 const reference = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/u);
 const occurrence = z.object({ namespace: CheckpointNamespaceDto, nodeId: id, occurrence: id, ordinal: count }).strict();
+const resourceTuple = z.object({ id: z.string().min(1).max(1024), region: id.optional() }).strict();
+const members = z.array(resourceTuple).max(maxInventoryScope).refine(rows => rows.every((row, index) =>
+  index === 0 || toolResourceKey(rows[index - 1]!) < toolResourceKey(row)));
 const inputFields = {
   occurrence, checkpointId: id, tool: VersionedReferenceDto,
   proposal: z.object({ modelCallId: ModelCallIdDto, proposalId: ModelCallIdDto }).strict().optional(),
-  resource: z.object({ id: z.string().min(1).max(1024), region: id.optional() }).strict().optional()
+  resource: resourceTuple.extend({ members: members.optional() }).optional()
 };
 export const ToolArgumentsDto = ModelJsonObjectDto.refine((value) =>
   CheckpointJsonDto.safeParse(value).success && JSON.stringify(value).length <= 65_536);

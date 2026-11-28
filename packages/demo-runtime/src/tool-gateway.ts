@@ -4,10 +4,12 @@ import { ToolArgumentsDto, CheckpointJsonDto } from "@agentcontext/contracts/exe
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 
 import { SyntheticMetricsEnvelopeDto } from "@agentcontext/contracts/model-gateway-fixtures";
+import type { LambdaDataProvider } from "@agentcontext/ports";
+import { lambdaExecutables } from "./lambda-tools";
 import type { ExecutableTool } from "@agentcontext/ports/execution";
 import { modelFixtureSchemas } from "./model-gateway";
 
-export const metricsRegistration: ExecutableTool = {
+export const metricsRegistration = {
   tool: { id: "lambda-metrics", version: 1 },
   inputSchema: { id: "schema-lambda-metrics-input", version: 1 }, outputSchema: { id: "schema-lambda-metrics-output", version: 1 },
   adapterId: "synthetic-checkout-metrics", provider: "aws", capability: "cloudwatch:metrics", capabilities: ["external-read", "monitoring"],
@@ -18,8 +20,9 @@ export const metricsRegistration: ExecutableTool = {
     const { synthetic, p95Ms, minutes } = SyntheticMetricsEnvelopeDto.parse(value);
     return { synthetic, p95Ms, minutes };
   }
-};
-export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs">, adapter: SyntheticMetricsAdapter) {
-  return new ProtectedToolGateway({ ...deps, registry: new ToolRegistry([metricsRegistration], [adapter], modelFixtureSchemas),
+} satisfies ExecutableTool;
+export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs">, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
+  const { registrations, adapters } = lambdaExecutables(data);
+  return new ProtectedToolGateway({ ...deps, registry: new ToolRegistry([metricsRegistration, ...registrations], [adapter, ...adapters], modelFixtureSchemas),
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto } });
 }

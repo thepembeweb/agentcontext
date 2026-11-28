@@ -1,3 +1,4 @@
+import { toolResourceMembersKey } from "@agentcontext/domain/execution";
 import {
   toolRecoveryDecision, type CheckpointScope, type ExecutionCheckpointInput, type ExecutionFence, type ExecutionRecord,
   type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent,
@@ -45,7 +46,7 @@ function sameIntent(left: ToolInvocationIntent, right: ToolInvocationIntent): bo
     entry.invocationId, entry.idempotencyKey, entry.occurrence.namespace, entry.occurrence.nodeId,
     entry.occurrence.occurrence, entry.occurrence.ordinal, entry.tool.id, entry.tool.version,
     entry.argumentsHash, entry.argumentHashAlgorithm, entry.proposal?.modelCallId, entry.proposal?.proposalId,
-    entry.resource?.id, entry.resource?.region, entry.connectorId, entry.effect, entry.maxAttempts
+    entry.resource?.id, entry.resource?.region, toolResourceMembersKey(entry.resource), entry.connectorId, entry.effect, entry.maxAttempts
   ];
   return JSON.stringify(keys(left)) === JSON.stringify(keys(right));
 }
@@ -79,6 +80,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     if (!entry || !attempt || entry.record.status !== "running" || entry.record.effect !== "read-only" ||
         entry.record.tool.id !== tool.id || entry.record.tool.version !== tool.version ||
         entry.record.resource?.id !== resource?.id || entry.record.resource?.region !== resource?.region ||
+        JSON.stringify(toolResourceMembersKey(entry.record.resource)) !== JSON.stringify(toolResourceMembersKey(resource)) ||
         entry.record.idempotencyKey !== operationKey || !sameFence(authority.fence, receipt.fence) || !sameReceipt(attempt, receipt)) return null;
     if (entry.record.argumentsHash !== hash) throw new ToolGatewayError("ARGUMENT_HASH");
     return Date.parse(entry.record.attempts[0]!.admittedAt);

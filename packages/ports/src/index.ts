@@ -356,3 +356,4 @@ export interface UserTransactions {
   updateUser(previous: User, updated: User, passwordHash: string | null, revokeSessions: boolean,
     now: Date, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
 }
+export * from "./lambda-tools";

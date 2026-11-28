@@ -1,9 +1,13 @@
 import type { CompositionCapability, ModelJson, ModelJsonObject, VersionedReference } from "@agentcontext/domain";
-import type { ExecutionRecord, ToolAttemptReceipt, ToolInvocationInput } from "@agentcontext/domain/execution";
+import type { ExecutionRecord, ToolAttemptReceipt, ToolInvocationInput, ToolResourceIdentity } from "@agentcontext/domain/execution";
 import type { ModelSchema } from "./model-gateway";
 import type { CompositionConnectorDirectory } from "./agent-composition";
 
 export type ToolResource = NonNullable<ToolInvocationInput["resource"]>;
+export interface VerifiedToolResource extends ToolResourceIdentity {
+  readonly inventoryRevision?: number;
+}
+
 export interface ToolAdapterRequest {
   readonly arguments: ModelJsonObject;
   readonly resource: ToolResource;
@@ -11,6 +15,8 @@ export interface ToolAdapterRequest {
   readonly capability: string;
   readonly attemptId: string;
   readonly operationKey: string;
+  readonly observedAt: string;
+  readonly inventory: readonly VerifiedToolResource[];
 }
 export interface ReadToolAdapter {
   readonly id: string;
@@ -26,11 +32,13 @@ export interface ExecutableTool {
   readonly provider: string;
   readonly capability: string;
   readonly capabilities: readonly CompositionCapability[];
-  readonly resource: ToolResource;
+  readonly resource: ToolResourceIdentity | ((args: ModelJsonObject) =>
+    { readonly kind: "single"; readonly target: ToolResourceIdentity } |
+    { readonly kind: "inventory"; readonly region?: string | undefined });
   readonly accepts: (args: ModelJsonObject) => boolean;
   /** Canonical adapter envelope and an allowlisted model projection. */
   readonly rawOutput: ModelSchema;
-  readonly project: (validated: unknown) => unknown;
+  readonly project: (validated: unknown, request: ToolAdapterRequest) => unknown;
 }
 export interface CurrentToolConnectors extends CompositionConnectorDirectory {
   revision(): number;
