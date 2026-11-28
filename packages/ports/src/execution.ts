@@ -44,16 +44,18 @@ export type ExecutionMutationResult =
   | { readonly status: "stale_lease" }
   | { readonly status: "deadline_elapsed" }
   | { readonly status: "invocation_unresolved" }
+  | { readonly status: "result_unavailable" }
   | { readonly status: "revision_exhausted" }
   | { readonly status: "invocation_classification_failed" }
   | { readonly status: "invalid_transition" }
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
 export interface ExecutionRepository {
-  create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string):
-    Promise<"created" | "duplicate" | "stale_authorisation" | { readonly existing: ExecutionRecord }>;
+  create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string, protectedInput?: import("@agentcontext/domain").ModelJson):
+    Promise<"created" | "input_conflict" | "duplicate" | "stale_authorisation" | { readonly existing: ExecutionRecord }>;
   findById(executionId: string): Promise<ExecutionRecord | null>;
   listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]>;
+  protectedResult(execution: ExecutionRecord, authorise: ExecutionWriteGuard): import("@agentcontext/domain").ModelJson | null;
   listRecoverable(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
   transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult>;
   rejectUnowned(command: Omit<ExecutionTransitionCommand, "status" | "fence" | "authorise" | "terminalOutcome">,

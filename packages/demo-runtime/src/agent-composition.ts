@@ -1,3 +1,4 @@
+import { publishedInput, publishedOutput, publishedTool } from "./published-tool";
 import type { CompositionSeed } from "@agentcontext/adapters-mock";
 import type {
   AgentComposition, AgentProfile, AgentProfileVersion, ArchetypeDefinition, DefinitionVersion,
@@ -149,3 +150,28 @@ export const metricsScope: SyntheticConnectorScope = {
   shares: [{ organisationId: demoOrganisationId, workspaceId, connectorId, status: "active", resources: [awsResource] }]
 };
 export { connectorId as checkoutConnectorId, checkoutLambda };
+
+/** Opt-in scenario owns its own catalog and the v1 -> v2 profile history. */
+export function investigationSeed(): CompositionSeed {
+  const graph = ref("graph-investigator",2);
+  const archetype = { ...archetypes[0]!, version: 2, graph };
+  const outputSchema = ref("schema-investigation-decision");
+  const library = lambdaLibraryTools(createdBy,createdAt);
+  const search = { ...knowledgeTools[0]!, ...publishedTool, inputSchema: publishedInput, outputSchema: publishedOutput };
+  const bindings = [...library.map(awsToolBinding), { tool: publishedTool }];
+  const skill = { ...latency, version: 3, tools: bindings.map(b => b.tool), outputSchema,
+    instructions: "Compare equivalent observations. Cite measured values and published guidance separately. Disclose missing coverage and testable explanations." };
+  const agentProfileId = "agent-lambda-investigator";
+  const version = { ...lambdaInsightsComposition, id: agentProfileId + "-v2", agentProfileId, version: 2, createdBy, createdAt,
+    archetype: ref(archetype.id,2), skills: [ref(skill.id,3)], tools: bindings,
+    knowledgeScopes: [{ type: "collection" as const, workspaceId: "workspace-checkout", collectionId: "collection-checkout" }],
+    modelConfiguration: { ...base.modelConfiguration, outputSchema },
+    connectorBindings: [{ connectorId, mode: "managed" as const, requiredCapabilities: [...awsCapabilities,"cloudwatch:logs"],
+      resourceIds: [checkoutLambda, "arn:aws:lambda:us-east-1:000000000000:function:order-processing",
+        "arn:aws:lambda:us-west-2:000000000000:function:archive"], regions: ["eu-west-1","us-east-1","us-west-2"] }],
+    executionLimits: { ...base.executionLimits, maxSteps: 12, maxToolInvocations: 8, maxCostUsdMicros: 10000 } };
+  return { ...compositionSeed, archetypes: [...archetypes,archetype], tools: [...tools,search], skills: [...compositionSeed.skills,skill],
+    graphs: [...compositionSeed.graphs,graph], schemas: [...compositionSeed.schemas,publishedInput,publishedOutput,outputSchema],
+    versions: [...compositionSeed.versions,version], profiles: compositionSeed.profiles.map(p => p.id === agentProfileId ?
+      { ...p,currentVersionId: version.id } : p) };
+}

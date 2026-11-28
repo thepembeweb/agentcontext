@@ -11,7 +11,8 @@
     "./model-gateway-fixtures": "./src/model-gateway-fixtures.ts",
     "./graph-runtime": "./src/graph-runtime.ts",
     "./execution": "./src/execution.ts",
-    "./lambda-tools": "./src/lambda-tools.ts"
+    "./lambda-tools": "./src/lambda-tools.ts",
+    "./investigation": "./src/investigation.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

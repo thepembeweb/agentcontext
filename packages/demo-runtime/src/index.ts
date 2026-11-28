@@ -1,3 +1,6 @@
+import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
+import { investigationReplay } from "./investigation-replay";
+import { publishedKnowledgeTool } from "./published-tool";
 import {
   InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
@@ -26,11 +29,11 @@ import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
-import { checkoutConnectorId, checkoutLambda, compositionSeed } from "./agent-composition";
+import { checkoutConnectorId, checkoutLambda, compositionSeed, investigationSeed } from "./agent-composition";
 import { ToolConnectorDirectory, InMemoryAwsConnectors, SyntheticAwsProvider, InMemoryToolResults, SyntheticMetricsAdapter, SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { AwsConnectorService } from "@agentcontext/application";
 import { AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput, AwsIdentityObservationDto, AwsRegionalObservationDto } from "@agentcontext/contracts";
-import { awsAccessProfile } from "@agentcontext/domain";
+import { awsAccessProfile, awsReadCapabilities, awsRegions } from "@agentcontext/domain";
 import { createToolGateway } from "./tool-gateway";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
@@ -68,6 +71,7 @@ export const demoScenarios = [
   { id: "temporary-password", name: "Temporary-password login", description: "Sign in as the temporary demo user and replace the password." },
   { id: "cross-workspace-denial", name: "Cross-workspace denial", description: "Sign in as Jordan and try accessing a workspace without membership." },
   { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." },
+  { id: "lambda-investigation", name: "Lambda Insights investigation", description: "Investigate three scoped synthetic Lambda functions and a reviewed checkout runbook." },
   { id: "indexing-failure", name: "Indexing failure and retry", description: "The next publication indexing attempt fails deterministically and can be retried." }
 ].map((scenario) => DemoScenario.parse(scenario));
 
@@ -107,6 +111,7 @@ async function buildState(
   simulationGeneration: number,
   currentGeneration: () => number
 ) {
+  const investigation = scenario === "lambda-investigation";
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
   let initialising = true;
@@ -181,7 +186,9 @@ async function buildState(
       if (!await identity.seedQuickNote(QuickNoteDto.parse(note))) throw new Error("Duplicate demo quick note");
     }
   }
-  for (const fixture of scenario === "new-organisation" ? [] : demoMemberships) {
+  const memberships = investigation ? [...demoMemberships, { ...demoMemberships.find(m => m.workspaceId === "workspace-checkout" && m.role === "viewer")!,
+    id: "membership-investigation-reader", userId: "user-daniel" }] : demoMemberships;
+  for (const fixture of scenario === "new-organisation" ? [] : memberships) {
     const membership = WorkspaceMembershipDto.parse(fixture);
     const workspace = demoWorkspaces.find((item) => item.id === membership.workspaceId);
     if (!workspace) throw new Error("Demo membership has no workspace");
@@ -213,7 +220,7 @@ async function buildState(
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
-  const compositionRepository = new InMemoryCompositionRepository(compositionSeed);
+  const compositionRepository = new InMemoryCompositionRepository(investigation ? investigationSeed() : compositionSeed);
 
   const resourceGrants = new ResourceGrantService({
     hasAgentConnector: async (workspaceId, id) => {
@@ -248,6 +255,11 @@ async function buildState(
     connectors: compositionConnectors
   });
   const executionRepository = new InMemoryExecutionRepository({
+    validateResult(value, execution) {
+      const report = InvestigationReportDto.safeParse(value);
+      return report.success && report.data.executionId === execution.id && report.data.observedAt === execution.createdAt &&
+        report.data.id === execution.id + ":report";
+    },
     clock: options.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput, modelResult: executionCodecs.modelResult
   });
   const executionQueue = new InMemoryExecutionQueue();
@@ -270,21 +282,60 @@ async function buildState(
   if (seedConnectorId) {
     const seedActor = { organisationId: organisation.id, principalId: fallbackOwner.user.id, requestId: "seed-aws-connector" };
     const pending = await awsConnectors.create(seedActor, null, { name: "Synthetic checkout AWS", accountId: "000000000000",
-      partition: "aws", enabledRegions: ["eu-west-1", "us-east-1"], accessProfile: awsAccessProfile });
+      partition: "aws", enabledRegions: investigation ? [...awsRegions] : ["eu-west-1", "us-east-1"], accessProfile: awsAccessProfile });
     const connected = await awsConnectors.operate(seedActor, null, pending.id, { operation: "verify", expectedRevision: pending.accessRevision });
     const checkout = connected.inventory.find(row => row.providerResourceId === checkoutLambda);
     if (!checkout) throw new Error("Checkout fixture failed verification");
     await awsConnectors.share(seedActor, pending.id, { status: "active", workspaceId: "workspace-platform", expectedRevision: 0,
-      resources: [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
+      resources: investigation ? connected.inventory.filter(row => ["checkout","order-processing","archive"].includes(row.providerResourceId.split(":").at(-1)!))
+        .map(row => ({ providerResourceId: row.providerResourceId, region: row.region, capabilities: [...awsReadCapabilities] })) :
+        [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
         capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
   }
   initialising = false;
+  const sources = new SourceService({
+    reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
+  });
+  const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
+  const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
+    clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
+  const knowledge = new KnowledgeService({
+    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit, provenance: refinery
+  });
+  const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
+    authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
+    accounts: identity.accounts, clock: options.clock, ids, audit });
+  if (investigation) {
+    const workspaceId = "workspace-checkout";
+    const author = { principalId: "user-sam", organisationId: organisation.id, requestId: "seed-reviewed-runbook" };
+    const reviewer = { ...author, principalId: "user-maya" };
+    const doc = await knowledge.createDocument(author, workspaceId, { collectionId: "collection-checkout", title: "Checkout duration runbook",
+      slug: "checkout-duration-runbook", description: "Synthetic operational guidance", tags: ["checkout"], changeSummary: "Initial guidance",
+      markdown: "For elevated checkout Lambda duration, compare pooled p95 across equal windows and inspect representative initialization reports. Correlate traces with deployment timing before assigning cause." });
+    const review = await publication.submit(author, workspaceId, doc.id, doc.currentDraftRevisionId!);
+    const approved = await publication.approve(reviewer, workspaceId, review.id, review.version);
+    await publication.publish(reviewer, workspaceId, approved.id, approved.version);
+  }
+  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+    knowledge: publishedKnowledgeTool({ knowledge, retrieval, iam: authorisation, current: authorisationCurrent,
+      sourceGuard: citation => identity.citationSourceGuard(citation),
+      retained: (citation,historical) => identity.citationRetained(citation,historical) }),
     iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? new ScriptedExecutionHandler();
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? (investigation ? {
+    execute: (run: Parameters<ExecutionHandler["execute"]>[0]) => run.execution.compositionSnapshot.graph.version === 2 &&
+      run.execution.compositionSnapshot.graph.id === "graph-investigator" ? investigationReplay.execute(run) : new ScriptedExecutionHandler().execute(run)
+  } : new ScriptedExecutionHandler());
+  const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
+    if (e.compositionSnapshot.graph.id === "graph-investigator" && e.compositionSnapshot.graph.version === 2) {
+      await protectedResults.refresh(e,options.clock.now().getTime());
+    }
+  };
   const executionService = new ExecutionService({
+    refreshContent,
+    acceptsInvestigation: s => s.graph.id === "graph-investigator" && s.graph.version === 2,
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
     repository: executionRepository,
     queue: executionQueue,
@@ -307,6 +358,7 @@ async function buildState(
     repository: executionRepository,
     queue: executionQueue,
     handler: executionHandler,
+    refreshContent,
     protectedContentCurrent: (e, time) => protectedResults.current(e, time),
     authorisation,
     authorisationCurrent,
@@ -320,19 +372,6 @@ async function buildState(
     simulationGeneration: currentGeneration
   });
   const executionWorker = createExecutionWorker(ids.next("execution-worker"));
-  const sources = new SourceService({
-    reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
-  });
-  const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
-  const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
-    clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
-  const knowledge = new KnowledgeService({
-    reader: identity.knowledge, transactions: identity, authorisation, clock: options.clock, ids, audit, provenance: refinery
-  });
-  const publication = new PublicationService({ reader: identity.publication, transactions: identity, knowledge,
-    authorisation, workspaces: identity.workspaces, organisations: identity.organisations, memberships: identity.memberships,
-    accounts: identity.accounts, clock: options.clock, ids, audit });
-  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
     workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const freshness = new KnowledgeFreshnessService({ knowledge, publications: identity.publication,
@@ -349,6 +388,13 @@ async function buildState(
     identity, agents, agentService, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
+    investigationContext() {
+      return { service: executionService, authentication, async processQueued() {
+        // Bound this simulated worker tick to the work already queued. A recovery retry cannot spin.
+        const pending = executionQueue.pendingCount();
+        for (let i = 0; i < pending; i++) await executionWorker.processNext();
+      } };
+    },
     simulationGeneration
   };
 }

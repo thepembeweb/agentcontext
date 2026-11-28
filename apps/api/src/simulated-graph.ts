@@ -1,6 +1,6 @@
 import { LambdaListOutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { ModelRequest, ProviderModelOutcome } from "@agentcontext/domain";
-import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
+import { LangGraphExecutionHandler, investigationDecision } from "@agentcontext/agent-framework";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler } from "@agentcontext/ports";
@@ -33,8 +33,12 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
-    const demo = libraryDemonstration(request);
-    const scripted = createScriptedModelGateway({ clock, catalog, ...(scheduler && { scheduler }), assignments: [{
+    const schema = request.composition.modelConfiguration.outputSchema;
+    const investigation = schema?.id === "schema-investigation-decision" && schema.version === 1;
+    const demo = investigation ? null : libraryDemonstration(request);
+    const scripted = createScriptedModelGateway({ clock, catalog,
+      ...(investigation && { decide: provider => investigationDecision({ modelCallId: provider.identity.modelCallId,
+        messages: provider.messages, tools: provider.tools.map(t => t.tool) }) }), ...(scheduler && { scheduler }), assignments: [{
       ...assignment, ...(demo && { steps: [{ result: { outcome: demo,
         usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const } } }] }), identity: { ...assignment.identity, organisationId: request.composition.organisationId,
         workspaceId: request.composition.workspaceId }

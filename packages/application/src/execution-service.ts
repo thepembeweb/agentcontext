@@ -58,6 +58,7 @@ export class ExecutionCancellationRegistry {
 }
 
 interface ExecutionServiceDependencies {
+  readonly acceptsInvestigation?: (snapshot: ExecutionRecord["compositionSnapshot"]) => boolean;
   readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
   readonly compositions: CompositionRepository;
@@ -65,9 +66,10 @@ interface ExecutionServiceDependencies {
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
   readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+  readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
-    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined }>;
+    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined; investigation?: unknown }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
     readonly checkpointNamespace: ExecutionDecoder<string>;
     readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
@@ -86,7 +88,7 @@ export class ExecutionService {
   async create(actor: RequestActor, workspaceId: string, input: unknown): Promise<ExecutionRecord> {
     const parsed = this.deps.codecs.create.safeParse(input);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
-    const { agentProfileId, idempotencyKey } = parsed.data;
+    const { agentProfileId, idempotencyKey, investigation } = parsed.data;
     const simulationGeneration = this.deps.simulationGeneration();
     if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
       throw new Error("Invalid simulated runtime generation");
@@ -107,13 +109,16 @@ export class ExecutionService {
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
     }
+    if (Boolean(this.deps.acceptsInvestigation?.(compositionSnapshot)) !== (investigation !== undefined)) {
+      throw new PlatformInvalidInputError("Investigation input must match the selected graph");
+    }
     const finalProof = await this.requireExecution(actor, workspaceId, resource);
     const now = this.deps.clock.now();
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
     const effectiveLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
     const execution = this.readRecord({
-      id: this.deps.ids.next("execution"),
+      id: this.deps.ids.next("execution") + (investigation === undefined ? "" : "-g" + simulationGeneration),
       organisationId: actor.organisationId,
       workspaceId,
       principalId: actor.principalId,
@@ -137,7 +142,9 @@ export class ExecutionService {
 
     const created = await this.deps.repository.create(execution, () =>
       this.deps.simulationGeneration() === simulationGeneration &&
-      this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey);
+      this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey,
+      investigation === undefined ? undefined : JSON.parse(JSON.stringify(investigation)));
+    if (created === "input_conflict") throw new ExecutionConflictError("Execution start key is already in use");
     if (created === "stale_authorisation") throw new ExecutionConflictError("Execution access changed; retry the request");
     if (created === "duplicate") throw new ExecutionConflictError("Execution identifier already exists");
     if (typeof created === "object") {
@@ -187,10 +194,29 @@ export class ExecutionService {
     return this.readRecord(current);
   }
 
+  async getResult(actor: RequestActor, workspaceId: string, executionId: string) {
+    const execution = await this.get(actor, workspaceId, executionId);
+    if (execution.principalId !== actor.principalId || execution.status !== "succeeded") throw new ExecutionNotFoundError();
+    const resource = { id: execution.agentProfileId, workspaceId, type: "agent" as const };
+    await this.refreshProtected(execution);
+    const read = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:read", resource });
+    const execute = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute", resource });
+    const value = this.deps.repository.protectedResult(execution, time => read.decision.allowed && execute.decision.allowed &&
+      this.deps.authorisationCurrent(read, time) && this.deps.authorisationCurrent(execute, time) &&
+      this.deps.protectedContentCurrent(execution, time ?? this.deps.clock.now().getTime()));
+    if (!value) throw new ExecutionNotFoundError();
+    return value;
+  }
+
+  private async refreshProtected(execution: ExecutionRecord) {
+    try { await this.deps.refreshContent?.(execution); } catch { throw new ExecutionNotFoundError(); }
+  }
+
   async listCheckpoints(actor: RequestActor, workspaceId: string, executionId: string, namespace = ""):
     Promise<readonly ExecutionCheckpoint[]> {
     const execution = await this.get(actor, workspaceId, executionId);
     if (execution.principalId !== actor.principalId) throw new ExecutionNotFoundError();
+    await this.refreshProtected(execution);
     const parsed = this.deps.codecs.checkpointNamespace.safeParse(namespace);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid checkpoint namespace");
     const history = await this.deps.repository.listCheckpoints({
@@ -213,8 +239,12 @@ export class ExecutionService {
     }
     const access = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:read",
       resource: { type: "agent", id: execution.agentProfileId, workspaceId } });
+    const execute = this.deps.acceptsInvestigation?.(execution.compositionSnapshot)
+      ? await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute",
+        resource: { type: "agent", id: execution.agentProfileId, workspaceId } }) : undefined;
     const now = this.deps.clock.now().getTime();
     if (execution.simulationGeneration !== this.deps.simulationGeneration() || !access.decision.allowed ||
+        (execute && (!execute.decision.allowed || !this.deps.authorisationCurrent(execute, now))) ||
         !this.deps.authorisationCurrent(access, now) || !this.deps.protectedContentCurrent(execution, now)) {
       throw new ExecutionNotFoundError();
     }

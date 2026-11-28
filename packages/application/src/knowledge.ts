@@ -363,6 +363,14 @@ export class KnowledgeService {
     return item;
   }
 
+  async citationReadProof(actor: RequestActor, workspaceId: string, documentId: string): Promise<AuthorisationWriteProof> {
+    const document = await this.getDocument(actor, workspaceId, documentId);
+    const proof = await this.authoriseWrite(actor, workspaceId, "knowledge:read", this.documentScope(document));
+    const provenance = await this.documentProvenanceValidity(actor, workspaceId, document);
+    if (!provenance.accessible || provenance.accessRevision !== proof.revision) throw new AuthorisationStateChangedError();
+    return this.combineProofs(proof, { ...proof, validUntil: provenance.validUntil });
+  }
+
   private noteScope(item: QuickNote): ResourceScope {
     return { resource: { id: item.id, workspaceId: item.workspaceId, type: "quick-note" } };
   }

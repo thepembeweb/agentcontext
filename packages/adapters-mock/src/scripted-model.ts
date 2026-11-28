@@ -13,7 +13,8 @@ const key = ({ organisationId, workspaceId, executionId, modelCallId }: ModelCal
 export class ScriptedModelAdapter implements ModelProviderAdapter {
   private readonly scripts = new Map<string, ScriptedModelAssignment>();
 
-  constructor(assignments: readonly ScriptedModelAssignment[], private readonly scheduler: ModelScheduler) {
+  constructor(assignments: readonly ScriptedModelAssignment[], private readonly scheduler: ModelScheduler,
+    private readonly decide?: (request: ProviderModelRequest) => ProviderModelAttempt["outcome"]) {
     for (const assignment of assignments) {
       const identity = key(assignment.identity);
       if (this.scripts.has(identity)) throw new Error("Duplicate scripted model call identity");
@@ -48,6 +49,7 @@ export class ScriptedModelAdapter implements ModelProviderAdapter {
     }
     if (signal.aborted) throw new Error("Scripted model call cancelled");
     const result = structuredClone(step.result);
+    if (this.decide) return { ...result, outcome: this.decide(request) };
     return result.usage ? { ...result, usage: { ...result.usage, provenance: "scripted" } } : result;
   }
 }

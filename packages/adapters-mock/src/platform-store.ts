@@ -1519,6 +1519,29 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return revision === null || (Number.isSafeInteger(revision) && revision === this.state.accessRevision);
   }
 
+  /** Source selection edits can change Refinery eligibility without an IAM revision. */
+  citationSourceGuard(c: import("@agentcontext/domain").KnowledgeCitation) {
+    const origin = this.state.documents.get(c.documentId)?.refinerySource;
+    if (!origin) return () => true;
+    const source = this.state.sources.get(origin.sourceId);
+    return () => !!source && this.state.sources.get(origin.sourceId) === source;
+  }
+
+  /** Called synchronously alongside IAM and provenance validity at disclosure and mutation. */
+  citationRetained(c: import("@agentcontext/domain").KnowledgeCitation, historical: boolean) {
+    const chunk = this.state.chunks.get(c.chunkId), document = this.state.documents.get(c.documentId);
+    const publication = chunk && this.state.publications.get(chunk.publicationId);
+    const collection = this.state.collections.get(c.collectionId);
+    return !!(document && publication && collection && chunk && document.status !== "archived" &&
+      document.workspaceId === c.workspaceId && collection.workspaceId === c.workspaceId && collection.status === "active" &&
+      document.collectionId === c.collectionId && chunk.collectionId === c.collectionId && chunk.documentId === document.id &&
+      chunk.workspaceId === c.workspaceId && chunk.revisionId === c.revisionId && publication.revisionId === c.revisionId &&
+      publication.documentId === c.documentId && publication.indexingStatus === "indexed" &&
+      (publication.status === "published" || (historical && publication.status === "superseded")) &&
+      (historical || document.searchableRevisionId === c.revisionId) &&
+      (!document.sourceNote || this.state.quickNotes.get(document.sourceNote.id)?.status === "active"));
+  }
+
   currentAccessRevision() { return this.state.accessRevision; }
 
   commitAwsConnectorEvent(event: AuditEvent, apply: () => AwsWriteFailure | null): AwsWriteFailure | null {

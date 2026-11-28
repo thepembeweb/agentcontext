@@ -82,7 +82,7 @@ export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: Ru
     context.access.check();
     const recorded = await run.toolLedger.recordedIntent(occurrence);
     const resource = recorded ? recorded.resource : await gateway.selectResource(context, call.tool, call.arguments);
-    if (!resource) return rejected("invalid");
+    if (!resource && run.execution.compositionSnapshot.tools.some(b => b.tool.id === call.tool.id && b.connectorId)) return rejected("invalid");
     const input = { occurrence,
       checkpointId: parentId, tool: call.tool, arguments: call.arguments, resource,
       proposal: { modelCallId: call.modelCallId, proposalId: call.id } };

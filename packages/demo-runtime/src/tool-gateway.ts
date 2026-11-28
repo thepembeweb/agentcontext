@@ -6,7 +6,7 @@ import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { SyntheticMetricsEnvelopeDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { LambdaDataProvider } from "@agentcontext/ports";
 import { lambdaExecutables } from "./lambda-tools";
-import type { ExecutableTool } from "@agentcontext/ports/execution";
+import type { ExecutableTool, ProtectedKnowledgeTool } from "@agentcontext/ports/execution";
 import { modelFixtureSchemas } from "./model-gateway";
 
 export const metricsRegistration = {
@@ -21,8 +21,8 @@ export const metricsRegistration = {
     return { synthetic, p95Ms, minutes };
   }
 } satisfies ExecutableTool;
-export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs">, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
+export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs"> & { knowledge?: ProtectedKnowledgeTool }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
   const { registrations, adapters } = lambdaExecutables(data);
-  return new ProtectedToolGateway({ ...deps, registry: new ToolRegistry([metricsRegistration, ...registrations], [adapter, ...adapters], modelFixtureSchemas),
+  return new ProtectedToolGateway({ ...deps, registry: new ToolRegistry([metricsRegistration, ...registrations], [adapter, ...adapters], modelFixtureSchemas, deps.knowledge),
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto } });
 }

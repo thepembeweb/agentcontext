@@ -1,3 +1,4 @@
+import { InvestigationDecisionDto, PublishedSearchInputDto, PublishedSearchOutputDto } from "@agentcontext/contracts/investigation";
 import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
 import { DefaultModelGateway } from "@agentcontext/application";
 import { LambdaLibraryAcknowledgementDto } from "@agentcontext/contracts/lambda-tools";
@@ -10,9 +11,12 @@ import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {
   resolve(reference) {
+    if (reference.version === 2 && reference.id === "schema-search-published-input") return PublishedSearchInputDto;
+    if (reference.version === 2 && reference.id === "schema-search-published-output") return PublishedSearchOutputDto;
     const library = lambdaToolSchema(reference.id, reference.version);
     if (library || reference.version !== 1) return library;
     switch (reference.id) {
+      case "schema-investigation-decision": return InvestigationDecisionDto;
       case "schema-lambda-library-ack": return LambdaLibraryAcknowledgementDto;
       case "schema-investigation-findings": return LambdaFindingsDto;
       case "schema-knowledge-response": return KnowledgeResponseDto;
@@ -38,11 +42,12 @@ const systemScheduler: ModelScheduler = {
 export function createScriptedModelGateway(options: {
   clock: Clock; scheduler?: ModelScheduler; catalog?: Pick<CompositionDefinitions, "findModelCapabilities" | "findTool">;
   assignments: readonly ScriptedModelAssignment[];
+  decide?: (request: import("@agentcontext/domain").ProviderModelRequest) => ProviderModelOutcome;
 }): ModelGateway {
   const scheduler = options.scheduler ?? systemScheduler;
   return new DefaultModelGateway({
     clock: options.clock, scheduler, catalog: options.catalog ?? createDemoModelCatalog(), schemas: modelFixtureSchemas,
-    providers: new Map([["scripted", new ScriptedModelAdapter(options.assignments, scheduler)]]),
+    providers: new Map([["scripted", new ScriptedModelAdapter(options.assignments, scheduler, options.decide)]]),
     codecs: ModelGatewayCodecs
   });
 }

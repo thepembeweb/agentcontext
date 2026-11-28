@@ -1,3 +1,7 @@
+import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
+import { canonicalJson } from "@agentcontext/domain";
+import { investigationContext, investigationDecision, investigationMessages } from "./investigation-plan";
+import { buildInvestigationReport } from "./investigation-report";
 import { Annotation, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
 import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
@@ -38,7 +42,10 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
     }
     messages.push({ role: "system", text: skill.data.instructions });
   }
-  messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
+  if (graph.investigation) {
+    const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
+    messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits));
+  } else messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   const tools: VersionedReference[] = [];
   for (const { tool } of snapshot.tools) {
     const found = ToolDefinitionDto.safeParse(await deps.catalog.findTool(tool));
@@ -55,7 +62,7 @@ function rootCheckpointId(map: unknown): unknown {
   return map && typeof map === "object" && "" in map ? map[""] : undefined;
 }
 
-function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedReference[], saver: ExecutionCheckpointSaver) {
+function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedReference[], saver: ExecutionCheckpointSaver, investigation: boolean) {
   const enter = async (state: typeof State.State, parent: unknown) => {
     await saver.committed(rootCheckpointId(parent));
     const parsed = RuntimeGraphStateDto.safeParse(state.data);
@@ -70,7 +77,23 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     .addNode("initialise", async (state, config) => ({ data: await enter(state, config.configurable?.checkpoint_map) }))
     .addNode("model", async (state, config) => {
       const current = await enter(state, config.configurable?.checkpoint_map);
-      return { data: await runModelNode(run, deps.model, current, tools, deps.barrier) };
+      let available = tools;
+      if (investigation && current.turn > 0) {
+        const { targets, resolved } = investigationContext(current.messages);
+        const context = await toolContext(run);
+        const scope = resolved ? targets.map(r => ({ id: r.resourceId, region: r.region })) : [];
+        const checked = await Promise.all(tools.map(t => deps.tools.eligible(context,t,scope)));
+        available = tools.filter((_,i) => checked[i]);
+      }
+      const data = await runModelNode(run, deps.model, current, available, deps.barrier);
+      if (investigation && data.outcome.kind === "tool-calls") {
+        const planned = investigationDecision({ messages: current.messages, tools: available, modelCallId: "turn-" + data.turn });
+        const proposals = data.outcome.calls.map(({ id,tool,arguments: args }) => ({ id,tool,arguments: args }));
+        if (planned.kind !== "tool-calls" || canonicalJson(proposals) !== canonicalJson(planned.calls.map(c => ({ ...c,tool: { ...c.tool } })))) {
+          throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
+        }
+      }
+      return { data };
     })
     .addNode("tools", async (state, config) => {
       const parent = config.configurable?.checkpoint_map;
@@ -86,10 +109,11 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     .addEdge("tools", "model").addEdge("finalise", END).compile({ checkpointer: saver });
 }
 
-const registration = (archetype: string, required: CompositionCapability[]) => ({
-  id: "graph-" + archetype, version: 1, archetype, format: 1 as const, required, compile
+const registration = (archetype: string, required: CompositionCapability[], version = 1, investigation = false) => ({
+  id: "graph-" + archetype, version, investigation, archetype, format: 1 as const, required, compile
 });
-const registry = [registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"])];
+const registry = [registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
+  registration("investigator", ["external-read","structured-output","knowledge"],2,true)];
 
 export class LangGraphExecutionHandler implements ExecutionHandler {
   constructor(private readonly deps: Dependencies) {
@@ -104,19 +128,28 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       }
       const { graph, messages, tools } = await resolveContext(run, this.deps);
       const saver = new ExecutionCheckpointSaver(run, this.deps.barrier, true);
-      const compiled = graph.compile(run, this.deps, tools, saver);
+      const compiled = graph.compile(run, this.deps, tools, saver, graph.investigation);
       const initial: RuntimeGraphState = { format: graph.format, executionId: run.execution.id, graph: run.execution.compositionSnapshot.graph,
         messages, turn: 0, steps: 0, finished: false, edge: null, outcome: null };
       const final = await compiled.invoke(run.checkpoint ? null : { data: initial }, {
         configurable: { thread_id: run.execution.id, checkpoint_ns: "" }, durability: "sync",
         signal: run.signal, recursionLimit: Math.min(this.deps.recursionCeiling ?? 256, run.execution.effectiveLimits.maxSteps + 2)
       });
-      await this.deps.barrier?.("before-terminal");
+      if (!graph.investigation) await this.deps.barrier?.("before-terminal");
       (await run.graphAccess()).check();
       const state = RuntimeGraphStateDto.safeParse(final.data);
       if (!state.success || !state.data.finished || state.data.executionId !== run.execution.id ||
           !same(state.data.graph, run.execution.compositionSnapshot.graph)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       const outcome = state.data.outcome;
+      if (graph.investigation && (outcome?.kind === "structured" || outcome?.kind === "text")) {
+        if (outcome.kind !== "structured" || !InvestigationDecisionDto.safeParse(outcome.value).success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        const report = await buildInvestigationReport(run,this.deps.tools,state.data);
+        await this.deps.barrier?.("before-artifact");
+        (await run.graphAccess()).stageResult(JSON.parse(JSON.stringify(report)));
+        await this.deps.barrier?.("before-terminal");
+        (await run.graphAccess()).check();
+        return { status: "succeeded", summary: "Protected investigation report available." };
+      }
       if ((outcome?.kind === "text" || outcome?.kind === "structured") && state.data.messages.some(message => message.role === "tool")) {
         return { status: "succeeded", summary: "Execution completed with protected tool evidence." };
       }

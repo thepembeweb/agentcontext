@@ -1,3 +1,4 @@
+import { InvestigationInputDto } from "./investigation";
 import { z } from "zod";
 import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/execution";
 import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
@@ -99,6 +100,6 @@ export const ExecutionQueueMessageDto = z.object({
   simulationGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 }).strict();
 
-export const CreateExecutionInputDto = z.object({ agentProfileId: identifier, idempotencyKey: identifier.optional() }).strict();
+export const CreateExecutionInputDto = z.object({ agentProfileId: identifier, idempotencyKey: identifier.optional(), investigation: InvestigationInputDto.optional() }).strict();
 export type ExecutionRecordDtoType = z.infer<typeof ExecutionRecordDto>;
 export type ExecutionStatusDtoType = z.infer<typeof ExecutionStatusDto>;

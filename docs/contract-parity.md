@@ -13,6 +13,7 @@ response against the schema registered for its actual status.
 | Logout | 204 |
 | List and retrieve agents | 200 |
 | Create agent | 201 |
+| Start a Lambda investigation and retrieve its protected report | 202, 200 |
 | Reset demo | 204 |
 | List demo scenarios | 200 |
 | Load demo scenario | 204 |
@@ -62,6 +63,11 @@ or revocation, and the deterministic source-aware freshness overview. The
 canonical connector resource schema includes synthetic Confluence `page` and
 `page-tree` kinds; demo-runtime and browser E2E regressions verify their
 distinct explicit share boundaries and stable source identifiers in both modes.
+
+The shared investigation scenario verifies session and CSRF enforcement, safe identity and
+workspace isolation, idempotent starts, conflicting input and protected report reads.
+Fastify executes the simulated LangGraph investigation. Browser mock returns a labelled
+synthetic replay through the same report contract.
 
 Both transports return typed errors and prevent caching API responses. The body
 limit is 1 MiB. Browser mock cookies and state are only a simulation; the

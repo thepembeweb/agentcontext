@@ -22,6 +22,7 @@ interface RequestOptions {
   reviewId?: string;
   publicationId?: string;
   datasetId?: string;
+  executionId?: string;
   revisionId?: string;
   chunkId?: string;
   query?: string;
@@ -86,7 +87,7 @@ function url(operation: Operation, id = "workspace-platform", agentId = "agent-l
   memberId = "membership-workspace-platform-daniel", grantId = "grant-taylor-deny", query = "",
   collectionId = "collection-checkout", documentId = "document-checkout-architecture", noteId = "note-checkout-retries",
   connectorId = "connector", sourceId = "source", jobId = "job", sessionId = "refinement", reviewId = "review",
-  publicationId = "publication", revisionId = "revision", chunkId = "chunk", datasetId = "dataset") {
+  publicationId = "publication", revisionId = "revision", chunkId = "chunk", datasetId = "dataset", executionId = "execution") {
   return apiContract[operation].path.replace(":id", encodeURIComponent(id)).replace(":agentId", encodeURIComponent(agentId))
     .replace(":memberId", encodeURIComponent(memberId)).replace(":grantId", encodeURIComponent(grantId))
     .replace(":collectionId", encodeURIComponent(collectionId)).replace(":documentId", encodeURIComponent(documentId))
@@ -94,6 +95,7 @@ function url(operation: Operation, id = "workspace-platform", agentId = "agent-l
     .replace(":sourceId", encodeURIComponent(sourceId)).replace(":jobId", encodeURIComponent(jobId))
     .replace(":sessionId", encodeURIComponent(sessionId)).replace(":reviewId", encodeURIComponent(reviewId))
     .replace(":publicationId", encodeURIComponent(publicationId)).replace(":revisionId", encodeURIComponent(revisionId))
+    .replace(":executionId", encodeURIComponent(executionId))
     .replace(":chunkId", encodeURIComponent(chunkId)).replace(":datasetId", encodeURIComponent(datasetId)) + query;
 }
 
@@ -114,7 +116,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId)}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId)}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -136,7 +138,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -184,6 +186,32 @@ for (const mode of ["mock", "simulated"] as const) {
       if (!cookie || !data.data.csrfToken) throw new Error("Missing session cookies");
       return { cookie, csrf: data.data.csrfToken };
     }
+
+    it("starts a protected investigation, checks principal and CSRF, and discloses the correct execution mode", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      await check("startInvestigation",401,{ body: "{}" });
+      await check("getInvestigationResult",401);
+      const admin = await login("olivia@example.test");
+      await check("loadDemoScenario",204,{ ...admin,id:"lambda-investigation",body:"{}" });
+      const member = await login("daniel@example.test"), other = await login("alex@example.test");
+      const investigation = { question: "What does the published checkout runbook recommend?" };
+      const start = { agentProfileId:"agent-lambda-investigator",idempotencyKey:"http-report",investigation };
+      const body = JSON.stringify(start);
+      await check("startInvestigation",403,{ cookie:member.cookie,body });
+      await check("startInvestigation",400,{ ...member,body:JSON.stringify({ ...start,principalId:"another-user" }) });
+      const created = apiContract.startInvestigation.responses[202].parse(await check("startInvestigation",202,{ ...member,body })).data;
+      expect(created.status).toBe("succeeded");
+      expect(JSON.stringify(created)).not.toContain(investigation.question);
+      const { executionId } = created;
+      const report = apiContract.getInvestigationResult.responses[200].parse(await check("getInvestigationResult",200,{ ...member,executionId })).data;
+      expect(report.executionId).toBe(executionId);
+      expect(report.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
+      if (mode === "mock") expect(report.evidence).toEqual([]); else expect(report.citations.length).toBeGreaterThan(0);
+      await check("getInvestigationResult",404,{ ...other,executionId });
+      await check("getInvestigationResult",404,{ ...member,id:"workspace-cloud",executionId });
+      expect(await check("startInvestigation",202,{ ...member,body })).toEqual({ data:created });
+      await check("startInvestigation",409,{ ...member,body:JSON.stringify({ ...start,investigation:{ question:"Other question" } }) });
+    });
 
     it("onboards, verifies, shares and revokes simulated AWS in both transport modes", async () => {
       const org = session(await send("login", { body: JSON.stringify({ email: "olivia@example.test", password: demoPassword }) }));
@@ -236,7 +264,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
+        "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
@@ -2357,7 +2385,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(8);
+      expect(inventory.data.scenarios).toHaveLength(9);
+      expect(inventory.data.scenarios.map(s => s.id)).toContain("lambda-investigation");
       await check("listDemoScenarios", 401);
       await check("listDemoScenarios", 403, viewer);
       await check("loadDemoScenario", 403, { ...viewer, id: "healthy", body: "{}" });
