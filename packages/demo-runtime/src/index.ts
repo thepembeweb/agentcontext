@@ -7,10 +7,10 @@ import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { investigationReplay } from "./investigation-replay";
 import { publishedKnowledgeTool } from "./published-tool";
 import {
-  InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
+  InMemoryToolPolicies, InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
+  ToolPolicyEvaluation, ToolPolicyManagement, AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
   PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
   EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
@@ -18,7 +18,7 @@ import {
   ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
-  ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
 import {
@@ -43,6 +43,7 @@ import { createToolGateway } from "./tool-gateway";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import { executionCodecs, systemExecutionScheduler } from "./execution-runtime";
 
+export * from "./tool-policy-fixtures";
 export * from "./browser-security";
 export * from "./fixtures";
 
@@ -343,17 +344,23 @@ async function buildState(
     knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
     retained:(c,mode) => identity.citationRetained(c,mode)
   };
+  const policyRepository = new InMemoryToolPolicies((event, apply) => identity.commitManagementEvent(event, null, null, apply));
+  const policies = new ToolPolicyEvaluation(policyRepository, options.clock, generationCurrent, ToolPermissionPolicyDto);
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
           (Object.keys(pointer) as (keyof typeof pointer)[]).every(k => citation[k] === pointer[k]))))],
-    iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
+    policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
+  const policyStamp = () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), awsRepository.revision()].join("/");
+  const toolPolicies = new ToolPolicyManagement({ repository: policyRepository, definitions: compositionRepository, supports: t => toolGateway.supports(t),
+    accounts: identity.accounts, memberships: identity.memberships, workspaces: identity.workspaces, iam: authorisation, aws: awsConnectors,
+    audit, ids, clock: options.clock, now: time => policies.now(time), current: authorisationCurrent, generationCurrent, stamp: policyStamp, input: ToolPolicyInputDto });
   const management = new AgentManagementService({ agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
-    stamp: () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), awsRepository.revision()].join("/"),
+    stamp: policyStamp,
     current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
     documentGuard: document => identity.knowledgeDocumentGuard(document),
     supports: tool => toolGateway.supports(tool), template: showcaseTemplate, proposal: ProfileProposalDto, skill: SkillProposalDto });
@@ -431,11 +438,11 @@ async function buildState(
   });
   const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll());
   return {
-    stopWorker:()=>pump.stop(), identity, agents, agentService, management, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    stopWorker:()=>pump.stop(), identity, agents, agentService, management, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

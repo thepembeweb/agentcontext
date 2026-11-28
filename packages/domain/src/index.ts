@@ -1,3 +1,4 @@
+export * from "./tool-policy";
 export const AgentArchetypes = ["investigator", "knowledge", "interview", "scout", "workflow"] as const;
 export const AgentStatuses = ["draft", "active", "disabled"] as const;
 export const DemoPrincipals = ["owner", "editor", "viewer"] as const;

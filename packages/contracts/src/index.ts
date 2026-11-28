@@ -43,6 +43,9 @@ import {
 export * from "./identity";
 export * from "./knowledge";
 export * from "./knowledge-resources";
+export * from "./tool-policy";
+import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto } from "./tool-policy";
+import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
 export * from "./aws-connector";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
 
@@ -727,6 +730,19 @@ const awsContract = c.router({
 });
 
 const managementContract = c.router({
+  listToolPolicies: {
+    method: "GET", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, query: z.object({}).strict(),
+    responses: { 200: z.object({ data: z.array(ToolPermissionPolicyDto).max(maxWorkspaceToolPolicies) }).strict(), ...knowledgeErrors },
+    summary: "List current workspace tool policies with visible selectors"
+  },
+  createToolPolicy: {
+    method: "POST", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, body: ToolPolicyInputDto,
+    responses: { 201: z.object({ data: ToolPermissionPolicyDto }).strict(), ...knowledgeErrors }, summary: "Create a workspace tool policy"
+  },
+  updateToolPolicy: {
+    method: "PUT", path: "/api/v1/workspaces/:id/tool-policies/:policyId", pathParams: ToolPolicyItemParams, body: ToolPolicyUpdateDto,
+    responses: { 200: z.object({ data: ToolPermissionPolicyDto }).strict(), ...knowledgeErrors }, summary: "Replace a workspace tool policy at its expected revision"
+  },
   getAgentCatalog: {
     method: "GET", path: "/api/v1/workspaces/:id/agent-catalog", pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: AgentCatalogDto }).strict(), ...knowledgeErrors }, summary: "Discover eligible versioned agent definitions"

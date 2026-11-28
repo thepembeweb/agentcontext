@@ -87,9 +87,15 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return Date.parse(entry.record.attempts[0]!.admittedAt);
   }
 
-  canReadResult(scope: CheckpointScope, invocationId: string, resultRef: string): boolean {
+  canReadResult(scope: CheckpointScope, invocationId: string, resultRef: string, result?: import("@agentcontext/ports/execution").ProtectedToolResult): boolean {
     const entry = this.entry(scope, invocationId);
-    return entry?.record.status === "succeeded" && entry.resultRef === resultRef;
+    if (entry?.record.status !== "succeeded" || entry.resultRef !== resultRef) return false;
+    if (!result) return true;
+    const row = entry.record;
+    return row.argumentsHash === result.argumentHash && row.tool.id === result.tool.id && row.tool.version === result.tool.version &&
+      row.connectorId === result.connectorId && row.attempts.at(-1)?.attemptId === result.attemptId &&
+      row.resource?.id === result.resource?.id && row.resource?.region === result.resource?.region &&
+      JSON.stringify(toolResourceMembersKey(row.resource)) === JSON.stringify(toolResourceMembersKey(result.resource));
   }
 
   resultCheckpoint(scope: CheckpointScope, invocationId: string, resultRef: string, hash: string): string | undefined {

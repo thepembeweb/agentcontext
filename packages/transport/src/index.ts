@@ -1,4 +1,5 @@
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { toolPolicyOperations } from "./operations/tool-policies";
 import { runOperations } from "./operations/agent-runs";
 export { prepareRunPage } from "./operations/agent-runs";
 import { managementOperations } from "./operations/agent-management";
@@ -46,6 +47,7 @@ export interface TransportRequest {
 }
 export interface TransportResponse {
   sessionCurrent?: () => boolean;
+  policyCurrent?: () => boolean;
   status: number;
   body: unknown;
   cookies?: { sessionToken: string; csrfToken: string } | { clear: true };
@@ -65,7 +67,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
-  investigationContext: () => Promise<{ service: ExecutionService; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
+  investigationContext: () => Promise<{ service: ExecutionService; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
@@ -113,6 +115,9 @@ export function discloseResponse(response: TransportResponse, requestId: string)
   if (response.sessionCurrent && !response.sessionCurrent()) {
     return {status:401, body:ApiError.parse({code:"UNAUTHORIZED",message:"Invalid credentials or session",requestId})};
   }
+  if (response.policyCurrent && !response.policyCurrent()) {
+    return { status: 409, body: ApiError.parse({ code: "CONFLICT", message: "Policy configuration or access changed", requestId }) };
+  }
   return response;
 }
 
@@ -134,6 +139,7 @@ export async function executeOperation(operation: Operation, request: TransportR
     }
     const operations = {
       ...runOperations(deps),
+      ...toolPolicyOperations(deps),
       ...managementOperations(deps),
       ...investigationOperations(deps),
       ...agentOperations(deps.service, deps.authentication),

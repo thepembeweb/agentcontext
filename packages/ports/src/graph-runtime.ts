@@ -20,7 +20,7 @@ export interface ExecutionGraphAccess {
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
     resource: ToolInvocationInput["resource"], argumentsHash: string): { firstAdmissionMs: number; nowMs: number };
-  checkResult(invocationId: string, resultRef: string): void;
+  checkResult(invocationId: string, resultRef: string, result?: import("./tool-gateway").ProtectedToolResult): void;
   budget(): ExecutionBudgetSnapshot;
   checkpoint(id?: string): ExecutionCheckpoint | null;
   checkpoints(): readonly ExecutionCheckpoint[];

@@ -1,8 +1,8 @@
-import { canonicalJson, sha256, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
+import { canonicalJson, sha256, type ToolPolicyDecision, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError, maxInventoryScope, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import { ToolGatewayError, type ToolRejection } from "@agentcontext/domain/tool-gateway";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, ModelScheduler,
-  OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
+  MembershipRepository, ToolPolicyAuthority, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { CurrentToolConnectors, ExecutionGraphAccess, ToolGateway, ToolGatewayContext, ToolResource,
   ToolResultStore, ExecutableTool } from "@agentcontext/ports/execution";
 import type { AuditService } from "./audit";
@@ -23,6 +23,8 @@ export interface ToolGatewayDependencies {
   readonly registry: ToolRegistry;
   readonly execution: (access: ExecutionGraphAccess) => ExecutionRecord;
   readonly iam: AuthorisationService;
+  readonly policies: ToolPolicyAuthority;
+  readonly memberships: MembershipRepository;
   readonly proofCurrent: (proof: AuthorisationWriteProof, time: number) => boolean;
   readonly connectors: CurrentToolConnectors;
   readonly organisations: OrganisationRepository;
@@ -110,14 +112,17 @@ export class ProtectedToolGateway implements ToolGateway {
     const proofs = [await getProof("agent:execute", "agent", e.agentProfileId)];
     if (discovery) proofs.push(await getProof("tool:read", "tool", def.id));
     proofs.push(await getProof("tool:execute", "tool", def.id));
+    const membership = await this.deps.memberships.findByWorkspaceAndUser(workspaceId, principalId);
+    if (membership?.status !== "active") throw new ToolGatewayError("TOOL_PERMISSION");
+    const role = membership.role;
     if (internal) {
       const valid = await internal.authorise(e);
-      return { connectorId: null, eligible: () => [], resolve: (_r: ToolResource): never => { throw new ToolGatewayError("RESOURCE_SCOPE"); },
+      return { role, connectorId: null, eligible: () => [], resolve: (_r: ToolResource): never => { throw new ToolGatewayError("RESOURCE_SCOPE"); },
         current: (time: number) => version === this.deps.catalog.toolAccessRevision() && valid(time) && proofs.every(p => this.deps.proofCurrent(p,time)) };
     }
     proofs.push(await getProof("connector:read", "connector", binding.connectorId!));
     const resolved = await toolResourceScope(e, def, this.deps);
-    return { ...resolved, current: (time: number) => resolved.current() &&
+    return { ...resolved, role, current: (time: number) => resolved.current() &&
       version === this.deps.catalog.toolAccessRevision() && proofs.every(p => this.deps.proofCurrent(p, time)) };
   }
   async eligible(context: ToolGatewayContext, tool: VersionedReference, targets?: readonly ToolResource[]) {
@@ -136,14 +141,27 @@ export class ProtectedToolGateway implements ToolGateway {
     } catch (err) { if (err instanceof ToolGatewayError) return false; throw err; }
   }
 
+  private policy(e: ExecutionRecord, allowed: Awaited<ReturnType<ProtectedToolGateway["authority"]>>, def: ToolDefinition,
+    resource: ToolResource | undefined, argumentHash: string, invocationId: string, attemptId: string) {
+    return this.deps.policies.prepare({ organisationId: e.organisationId, workspaceId: e.workspaceId, principalId: e.principalId,
+      role: allowed.role, agentProfileId: e.agentProfileId, profileVersionId: e.compositionSnapshot.agentProfileVersionId,
+      graph: e.compositionSnapshot.graph, generation: e.simulationGeneration, executionId: e.id, tool: { id: def.id, version: def.version },
+      connectorId: allowed.connectorId, capability: def.connectorRequirement?.capabilities[0] ?? null, resource, argumentHash,
+      invocationId, attemptId });
+  }
+  private enforce(decision: ToolPolicyDecision) {
+    if (decision.reason === "TOOL_POLICY_DENIED" || decision.reason === "TOOL_APPROVAL_REQUIRED") throw new ToolGatewayError(decision.reason);
+  }
+
   private async audit(e: ExecutionRecord, action: "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve",
-    outcome: "success" | "denied" | "failure", tool: VersionedReference, reason: string, receipt?: Pick<ToolAttemptReceipt,"invocationId"|"attemptId">) {
+    outcome: "success" | "denied" | "failure", tool: VersionedReference, reason: string, receipt?: Pick<ToolAttemptReceipt,"invocationId"|"attemptId">, policy?: ToolPolicyDecision) {
     const pinned = e.compositionSnapshot.tools.find(b => sameToolVersion(b.tool, tool))?.tool;
     const correlated = receipt && /^[a-f0-9]{64}$/u.test(receipt.invocationId) &&
       receipt.attemptId.startsWith(receipt.invocationId + ":a") && /^[a-f0-9]{64}:a[1-9][0-9]{0,15}$/u.test(receipt.attemptId);
     await this.deps.audit.record({ organisationId: e.organisationId, workspaceId: e.workspaceId, actorId: e.principalId,
       requestId: e.correlationId, resourceType: "tool", resourceId: pinned?.id ?? null, action, outcome,
-      metadata: { correlationId: e.id, ...(pinned && { toolVersion: pinned.version }), reasonCode: reason,
+      metadata: { correlationId: e.id, ...(policy?.epoch && { policyEpoch: policy.epoch }),
+        ...(policy?.governing && { policyId: policy.governing.id, policyRevision: policy.governing.version }), ...(pinned && { toolVersion: pinned.version }), reasonCode: reason,
         ...(correlated && { invocationId: receipt.invocationId, attemptId: receipt.attemptId }) } });
   }
 
@@ -153,6 +171,7 @@ export class ProtectedToolGateway implements ToolGateway {
     let deadline: ModelDeadline | undefined;
     let interrupted = false;
     let receipt = request.receipt;
+    let decision: ToolPolicyDecision | undefined;
     try {
       const checked = this.deps.codecs.args.safeParse(request.arguments);
       if (!checked.success) throw new ToolGatewayError("INVALID_ARGUMENTS");
@@ -192,6 +211,7 @@ export class ProtectedToolGateway implements ToolGateway {
       const inventory = Object.freeze((resource?.members ?? []).map(row => Object.freeze(allowed.resolve(row))));
       const adapterRequest = external && resource && allowed.connectorId ? Object.freeze({ arguments: args, resource, capability: external.entry.capability,
         connectorId: allowed.connectorId, attemptId: receipt.attemptId, operationKey: idempotencyKey, observedAt: e.createdAt, inventory }) : null;
+      const policy = this.policy(e, allowed, def, resource, hash, receipt.invocationId, receipt.attemptId);
       const verify = (publication?: typeof allowed) => {
         const timerRemaining = timer.check();
         const { nowMs } = admission();
@@ -199,6 +219,8 @@ export class ProtectedToolGateway implements ToolGateway {
         if (publication && !publication.current(nowMs)) throw new ToolGatewayError("RESULT_ACCESS");
         const remaining = Math.min(timerRemaining, expires - nowMs);
         if (remaining <= 0) throw new ToolGatewayError("TOOL_TIMEOUT");
+        decision = policy(nowMs);
+        this.enforce(decision);
         return remaining;
       };
       verify();
@@ -228,13 +250,14 @@ export class ProtectedToolGateway implements ToolGateway {
       const publication = await timer.run(() => this.authority(e, def, false, revision));
       if (resource) publication.resolve(resource);
       for (const member of resource?.members ?? []) publication.resolve(member);
+      verify(publication);
       const contentCurrent = internal && await timer.run(() => internal.authorise(e, value.data, false));
       await timer.run(() => this.audit(e, "tool:result", "success", tool, "VALIDATED", receipt));
       if (contentCurrent && !contentCurrent(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
       verify(publication);
       const ref = "tool:" + receipt.attemptId;
       this.deps.results.put(e, receipt.invocationId, ref, { tool, connectorId: allowed.connectorId, resource,
-        attemptId: receipt.attemptId, value: value.data });
+        attemptId: receipt.attemptId, argumentHash: hash, value: value.data });
       return { effect: "completed", resultRef: ref };
     } catch (err) {
       interrupted = err instanceof ModelInterrupted;
@@ -249,7 +272,7 @@ export class ProtectedToolGateway implements ToolGateway {
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
       const auditReason = err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) ? err.code : reason;
       await this.audit(e, issued ? "tool:result" : "tool:dispatch", issued ? "failure" : "denied",
-        request.tool, auditReason, receipt).catch(() => {});
+        request.tool, auditReason, receipt, decision).catch(() => {});
       if (err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) &&
           (err.code === "EXECUTION_TIMEOUT" || err.code === "EXECUTION_LEASE_LOST" || err.code === "AUTHORIZATION_REVOKED")) {
         await context.retainLate(receipt, adapterReturned ? { effect: "completed" } : evidence);
@@ -261,9 +284,11 @@ export class ProtectedToolGateway implements ToolGateway {
 
   async retrieve(context: ToolGatewayContext, id: string, ref: string): Promise<ModelJson> {
     const e = this.deps.execution(context.access);
-    context.access.checkResult(id, ref);
     const record = this.deps.results.get(e, id, ref);
     if (!record || ref !== "tool:" + record.attemptId) throw new ToolGatewayError("RESULT_ACCESS");
+    context.access.checkResult(id, ref, record);
+    let evaluationUnavailable = false;
+    let decision: ToolPolicyDecision | undefined;
     try {
       const refresh = async () => {
         const revision = this.deps.catalog.toolAccessRevision();
@@ -273,19 +298,36 @@ export class ProtectedToolGateway implements ToolGateway {
         const allowed = await this.authority(e, def, false, revision);
         if (record.resource) allowed.resolve(record.resource);
         for (const member of record.resource?.members ?? []) allowed.resolve(member);
-        const content = internal && await internal.authorise(e, record.value, true);
-        const current = (time: number) => allowed.current(time) && (!content || content(time));
+        const policy = this.policy(e, allowed, def, record.resource, record.argumentHash, id, record.attemptId);
         if (allowed.connectorId !== record.connectorId) throw new ToolGatewayError("RESULT_ACCESS");
+        const initialTime = this.deps.clock.now().getTime();
+        if (!allowed.current(initialTime)) throw new ToolGatewayError("RESULT_ACCESS");
+        decision = policy(initialTime);
+        if (decision.effect !== "allow") return () => false;
+        const content = internal && await internal.authorise(e, record.value, true);
+        const current = (time: number) => {
+          decision = undefined;
+          evaluationUnavailable = false;
+          if (!allowed.current(time) || (content && !content(time))) return false;
+          try {
+            decision = policy(time);
+            return decision.effect === "allow";
+          } catch { evaluationUnavailable = true; return false; }
+        };
         return current;
       };
       const current = await refresh();
+      if (decision) this.enforce(decision);
       await this.audit(e, "tool:retrieve", "success", record.tool, "AUTHORISED", { invocationId: id, attemptId: record.attemptId });
-      context.access.checkResult(id, ref);
-      if (!current(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
+      context.access.checkResult(id, ref, record);
+      if (!current(this.now(context.access))) {
+        if (decision) this.enforce(decision);
+        throw new ToolGatewayError(evaluationUnavailable ? "TOOL_POLICY_UNAVAILABLE" : "RESULT_ACCESS");
+      }
       this.deps.results.depend(e, id, ref, current, refresh);
       return record.value;
     } catch (err) {
-      await this.audit(e, "tool:retrieve", "denied", record.tool, "RESULT_ACCESS", { invocationId: id, attemptId: record.attemptId }).catch(() => {});
+      await this.audit(e, "tool:retrieve", "denied", record.tool, err instanceof ToolGatewayError ? err.reason : "RESULT_ACCESS", { invocationId: id, attemptId: record.attemptId }, decision).catch(() => {});
       throw err instanceof GraphExecutionError ? err : new ToolGatewayError("RESULT_ACCESS");
     }
   }
