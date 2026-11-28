@@ -14,11 +14,11 @@ export async function logout(page: Page) {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 }
-export async function knowledgeScenario(page: Page) {
+export async function loadScenario(page: Page, scenario: "knowledge-assistant" | "healthy") {
   await logout(page);
   await login(page, "olivia");
   await navigate(page, "Demo environment");
-  await page.getByRole("combobox", { name: "Scenario" }).selectOption("knowledge-assistant");
+  await page.getByRole("combobox", { name: "Scenario" }).selectOption(scenario);
   page.once("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: "Load scenario", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();

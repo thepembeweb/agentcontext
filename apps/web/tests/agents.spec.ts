@@ -1,4 +1,4 @@
-import { configureKnowledge, configureLambda, knowledgeScenario, managedShare, navigate, personalSkill } from "./management-journeys";
+import { configureKnowledge, configureLambda, loadScenario, managedShare, navigate, personalSkill } from "./management-journeys";
 import { expect, test } from "@playwright/test";
 import { waitForAppReady } from "./readiness";
 
@@ -32,16 +32,20 @@ test.beforeEach(async ({ page }, testInfo) => {
   await expect(page.getByText("Lambda Investigator")).toBeVisible();
 });
 
-test("configures Knowledge Assistant, publishes a new version and inspects history",async({page})=>{
-  await knowledgeScenario(page);
-  await configureKnowledge(page);
-  await page.getByRole("button",{name:"Edit configuration"}).click();
-  await page.getByLabel("Description",{exact:true}).fill("Includes reviewed checkout documentation");
-  await page.getByRole("button",{name:"Review configuration"}).click();
-  await page.getByRole("button",{name:"Save profile version"}).click();
-  await expect(page.getByText("Version 2 · Current",{exact:true})).toBeVisible();
-  await page.locator("summary").filter({hasText:/^Version 1$/}).click();
-  await expect(page.locator("details[open] pre")).toContainText("search-published");
+test("configures Knowledge Assistant, publishes a new version and inspects history", async ({ page }) => {
+  await loadScenario(page, "knowledge-assistant");
+  try {
+    await configureKnowledge(page);
+    await page.getByRole("button", { name: "Edit configuration" }).click();
+    await page.getByLabel("Description", { exact: true }).fill("Includes reviewed checkout documentation");
+    await page.getByRole("button", { name: "Review configuration" }).click();
+    await page.getByRole("button", { name: "Save profile version" }).click();
+    await expect(page.getByText("Version 2 · Current", { exact: true })).toBeVisible();
+    await page.locator("summary").filter({ hasText: /^Version 1$/ }).click();
+    await expect(page.locator("details[open] pre")).toContainText("search-published");
+  } finally {
+    await loadScenario(page, "healthy");
+  }
 });
 test("binds Lambda Insights to verified Managed resources and selects a personal skill",async({page})=>{
   await configureLambda(page);
