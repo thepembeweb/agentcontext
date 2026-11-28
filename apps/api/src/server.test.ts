@@ -213,6 +213,31 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("startInvestigation",409,{ ...member,body:JSON.stringify({ ...start,investigation:{ question:"Other question" } }) });
     });
 
+    it("protects the knowledge question, completed answer and graph-specific result route", async () => {
+      const login = async (email: string) => session(await checkResponse("login",200,{body:JSON.stringify({email,password:demoPassword})}));
+      await check("startKnowledgeQuestion",401,{body:"{}"});
+      await check("getKnowledgeAnswer",401);
+      const admin = await login("olivia@example.test");
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      const member = await login("daniel@example.test"), other = await login("alex@example.test");
+      const start = {agentProfileId:"agent-knowledge-assistant",idempotencyKey:"ask-once",knowledgeQuestion:{question:"Which service handles checkout order processing?"}};
+      const body = JSON.stringify(start);
+      await check("startKnowledgeQuestion",403,{cookie:member.cookie,body});
+      await check("startKnowledgeQuestion",400,{...member,body:JSON.stringify({...start,workspaceId:"other"})});
+      const created = apiContract.startKnowledgeQuestion.responses[202].parse(await check("startKnowledgeQuestion",202,{...member,body})).data;
+      expect(created.status).toBe("succeeded");
+      const {executionId} = created;
+      const answer = apiContract.getKnowledgeAnswer.responses[200].parse(await check("getKnowledgeAnswer",200,{...member,executionId})).data;
+      expect(answer.question).toBe(start.knowledgeQuestion.question);
+      expect(answer.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
+      if (mode === "mock") expect(answer.evidence).toEqual([]); else expect(answer.claims[0]?.text).toContain("Order Worker");
+      await check("getInvestigationResult",404,{...member,executionId});
+      await check("getKnowledgeAnswer",404,{...other,executionId});
+      await check("getKnowledgeAnswer",404,{...member,id:"workspace-cloud",executionId});
+      expect(await check("startKnowledgeQuestion",202,{...member,body})).toEqual({data:created});
+      await check("startKnowledgeQuestion",409,{...member,body:JSON.stringify({...start,knowledgeQuestion:{question:"Changed?"}})});
+    });
+
     it("onboards, verifies, shares and revokes simulated AWS in both transport modes", async () => {
       const org = session(await send("login", { body: JSON.stringify({ email: "olivia@example.test", password: demoPassword }) }));
       const member = session(await send("login", { body: JSON.stringify({ email: "alex@example.test", password: demoPassword }) }));
@@ -264,7 +289,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
+        "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
@@ -2385,7 +2410,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(9);
+      expect(inventory.data.scenarios).toHaveLength(10);
       expect(inventory.data.scenarios.map(s => s.id)).toContain("lambda-investigation");
       await check("listDemoScenarios", 401);
       await check("listDemoScenarios", 403, viewer);

@@ -1528,7 +1528,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   /** Called synchronously alongside IAM and provenance validity at disclosure and mutation. */
-  citationRetained(c: import("@agentcontext/domain").KnowledgeCitation, historical: boolean) {
+  citationRetained(c: import("@agentcontext/domain").KnowledgeCitation, mode: "published" | "searchable" | "historical") {
     const chunk = this.state.chunks.get(c.chunkId), document = this.state.documents.get(c.documentId);
     const publication = chunk && this.state.publications.get(chunk.publicationId);
     const collection = this.state.collections.get(c.collectionId);
@@ -1537,8 +1537,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       document.collectionId === c.collectionId && chunk.collectionId === c.collectionId && chunk.documentId === document.id &&
       chunk.workspaceId === c.workspaceId && chunk.revisionId === c.revisionId && publication.revisionId === c.revisionId &&
       publication.documentId === c.documentId && publication.indexingStatus === "indexed" &&
-      (publication.status === "published" || (historical && publication.status === "superseded")) &&
-      (historical || document.searchableRevisionId === c.revisionId) &&
+      (publication.status === "published" || (mode !== "published" && publication.status === "superseded")) &&
+      (mode === "historical" || document.searchableRevisionId === c.revisionId) &&
       (!document.sourceNote || this.state.quickNotes.get(document.sourceNote.id)?.status === "active"));
   }
 

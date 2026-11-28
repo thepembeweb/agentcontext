@@ -282,7 +282,7 @@ export class ProtectedToolGateway implements ToolGateway {
       await this.audit(e, "tool:retrieve", "success", record.tool, "AUTHORISED", { invocationId: id, attemptId: record.attemptId });
       context.access.checkResult(id, ref);
       if (!current(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
-      this.deps.results.depend(e, ref, current, refresh);
+      this.deps.results.depend(e, id, ref, current, refresh);
       return record.value;
     } catch (err) {
       await this.audit(e, "tool:retrieve", "denied", record.tool, "RESULT_ACCESS", { invocationId: id, attemptId: record.attemptId }).catch(() => {});

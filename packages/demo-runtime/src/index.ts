@@ -1,3 +1,7 @@
+import { validKnowledgeArtifact } from "./knowledge-artifact";
+import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
+import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
+import { seedKnowledgeScenario, knowledgeReplay } from "./knowledge-scenario";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { investigationReplay } from "./investigation-replay";
 import { publishedKnowledgeTool } from "./published-tool";
@@ -29,7 +33,7 @@ import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
   demoGrants, demoKnowledgeCollections, demoKnowledgeDrafts, demoQuickNotes, demoMemberships, demoOrganisation, demoPassword, demoUsers, demoWorkspaces
 } from "./fixtures";
-import { checkoutConnectorId, checkoutLambda, compositionSeed, investigationSeed } from "./agent-composition";
+import { checkoutConnectorId, checkoutLambda, compositionSeed, investigationSeed, knowledgeSeed } from "./agent-composition";
 import { ToolConnectorDirectory, InMemoryAwsConnectors, SyntheticAwsProvider, InMemoryToolResults, SyntheticMetricsAdapter, SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { AwsConnectorService } from "@agentcontext/application";
 import { AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput, AwsIdentityObservationDto, AwsRegionalObservationDto } from "@agentcontext/contracts";
@@ -71,6 +75,7 @@ export const demoScenarios = [
   { id: "temporary-password", name: "Temporary-password login", description: "Sign in as the temporary demo user and replace the password." },
   { id: "cross-workspace-denial", name: "Cross-workspace denial", description: "Sign in as Jordan and try accessing a workspace without membership." },
   { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." },
+  { id: "knowledge-assistant", name: "Knowledge Assistant", description: "Ask a question about reviewed checkout and engineering knowledge." },
   { id: "lambda-investigation", name: "Lambda Insights investigation", description: "Investigate three scoped synthetic Lambda functions and a reviewed checkout runbook." },
   { id: "indexing-failure", name: "Indexing failure and retry", description: "The next publication indexing attempt fails deterministically and can be retried." }
 ].map((scenario) => DemoScenario.parse(scenario));
@@ -111,6 +116,7 @@ async function buildState(
   simulationGeneration: number,
   currentGeneration: () => number
 ) {
+  const knowledgeScenario = scenario === "knowledge-assistant";
   const investigation = scenario === "lambda-investigation";
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
@@ -175,6 +181,7 @@ async function buildState(
   for (const agent of scenario === "new-organisation" ? [] : SeededAgents) {
     if (!await identity.seedAgent(AgentDto.parse(agent))) throw new Error("Duplicate demo agent");
   }
+  if (knowledgeScenario) await identity.seedAgent({id:"agent-knowledge-assistant",workspaceId:"workspace-platform",name:"Knowledge Assistant",archetype:"knowledge",status:"active"});
   for (const collection of scenario === "new-organisation" ? [] : demoKnowledgeCollections) {
     if (!await identity.seedCollection(KnowledgeCollectionDto.parse(collection))) throw new Error("Duplicate demo knowledge collection");
   }
@@ -186,7 +193,10 @@ async function buildState(
       if (!await identity.seedQuickNote(QuickNoteDto.parse(note))) throw new Error("Duplicate demo quick note");
     }
   }
-  const memberships = investigation ? [...demoMemberships, { ...demoMemberships.find(m => m.workspaceId === "workspace-checkout" && m.role === "viewer")!,
+  const memberships = knowledgeScenario ? [...demoMemberships,...["workspace-checkout","workspace-engineering"].map(workspaceId => ({
+    ...demoMemberships.find(m => m.workspaceId === "workspace-checkout" && m.role === "viewer")!,workspaceId,
+    id:"membership-knowledge-reader-" + workspaceId,userId:"user-daniel"
+  }))] : investigation ? [...demoMemberships, { ...demoMemberships.find(m => m.workspaceId === "workspace-checkout" && m.role === "viewer")!,
     id: "membership-investigation-reader", userId: "user-daniel" }] : demoMemberships;
   for (const fixture of scenario === "new-organisation" ? [] : memberships) {
     const membership = WorkspaceMembershipDto.parse(fixture);
@@ -220,7 +230,7 @@ async function buildState(
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
-  const compositionRepository = new InMemoryCompositionRepository(investigation ? investigationSeed() : compositionSeed);
+  const compositionRepository = new InMemoryCompositionRepository(knowledgeScenario ? knowledgeSeed() : investigation ? investigationSeed() : compositionSeed);
 
   const resourceGrants = new ResourceGrantService({
     hasAgentConnector: async (workspaceId, id) => {
@@ -255,7 +265,12 @@ async function buildState(
     connectors: compositionConnectors
   });
   const executionRepository = new InMemoryExecutionRepository({
-    validateResult(value, execution) {
+    validateResult(value, execution, input, linked) {
+      const graph = execution.compositionSnapshot.graph;
+      if (graph.id === "graph-knowledge" && graph.version === 2) {
+        return validKnowledgeArtifact(value,execution,input,protectedResults.consumed(execution),linked,!options.executionHandler && !options.executionHandlerFactory);
+      }
+      if (graph.id !== "graph-investigator" || graph.version !== 2) return false;
       const report = InvestigationReportDto.safeParse(value);
       return report.success && report.data.executionId === execution.id && report.data.observedAt === execution.createdAt &&
         report.data.id === execution.id + ":report";
@@ -316,26 +331,45 @@ async function buildState(
     const approved = await publication.approve(reviewer, workspaceId, review.id, review.version);
     await publication.publish(reviewer, workspaceId, approved.id, approved.version);
   }
+  if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery);
   const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
+  const knowledgeDeps: import("@agentcontext/application/execution").PublishedKnowledgeDependencies = {
+    knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
+    retained:(c,mode) => identity.citationRetained(c,mode)
+  };
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
-    knowledge: publishedKnowledgeTool({ knowledge, retrieval, iam: authorisation, current: authorisationCurrent,
-      sourceGuard: citation => identity.citationSourceGuard(citation),
-      retained: (citation,historical) => identity.citationRetained(citation,historical) }),
+    knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
+      protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
+        result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
+          (Object.keys(pointer) as (keyof typeof pointer)[]).every(k => citation[k] === pointer[k]))))],
     iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ?? (investigation ? {
-    execute: (run: Parameters<ExecutionHandler["execute"]>[0]) => run.execution.compositionSnapshot.graph.version === 2 &&
-      run.execution.compositionSnapshot.graph.id === "graph-investigator" ? investigationReplay.execute(run) : new ScriptedExecutionHandler().execute(run)
-  } : new ScriptedExecutionHandler());
+  const protectedInputKind = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) => {
+    if (snapshot.graph.version === 2) {
+      if (snapshot.graph.id === "graph-knowledge") return "knowledgeQuestion" as const;
+      if (snapshot.graph.id === "graph-investigator") return "investigation" as const;
+    }
+    return undefined;
+  };
+  const fallback = new ScriptedExecutionHandler();
+  const replay: ExecutionHandler = { execute(run) {
+    switch (protectedInputKind(run.execution.compositionSnapshot)) {
+      case "knowledgeQuestion": return knowledgeReplay.execute(run);
+      case "investigation": return investigationReplay.execute(run);
+      default: return fallback.execute(run);
+    }
+  } };
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ??
+    (knowledgeScenario || investigation ? replay : fallback);
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
-    if (e.compositionSnapshot.graph.id === "graph-investigator" && e.compositionSnapshot.graph.version === 2) {
+    if (protectedInputKind(e.compositionSnapshot)) {
       await protectedResults.refresh(e,options.clock.now().getTime());
     }
   };
   const executionService = new ExecutionService({
     refreshContent,
-    acceptsInvestigation: s => s.graph.id === "graph-investigator" && s.graph.version === 2,
+    protectedInputKind,
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
     repository: executionRepository,
     queue: executionQueue,

@@ -3,11 +3,9 @@ import type { Handler, TransportDependencies } from "../index";
 import { actor, invalid, parseBody } from "../validation";
 
 export function investigationOperations(deps: Pick<TransportDependencies, "investigationContext">) {
-  return {
-    startInvestigation: async request => {
+  const start = (route: typeof apiContract.startInvestigation | typeof apiContract.startKnowledgeQuestion): Handler => async request => {
       const context = await deps.investigationContext();
       const user = await actor(request, context.authentication, true);
-      const route = apiContract.startInvestigation;
       const params = route.pathParams.safeParse(request.params), input = route.body.safeParse(parseBody(request.body));
       if (!params.success || !input.success) return invalid();
       const record = await context.service.create(user, params.data.id, input.data);
@@ -23,13 +21,14 @@ export function investigationOperations(deps: Pick<TransportDependencies, "inves
           }
         }
       };
-    },
-    getInvestigationResult: async request => {
+    };
+  const result = (kind: "investigation" | "knowledgeQuestion"): Handler => async request => {
       const { service, authentication } = await deps.investigationContext();
       const user = await actor(request, authentication, false);
       const params = apiContract.getInvestigationResult.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
-      return { status: 200, body: { data: await service.getResult(user, params.data.id, params.data.executionId) } };
-    }
-  } satisfies Record<"startInvestigation" | "getInvestigationResult", Handler>;
+      return { status: 200, body: { data: await service.getResult(user, params.data.id, params.data.executionId,kind) } };
+    };
+  return {startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
+    startKnowledgeQuestion:start(apiContract.startKnowledgeQuestion), getKnowledgeAnswer:result("knowledgeQuestion")};
 }

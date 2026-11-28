@@ -1,3 +1,4 @@
+import { knowledgeDecision } from "./scripted-knowledge";
 import { LambdaListOutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { ModelRequest, ProviderModelOutcome } from "@agentcontext/domain";
 import { investigationDecision } from "./scripted-investigation";
@@ -35,6 +36,7 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
     const schema = request.composition.modelConfiguration.outputSchema;
+    const knowledge = schema?.id === "schema-knowledge-decision" && schema.version === 1;
     const investigation = schema?.id === "schema-investigation-decision" && schema.version === 1;
     // The scripted turn incurs its assigned usage. Leave enough of this grant for the same
     // assignment's input exposure and four output tokens at the following model turn.
@@ -46,7 +48,7 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
         (exposure.maxBaseCostUsdMicros ?? 0) + usage.outputTokens * (exposure.maxOutputTokenCostUsdMicros ?? 0);
     const demo = investigation ? null : libraryDemonstration(request);
     const scripted = createScriptedModelGateway({ clock, catalog,
-      ...(investigation && { decide: provider => investigationDecision({ modelCallId: provider.identity.modelCallId,
+      ...((investigation || knowledge) && { decide: provider => (knowledge ? knowledgeDecision : investigationDecision)({ modelCallId: provider.identity.modelCallId,
         messages: provider.messages, tools: provider.tools.map(t => t.tool) }, canFundNextTurn) }), ...(scheduler && { scheduler }), assignments: [{
       ...assignment, ...(demo && { steps: [{ result: { outcome: demo,
         usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const } } }] }), identity: { ...assignment.identity, organisationId: request.composition.organisationId,

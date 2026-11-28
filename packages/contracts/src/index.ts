@@ -1,3 +1,4 @@
+import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
 import { initContract } from "@ts-rest/core";
@@ -74,7 +75,7 @@ export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
 export const DemoScenarioId = z.enum([
   "healthy", "new-organisation", "restricted-user", "suspended-account",
-  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation"
+  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation", "knowledge-assistant"
 ]);
 export const DemoScenario = z.object({
   id: DemoScenarioId, name: z.string().min(1), description: z.string().min(1)
@@ -623,11 +624,26 @@ const existingContract = c.router({
   },
 });
 
+const protectedStartResponse = z.object({ data: z.object({
+  executionId: z.string().min(1).max(128), status: ExecutionStatusDto, failureCode: ExecutionFailureCodeDto.nullable()
+}).strict() }).strict();
+const answerContract = c.router({
+  startKnowledgeQuestion: {
+    method: "POST", path: "/api/v1/workspaces/:id/knowledge-questions", pathParams: WorkspaceParams,
+    body: CreateExecutionInputDto.omit({investigation:true}).required({knowledgeQuestion:true}),
+    responses: {202: protectedStartResponse,...knowledgeErrors}, summary: "Ask one protected question against the pinned published knowledge"
+  },
+  getKnowledgeAnswer: {
+    method: "GET", path: "/api/v1/workspaces/:id/knowledge-questions/:executionId/result",
+    pathParams: WorkspaceParams.extend({executionId:z.string().min(1).max(128)}),
+    responses: {200:z.object({data:KnowledgeAnswerDto}).strict(),...knowledgeErrors}, summary: "Read the initiating principal's completed knowledge answer under current evidence access"
+  }
+});
 const investigationContract = c.router({
   startInvestigation: {
     method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.required({ investigation: true }),
-    responses: { 202: z.object({ data: z.object({ executionId: z.string().min(1).max(128), status: ExecutionStatusDto, failureCode: ExecutionFailureCodeDto.nullable() }).strict() }).strict(), ...knowledgeErrors },
+    body: CreateExecutionInputDto.omit({knowledgeQuestion:true}).required({ investigation: true }),
+    responses: { 202: protectedStartResponse, ...knowledgeErrors },
     summary: "Start one bounded investigation using the authenticated principal"
   },
   getInvestigationResult: {
@@ -695,11 +711,11 @@ const awsContract = c.router({
   }
 });
 
-export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract = {
+export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
   ...awsContract,
   ...publicationContract,
   ...policyContract,
   ...existingContract,
   ...scenarioContract,
-  ...investigationContract
+  ...investigationContract, ...answerContract
 };

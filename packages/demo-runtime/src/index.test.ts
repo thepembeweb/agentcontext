@@ -758,7 +758,7 @@ describe("shared demo runtime", () => {
 
   it("loads each documented scenario and restores its fixture state", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
-    expect(new Set(demoScenarios.map((scenario) => scenario.id)).size).toBe(9);
+    expect(new Set(demoScenarios.map((scenario) => scenario.id)).size).toBe(10);
     for (const scenario of demoScenarios) {
       await runtime.load(scenario.id);
       expect(runtime.scenario).toBe(scenario.id);

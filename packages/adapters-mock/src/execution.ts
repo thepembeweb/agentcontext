@@ -97,7 +97,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
     checkpoint: { safeParse(value: unknown): { success: true; data: ExecutionCheckpointInput } | { success: false } };
     syntheticWriteEffects?: boolean;
-    validateResult?: (value: ModelJson, execution: ExecutionRecord) => boolean;
+    validateResult?: (value: ModelJson, execution: ExecutionRecord, input: ModelJson | undefined,
+      linked: (invocationId: string, attemptId: string, hash: string) => boolean) => boolean;
   }) {
     this.clock = observedClock(deps.clock);
     this.invocationState = new InMemoryToolInvocationRepository({
@@ -411,7 +412,12 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       stageResult: value => {
         const { execution } = check();
         const prior = this.staged.get(execution.id);
-        if (!this.inputs.has(execution.id) || !this.deps.validateResult?.(value, execution) || (prior && canonicalContent(prior.value) !== canonicalContent(value))) {
+        const linked = (id: string, attempt: string, hash: string) => {
+          const parent = this.invocationState.resultCheckpoint(scope, id, "tool:" + attempt, hash);
+          return !!parent && !!chain()?.history.some(cp => cp.parentId === parent &&
+              cp.invocationResults?.some(link => link.invocationId === id && link.attemptId === attempt));
+        };
+        if (!this.inputs.has(execution.id) || !this.deps.validateResult?.(value, execution, this.inputs.get(execution.id), linked) || (prior && canonicalContent(prior.value) !== canonicalContent(value))) {
           throw new GraphExecutionError("INVALID_GRAPH_STATE");
         }
         const staged = { fence: authority.fence.fencingToken, value: copy(value) };

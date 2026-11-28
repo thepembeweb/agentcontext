@@ -24,6 +24,7 @@ export function latch() {
 }
 
 export async function fixture(options: {
+  question?: string;
   investigation?: import("@agentcontext/contracts/investigation").InvestigationInput;
   profile?: string; first?: Scenario; restricted?: boolean; principal?: string; toolGrant?: boolean; grantDuration?: number; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
   barrier?: (stage: string) => Promise<void>;
@@ -52,7 +53,7 @@ export async function fixture(options: {
     const scripted = options.script && { ...assignment, exposure: options.modelExposure ?? assignment.exposure, steps: [{ result: {
       outcome: options.script(request), usage: options.modelUsage ?? { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
     } }] };
-    return createScriptedModelGateway({ clock, scheduler, ...(options.investigation && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
+    return createScriptedModelGateway({ clock, scheduler, ...((options.investigation || options.question) && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
   } };
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
@@ -69,11 +70,12 @@ export async function fixture(options: {
       return { execute: (run) => { runs.push(run); return handler.execute(run); } };
     }
   });
+  if (options.question) await runtime.load("knowledge-assistant");
   if (options.investigation) await runtime.load("lambda-investigation");
   const state = runtime.state;
   const actor = { ...owner, principalId: options.principal ?? (options.restricted ? "user-jordan" : owner.principalId) };
-  const agentProfileId = options.profile ?? investigator;
-  if (agentProfileId === knowledge) {
+  const agentProfileId = options.profile ?? (options.question ? knowledge : investigator);
+  if (agentProfileId === knowledge && !options.question) {
     await state.identity.seedAgent({ id: knowledge, workspaceId: workspace, name: "Synthetic knowledge fixture", archetype: "knowledge", status: "active" });
   }
   if (options.independent) {
@@ -101,7 +103,7 @@ export async function fixture(options: {
     effect: "allow", actions: ["tool:execute"], expiresAt: options.grantDuration ? new Date(clock.now().getTime() + options.grantDuration).toISOString() : null
   });
   await options.configure?.(state, ms => { elapsed += ms; });
-  const record = await state.executionService.create(actor, workspace, { agentProfileId, ...(options.investigation && { investigation: options.investigation }) });
+  const record = await state.executionService.create(actor, workspace, { agentProfileId, ...(options.question && {knowledgeQuestion:{question:options.question}}), ...(options.investigation && { investigation: options.investigation }) });
   const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
     simulationGeneration: record.simulationGeneration };
   // Malformed projections are injected only by fault tests, outside the normal management and runtime APIs.
