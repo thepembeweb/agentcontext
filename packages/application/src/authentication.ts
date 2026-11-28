@@ -26,6 +26,7 @@ export interface AuthenticatedSession {
 
 export interface AuthenticationDependencies {
   organisationId: string;
+  generationCurrent?: () => boolean;
   dummyPasswordHash: string;
   accounts: AccountRepository;
   sessions: SessionRepository;
@@ -39,9 +40,9 @@ export interface AuthenticationDependencies {
   ids: IdGenerator;
 }
 
-function eligible(account: AccountRecord, organisationId: string): boolean {
-  return account.user.organisationId === organisationId &&
-    (account.user.status === "active" || (account.user.status === "invited" && account.user.mustChangePassword));
+function eligible(user: User, organisationId: string): boolean {
+  return user.organisationId === organisationId &&
+    (user.status === "active" || (user.status === "invited" && user.mustChangePassword));
 }
 
 export class AuthenticationService {
@@ -59,7 +60,7 @@ export class AuthenticationService {
     }
     const account = await this.deps.accounts.findByEmail(normalisedEmail);
     const passwordMatches = await this.deps.hasher.verify(password, account?.credential.passwordHash ?? this.deps.dummyPasswordHash);
-    if (!account || !passwordMatches || !eligible(account, this.deps.organisationId)) {
+    if (!account || !passwordMatches || !eligible(account.user, this.deps.organisationId)) {
       await this.auditLogin(null, "failure", requestId);
       throw new AuthenticationError();
     }
@@ -83,8 +84,25 @@ export class AuthenticationService {
   }
 
   async observationSession(token: string) {
-    const {account,session} = await this.requireSession(token);
-    return { user:account.user, current:() => this.deps.sessions.current?.(session.id,this.deps.clock.now()) === true };
+    const { account, session } = await this.requireSession(token);
+    return this.guardedSession(account.user, session);
+  }
+
+  async mutationSession(token: string, csrfToken: string) {
+    const { account, session } = await this.requireSession(token);
+    await this.requireCsrf(session, csrfToken);
+    await this.touchSession(session);
+    return this.guardedSession(account.user, session);
+  }
+
+  private guardedSession(user: User, session: Session) {
+    const current = (commitTime?: number) => {
+      const now = commitTime === undefined ? this.deps.clock.now() : new Date(commitTime);
+      const accountUser = this.deps.sessions.currentUser?.(session, now);
+      return !!accountUser && accountUser.id === user.id && eligible(accountUser, this.deps.organisationId) &&
+        (this.deps.generationCurrent?.() ?? true);
+    };
+    return { user, current };
   }
 
   async authenticateMutation(token: string, csrfToken: string): Promise<User> {
@@ -134,7 +152,7 @@ export class AuthenticationService {
   private async requireSession(token: string): Promise<{ account: AccountRecord; session: Session }> {
     const session = await this.lookupSession(token);
     const account = session ? await this.deps.accounts.findById(session.userId) : null;
-    if (!session || !account || !eligible(account, this.deps.organisationId) ||
+    if (!session || !account || !eligible(account.user, this.deps.organisationId) ||
         account.credential.credentialVersion !== session.credentialVersion) throw new AuthenticationError();
     return { account, session };
   }

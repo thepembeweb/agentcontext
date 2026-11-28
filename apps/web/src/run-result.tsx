@@ -7,6 +7,10 @@ export function citations(result: Result) {
     ? result.evidence.map((e) => ({ id: e.id, citation: e.citation }))
     : result.citations.map((e) => ({ id: e.evidence, citation: e.citation }));
 }
+export function citationKey(entry: ReturnType<typeof citations>[number]) {
+  const {workspaceId,collectionId,documentId,revisionId,chunkId} = entry.citation;
+  return JSON.stringify([entry.id, workspaceId, collectionId, documentId, revisionId, chunkId]);
+}
 function Items({ title, items }: { title: string; items: readonly string[] }) {
   return (
     items.length > 0 && (
@@ -120,7 +124,7 @@ export function RunResult({
                   <div key={i}>
                     <p>{c.text}</p>
                     <span>{c.attribution} </span>
-                    <button className="quiet" onClick={() => inspect(c.evidence)}>
+                    <button className="quiet" onClick={() => { const entry = result.evidence.find(e=>e.id===c.evidence); if(entry) inspect(citationKey(entry)); }}>
                       Inspect citation
                     </button>
                   </div>
@@ -187,7 +191,7 @@ export function RunResult({
             </details>
           )}
           {result.citations.map((c) => (
-            <button key={c.evidence + c.citation.chunkId} onClick={() => inspect(c.evidence + "|" + c.citation.chunkId)}>
+            <button key={citationKey({id:c.evidence,citation:c.citation})} onClick={() => inspect(citationKey({id:c.evidence,citation:c.citation}))}>
               Inspect cited guidance
             </button>
           ))}

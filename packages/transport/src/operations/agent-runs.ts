@@ -1,6 +1,6 @@
 import { apiContract } from "@agentcontext/contracts";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { executionMutationActor, invalid, parseBody } from "../validation";
 
 type Dependencies = Pick<TransportDependencies, "investigationContext">;
 export async function prepareRunPage(request: TransportRequest, deps: Dependencies) {
@@ -23,14 +23,14 @@ export function runOperations(
   return {
     startAgentRun: async (request) => {
       const context = await deps.investigationContext(),
-        user = await actor(request, context.authentication, true);
+        { actor: user, current } = await executionMutationActor(request, context.authentication);
       const params = apiContract.startAgentRun.pathParams.safeParse(request.params),
         input = apiContract.startAgentRun.body.safeParse(parseBody(request.body));
       if (!params.success || !input.success) return invalid();
       const admit = () => context.management.executionAdmission(user, params.data.id, input.data.agentProfileId);
-      const record = await context.service.create(user, params.data.id, input.data, admit);
+      const record = await context.service.create(user, params.data.id, input.data, admit, current);
       context.wake();
-      return { status: 202, body: { data: context.service.summary(record) } };
+      return { status: 202, sessionCurrent: current, body: { data: context.service.summary(record) } };
     },
     listAgentRuns: async (request) => {
       const context = await deps.investigationContext(),
@@ -70,13 +70,14 @@ export function runOperations(
     },
     cancelAgentRun: async (request) => {
       const context = await deps.investigationContext(),
-        user = await actor(request, context.authentication, true);
+        { actor: user, current } = await executionMutationActor(request, context.authentication);
       const params = apiContract.cancelAgentRun.pathParams.safeParse(request.params);
       if (!params.success || !apiContract.cancelAgentRun.body.safeParse(parseBody(request.body)).success) return invalid();
       await context.service.owned(user, params.data.id, params.data.executionId);
       return {
         status: 200,
-        body: { data: context.service.summary(await context.service.cancel(user, params.data.id, params.data.executionId)) }
+        sessionCurrent: current,
+        body: { data: context.service.summary(await context.service.cancel(user, params.data.id, params.data.executionId,current)) }
       };
     }
   };

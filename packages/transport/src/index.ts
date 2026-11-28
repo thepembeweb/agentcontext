@@ -45,6 +45,7 @@ export interface TransportRequest {
   requestId: string;
 }
 export interface TransportResponse {
+  sessionCurrent?: () => boolean;
   status: number;
   body: unknown;
   cookies?: { sessionToken: string; csrfToken: string } | { clear: true };
@@ -107,6 +108,14 @@ export function operationWorkspaceScope(operation: Operation, params: unknown): 
   return params.id;
 }
 
+/** Recheck the initiating session synchronously, immediately before serialising mutation receipts. */
+export function discloseResponse(response: TransportResponse, requestId: string): TransportResponse {
+  if (response.sessionCurrent && !response.sessionCurrent()) {
+    return {status:401, body:ApiError.parse({code:"UNAUTHORIZED",message:"Invalid credentials or session",requestId})};
+  }
+  return response;
+}
+
 function validate(operation: Operation, response: TransportResponse): TransportResponse {
   const schemas: Record<number, z.ZodTypeAny> = apiContract[operation].responses;
   const schema = schemas[response.status];
@@ -141,7 +150,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;
-    return validate(operation, await operations[operation](request));
+    return validate(operation, discloseResponse(await operations[operation](request), request.requestId));
   } catch (caught) {
     let status: number;
     let code: ApiErrorType["code"];

@@ -303,7 +303,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
           )}
         </>
       )}
-      {run && <RunInspector key={run.id} client={client} ws={ws} initial={run} mode={mode} />}
+      {run && <RunInspector key={JSON.stringify([ws,run.simulationGeneration,run.id])} client={client} ws={ws} initial={run} mode={mode} />}
     </section>
   );
 }

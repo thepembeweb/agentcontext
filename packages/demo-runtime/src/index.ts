@@ -221,7 +221,7 @@ async function buildState(
     if (result !== "created") throw new Error(`Failed to seed grant: ${result}`);
   }
   const authentication = new AuthenticationService({
-    organisationId: organisation.id, dummyPasswordHash: passwordHashes.dummy, accounts: identity.accounts, sessions: identity.sessions,
+    generationCurrent, organisationId: organisation.id, dummyPasswordHash: passwordHashes.dummy, accounts: identity.accounts, sessions: identity.sessions,
     sessionCreation: identity, passwordRotation: identity, hasher: options.hasher, tokens: options.tokens,
     throttle: new InMemoryLoginThrottle(), audit, clock: options.clock, ids
   });

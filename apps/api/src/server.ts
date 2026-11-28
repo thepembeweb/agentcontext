@@ -2,7 +2,7 @@ import { streamExecution } from "./execution-stream";
 import Fastify from "fastify";
 import { apiContract, ApiError } from "@agentcontext/contracts";
 import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
-import { executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
+import { discloseResponse, executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
 import type { AccountRecord, Clock } from "@agentcontext/ports";
 import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 import { openIdentityStore } from "./bootstrap";
@@ -130,8 +130,9 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
           if(typeof resume==="string" && resume) requestData.query={after:resume};
           return streamExecution(reply,requestData,deps,streams.signal);
         }
-        const result = operationCoordinatesExecution(operation) ? await executeOperation(operation, requestData, deps)
+        const prepared = operationCoordinatesExecution(operation) ? await executeOperation(operation, requestData, deps)
           : await current.run(() => executeOperation(operation, requestData, deps), operationWorkspaceScope(operation, requestData.params));
+        const result = discloseResponse(prepared, request.id);
         const cookies = responseCookies(result.cookies, request.protocol === "https", true);
         if (cookies.length > 0) reply.header("set-cookie", cookies);
         reply.header("cache-control", "no-store");

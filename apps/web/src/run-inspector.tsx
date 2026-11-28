@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@agentcontext/api-client";
 import type { RunPage, RunSummary } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
-import { RunResult, citations } from "./run-result";
+import { RunResult, citations, citationKey } from "./run-result";
 type Result = Awaited<ReturnType<AgentContextApiClient["runResult"]>>;
-type Citation = ReturnType<typeof citations>[number]["citation"];
+type Content = { question: string; result: Result | null; selected: string | null };
+const emptyContent: Content = { question: "", result: null, selected: null };
 const denied = (e: unknown) =>
   e instanceof RunAccessLost ||
   (e instanceof AgentContextApiError && ["FORBIDDEN", "NOT_FOUND", "UNAUTHORIZED"].includes(e.details.code));
@@ -23,80 +24,97 @@ export function RunInspector({
   const initialTrace = { run: first, sequence: 0, events: [], truncated: false };
   const [trace, setTrace] = useState<RunTrace>(initialTrace),
     latest = useRef<RunTrace>(initialTrace);
-  const [question, setQuestion] = useState(""),
-    [result, setResult] = useState<Result | null>(null),
-    [citation, setCitation] = useState<Citation | null>(null);
+  const [content, setContent] = useState<Content>(emptyContent);
+  const { question, result, selected } = content;
+  const citation = result && selected ? (citations(result).find((e) => citationKey(e) === selected)?.citation ?? null) : null;
   const [connection, setConnection] = useState("Connecting"),
     [paused, setPaused] = useState(false),
     [epoch, retry] = useState(0);
   const [cancelBusy, setCancelBusy] = useState(false),
     [notice, setNotice] = useState("");
   const session = useRef<AbortController | null>(null);
+  const inspect = useRef<(key: string) => Promise<void>>(async () => {});
   useEffect(() => {
     const controller = new AbortController();
     session.current = controller;
-    let timer: ReturnType<typeof setTimeout>,
-      refreshTimer: ReturnType<typeof setTimeout>,
-      refreshing = false,
-      stopped = false,
-      failures = 0;
-    const live = () => !controller.signal.aborted && !stopped;
+    let disclosure = new AbortController();
+    let refreshing: AbortSignal | undefined;
+    let inspecting: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout>, refreshTimer: ReturnType<typeof setTimeout>;
+    let failures = 0,
+      hasMore = true;
+    const live = () => !controller.signal.aborted;
+    const current = (signal: AbortSignal) => live() && !signal.aborted;
     const clear = () => {
-      setResult(null);
-      setQuestion("");
-      setCitation(null);
+      disclosure.abort();
+      disclosure = new AbortController();
+      setContent(emptyContent);
     };
     const unavailable = () => {
-      if (!live()) return;
-      stopped = true;
-      controller.abort();
       clear();
+      controller.abort();
       latest.current = initialTrace;
       setTrace(latest.current);
       setConnection("Access unavailable");
     };
-    let hasMore = true;
+    const contentFailure = (error: unknown) => {
+      if (denied(error)) {
+        unavailable();
+        return;
+      }
+      clear();
+      setNotice("Protected content could not be refreshed.");
+    };
     const consume = (page: RunPage) => {
-      hasMore = page.more;
       if (!live()) return;
-      latest.current = applyPage(latest.current, page);
-      setTrace(latest.current);
-      setConnection(page.more ? "Connected" : finished(page.run.status) ? "Execution completed" : "Connected");
+      const prior = latest.current;
+      const next = applyPage(prior, page);
+      if (next === prior) return;
+      if (next.sequence > prior.sequence && page.events.length) failures = 0;
+      hasMore = page.more;
+      latest.current = next;
+      setTrace(next);
+      setConnection(!page.more && finished(next.run.status) ? "Execution completed" : "Connected");
     };
     async function refresh() {
-      if (!live() || refreshing) return;
-      refreshing = true;
+      const signal = disclosure.signal;
+      if (!current(signal) || refreshing === signal) return;
+      refreshing = signal;
       try {
-        const input = await client.getRunQuestion(ws, first.id);
+        const input = await client.getRunQuestion(ws, first.id, signal);
+        if (!current(signal)) return;
         if (finished(latest.current.run.status) && !hasMore) {
-          const page = await client.runEvents(ws, first.id, latest.current.events.at(-1)?.eventId);
-          if (!live()) return;
+          const page = await client.runEvents(ws, first.id, latest.current.events.at(-1)?.eventId, signal);
+          if (!current(signal)) return;
           consume(page);
         }
-        const value = latest.current.run.status === "succeeded" ? await client.runResult(ws, first.id, first.kind) : null;
-        if (live()) {
-          setQuestion(input.question);
-          setResult(value);
-          if (value)
-            setCitation((previous) =>
-              previous &&
-              citations(value).some(
-                (entry) => entry.citation.revisionId === previous.revisionId && entry.citation.chunkId === previous.chunkId
-              )
-                ? previous
-                : null
-            );
+        const value =
+          latest.current.run.status === "succeeded" ? await client.runResult(ws, first.id, first.kind, signal) : null;
+        if (current(signal)) {
+          setContent((prev) => ({ question: input.question, result: value, selected: prev.selected }));
+          setNotice((message) => (message === "Protected content could not be refreshed." ? "" : message));
         }
       } catch (e) {
-        if (live()) {
-          clear();
-          if (denied(e)) unavailable();
-          else setNotice("Protected content could not be refreshed.");
-        }
+        if (current(signal)) contentFailure(e);
       } finally {
-        refreshing = false;
+        if (refreshing === signal) refreshing = undefined;
       }
     }
+    inspect.current = async (key) => {
+      const epochSignal = disclosure.signal;
+      if (!current(epochSignal)) return;
+      inspecting?.abort();
+      inspecting = new AbortController();
+      const signal = AbortSignal.any([epochSignal, inspecting.signal]);
+      try {
+        const fresh = await client.runResult(ws, first.id, first.kind, signal);
+        if (!current(signal)) return;
+        if (!citations(fresh).some((e) => citationKey(e) === key)) throw new RunAccessLost();
+        setContent((prev) => (prev.result ? { ...prev, result: fresh, selected: key } : prev));
+      } catch (e) {
+        if (current(signal)) contentFailure(e);
+      }
+    };
     async function watchContent() {
       await refresh();
       if (live()) refreshTimer = setTimeout(() => void watchContent(), 3000);
@@ -105,7 +123,7 @@ export function RunInspector({
       if (!live()) return;
       try {
         const cursor = latest.current.events.at(-1)?.eventId;
-        if (mode === "mock") consume(await client.runEvents(ws, first.id, cursor));
+        if (mode === "mock") consume(await client.runEvents(ws, first.id, cursor, controller.signal));
         else await client.streamRun(ws, first.id, cursor, controller.signal, consume);
         if (!live()) return;
         if (finished(latest.current.run.status) && !hasMore) {
@@ -113,7 +131,6 @@ export function RunInspector({
           return;
         }
         if (mode === "simulated") throw new Error("Connection interrupted");
-        failures = 0;
         timer = setTimeout(() => void connect(), 200);
       } catch (e) {
         if (!live()) return;
@@ -121,58 +138,33 @@ export function RunInspector({
           unavailable();
           return;
         }
-        if (e instanceof AgentContextApiError && ["CONFLICT", "BAD_REQUEST"].includes(e.details.code)) {
-          latest.current = { ...initialTrace, events: [] };
-          setTrace(latest.current);
-        }
         clear();
         failures++;
         setConnection(failures > 4 ? "Disconnected" : "Reconnecting");
         if (failures <= 4) timer = setTimeout(() => void connect(), Math.min(4000, 250 * 2 ** failures));
       }
     }
-    if (paused) {
-      setConnection("Disconnected");
-      clear();
-    } else {
+    clear();
+    if (paused) setConnection("Disconnected");
+    else {
       setConnection("Connecting");
       void watchContent();
       void connect();
     }
-    function focus() {
+    const focus = () => {
       if (!paused && live()) void refresh();
-    }
+    };
     window.addEventListener("focus", focus);
     return () => {
       controller.abort();
+      disclosure.abort();
+      inspecting?.abort();
       clearTimeout(timer);
       clearTimeout(refreshTimer);
       window.removeEventListener("focus", focus);
     };
   }, [client, ws, first, mode, paused, epoch]);
   const restricted = connection === "Access unavailable";
-  async function inspect(id: string) {
-    const current = session.current;
-    try {
-      const fresh = await client.runResult(ws, first.id, first.kind);
-      if (current?.signal.aborted || current !== session.current) return;
-      const entry = citations(fresh).find(
-        (e) => (fresh.kind === "knowledge-answer" ? e.id : e.id + "|" + e.citation.chunkId) === id
-      );
-      if (!entry) throw new RunAccessLost();
-      setCitation(entry.citation);
-    } catch {
-      if (current === session.current && !current?.signal.aborted) {
-        current?.abort();
-        latest.current = initialTrace;
-        setTrace(latest.current);
-        setQuestion("");
-        setCitation(null);
-        setResult(null);
-        setConnection("Access unavailable");
-      }
-    }
-  }
   async function cancel() {
     const current = session.current;
     setCancelBusy(true);
@@ -180,7 +172,7 @@ export function RunInspector({
       const r = await client.cancelAgentRun(ws, first.id);
       if (current !== session.current || current?.signal.aborted) return;
       setNotice(
-        (r.status === "succeeded" || r.status === "failed")
+        r.status === "succeeded" || r.status === "failed"
           ? "Execution already completed."
           : r.status === "cancelled"
             ? "Cancellation confirmed."
@@ -263,7 +255,7 @@ export function RunInspector({
           </ol>
         </details>
       </article>
-      {result && <RunResult result={result} inspect={(id) => void inspect(id)} citation={citation} />}
+      {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} />}
     </section>
   );
 }

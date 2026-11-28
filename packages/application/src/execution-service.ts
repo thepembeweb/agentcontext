@@ -3,7 +3,8 @@ import { cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } fro
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
-import type { CheckpointRepository, ExecutionMutationResult, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
+import { AuthenticationError } from "./authentication";
+import type { CheckpointRepository, ExecutionWriteGuard, ExecutionMutationResult, ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
 import { withSkillReadProof } from "./execution-skill-access";
 import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import { type CompositionValidator, InvalidCompositionError } from "./agent-composition";
@@ -87,7 +88,13 @@ interface ExecutionServiceDependencies {
 export class ExecutionService {
   constructor(private readonly deps: ExecutionServiceDependencies) {}
 
-  async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>): Promise<ExecutionRecord> {
+  private validSession(session?: ExecutionWriteGuard, time?: number): true {
+    if (session && !session(time)) throw new AuthenticationError();
+    return true;
+  }
+
+  async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
+    session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
     const parsed = this.deps.codecs.create.safeParse(input);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
     const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion } = parsed.data;
@@ -100,12 +107,14 @@ export class ExecutionService {
     const protectedInput = investigation ?? knowledgeQuestion;
     const inputJson = protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput));
     if(idempotencyKey && admission) {
-      const prior=this.deps.repository.findStart({...actor,workspaceId,simulationGeneration},idempotencyKey,inputJson);
+      const prior=this.deps.repository.findStart({...actor,workspaceId,simulationGeneration},idempotencyKey,inputJson,time=>this.validSession(session,time));
+      if(prior==="stale_authorisation") throw new AuthenticationError();
       if(prior==="input_conflict") throw new ExecutionConflictError("Execution start key is already in use");
       if(prior) {
         const row=prior.existing, kind=this.deps.protectedInputKind?.(row.compositionSnapshot);
         if(row.agentProfileId!==agentProfileId || kind!==(investigation ? "investigation" : "knowledgeQuestion")) throw new ExecutionConflictError("Execution start key is already in use");
         if(!(await this.contentGuard(actor,row))()) throw new ExecutionNotFoundError();
+        this.validSession(session);
         if(row.status==="queued") await this.publish(row);
         return row;
       }
@@ -162,13 +171,14 @@ export class ExecutionService {
       revision: 1
     });
 
-    const created = await this.deps.repository.create(execution, () =>
-      (admit?.() ?? true) && this.deps.simulationGeneration() === simulationGeneration &&
+    const created = await this.deps.repository.create(execution, time => {
+      const permitted = (admit?.() ?? true) && this.deps.simulationGeneration() === simulationGeneration &&
       this.deps.compositions.profileRevision?.(agentProfileId) === profileRevision &&
       compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false) &&
       this.deps.compositions.selection?.(agentProfileId,actor.principalId).revision === selection?.revision &&
-      this.deps.authorisationCurrent(initialProof) && this.deps.authorisationCurrent(finalProof), idempotencyKey,
-      inputJson);
+      this.deps.authorisationCurrent(initialProof,time) && this.deps.authorisationCurrent(finalProof,time);
+      return this.validSession(session,time) && permitted;
+    }, idempotencyKey, inputJson);
     if (created === "input_conflict") throw new ExecutionConflictError("Execution start key is already in use");
     if (created === "stale_authorisation") throw new ExecutionConflictError("Execution access changed; retry the request");
     if (created === "duplicate") throw new ExecutionConflictError("Execution identifier already exists");
@@ -359,7 +369,7 @@ export class ExecutionService {
     return executions.filter((_execution, index) => final.decisions[index]?.allowed === true).map((execution) => this.readRecord(execution));
   }
 
-  async cancel(actor: RequestActor, workspaceId: string, executionId: string): Promise<ExecutionRecord> {
+  async cancel(actor: RequestActor, workspaceId: string, executionId: string, session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
     let execution = await this.deps.repository.findById(executionId);
     if (!execution || execution.workspaceId !== workspaceId || execution.organisationId !== actor.organisationId) {
       throw new ExecutionNotFoundError();
@@ -367,6 +377,7 @@ export class ExecutionService {
     const resource = { id: execution.agentProfileId, workspaceId, type: "agent" as const };
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
+      this.validSession(session);
       const proof = await this.requireExecution(actor, workspaceId, resource);
       const now = this.deps.clock.now();
       if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
@@ -374,7 +385,7 @@ export class ExecutionService {
       const result = await this.deps.repository.requestCancellation({
         executionId, simulationGeneration,
         expectedRevision: execution.revision, requestedAt: now.toISOString(),
-        authorise: (commitTime) => this.deps.simulationGeneration() === simulationGeneration &&
+        authorise: (commitTime) => this.validSession(session,commitTime) && this.deps.simulationGeneration() === simulationGeneration &&
           this.deps.authorisationCurrent(proof, commitTime)
       });
       assertTerminalInvocationClassification(result);

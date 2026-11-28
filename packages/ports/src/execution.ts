@@ -51,7 +51,7 @@ export type ExecutionMutationResult =
   | { readonly status: "cancellation_pending"; readonly execution: ExecutionRecord };
 
 export interface ExecutionRepository {
-  findStart(scope: Pick<ExecutionRecord,"simulationGeneration"|"organisationId"|"workspaceId"|"principalId">, key:string, input:import("@agentcontext/domain").ModelJson | undefined): "input_conflict" | {existing:ExecutionRecord} | null;
+  findStart(scope: Pick<ExecutionRecord,"simulationGeneration"|"organisationId"|"workspaceId"|"principalId">, key:string, input:import("@agentcontext/domain").ModelJson | undefined, authorise?: ExecutionWriteGuard): "stale_authorisation" | "input_conflict" | {existing:ExecutionRecord} | null;
   create(execution: ExecutionRecord, authorise?: ExecutionWriteGuard, idempotencyKey?: string, protectedInput?: import("@agentcontext/domain").ModelJson):
     Promise<"created" | "input_conflict" | "duplicate" | "stale_authorisation" | { readonly existing: ExecutionRecord }>;
   findById(executionId: string): Promise<ExecutionRecord | null>;

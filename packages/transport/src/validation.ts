@@ -22,6 +22,12 @@ export function requireOrigin(request: TransportRequest): void {
   if (!request.trustedOrigin) throw new RequestError(403, "FORBIDDEN", "Untrusted request origin");
 }
 
+export async function executionMutationActor(request: TransportRequest, authentication: AuthenticationService) {
+  requireOrigin(request);
+  const { user, current } = await authentication.mutationSession(request.sessionToken ?? "", request.csrfToken ?? "");
+  return { actor: {principalId:user.id, organisationId:user.organisationId, requestId:request.requestId}, current };
+}
+
 export async function actor(request: TransportRequest, authentication: AuthenticationService, mutation: boolean): Promise<RequestActor> {
   if (mutation) requireOrigin(request);
   const user = mutation

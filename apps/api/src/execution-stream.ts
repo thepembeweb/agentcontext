@@ -1,4 +1,6 @@
 import type { FastifyReply } from "fastify";
+import { AuthenticationError, AuthorisationDeniedError } from "@agentcontext/application";
+import { ExecutionNotFoundError } from "@agentcontext/application/execution";
 import { setTimeout as pause } from "node:timers/promises";
 import { RunPageDto } from "@agentcontext/contracts";
 import { executeOperation, prepareRunPage, type TransportRequest, type TransportDependencies } from "@agentcontext/transport";
@@ -38,8 +40,10 @@ export async function streamExecution(
       if (cursor) query = { after: cursor };
       if (!page.more) await pause(500, undefined, { signal: controller.signal });
     }
-  } catch {
-    if (!controller.signal.aborted && !socket.destroyed) socket.write("event: unavailable\ndata: {}\n\n");
+  } catch (error) {
+    const denied = error instanceof AuthenticationError || error instanceof AuthorisationDeniedError ||
+      error instanceof ExecutionNotFoundError;
+    if (denied && !controller.signal.aborted && !socket.destroyed) socket.write("event: unavailable\ndata: {}\n\n");
   } finally {
     socket.off("close", close);
     shutdown.removeEventListener("abort", close);

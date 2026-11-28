@@ -43,11 +43,12 @@ export class AgentContextApiClient {
   onSessionInvalidated: (() => void) | undefined;
 
   constructor(private readonly options: ApiClientOptions = {}) {
-    const contractFetch: ApiFetcher = async ({ route, path, method, headers, body }) => {
+    const contractFetch: ApiFetcher = async ({ route, path, method, headers, body, fetchOptions }) => {
+      const signal = fetchOptions?.signal ? AbortSignal.any([this.controller.signal, fetchOptions.signal]) : this.controller.signal;
       const csrf = typeof document === "undefined" ? undefined : document.cookie.split("; ")
         .find((cookie) => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
       const response = await fetch(path, {
-        method, credentials: "same-origin", signal: this.controller.signal,
+        method, credentials: "same-origin", signal,
         headers: { ...headers, ...(csrf ? { "x-csrf-token": csrf } : {}) },
         ...(body == null ? {} : { body })
       });
@@ -55,7 +56,7 @@ export class AgentContextApiClient {
       if (!(schema instanceof z.ZodType)) throw new Error(`Undeclared or unsupported API response status ${response.status}`);
       const data: unknown = response.status === 204 ? null : await response.json();
       const parsed = schema.parse(data);
-      if (this.controller.signal.aborted) throw new DOMException("Session changed", "AbortError");
+      if (signal.aborted) throw new DOMException("Session changed", "AbortError");
       if (response.status === 200 && (route.path === apiContract.currentUser.path ||
           route.path === apiContract.login.path || route.path === apiContract.changePassword.path)) {
         this.authenticated = true;
@@ -269,13 +270,13 @@ export class AgentContextApiClient {
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async getRunQuestion(id:string,executionId:string) {
-    const r=await this.client.getRunQuestion({params:{id,executionId}});
+  async getRunQuestion(id:string,executionId:string,signal?:AbortSignal) {
+    const r=await this.client.getRunQuestion({params:{id,executionId},...(signal && {fetchOptions:{signal}})});
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async runEvents(id:string,executionId:string,after?:string) {
-    const r=await this.client.readRunEvents({params:{id,executionId},query:after?{after}:{}});
+  async runEvents(id:string,executionId:string,after?:string,signal?:AbortSignal) {
+    const r=await this.client.readRunEvents({params:{id,executionId},query:after?{after}:{},...(signal && {fetchOptions:{signal}})});
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
@@ -294,10 +295,11 @@ export class AgentContextApiClient {
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion") {
-    const params={id,executionId};
-    const r=kind==="investigation"?await this.client.getInvestigationResult({params}):await this.client.getKnowledgeAnswer({params});
+  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion",signal?:AbortSignal) {
+    const request={params:{id,executionId},...(signal && {fetchOptions:{signal}})};
+    const r=kind==="investigation"?await this.client.getInvestigationResult(request):await this.client.getKnowledgeAnswer(request);
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
+    if (r.body.data.executionId !== executionId) throw new Error("Execution result scope changed");
     return r.body.data;
   }
 
