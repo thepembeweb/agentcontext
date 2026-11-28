@@ -1,6 +1,6 @@
 # AgentContext
 
-AgentContext is an offline-first, contract-first TypeScript monorepo. Milestone 0.1 hardens the foundation, browser mock, local simulated API, and LangGraph smoke test.
+AgentContext is an offline-first, contract-first TypeScript monorepo. The simulated application connects the Knowledge Workspace, profile management and two compiled LangGraph agents. The [M3 demonstration guide](docs/milestone-3/m3-demo-guide.md) walks through publishing knowledge, sharing a synthetic AWS resource and inspecting the resulting answer or investigation.
 
 ## Requirements
 
@@ -73,7 +73,7 @@ packages/
   demo-runtime/        Shared synthetic fixtures and runtime composition
   transport/           Shared contract-driven HTTP execution and validation
   mock-handlers/       Browser-safe MSW handlers
-  agent-framework/     LangGraph smoke graph
+  agent-framework/     Compiled LangGraph runtime, recovery and evidence validation
 specs/                  Authoritative architecture and milestone specs
 docs/                   Milestone evidence and ADRs
 .github/workflows/ci.yml
@@ -92,7 +92,10 @@ flowchart LR
   Service --> Repository[Async repository ports]
   Repository --> Memory[In-memory adapters]
   API --> Identity[Local owner identity file]
-  Graph[Independent LangGraph smoke graph]
+  API --> Worker[Process-local execution worker]
+  Worker --> Graph[Compiled LangGraph]
+  Graph --> Gateways[Model and protected Tool Gateways]
+  Gateways --> Memory
 
   Contracts[Zod + ts-rest contracts] --> Client
   Contracts --> Mock
@@ -108,9 +111,7 @@ owner-derived accounts and ownership audit events persist locally; other state
 is resettable and lost on restart. Browser mock state is local to the page.
 These are development modes only.
 
-Milestone 1 IAM work is in progress and is not complete. Demo sessions and
-workspace operations are connected to the running app. Browser mock mode is
-not a security boundary and must only be used with synthetic credentials.
+The [M3 integration report](docs/milestone-3/m3.14-integration-acceptance.md) records coverage of IAM, workspace boundaries, execution and protected results. Use synthetic credentials in browser mock mode.
 
 ## Architecture decisions
 
@@ -163,7 +164,7 @@ resetting restores ephemeral fixtures and signs out every session; persistent
 identities and ownership audit events are retained. To switch users, sign out
 and authenticate normally. The new-organisation scenario starts with persistent
 identities and no workspaces.
-The other six scenarios use the same seeded organisation, highlighting
+The remaining scenarios use the seeded organisation. The two agent scenarios provide published knowledge and verified AWS scopes, and the indexing-failure scenario exercises publication recovery. The IAM scenarios cover
 healthy, restricted-user, suspended-account, temporary-password,
 cross-workspace-denial and explicit-resource-denial journeys. Fixture users
 use the synthetic password above, including the invited temporary user. A
