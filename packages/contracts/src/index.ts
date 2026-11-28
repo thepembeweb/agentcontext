@@ -1,3 +1,6 @@
+import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
+import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
+export * from "./agent-management";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
@@ -711,7 +714,43 @@ const awsContract = c.router({
   }
 });
 
-export const apiContract: typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+const managementContract = c.router({
+  getAgentCatalog: {
+    method: "GET", path: "/api/v1/workspaces/:id/agent-catalog", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: AgentCatalogDto }).strict(), ...knowledgeErrors }, summary: "Discover eligible versioned agent definitions"
+  },
+  getBindingOptions: {
+    method: "GET", path: "/api/v1/workspaces/:id/agent-knowledge-scopes", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: KnowledgeOptionsDto }).strict(), ...knowledgeErrors }, summary: "List authorised knowledge binding options"
+  },
+  getProfileConfiguration: {
+    method: "GET", path: "/api/v1/workspaces/:id/agents/:agentId/configuration", pathParams: AgentParams,
+    responses: { 200: z.object({ data: ProfileDetailDto }).strict(), ...knowledgeErrors }, summary: "Inspect a profile and its authorised immutable versions"
+  },
+  validateAgentProfile: {
+    method: "POST", path: "/api/v1/workspaces/:id/agent-profiles/validate", pathParams: WorkspaceParams, body: ProfileProposalDto,
+    responses: { 200: z.object({ data: ManagementReadinessDto }).strict(), ...knowledgeErrors }, summary: "Validate current composition and principal readiness"
+  },
+  publishAgentProfile: {
+    method: "POST", path: "/api/v1/workspaces/:id/agent-profiles", pathParams: WorkspaceParams, body: ProfileProposalDto,
+    responses: { 200: z.object({ data: AgentProfileDto }).strict(), ...knowledgeErrors }, summary: "Publish a complete profile version atomically"
+  },
+  changeAgentLifecycle: {
+    method: "PUT", path: "/api/v1/workspaces/:id/agents/:agentId/lifecycle", pathParams: AgentParams, body: LifecycleChangeDto,
+    responses: { 200: z.object({ data: AgentProfileDto }).strict(), ...knowledgeErrors }, summary: "Change profile availability"
+  },
+  publishAgentSkill: {
+    method: "POST", path: "/api/v1/workspaces/:id/skills", pathParams: WorkspaceParams, body: SkillProposalDto,
+    responses: { 200: z.object({ data: SkillDefinitionDto }).strict(), ...knowledgeErrors }, summary: "Publish an immutable scoped skill version"
+  },
+  selectPrivateSkill: {
+    method: "PUT", path: "/api/v1/workspaces/:id/agents/:agentId/private-skill", pathParams: AgentParams, body: PrivateSelectionDto,
+    responses: { 200: z.object({ data: VersionedReferenceDto.nullable() }).strict(), ...knowledgeErrors }, summary: "Select a personal skill for this profile"
+  }
+});
+
+export const apiContract: typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...managementContract,
   ...awsContract,
   ...publicationContract,
   ...policyContract,

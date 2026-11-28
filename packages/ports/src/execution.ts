@@ -59,7 +59,7 @@ export interface ExecutionRepository {
   listRecoverable(simulationGeneration: number): Promise<readonly ExecutionRecord[]>;
   transition(command: ExecutionTransitionCommand): Promise<ExecutionMutationResult>;
   rejectUnowned(command: Omit<ExecutionTransitionCommand, "status" | "fence" | "authorise" | "terminalOutcome">,
-    failure: { readonly status: "failed"; readonly code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE"; readonly message: string }):
+    failure: { readonly status: "failed"; readonly code: "AUTHORIZATION_REVOKED" | "AGENT_UNAVAILABLE" | "INVALID_GRAPH_STATE"; readonly message: string }):
     Promise<ExecutionMutationResult>;
   requestCancellation(command: ExecutionCancellationCommand): Promise<ExecutionMutationResult>;
   /** Check the required IAM guard atomically with admission and budget revision advancement. */

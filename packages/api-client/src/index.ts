@@ -246,6 +246,46 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorsResponse.parse(response.body).data;
   }
+  async getAgentCatalog(id: string) {
+    const response = await this.client.getAgentCatalog({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getBindingOptions(id: string) {
+    const response = await this.client.getBindingOptions({ params: { id } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getProfileConfiguration(id: string, agentId: string) {
+    const response = await this.client.getProfileConfiguration({ params: { id, agentId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async validateAgentProfile(id: string, body: z.infer<typeof apiContract.validateAgentProfile.body>) {
+    const response = await this.client.validateAgentProfile({ params: { id }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async publishAgentProfile(id: string, body: z.infer<typeof apiContract.publishAgentProfile.body>) {
+    const response = await this.client.publishAgentProfile({ params: { id }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async changeAgentLifecycle(id: string, agentId: string, body: z.infer<typeof apiContract.changeAgentLifecycle.body>) {
+    const response = await this.client.changeAgentLifecycle({ params: { id, agentId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async publishAgentSkill(id: string, body: z.infer<typeof apiContract.publishAgentSkill.body>) {
+    const response = await this.client.publishAgentSkill({ params: { id }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async selectPrivateSkill(id: string, agentId: string, body: z.infer<typeof apiContract.selectPrivateSkill.body>) {
+    const response = await this.client.selectPrivateSkill({ params: { id, agentId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async listIndependentAwsConfigurations(id: string) {
     const response = await this.client.listIndependentAwsConfigurations({ params: { id } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

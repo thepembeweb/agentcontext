@@ -18,7 +18,7 @@ export const Permissions = [
   "organisation:user:read", "organisation:user:manage", "organisation:user:self:update",
   "organisation:connector-policy:manage",
   "organisation:publication-policy:manage",
-  "organisation:connector:manage",
+  "organisation:connector:manage", "organisation:skill:manage",
   "workspace:read", "workspace:update", "workspace:archive",
   "workspace:publication-policy:manage",
   "membership:read", "membership:invite", "membership:update", "membership:remove",

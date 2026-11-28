@@ -468,6 +468,7 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
   const [blocked, setBlocked] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [refreshError, setRefreshError] = useState<unknown>(null);
+  const [agentResource, setAgentResource] = useState<"agent" | "tool">("agent");
   const [resourceType, setResourceType] = useState<"knowledge-collection" | "knowledge-document" | "quick-note" | "knowledge-source" | "connector">("knowledge-collection");
   const [resourceId, setResourceId] = useState("");
   const [subjectType, setSubjectType] = useState<"user" | "workspace-role">("user");
@@ -487,6 +488,8 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
     }
   }, [workspaceId, agentWorkspace, queryClient]);
   const interval = agentWorkspace ? false : 1000;
+  const catalog = useQuery({queryKey:["management",workspaceId],queryFn:()=>client.getAgentCatalog(workspaceId!),
+    enabled:enabled && agentWorkspace && agentResource==="tool",refetchInterval:10000});
   const agents = useQuery({ queryKey: ["agents", workspace?.id], queryFn: () => client.listAgents(workspace!.id), enabled: enabled && agentWorkspace });
   const collections = useQuery({
     queryKey: ["knowledge", workspace?.id, "collections"], queryFn: () => client.listCollections(workspace!.id),
@@ -535,8 +538,9 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
     void clear();
     return () => { active = false; };
   }, [blocked, workspaceId, queryClient]);
-  const type = agentWorkspace ? "agent" : resourceType;
-  const resources = agentWorkspace ? agents.data?.map((item) => ({ id: item.id, name: item.name })) :
+  const type = agentWorkspace ? agentResource : resourceType;
+  const tools = !catalog.isError && catalog.data ? [...new Map(catalog.data.tools.map(({definition})=>[definition.id,{id:definition.id,name:definition.name}])).values()] : undefined;
+  const resources = type === "tool" ? tools : agentWorkspace ? agents.data?.map((item) => ({ id: item.id, name: item.name })) :
     resourceType === "knowledge-collection" ? collections.data?.map((item) => ({ id: item.id, name: item.name })) :
       resourceType === "knowledge-document" ? documents.data?.map((item) => ({ id: item.id, name: item.title })) :
         resourceType === "quick-note" ? notes.data?.map((item) => ({ id: item.id, name: item.title })) :
@@ -560,13 +564,16 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
     <ErrorMessage error={refreshError} />
     <button type="button" disabled={clearing} onClick={() => setBlocked(false)}>Refresh access</button>
   </section>;
-  return <section><h2>Resource access</h2><p>Manage grants for accessible agents, collections, documents, quick notes, sources and connectors.</p>
+  return <section><h2>Resource access</h2><p>Manage grants for accessible agents, tools, collections, documents, quick notes, sources and connectors.</p>
     {!enabled ? <p>Resource access management requires workspace resource access and permission to manage grants.</p> : <>
-      <ErrorMessage error={agents.error || collections.error || documents.error || notes.error || sources.error || connectors.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
+      <ErrorMessage error={agents.error || (agentResource==="tool" && catalog.error) || collections.error || documents.error || notes.error || sources.error || connectors.error || members.error || grants.error || create.error || remove.error || evaluate.error} />
       {((agentWorkspace ? agents.isLoading : collections.isLoading || documents.isLoading || notes.isLoading || sources.isLoading || connectors.isLoading) || members.isLoading || grants.isLoading) && <p>Loading resource access...</p>}
       {resources && members.data && grants.data && !agents.error && !collections.error && !documents.error && !notes.error && !sources.error && !connectors.error && !members.error && !grants.error && <>
         <form className="card stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
           <h3>Add resource grant</h3>
+          {agentWorkspace && <label>Resource type<select value={agentResource} onChange={event=>{const tool=event.target.value==="tool";
+            setAgentResource(tool?"tool":"agent");setAction(tool?"tool:read":"agent:read");setResourceId("");setDecision(null);
+          }}><option value="agent">Agent profile</option><option value="tool">Tool</option></select></label>}
           {!agentWorkspace && <label>Resource type<select value={resourceType} onChange={(event) => {
             const value = event.target.value;
             if (value === "knowledge-collection" || value === "knowledge-document" || value === "quick-note" ||
@@ -576,7 +583,7 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
           }}><option value="knowledge-collection">Collection</option><option value="knowledge-document">Document</option>
             <option value="quick-note">Quick note</option><option value="knowledge-source">Source</option>
             <option value="connector">Connector</option></select></label>}
-          <label>{agentWorkspace ? "Agent" : "Resource"}<select value={chosenResource} onChange={(event) => { setResourceId(event.target.value); setDecision(null); }}>
+          <label>{type==="tool" ? "Tool" : agentWorkspace ? "Agent" : "Resource"}<select value={chosenResource} onChange={(event) => { setResourceId(event.target.value); setDecision(null); }}>
             {!chosenResource && <option value="">No accessible resources</option>}
             {resources.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
           <label>Subject type<select value={subjectType} onChange={(event) => {
@@ -586,7 +593,7 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
             {subjectType === "user" ? members.data.map(({ user }) => <option value={user.id} key={user.id}>{user.displayName}</option>) :
               UpdateMemberInput.shape.role.options.map((role) => <option value={role} key={role}>{role}</option>)}</select></label>
           <label>Action<select value={action} onChange={(event) => { setAction(CreateGrantInput.shape.actions.element.parse(event.target.value)); setDecision(null); }}>
-            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith(agentWorkspace ? "agent:" : resourceType === "connector" ? "connector:" : "knowledge:")).map((value) => <option key={value}>{value}</option>)}</select></label>
+            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith(agentWorkspace ? agentResource+":" : resourceType === "connector" ? "connector:" : "knowledge:")).map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Effect<select value={effect} onChange={(event) => setEffect(CreateGrantInput.shape.effect.parse(event.target.value))}>
             <option value="deny">Deny</option><option value="allow">Allow</option></select></label>
           <div className="actions"><button disabled={!chosenResource || !chosenSubject || create.isPending}>Add grant</button>

@@ -1,3 +1,4 @@
+import { proposal } from "./management-test-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { KnowledgeAnswerDto, KnowledgeQuestionDto, KnowledgeSearchDto } from "@agentcontext/contracts/knowledge-assistant";
 import { fixture, knowledge, latch, owner, workspace } from "./graph-test-fixture";
@@ -224,6 +225,10 @@ describe("retrieval planning and finite allowances", () => {
     const a = KnowledgeAnswerDto.parse(await f.state.executionService.getResult(owner, workspace, fresh.id));
     expect(a.claims[0]?.text).toBe(old.claims[0]?.text);
     expect(a.evidence.some(e => e.citation.revisionId === citation.revisionId)).toBe(true);
+    const p = await proposal(f,"knowledge");
+    p.composition = {...p.composition,knowledgeScopes:[{type:"document",workspaceId:checkout,documentId:doc.id}]};
+    const saved = await f.state.management.publish(owner,workspace,p);
+    expect((await f.state.management.detail(owner,workspace,saved.id)).effectiveReadiness.ready).toBe(true);
   });
 });
 const checkout = "workspace-checkout";

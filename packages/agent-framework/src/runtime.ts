@@ -5,6 +5,7 @@ import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/c
 import { investigationContext, validateInvestigationCalls, investigationMessages } from "./investigation-plan";
 import { buildInvestigationReport } from "./investigation-report";
 import { Annotation, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
+import { showcaseGraphs } from "@agentcontext/domain";
 import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
 import { canReserveModelCall, GraphExecutionError } from "@agentcontext/domain/execution";
 import { RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
@@ -34,6 +35,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   if (!archetype.success || !same(archetype.data, snapshot.archetype) || !same(archetype.data.graph, graph) ||
       graph.required.some((cap) => !archetype.data.supportedCapabilities.includes(cap))) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
   const messages: RuntimeGraphState["messages"] = [];
+  const instructionAccess = await run.graphAccess();
   for (const ref of snapshot.skills) {
     const skill = SkillDefinitionDto.safeParse(await deps.catalog.findSkill(ref));
     if (!skill.success || !same(skill.data, ref)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
@@ -42,6 +44,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
         scope.workspaceId !== run.execution.workspaceId) || (scope.type === "user" && scope.ownerId !== run.execution.principalId)) {
       throw new GraphExecutionError("AUTHORIZATION_REVOKED");
     }
+    instructionAccess.check();
     messages.push({ role: "system", text: skill.data.instructions });
   }
   if (graph.kind === "knowledge") {
@@ -132,7 +135,7 @@ const registration = (archetype: string, required: CompositionCapability[], vers
   id: "graph-" + archetype, version, kind, archetype, format: 1 as const, required, compile
 });
 const registry = [registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
-  registration("investigator", ["external-read","structured-output","knowledge"],2,"investigation"), registration("knowledge",["knowledge","structured-output"],2,"knowledge")];
+  registration(showcaseGraphs.investigation.archetype, ["external-read","structured-output","knowledge"],showcaseGraphs.investigation.version,"investigation"), registration(showcaseGraphs.knowledge.archetype,["knowledge","structured-output"],showcaseGraphs.knowledge.version,"knowledge")];
 
 export class LangGraphExecutionHandler implements ExecutionHandler {
   constructor(private readonly deps: Dependencies) {
@@ -172,6 +175,9 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       }
       if ((outcome?.kind === "text" || outcome?.kind === "structured") && state.data.messages.some(message => message.role === "tool")) {
         return { status: "succeeded", summary: "Execution completed with protected tool evidence." };
+      }
+      if ((outcome?.kind === "text" || outcome?.kind === "structured") && run.execution.compositionSnapshot.skills.length) {
+        return { status: "succeeded", summary: "Execution completed using protected skill instructions." };
       }
       if (outcome?.kind === "text") return { status: "succeeded", summary: outcome.text };
       if (outcome?.kind === "structured") return { status: "succeeded", summary: JSON.stringify(outcome.value) };

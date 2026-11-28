@@ -1,3 +1,4 @@
+import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
 import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
@@ -9,7 +10,7 @@ import {
   InMemoryCompositionRepository, InMemoryLoginThrottle, InMemoryPlatformStore, SeededAgents, SequentialIdGenerator
 } from "@agentcontext/adapters-mock";
 import {
-  AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
+  AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
   PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
   EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
@@ -17,7 +18,7 @@ import {
   ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
-  AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
 import {
@@ -230,20 +231,23 @@ async function buildState(
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
-  const compositionRepository = new InMemoryCompositionRepository(knowledgeScenario ? knowledgeSeed() : investigation ? investigationSeed() : compositionSeed);
+  const compositionRepository = new InMemoryCompositionRepository(withManagementCatalog(knowledgeScenario ? knowledgeSeed() : investigation ? investigationSeed() : compositionSeed),
+    (event, agent, previous, apply) => identity.commitManagementEvent(event, agent, previous, apply));
 
   const resourceGrants = new ResourceGrantService({
     hasAgentConnector: async (workspaceId, id) => {
       const workspace = await identity.workspaces.findById(workspaceId);
       return !!workspace && compositionConnectors.visible(workspace, id);
     },
+    hasSkill: async (workspaceId, id, actor) => {
+      const ws = await identity.workspaces.findById(workspaceId);
+      return ws?.type === "agent" && ws.status === "active" && ws.organisationId === actor.organisationId &&
+        compositionRepository.catalog().skills.some(s => s.id === id && s.scope.organisationId === ws.organisationId &&
+          (s.scope.type === "organisation" || s.scope.workspaceId === ws.id) && (s.scope.type !== "user" || s.scope.ownerId === actor.principalId));
+    },
     hasTool: async (workspaceId, id) => {
-      for (const agent of await agents.listByWorkspace(workspaceId)) {
-        const profile = await compositionRepository.findProfile(workspaceId, agent.id);
-        const version = profile?.currentVersionId && await compositionRepository.findProfileVersion(agent.id, profile.currentVersionId);
-        if (version && version.tools.some(b => b.tool.id === id)) return true;
-      }
-      return false;
+      const ws = await identity.workspaces.findById(workspaceId);
+      return ws?.type === "agent" && ws.status === "active" && compositionRepository.catalog().tools.some(t => t.id === id);
     },
     agents, knowledge: identity.knowledge, sources: identity.sources, workspaces: identity.workspaces, grants: identity.grants, transactions: identity,
     authorisation, clock: options.clock, ids, audit
@@ -345,6 +349,12 @@ async function buildState(
     iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData());
+  const management = new AgentManagementService({ agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
+    knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
+    stamp: () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), awsRepository.revision()].join("/"),
+    current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
+    documentGuard: document => identity.knowledgeDocumentGuard(document),
+    supports: tool => toolGateway.supports(tool), template: showcaseTemplate, proposal: ProfileProposalDto, skill: SkillProposalDto });
   const protectedInputKind = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) => {
     if (snapshot.graph.version === 2) {
       if (snapshot.graph.id === "graph-knowledge") return "knowledgeQuestion" as const;
@@ -352,16 +362,15 @@ async function buildState(
     }
     return undefined;
   };
-  const fallback = new ScriptedExecutionHandler();
-  const replay: ExecutionHandler = { execute(run) {
+  const replay = new ScriptedExecutionHandler(undefined, run => {
     switch (protectedInputKind(run.execution.compositionSnapshot)) {
-      case "knowledgeQuestion": return knowledgeReplay.execute(run);
-      case "investigation": return investigationReplay.execute(run);
-      default: return fallback.execute(run);
+      case "knowledgeQuestion": return knowledgeReplay;
+      case "investigation": return investigationReplay;
+      default: return undefined;
     }
-  } };
+  });
   const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway) ??
-    (knowledgeScenario || investigation ? replay : fallback);
+    replay;
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
     if (protectedInputKind(e.compositionSnapshot)) {
       await protectedResults.refresh(e,options.clock.now().getTime());
@@ -419,7 +428,7 @@ async function buildState(
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
   return {
-    identity, agents, agentService, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, management, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

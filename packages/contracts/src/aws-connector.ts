@@ -2,6 +2,7 @@ import { z } from "zod";
 import { awsAccessProfile, awsProbeOutcomes, awsReadCapabilities, awsRegions, awsStates, awsVerificationReasons } from "@agentcontext/domain";
 import { connectorOwnership } from "./knowledge-resources";
 
+export { awsRegions, awsAccessProfile };
 const id = z.string().min(1).max(200);
 const accountId = z.string().regex(/^[0-9]{12}$/u);
 const region = z.enum(awsRegions);
@@ -35,7 +36,7 @@ export const AwsOperationInput = z.discriminatedUnion("operation", [
 export const AwsManagementDto = AwsSettingsDto.extend({
   id, ownership: connectorOwnership, authentication, createdBy: id, createdAt: timestamp, updatedAt: timestamp,
   configurationRevision: revision, accessRevision: revision, status: z.enum(awsStates), eligibility: z.enum(["eligible", "unavailable", "policy-blocked"]),
-  lastVerifiedAt: timestamp.nullable(), verificationReason: reason.nullable(), probes: z.array(probe.extend({ verifiedAt: timestamp, configurationRevision: revision })),
+  sessionExpiresAt: z.number().int().safe().nullable(), lastVerifiedAt: timestamp.nullable(), verificationReason: reason.nullable(), probes: z.array(probe.extend({ verifiedAt: timestamp, configurationRevision: revision })),
   inventory: z.array(resource), shares: z.array(AwsShareDto),
   setup: z.object({ simulated: z.literal(true), expectedRoleArn: id.nullable(), externalId: id.nullable(), stackName: id.nullable(),
     stackRegion: region.nullable(), templateVersion: id.nullable() }).strict()

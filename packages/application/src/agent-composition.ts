@@ -61,7 +61,7 @@ export class CompositionValidator {
     return composition;
   }
 
-  async pin(profileId: string, workspaceId: string, actor: RequestActor, versionId?: string): Promise<CompositionSnapshot> {
+  async pin(profileId: string, workspaceId: string, actor: RequestActor, versionId?: string, personalSkill?: VersionedReference): Promise<CompositionSnapshot> {
     const revision = this.deps.connectors.revision?.();
     const workspace = await this.agentWorkspace(workspaceId, actor);
     const profile = await this.deps.repository.findProfile(workspaceId, profileId);
@@ -82,7 +82,15 @@ export class CompositionValidator {
     }
 
     const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, ...input } = version;
-    const { composition, archetype } = await this.resolve(input, workspace, actor);
+    if (personalSkill) {
+      const skill = await this.deps.repository.findSkill(personalSkill);
+      if (!skill || !matches(personalSkill, skill) || skill.scope.type !== "user" || skill.scope.ownerId !== actor.principalId ||
+          (skill.outputSchema && (!input.modelConfiguration.outputSchema || !matches(skill.outputSchema, input.modelConfiguration.outputSchema)))) {
+        throw new InvalidCompositionError([{code:"incompatible",path:["skills"],message:"Personal skill is unavailable or incompatible with the profile."}]);
+      }
+    }
+    const selected = personalSkill ? { ...input, skills: [...input.skills, personalSkill] } : input;
+    const { composition, archetype } = await this.resolve(selected, workspace, actor);
     this.checkConnectorRevision(composition, revision);
     return {
       ...composition, schemaVersion: 1, organisationId: workspace.organisationId, workspaceId,
@@ -203,7 +211,7 @@ export class CompositionValidator {
     for (const [index, ref] of composition.skills.entries()) {
       const entry = catalogSchemas.skill.safeParse(await repository.findSkill(ref));
       const path = ["skills", index];
-      if (!entry.success || !matches(ref, entry.data) || entry.data.status !== "active") {
+      if (!entry.success || !matches(ref, entry.data) || entry.data.status !== "active" || repository.skillAvailable?.(ref) === false) {
         issue("missing_reference", path, "Requested skill version is unavailable");
         continue;
       }

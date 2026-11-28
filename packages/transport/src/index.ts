@@ -1,4 +1,5 @@
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { managementOperations } from "./operations/agent-management";
 import { investigationOperations } from "./operations/investigations";
 import { z } from "zod";
 import { apiContract, ApiError, DemoScenarioId, DemoScenariosResponse, type ApiErrorType } from "@agentcontext/contracts";
@@ -62,6 +63,7 @@ export interface TransportDependencies {
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
   investigationContext: () => Promise<{ service: ExecutionService; authentication: AuthenticationService; processQueued(): Promise<void> }>;
+  managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
@@ -120,6 +122,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       throw new RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "Content type must be application/json");
     }
     const operations = {
+      ...managementOperations(deps),
       ...investigationOperations(deps),
       ...agentOperations(deps.service, deps.authentication),
       ...systemOperations(deps),

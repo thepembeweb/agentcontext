@@ -25,6 +25,7 @@ export const permissionScopes: Readonly<Record<Permission, PermissionScope>> = {
   "organisation:user:self:update": "organisation-administration",
   "organisation:connector-policy:manage": "organisation-administration",
   "organisation:publication-policy:manage": "organisation-administration",
+  "organisation:skill:manage": "organisation-administration",
   "organisation:connector:manage": "organisation-administration",
   "workspace:read": "workspace-administration",
   "workspace:update": "workspace-administration",
