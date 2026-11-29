@@ -28,6 +28,29 @@ it("isolates scopes, copies observations and reports lost prefixes, clock rollba
   expect(store.page(scope, 0)).toMatchObject({ head: Number.MAX_SAFE_INTEGER, lost: true });
 });
 
+it("keeps original disclosure dependencies across truncation and fails closed at their bound", () => {
+  const store = new InMemoryExecutionTraces({ now: () => new Date(20) }, () => 1, () => true);
+  const connector = { kind: "connector", stage: "issue", decision: "allowed", purpose: "interactive", provider: "aws",
+    invocationId: "tool", attemptId: "receipt", connectorId: "connector", credentialVersion: 1, accessRevision: 0,
+    shareRevision: null, delegationIds: ["original"] } as const;
+  for (let i = 0; i <= traceLimits.events; i++) {
+    store.record(scope, "diagnostic", { ...connector, credentialVersion: i + 1, delegationIds: [...connector.delegationIds] });
+  }
+  const page = store.page(scope, 0)!;
+  expect(page.floor).toBe(1);
+  expect(page.authorities[0]?.credentialVersion).toBe(1);
+  expect(page.authorities).toHaveLength(traceLimits.events);
+  expect(page.authoritiesComplete).toBe(false);
+});
+
+it("retains each actual provider entry even if a provider receives a duplicated call identity", () => {
+  const store = new InMemoryExecutionTraces({ now: () => new Date(20) }, () => 1, () => true);
+  const entry = { kind: "model-entry", modelCallId: "turn-1", ordinal: 1 } as const;
+  store.record(scope, "provider-action", entry);
+  store.record(scope, "provider-action", entry);
+  expect(store.page(scope, 0)?.retainedCounts.modelEntries).toBe(2);
+});
+
 it("rejects unsafe metadata before persistence and keeps failed observations out of counts", () => {
   const store = new InMemoryExecutionTraces({ now: () => new Date(20) }, () => 1, () => true);
   store.record(scope, "committed", start);

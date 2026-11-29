@@ -52,6 +52,17 @@ async function approve(f: Env) {
   return ref;
 }
 
+it("measures waiting between the committed suspension and planned resume", async () => {
+  const f = await start(), ref = await waitForReview(f);
+  expect((await trace(f)).waitingMs).toBeNull();
+  f.advance(45);
+  await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current);
+  await f.state.reconcileApprovals();
+  await f.process();
+  expect((await trace(f)).waitingMs).toBe(45);
+  expect(f.state.jira!.createdIssues()).toHaveLength(1);
+});
+
 it.each(["pending", "approved"])("blocks a %s Jira write when organisation write authority is withdrawn", async stage => {
   const f = await start();
   const ref = await waitForReview(f);

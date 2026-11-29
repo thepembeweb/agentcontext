@@ -41,7 +41,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   const ctx = await dirs.governance.prepare({ principalId: execution.principalId, organisationId: execution.organisationId,
     requestId: execution.correlationId }, workspace.id, connector.id);
   if (!ctx) throw new ToolGatewayError("CONNECTOR_PERMISSION");
-  const delegationIds = new Set<string>();
+  const delegationByUse = new Map<string, string | null>();
   const observed = new Map<string, () => boolean>();
   const resolve = (resource: ToolResourceIdentity): VerifiedToolResource => {
     if (!binding.resourceIds.includes(resource.id)) throw new ToolGatewayError("RESOURCE_SCOPE");
@@ -52,7 +52,8 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     if (shared !== inventory) check(shared, resource);
     const permitted = () => required.capabilities.every(capability => {
       const grant = ctx.evidence({ providerResourceId: resource.id, region: resource.region ?? null, capability, purpose: "interactive" });
-      if (grant?.delegationId) delegationIds.add(grant.delegationId);
+      // Keep the previous evidence for a denied check. Successful reevaluation replaces the selected delegation.
+      if (grant) delegationByUse.set(JSON.stringify([resource.id, resource.region, capability]), grant.delegationId);
       return grant !== null;
     });
     if (!permitted()) throw new ToolGatewayError("CONNECTOR_PERMISSION");
@@ -72,6 +73,6 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     return [...candidates.keys()].sort().map(key => candidates.get(key)!);
   };
   const shareRevision = dirs.connectors.shareRevision?.(workspace.id, connector.id) ?? null;
-  return { connectorId: connector.id, traceAuthority: () => ({ shareRevision, purpose: "interactive" as const, delegationIds: [...delegationIds], connectorId: connector.id, provider: ctx.credential.provider,
+  return { connectorId: connector.id, traceAuthority: () => ({ shareRevision, purpose: "interactive" as const, delegationIds: [...new Set([...delegationByUse.values()].filter((id): id is string => id !== null))], connectorId: connector.id, provider: ctx.credential.provider,
     credentialVersion: ctx.credential.version, accessRevision: ctx.accessRevision }), current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
 }

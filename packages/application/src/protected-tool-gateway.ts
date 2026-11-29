@@ -173,12 +173,19 @@ export class ProtectedToolGateway implements ToolGateway {
       invocationId, attemptId });
   }
   /** Trusted worker entry. Reconstruct the operation from canonical arguments and the registered selection. */
-  async traceAuthority(e: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord) {
+  async traceAuthority(e: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord,
+    historical: import("@agentcontext/domain/execution").TraceWindow["authorities"]) {
     const allowed = await this.authority(e, this.definition(intent.tool), false, this.deps.catalog.toolAccessRevision());
     if (allowed.connectorId !== intent.connectorId) throw new ToolGatewayError("RESULT_ACCESS");
     if (intent.resource) allowed.resolve(intent.resource);
     for (const member of intent.resource?.members ?? []) allowed.resolve(member);
-    return allowed.current;
+    return (time: number) => {
+      if (!allowed.current(time)) return false;
+      if (!historical.length) return true;
+      const proof = "traceAuthority" in allowed && allowed.traceAuthority?.();
+      return !!proof && historical.every(old => old.connectorId === proof.connectorId && old.credentialVersion === proof.credentialVersion &&
+        old.delegationIds.every(id => proof.delegationIds.includes(id)));
+    };
   }
 
   private tracePolicy(e: ExecutionRecord, stage: PolicyAuditStage, d: ToolPolicyDecision) {
@@ -328,7 +335,7 @@ export class ProtectedToolGateway implements ToolGateway {
         const permitted = allowed.current(nowMs);
         const connector = "traceAuthority" in allowed && allowed.traceAuthority ? allowed.traceAuthority() : null;
         const observe = (evaluated?: ToolPolicyDecision) => {
-          if (connector) this.deps.traces?.record(e, "diagnostic", { kind: "connector", ...connector,
+          if (connector) this.deps.traces?.record(e, "diagnostic", { kind: "connector", stage: boundary, ...connector,
             invocationId: receipt.invocationId, attemptId: receipt.attemptId, decision: permitted ? "allowed" : "denied" }, new Date(nowMs).toISOString());
           if (evaluated) this.tracePolicy(e, boundary, evaluated);
         };

@@ -583,9 +583,10 @@ async function buildState(
     }
   };
   const executionService = new ExecutionService({ connectorGovernance, traces,
-    traceAuthority: async execution => {
+    traceAuthority: async (execution, authorities) => {
       const records = await executionRepository.toolInvocations.listInvocations({ ...execution, executionId: execution.id });
-      const guards = await Promise.all(records.map(record => toolGateway.traceAuthority(execution, record)));
+      if (authorities.some(proof => !records.some(record => record.invocationId === proof.invocationId))) return () => false;
+      const guards = await Promise.all(records.map(record => toolGateway.traceAuthority(execution, record, authorities.filter(a => a.invocationId === record.invocationId))));
       return (time: number) => guards.every(current => current(time));
     },
     refreshContent, trustedModelText, safeCheckpointModelContent,

@@ -38,7 +38,7 @@ export type TraceDetail =
   | { kind: "attempt"; invocationId: string; attemptId: string; ordinal: number; fence: number; durationMs: number | null; state: ToolInvocationStatus | "replayed" }
   | { kind: "gateway"; invocationId: string; attemptId: string; stage: typeof gatewayStages[number] }
   | { kind: "connector"; invocationId: string; attemptId: string; connectorId: string; credentialVersion: number; accessRevision: number;
-      shareRevision: number | null; purpose: "interactive"; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
+      stage: typeof traceStages[number]; shareRevision: number | null; purpose: "interactive"; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
   | { kind: "policy"; invocationId: string; attemptId: string | null; stage: typeof traceStages[number]; epoch: number;
       effect: ToolPolicyDecision["effect"]; reason: ToolPolicyDecision["reason"]; governing: VersionedReference | null; evaluatedAt: number; validUntil: number | null }
   | { kind: "audit"; auditId: string; invocationId: string; attemptId: string; stage: typeof traceStages[number]; reason: string }
@@ -49,7 +49,9 @@ export type TraceDetail =
 
 export type TraceEvidence = typeof traceEvidence[number];
 export interface TraceEvent { sequence: number; occurredAt: string; observedAt: string; evidence: TraceEvidence; detail: TraceDetail }
-export interface TraceWindow { events: TraceEvent[]; floor: number; head: number; lost: boolean; available: boolean; next: string | null;
+export type TraceConnectorEvidence = Pick<Extract<TraceDetail, { kind: "connector" }>,
+  "invocationId" | "connectorId" | "credentialVersion" | "delegationIds">;
+export interface TraceWindow { authoritiesComplete: boolean; authorities: TraceConnectorEvidence[]; events: TraceEvent[]; floor: number; head: number; lost: boolean; available: boolean; next: string | null;
   retainedCounts: { modelCalls: number; modelEntries: number; invocations: number; providerEntries: number }; waitingMs: number | null }
 
 export function executionTraceId(s: TraceScope) {

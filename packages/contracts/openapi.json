@@ -6206,6 +6206,15 @@
                                         "minimum": -9007199254740991,
                                         "maximum": 9007199254740991
                                       },
+                                      "stage": {
+                                        "type": "string",
+                                        "enum": [
+                                          "preparation",
+                                          "issue",
+                                          "publication",
+                                          "consumption"
+                                        ]
+                                      },
                                       "shareRevision": {
                                         "type": "integer",
                                         "minimum": 0,
@@ -6253,6 +6262,7 @@
                                       "connectorId",
                                       "credentialVersion",
                                       "accessRevision",
+                                      "stage",
                                       "shareRevision",
                                       "purpose",
                                       "delegationIds",

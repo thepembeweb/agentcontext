@@ -5,7 +5,14 @@ import type { Clock } from "@agentcontext/ports";
 import type { ExecutionTraceRepository } from "@agentcontext/ports/execution";
 import { observedClock } from "./observed-clock";
 
-interface History { scope: TraceScope; head: number; events: TraceEvent[]; lost: boolean }
+interface History {
+  scope: TraceScope;
+  head: number;
+  events: TraceEvent[];
+  lost: boolean;
+  authorities: Map<string, TraceWindow["authorities"][number]>;
+  authoritiesComplete: boolean;
+}
 const emptyCounts = () => ({ modelCalls: 0, modelEntries: 0, invocations: 0, providerEntries: 0 });
 
 export class InMemoryExecutionTraces implements ExecutionTraceRepository {
@@ -21,21 +28,32 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
     let history = this.traces.get(key);
     if (!history) {
       if (this.traces.size >= traceLimits.executions) return;
-      history = { scope: { id: scope.id, organisationId: scope.organisationId, workspaceId: scope.workspaceId, simulationGeneration: scope.simulationGeneration }, head: 0, events: [], lost: false };
+      history = { scope: { id: scope.id, organisationId: scope.organisationId, workspaceId: scope.workspaceId, simulationGeneration: scope.simulationGeneration }, head: 0, events: [], lost: false, authorities: new Map(), authoritiesComplete: true };
       this.traces.set(key, history);
     }
     try {
-      this.beforeAppend?.(detail);
       if (detail.kind === "audit-unavailable") history.lost = true;
       const sequence = history.head + 1;
       if (!Number.isSafeInteger(sequence) || !this.validate(detail) || !safeContent(detail, traceLimits.bytes)) {
         history.lost = true;
+        if (detail.kind === "connector") history.authoritiesComplete = false;
         return;
       }
+      // A lost event prefix must never discard the access dependencies of the remaining history.
+      if (detail.kind === "connector") {
+        const { invocationId, connectorId, credentialVersion, delegationIds } = detail;
+        const authority = { invocationId, connectorId, credentialVersion, delegationIds: [...delegationIds].sort() };
+        const key = JSON.stringify(authority);
+        if (!history.authorities.has(key)) {
+          if (history.authorities.size < traceLimits.events) history.authorities.set(key, authority);
+          else history.authoritiesComplete = false;
+        }
+      }
+      this.beforeAppend?.(detail);
       const observedAt = this.clock.now().toISOString();
       if (occurredAt !== undefined && !Number.isFinite(Date.parse(occurredAt))) { history.lost = true; return; }
       // Source revisions and receipts identify immutable facts. Repeated diagnostics are independent observations.
-      if (detail.kind === "model-entry" || detail.kind === "invocation" || detail.kind === "approval" || detail.kind === "audit" ||
+      if (detail.kind === "invocation" || detail.kind === "approval" || detail.kind === "audit" ||
           detail.kind === "checkpoint" || detail.kind === "execution" || detail.kind === "model-settlement" || detail.kind === "model-reservation") {
         const encoded = JSON.stringify(detail);
         if (history.events.some(e => e.detail.kind === detail.kind && JSON.stringify(e.detail) === encoded)) return;
@@ -64,7 +82,7 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
     const key = executionTraceId(scope), history = this.traces.get(key);
     if (scope.simulationGeneration !== this.generation() || !Number.isSafeInteger(after) || after < 0 || after > (history?.head ?? 0)) return null;
     const retainedCounts = emptyCounts();
-    if (!history) return { available: false, lost: true, floor: 0, head: 0, events: [], next: null, retainedCounts, waitingMs: null };
+    if (!history) return { authoritiesComplete: true, authorities: [], available: false, lost: true, floor: 0, head: 0, events: [], next: null, retainedCounts, waitingMs: null };
     const { events, head, lost } = history, floor = (events[0]?.sequence ?? 1) - 1;
     const page = events.filter(e => e.sequence > after).slice(0, traceLimits.page);
     let waitingAt: number | null = null, elapsed = 0;
@@ -84,7 +102,7 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
       }
     }
     const last = page.at(-1)?.sequence;
-    return { available: true, lost, floor, head, events: structuredClone(page), retainedCounts,
+    return { authoritiesComplete: history.authoritiesComplete, authorities: structuredClone([...history.authorities.values()]), available: true, lost, floor, head, events: structuredClone(page), retainedCounts,
       waitingMs: lost || floor || waitingAt !== null || !Number.isSafeInteger(elapsed) ? null : elapsed,
       next: last !== undefined && last < head ? key + "/" + last : null };
   }

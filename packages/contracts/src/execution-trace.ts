@@ -37,7 +37,7 @@ export const TraceDetailDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("attempt"), invocationId, attemptId, ordinal: positive, fence: positive, durationMs: uint.nullable(), state: z.enum([...ToolInvocationStatuses,"replayed"]) }).strict(),
   z.object({ kind: z.literal("gateway"), invocationId, attemptId, stage: z.enum(gatewayStages) }).strict(),
   z.object({ kind: z.literal("connector"), invocationId, attemptId, connectorId: id, credentialVersion: positive, accessRevision: uint,
-    shareRevision: positive.nullable(), purpose: z.literal("interactive"), delegationIds: z.array(id).max(16), provider: z.enum(governanceProviders), decision: z.enum(["allowed","denied"]) }).strict(),
+    stage, shareRevision: positive.nullable(), purpose: z.literal("interactive"), delegationIds: z.array(id).max(16), provider: z.enum(governanceProviders), decision: z.enum(["allowed","denied"]) }).strict(),
   z.object({ kind: z.literal("policy"), invocationId, attemptId: attemptId.nullable(), stage, epoch: uint, effect: z.enum(toolPolicyEffects),
     reason: z.enum(toolPolicyReasons), governing: ref.nullable(), evaluatedAt: uint, validUntil: uint.nullable() }).strict(),
   z.object({ kind: z.literal("audit"), auditId: id, invocationId, attemptId, stage, reason: z.string().regex(/^[A-Z_]{1,64}$/u) }).strict(),

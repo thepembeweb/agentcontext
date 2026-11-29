@@ -180,6 +180,23 @@ describe("personal connector governance through native execution", () => {
     expect((await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "connector:delegation:create")).toHaveLength(0);
   });
 
+  it("withholds historical observations after the original delegation is replaced", async () => {
+    const f = await setup(true), g = f.state.connectorGovernance, id = connectorId(f);
+    await f.process();
+    const [row] = await f.state.executionRepository.toolInvocations.listInvocations(f.scope);
+    const history = f.state.traces.page(f.record, 0)!.authorities.filter(a => a.invocationId === row!.invocationId);
+    const proof = () => f.state.toolGateway.traceAuthority(f.record, row!, history);
+    const original = await proof();
+    expect(history.length).toBeGreaterThan(0);
+    expect(original(start)).toBe(true);
+    const { data } = await g.inspect(owner, workspace, id, () => true);
+    const retired = await g.revoke(owner, workspace, id, data.grants[0]!.id, data.revision, () => true);
+    await g.create(owner, workspace, id, delegation(retired.data.revision), () => true);
+    expect(original(start)).toBe(false);
+    expect((await proof())(start)).toBe(false);
+    expect((await f.state.toolGateway.traceAuthority(f.record, row!, []))(start)).toBe(true);
+  });
+
   it.each(["revoke", "expiry", "provider", "policy", "replacement", "owner removed", "owner disabled", "credential revoked"] as const)(
     "fences the prepared adapter when %s wins", async fault => {
       const f = await setup(true), id = f.record.compositionSnapshot.connectorBindings[0]!.connectorId;
