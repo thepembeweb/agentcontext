@@ -3,6 +3,13 @@ import type { AgentContextApiClient } from "@agentcontext/api-client";
 
 type Details = Awaited<ReturnType<AgentContextApiClient["inspectConnectorGovernance"]>>;
 type Props = { client: AgentContextApiClient; workspaceId: string; connectorId: string };
+const grantLabels: Record<Details["grants"][number]["effectiveStatus"], string> = {
+  active: "Active", expired: "Expired", revoked: "Revoked", "obsolete-version": "Obsolete credential version",
+  "policy-blocked": "Blocked by policy", "profile-unavailable": "Profile unavailable", "coverage-unavailable": "Delegation unavailable"
+};
+const credentialLabels: Record<Details["credentialStatus"], string> = {
+  active: "Active", retired: "Retired", expired: "Expired", "policy-blocked": "Blocked by policy", "provider-unavailable": "Provider entitlement unavailable"
+};
 // Keep the expansion preference in the scoped panel while expired reads unmount protected content.
 export function useCredentialDisclosure() {
   const [expandedId, setExpandedId] = useState("");
@@ -39,7 +46,8 @@ function AccessForm({ client, workspaceId, connectorId }: Props) {
       try {
         const [row, people] = await Promise.all([client.inspectConnectorGovernance(workspaceId, connectorId), client.listMembers(workspaceId)]);
         if (epoch.current !== generation) return;
-        const remaining = 1500 - (performance.now() - start);
+        const validity = row.validUntil === null ? Infinity : row.validUntil - row.observedAt;
+        const remaining = Math.min(1500, validity) - (performance.now() - start);
         if (remaining > 0) {
           setDetails(row);
           setMembers(people.filter(p => p.membership.status === "active" && p.user.status === "active").map(p => ({ id: p.user.id, name: p.user.displayName })));
@@ -62,7 +70,7 @@ function AccessForm({ client, workspaceId, connectorId }: Props) {
   if (!details) return <p role="status">{message || (busy ? "Saving access…" : "Checking current access…")}</p>;
   const target = details.targets.find(t => JSON.stringify(t) === selection);
   return <div className="stack">
-    <p>Simulated personal credential. Only the creator can use it until access is delegated.</p>
+    <p>Simulated personal credential · {credentialLabels[details.credentialStatus]}</p>
     {details.active && <form onSubmit={event => {
       event.preventDefault();
       if (target) void mutate(() => client.createConnectorGrant(workspaceId, connectorId, { expectedRevision: details.revision,
@@ -78,9 +86,11 @@ function AccessForm({ client, workspaceId, connectorId }: Props) {
     </form>}
     {details.grants.map(g => <div key={g.id}>
       {g.principalId} · {g.target.providerResourceId} · {g.target.capability} {g.target.region} ·
-      {g.authorisation.kind === "background-consent" ? " Background consent for " + g.authorisation.agentProfileId : " " + g.authorisation.purposes.join(", ")}
+      {g.authorisation.kind === "background-consent" ? " Background consent for " + g.authorisation.agentProfileVersionId : " Delegation"}
+      {" · " + grantLabels[g.effectiveStatus]}
+      {g.effectivePurposes.length > 0 && " · " + g.effectivePurposes.join(", ")}
       {" · Expires " + new Date(g.expiresAt).toLocaleString()}
-      {g.revokedAt !== null ? " · Revoked" : <button disabled={busy} onClick={() =>
+      {g.revokedAt === null && g.effectiveStatus !== "expired" && g.effectiveStatus !== "obsolete-version" && <button disabled={busy} onClick={() =>
         void mutate(() => client.revokeConnectorGrant(workspaceId, connectorId, g.id, details.revision))}>Revoke access</button>}
     </div>)}{message && <p role="status">{message}</p>}
   </div>;

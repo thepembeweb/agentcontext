@@ -274,22 +274,21 @@ async function buildState(
       targets: resources.map(r => ({ providerResourceId: r.providerResourceId, capability: "read", region: null })) };
   };
   const directory = new InMemoryConnectorGovernance(credential, () => compositionConnectors.revision(),
-    (event, apply) => identity.commitConnectorGovernance(event, apply));
+    (event, clock, apply) => identity.commitConnectorGovernance(event, clock, apply));
   const authorisation = new PolicyAuthorisationService({
     governance: (): ConnectorGovernance => connectorGovernance,
     accounts: identity.accounts, organisations: identity.organisations, workspaces: identity.workspaces,
     memberships: identity.memberships, grants: identity.grants, sources: identity.sources, access: identity.access, clock: options.clock, audit
   });
-  const connectorGovernance: ConnectorGovernance = new ConnectorGovernance({ directory, agents, iam: authorisation,
+  const compositionRepository = new InMemoryCompositionRepository(jiraScenario ? jiraSeed(withManagementCatalog(compositionSeed)) : withManagementCatalog(knowledgeScenario ? knowledgeSeed() : investigation ? investigationSeed() : compositionSeed),
+    (event, agent, previous, apply) => identity.commitManagementEvent(event, agent, previous, apply));
+  const connectorGovernance: ConnectorGovernance = new ConnectorGovernance({ directory, profiles: compositionRepository, iam: authorisation,
     organisations: identity.organisations, workspaces: identity.workspaces, ids, audit, generationCurrent, clock: awsRepository.clock,
     current: (proof, time) => identity.isAuthorisationProofCurrent(proof, { now: () => new Date(time) }) });
   const workspaces = new WorkspaceService({
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
-  const compositionRepository = new InMemoryCompositionRepository(jiraScenario ? jiraSeed(withManagementCatalog(compositionSeed)) : withManagementCatalog(knowledgeScenario ? knowledgeSeed() : investigation ? investigationSeed() : compositionSeed),
-    (event, agent, previous, apply) => identity.commitManagementEvent(event, agent, previous, apply));
-
   const resourceGrants = new ResourceGrantService({
     hasAgentConnector: async (workspaceId, id) => {
       const workspace = await identity.workspaces.findById(workspaceId);

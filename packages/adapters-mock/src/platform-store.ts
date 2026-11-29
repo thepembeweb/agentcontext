@@ -1660,10 +1660,15 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
-  commitConnectorGovernance(event: AuditEvent, apply: () => boolean) {
+  commitConnectorGovernance(event: AuditEvent, clock: Clock, apply: (at: number) => boolean) {
     const entry = copyEvent(event);
     return this.state.write(() => {
-      if (this.state.auditEvents.has(entry.id) || !apply()) return false;
+      const workspace = entry.workspaceId && this.state.workspaces.get(entry.workspaceId);
+      if (!workspace) return false;
+      this.validateAudit(entry, workspace);
+      const at = clock.now();
+      entry.timestamp = at.toISOString();
+      if (!apply(at.getTime())) return false;
       this.state.auditEvents.set(entry.id, entry);
       this.state.accessRevision++;
       return true;

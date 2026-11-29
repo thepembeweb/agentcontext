@@ -33,11 +33,17 @@ describe("credential use intersection", () => {
       "platform", "delegate", use, [grant], 10)).toBeNull();
   });
   it("requires exact consent even for a creator and returns the earliest exclusive deadline", () => {
-    const background = { ...use, purpose: "background" as const, agentProfileId: "agent" };
-    const consent: ConnectorGrant = { ...grant, id: "consent", expiresAt: 90, authorisation: { kind: "background-consent", agentProfileId: "agent" } };
+    const background = { ...use, purpose: "background" as const, agentProfileId: "agent", agentProfileVersionId: "v3", selectionRevision: 0, consentId: "consent", credentialVersion: 2 };
+    const consent: ConnectorGrant = { ...grant, id: "consent", expiresAt: 90,
+      authorisation: { kind: "background-consent", agentProfileId: "agent", agentProfileVersionId: "v3", selectionRevision: 0, delegationId: grant.id } };
     expect(connectorValidity(credential, policy, "platform", "creator", background, [], 10)).toBeNull();
     expect(connectorValidity(credential, policy, "platform", "delegate", background, [grant, consent], 10)).toBe(80);
     expect(connectorValidity(credential, policy, "platform", "delegate", background, [grant, consent], 80)).toBeNull();
+    for (const mismatch of [{ consentId: "other" }, { credentialVersion: 3 }, { agentProfileVersionId: "v4" },
+      { agentProfileId: "other" }, { region: "us-east-1" }, { capability: "lambda:configuration" }, { providerResourceId: "other" }]) {
+      expect(connectorValidity(credential, policy, "platform", "delegate", { ...background, ...mismatch }, [grant, consent], 10)).toBeNull();
+    }
+    expect(connectorValidity(credential, policy, "platform", "delegate", background, [{ ...grant, id: "reissued" }, consent], 10)).toBeNull();
     expect(connectorValidity(credential, { ...policy, restrictions: { ...defaultConnectorRestrictions, allowBackground: false } },
       "platform", "delegate", background, [grant, consent], 10)).toBeNull();
   });

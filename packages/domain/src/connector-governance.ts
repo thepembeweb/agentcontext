@@ -32,6 +32,9 @@ export interface ConnectorTarget {
 export interface ConnectorUse extends ConnectorTarget {
   purpose: ConnectorPurpose;
   agentProfileId?: string | undefined;
+  agentProfileVersionId?: string | undefined;
+  selectionRevision?: number | undefined;
+  consentId?: string | undefined;
   credentialVersion?: number | undefined;
 }
 export interface CredentialAuthority {
@@ -58,7 +61,9 @@ export interface ConnectorGrant {
   credentialVersion: number;
   principalId: string;
   target: ConnectorTarget;
-  authorisation: { kind: "delegation"; purposes: ConnectorPurpose[] } | { kind: "background-consent"; agentProfileId: string };
+  authorisation: { kind: "delegation"; purposes: ConnectorPurpose[] } | {
+    kind: "background-consent"; agentProfileId: string; agentProfileVersionId: string; selectionRevision: number; delegationId: string | null
+  };
   createdAt: number;
   expiresAt: number;
   revision: number;
@@ -82,6 +87,23 @@ function credentialIdentityMatches(credential: CredentialAuthority) {
 export function sameConnectorTarget(a: ConnectorTarget, b: ConnectorTarget) {
   return a.providerResourceId === b.providerResourceId && a.capability === b.capability && a.region === b.region;
 }
+export const credentialStatuses = ["active", "retired", "expired", "policy-blocked", "provider-unavailable"] as const;
+export const grantStatuses = ["active", "expired", "revoked", "obsolete-version", "policy-blocked", "coverage-unavailable",
+  "profile-unavailable"] as const;
+export type EffectiveConnectorGrant = ConnectorGrant & { effectiveStatus: typeof grantStatuses[number]; effectivePurposes: ConnectorPurpose[] };
+
+export function credentialExpiry(credential: CredentialAuthority, policy: OrganisationConnectorPolicy) {
+  const rules = policy.restrictions ?? defaultConnectorRestrictions;
+  return Math.min(credential.expiresAt ?? Infinity, credential.ownerId === null ? Infinity : credential.issuedAt + rules.maxPersonalLifetimeMs);
+}
+export function credentialStatus(c: CredentialAuthority, policy: OrganisationConnectorPolicy, retired: boolean, now: number): typeof credentialStatuses[number] {
+  if (retired) return "retired";
+  if (now >= credentialExpiry(c, policy)) return "expired";
+  if (!permitsCredential(policy, c.provider, c.authentication, c.ownership.type === "workspace")) return "policy-blocked";
+  if (!credentialIdentityMatches(c) || !c.active || !c.targets.length) return "provider-unavailable";
+  if (policy.restrictions?.allowWrites === false && c.targets.every(t => t.capability === "jira:issue:create")) return "policy-blocked";
+  return "active";
+}
 /** Directory supplies only verified inventory intersected with the exact workspace share.
  * Membership and IAM are checked by the caller, including the personal owner's eligibility. */
 export function connectorValidity(credential: CredentialAuthority, policy: OrganisationConnectorPolicy, workspaceId: string,
@@ -89,23 +111,52 @@ export function connectorValidity(credential: CredentialAuthority, policy: Organ
   const personal = credential.ownerId !== null;
   const local = credential.ownership.type === "workspace";
   const rules = policy.restrictions ?? defaultConnectorRestrictions;
-  const end = Math.min(credential.expiresAt ?? Infinity, personal ? credential.issuedAt + rules.maxPersonalLifetimeMs : Infinity);
+  const end = credentialExpiry(credential, policy);
   if (!credentialIdentityMatches(credential) || (credential.ownership.type === "workspace" && credential.ownership.workspaceId !== workspaceId) || !Number.isFinite(now) || !(now < end) || (!credential.active && !(credential.historicalRead && use.purpose === "derived-read")) ||
       !permitsCredential(policy, credential.provider, credential.authentication, local) ||
       (use.credentialVersion !== undefined && use.credentialVersion !== credential.version) ||
-      (use.purpose === "background" && (!rules.allowBackground || !use.agentProfileId)) ||
+      (use.purpose === "background" && (!rules.allowBackground || !use.agentProfileId || !use.agentProfileVersionId || !use.consentId ||
+        !Number.isSafeInteger(use.selectionRevision) || use.credentialVersion !== credential.version)) ||
       (use.capability === "jira:issue:create" && !rules.allowWrites) ||
       !credential.targets.some(row => sameConnectorTarget(row, use))) return null;
   const applicable = grants.filter(g => g.organisationId === credential.ownership.organisationId && g.workspaceId === workspaceId &&
     g.connectorId === credential.connectorId && g.credentialVersion === credential.version && g.provider === credential.provider &&
     (!personal || g.ownerId === credential.ownerId) && g.principalId === principalId && g.revokedAt === null &&
     now >= g.createdAt && now < g.expiresAt && g.expiresAt - g.createdAt <= rules.maxGrantLifetimeMs && sameConnectorTarget(g.target, use));
-  const delegation = personal && principalId !== credential.ownerId
-    ? Math.max(-Infinity, ...applicable.filter(g => g.authorisation.kind === "delegation" && g.authorisation.purposes.includes(use.purpose)).map(g => g.expiresAt))
-    : Infinity;
-  const consent = use.purpose === "background"
-    ? Math.max(-Infinity, ...applicable.filter(g => g.authorisation.kind === "background-consent" && g.authorisation.agentProfileId === use.agentProfileId).map(g => g.expiresAt))
-    : Infinity;
-  const deadline = Math.min(end, delegation, consent);
+  let consent: ConnectorGrant | undefined;
+  if (use.purpose === "background") {
+    consent = applicable.find(g => g.id === use.consentId && g.authorisation.kind === "background-consent" &&
+      g.authorisation.agentProfileId === use.agentProfileId && g.authorisation.agentProfileVersionId === use.agentProfileVersionId &&
+      g.authorisation.selectionRevision === use.selectionRevision);
+    if (!consent) return null;
+  }
+  const delegated = personal && principalId !== credential.ownerId;
+  const pin = consent?.authorisation.kind === "background-consent" ? consent.authorisation.delegationId : null;
+  if (consent && delegated !== !!pin) return null;
+  const delegation = delegated ? Math.max(-Infinity, ...applicable.filter(g => (!consent || g.id === pin) &&
+    g.authorisation.kind === "delegation" && g.authorisation.purposes.includes(use.purpose)).map(g => g.expiresAt)) : Infinity;
+  const deadline = Math.min(end, delegation, consent?.expiresAt ?? Infinity);
   return now < deadline ? deadline : null;
+}
+
+/** Called only for a currently visible recipient and target. A delegation contributes purposes to an operation's authority check. */
+export function projectConnectorGrant(grant: ConnectorGrant, credential: CredentialAuthority, policy: OrganisationConnectorPolicy,
+  grants: readonly ConnectorGrant[], now: number, profileEligible: boolean): EffectiveConnectorGrant {
+  const result = (effectiveStatus: EffectiveConnectorGrant["effectiveStatus"], effectivePurposes: ConnectorPurpose[] = []) =>
+    ({ ...grant, effectiveStatus, effectivePurposes });
+  if (grant.revokedAt !== null) return result("revoked");
+  if (grant.credentialVersion !== credential.version) return result("obsolete-version");
+  if (now >= grant.expiresAt) return result("expired");
+  const rules = policy.restrictions ?? defaultConnectorRestrictions;
+  if (grant.expiresAt - grant.createdAt > rules.maxGrantLifetimeMs) return result("policy-blocked");
+  const auth = grant.authorisation;
+  if (auth.kind === "delegation") {
+    const purposes = auth.purposes.filter(p => p !== "background" || rules.allowBackground);
+    return purposes.length ? result("active", purposes) : result("policy-blocked");
+  }
+  if (!rules.allowBackground) return result("policy-blocked");
+  if (!profileEligible) return result("profile-unavailable");
+  const use = { ...grant.target, ...auth, consentId: grant.id, credentialVersion: grant.credentialVersion, purpose: "background" as const };
+  return connectorValidity(credential, policy, grant.workspaceId, grant.principalId, use, grants, now) === null
+    ? result("coverage-unavailable") : result("active", ["background"]);
 }

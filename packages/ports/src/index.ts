@@ -178,7 +178,7 @@ export interface Authorization {
   allows(principal: DemoPrincipal, workspaceId: string, action: "read" | "create"): Promise<boolean>;
 }
 
-export type { ConnectorGovernanceDirectory } from "./connector-governance";
+export type { ConnectorGovernanceDirectory, ConnectorGovernanceMutation } from "./connector-governance";
 
 export interface AuthorisationRequest {
   principalId: string;

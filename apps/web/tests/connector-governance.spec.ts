@@ -7,6 +7,8 @@ declare global {
     connectorDelay: { before: number; release(): void };
     retireConnector(): Promise<void>;
     resumeConnectorList(): void;
+    confirmExpiredGrant(): Promise<string>;
+    restoredExpiredGrant: boolean;
   }
 }
 
@@ -30,6 +32,7 @@ test("creates and revokes a personal resource grant and clears details on identi
   await expect(card.getByRole("button", { name: "Revoke access" })).toBeVisible();
   await card.getByRole("button", { name: "Revoke access" }).click();
   await expect(card.getByText(/user-sam.*Revoked/)).toBeVisible();
+  await expect(card.getByRole("button", { name: "Revoke access" })).toHaveCount(0);
   await logout(page);
   await login(page, "sam");
   await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
@@ -37,6 +40,74 @@ test("creates and revokes a personal resource grant and clears details on identi
   await expect(page.getByRole("heading", { name: "Knowledge Sources", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: name + " (github, active)" })).toHaveCount(0);
   await expect(page.getByText(/user-sam.*Revoked/)).toHaveCount(0);
+});
+
+test("discards a delayed active grant at expiry, recovers its history and clears it on session loss", async ({ page }, info) => {
+  await page.goto("/");
+  await waitForAppReady(page, info.project.name);
+  await login(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  const name = "Exclusive expiry browser repository";
+  await page.getByLabel("Connector name", { exact: true }).fill(name);
+  await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("github");
+  const created = page.waitForResponse(r => r.url().endsWith("/connectors") && r.request().method() === "POST");
+  await page.getByRole("button", { name: "Create connector", exact: true }).click();
+  const { data } = await (await created).json() as { data: { id: string } };
+  const path = "/api/v1/workspaces/workspace-checkout/connectors/" + data.id + "/governance";
+  await page.evaluate(async path => {
+    const csrf = document.cookie.split("; ").find(c => c.startsWith("agentcontext_csrf="))!.split("=")[1]!;
+    const initial = await (await fetch(path)).json() as { data: { observedAt: number } };
+    const grant = await fetch(path + "/grants", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify({ principalId: "user-sam", expectedRevision: 0, authorisation: { kind: "delegation", purposes: ["interactive"] },
+        target: { providerResourceId: "repo-checkout", capability: "read", region: null }, expiresAt: initial.data.observedAt + 8000 }) });
+    if (grant.status !== 201) throw new Error("Grant creation failed");
+  }, path);
+  const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: name + " (github, active)", exact: true }) }).last();
+  await card.locator("summary").click();
+  await expect(card.getByText(/user-sam.*Delegation.*Active/)).toBeVisible();
+  await page.evaluate(path => {
+    const original = window.fetch.bind(window);
+    const hold = new Promise<void>(release => { window.connectorDelay = { before: 0, release }; });
+    let failRefresh = true;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (new URL(response.url).pathname !== path) return response;
+      if (window.connectorDelay.before === 0) {
+        window.connectorDelay.before++;
+        await hold;
+      } else if (failRefresh) {
+        failRefresh = false;
+        throw new TypeError("Transient refresh failure");
+      }
+      return response;
+    };
+    window.confirmExpiredGrant = async () => {
+      const row = await (await original(path)).json() as { data: { grants: { effectiveStatus: string }[] } };
+      return row.data.grants[0]!.effectiveStatus;
+    };
+  }, path);
+  await expect.poll(() => page.evaluate(() => window.connectorDelay.before)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.confirmExpiredGrant()), { timeout: 12000 }).toBe("expired");
+  await expect(card.getByRole("button", { name: "Revoke access" })).toHaveCount(0);
+  await page.evaluate(() => {
+    window.restoredExpiredGrant = false;
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes("Delegation · Active")) window.restoredExpiredGrant = true;
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    window.connectorDelay.release();
+  });
+  await expect(card.getByText(/user-sam.*Delegation.*Expired/)).toBeVisible();
+  expect(await page.evaluate(() => window.restoredExpiredGrant)).toBe(false);
+  await expect(card.getByRole("button", { name: "Revoke access" })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const csrf = document.cookie.split("; ").find(c => c.startsWith("agentcontext_csrf="))!.split("=")[1]!;
+    const response = await fetch("/api/v1/auth/logout", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": csrf }, body: "{}" });
+    if (response.status !== 204) throw new Error("Session revocation failed");
+  });
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText(/user-sam.*Delegation/)).toHaveCount(0);
 });
 
 test("discards delayed governance and resource lists after retirement and workspace change", async ({ page }, info) => {
@@ -94,7 +165,7 @@ test("discards delayed governance and resource lists after retirement and worksp
   await expect(page.getByRole("option", { name: "repo-checkout · read" })).toHaveCount(0);
 });
 
-test("reopens current personal details after a slow inventory refresh", async ({ page }, info) => {
+test("reopens current personal details after a slow inventory refresh and clears them on simulation reset", async ({ page }, info) => {
   await page.goto("/");
   await waitForAppReady(page, info.project.name);
   await login(page, "maya");
@@ -123,4 +194,20 @@ test("reopens current personal details after a slow inventory refresh", async ({
   await page.evaluate(() => window.resumeConnectorList());
   await expect(target).toBeAttached({ timeout: 10000 });
   await expect(page.getByLabel("Source name", { exact: true })).toHaveValue("Unsaved import");
+  await page.evaluate(async () => {
+    const headers = { "content-type": "application/json" };
+    const admin = await fetch("/api/v1/auth/login", { method: "POST", headers,
+      body: JSON.stringify({ email: "olivia@example.test", password: "Synthetic-demo-password-2026!" }) });
+    if (!admin.ok) throw new Error("Administrator session unavailable");
+    const { data } = await admin.json() as { data: { csrfToken: string } };
+    const reset = await fetch("/api/v1/demo/reset", { method: "POST", headers: { ...headers, "x-csrf-token": data.csrfToken }, body: "{}" });
+    if (reset.status !== 204) throw new Error("Simulation reset failed");
+  });
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(target).toHaveCount(0);
+  await login(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Knowledge Sources", exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
 });

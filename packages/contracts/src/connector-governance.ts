@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { authenticationCategories, awsReadCapabilities, connectorPurposes, governanceProviders } from "@agentcontext/domain";
+import { authenticationCategories, awsReadCapabilities, connectorPurposes, credentialStatuses, grantStatuses, governanceProviders } from "@agentcontext/domain";
 
 const id = z.string().trim().min(1).max(256);
 const instant = z.number().int().nonnegative().max(8640000000000000);
@@ -18,7 +18,7 @@ export const ConnectorGrantTargetDto = z.object({
 }).strict();
 const authorisation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("delegation"), purposes: z.array(z.enum(connectorPurposes)).min(1).max(3).refine(distinct) }).strict(),
-  z.object({ kind: z.literal("background-consent"), agentProfileId: id }).strict()
+  z.object({ kind: z.literal("background-consent"), agentProfileId: id, agentProfileVersionId: id, selectionRevision: revision, delegationId: id.nullable() }).strict()
 ]);
 export const CreateConnectorGrantInput = z.object({
   expectedRevision: revision, principalId: id, target: ConnectorGrantTargetDto, expiresAt: instant, authorisation
@@ -26,10 +26,11 @@ export const CreateConnectorGrantInput = z.object({
 export const ConnectorRevisionInput = z.object({ expectedRevision: revision }).strict();
 export const ConnectorGrantDto = CreateConnectorGrantInput.omit({ expectedRevision: true }).extend({
   id, organisationId: id, workspaceId: id, connectorId: id, provider: z.enum(governanceProviders), ownerId: id,
-  credentialVersion: revision, createdAt: instant, revision, revokedAt: instant.nullable()
+  credentialVersion: revision, createdAt: instant, revision, revokedAt: instant.nullable(), effectiveStatus: z.enum(grantStatuses),
+  effectivePurposes: z.array(z.enum(connectorPurposes)).max(3)
 }).strict();
 export const ConnectorGovernanceDto = z.object({
   simulated: z.literal(true), provider: z.enum(governanceProviders), authentication: z.enum(authenticationCategories),
   credentialVersion: revision, revision, expiresAt: instant.nullable(), active: z.boolean(), targets: z.array(ConnectorGrantTargetDto),
-  grants: z.array(ConnectorGrantDto)
+  credentialStatus: z.enum(credentialStatuses), observedAt: instant, validUntil: instant.nullable(), grants: z.array(ConnectorGrantDto)
 }).strict();

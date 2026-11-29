@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthenticationService } from "@agentcontext/application";
+import { AuthenticationService, ConnectorGovernance } from "@agentcontext/application";
 import { InMemoryToolPolicies } from "@agentcontext/adapters-mock";
 import { setupServer } from "msw/node";
 import { apiContract, ApiError } from "@agentcontext/contracts";
@@ -197,6 +197,55 @@ for (const mode of ["mock", "simulated"] as const) {
       return { cookie, csrf: data.data.csrfToken };
     }
 
+    // The shared operation has passed its own guard by the time it validates the successful body.
+    // Advance exactly here to exercise the separate Fastify/MSW check immediately before serialization.
+    async function expireAtDisclosure(route: RequestOptions, instant: number) {
+      const schema = apiContract.inspectConnectorGovernance.responses[200];
+      const parse = schema.parse.bind(schema);
+      const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
+        const prepared = parse(...args);
+        timestamp = new Date(instant).toISOString();
+        return prepared;
+      });
+      try {
+        expect(await check("inspectConnectorGovernance", 409, route)).toMatchObject({ code: "CONFLICT" });
+        expect(boundary).toHaveBeenCalledOnce();
+      } finally { boundary.mockRestore(); }
+      return apiContract.inspectConnectorGovernance.responses[200].parse(await check("inspectConnectorGovernance", 200, route)).data;
+    }
+
+    it("withholds expiring delegations and credentials at final disclosure and recovers a fresh projection", async () => {
+      const login = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) }));
+      const ws = { ...login, id: "workspace-platform" };
+      await check("updateWorkspace", 200, { ...ws, body: JSON.stringify({ name: "Platform", description: "", connectorAccessMode: "independent" }) });
+      const created = apiContract.createIndependentAwsConnector.responses[201].parse(await check("createIndependentAwsConnector", 201, {
+        ...ws, body: JSON.stringify({ name: "Temporary checkout", partition: "aws", accountId: "000000000000",
+          authentication: "temporary-session", enabledRegions: ["eu-west-1"], accessProfile: "lambda-cloudwatch-readonly-v1" })
+      })).data;
+      const route = { ...ws, connectorId: created.id };
+      await check("operateIndependentAwsConnector", 200, { ...route, body: JSON.stringify({ operation: "verify", expectedRevision: created.accessRevision }) });
+      const credential = apiContract.inspectConnectorGovernance.responses[200].parse(await check("inspectConnectorGovernance", 200, route)).data;
+      const expiresAt = Date.parse(timestamp) + 100;
+      await check("createConnectorGrant", 201, { ...route, body: JSON.stringify({ principalId: "user-alex", expectedRevision: 0, target: credential.targets[0],
+        authorisation: { kind: "delegation", purposes: ["interactive"] }, expiresAt }) });
+      expect(await expireAtDisclosure(route, expiresAt)).toMatchObject({ active: true, grants: [{ effectiveStatus: "expired", effectivePurposes: [] }] });
+      expect(await expireAtDisclosure(route, credential.expiresAt!)).toMatchObject({ credentialStatus: "expired", active: false, targets: [], grants: [] });
+    });
+
+    it("withholds a prepared active consent at equality and returns its scoped history on a fresh read", async () => {
+      const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
+      await check("addMember", 201, { ...await login("daniel"), body: JSON.stringify({ email: "olivia@example.test", role: "owner" }) });
+      const route = { ...await login("olivia"), id: "workspace-platform", connectorId: "connector-northstar-aws" };
+      const credential = apiContract.inspectConnectorGovernance.responses[200].parse(await check("inspectConnectorGovernance", 200, route)).data;
+      const target = credential.targets.find(t => t.capability === "cloudwatch:metrics")!;
+      const expiresAt = Date.parse(timestamp) + 100;
+      const authorisation = { kind: "background-consent", agentProfileId: "agent-lambda-investigator", agentProfileVersionId: "agent-lambda-investigator-v1", selectionRevision: 0, delegationId: null };
+      const body = { expectedRevision: 0, principalId: "user-daniel", expiresAt, target, authorisation };
+      await check("createConnectorGrant", 400, { ...route, body: JSON.stringify({ ...body, authorisation: { kind: "background-consent", agentProfileId: authorisation.agentProfileId } }) });
+      expect(await check("createConnectorGrant", 201, { ...route, body: JSON.stringify(body) })).toMatchObject({ data: { grants: [{ effectiveStatus: "active" }] } });
+      expect(await expireAtDisclosure(route, expiresAt)).toMatchObject({ grants: [{ authorisation, effectiveStatus: "expired", effectivePurposes: [] }] });
+    });
+
     it("enforces personal connector grants, retirement and safe disclosure in both transports", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
       const creator = await login("maya@example.test"), member = await login("sam@example.test"), admin = await login("olivia@example.test");
@@ -216,11 +265,26 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("createConnectorGrant", 409, { ...creator, ...scope, body: JSON.stringify(input) });
       const list = async () => apiContract.listConnectors.responses[200].parse(await check("listConnectors", 200, { ...member, id })).data;
       expect((await list()).find(c => c.id === scope.connectorId)?.resources.map(r => r.providerResourceId)).toEqual(["repo-checkout"]);
-      await check("revokeConnectorGrant", 200, { ...creator, ...scope, grantId: grant.id, body: JSON.stringify({ expectedRevision: 1 }) });
+      // Commit a competing revocation after the management read, before its prepared body leaves the handler.
+      const inspect = ConnectorGovernance.prototype.inspect;
+      const held = vi.spyOn(ConnectorGovernance.prototype, "inspect").mockImplementationOnce(async function (this: ConnectorGovernance, ...args) {
+        const prepared = await inspect.apply(this, args);
+        await this.revoke(args[0], args[1], args[2], grant.id, 1, args[3]);
+        return prepared;
+      });
+      try { await check("inspectConnectorGovernance", 409, { ...creator, ...scope }); }
+      finally { held.mockRestore(); }
+      expect(await check("inspectConnectorGovernance", 200, { ...creator, ...scope })).toMatchObject({
+        data: { revision: 2, grants: [{ id: grant.id, effectiveStatus: "revoked", effectivePurposes: [] }] }
+      });
+      expect((await list()).some(c => c.id === scope.connectorId)).toBe(false);
+      const replacement = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, {
+        ...creator, ...scope, body: JSON.stringify({ ...input, expectedRevision: 2 }) })).data.grants[1]!;
+      await check("revokeConnectorGrant", 200, { ...creator, ...scope, grantId: replacement.id, body: JSON.stringify({ expectedRevision: 3 }) });
       expect((await list()).some(c => c.id === scope.connectorId)).toBe(false);
       const retired = apiContract.revokeConnectorCredential.responses[200].parse(await check("revokeConnectorCredential", 200, {
-        ...creator, ...scope, body: JSON.stringify({ expectedRevision: 2 }) }));
-      expect(retired.data).toMatchObject({ revision: 3, active: false, targets: [], grants: [] });
+        ...creator, ...scope, body: JSON.stringify({ expectedRevision: 4 }) }));
+      expect(retired.data).toMatchObject({ revision: 5, active: false, targets: [], grants: [] });
     });
 
     it("requires current owner and mutation sessions for workspace tool policy management", async () => {
