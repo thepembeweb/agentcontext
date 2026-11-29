@@ -22,7 +22,7 @@ function requestedDuration(question: string) {
   const calendar = /\b(?:mornings?|afternoons?|evenings?|nights?|weekends?|quarters?|fortnights?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|jan(?:uary)?|feb(?:ruary)?|march|april|may\s+\d+|june|july|august|september|october|november|december)\b/;
   const unsupportedUnit = /\b(?:years?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?)\b/;
   const dateOrTime = /\b(?:in|during)\s+\d{4}\b|\b(?:after|before|during|from)\s+(?:the\s+)?(?:deployment|release|outage|incident)\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}|\b\d{1,2}\s*(?:am|pm)\b/;
-  const imprecise = /\b(?:about|approximately|roughly|around|at least|more than|less than|at most)\b|\b\d+\s*(?:to|or|[-â€“])/;
+  const imprecise = /\b(?:about|approximately|roughly|around|at least|more than|less than|at most)\b|\b\d+\s*(?:to|or|[-\u2013])/;
   const ambiguous = qualifier.test(remaining) || calendar.test(remaining) || unsupportedUnit.test(remaining) ||
     dateOrTime.test(remaining) || (durations.size > 0 && imprecise.test(remaining));
   const minutes = [...durations][0];

@@ -50,7 +50,7 @@ describe("bounded timeframes in the compiled investigator", () => {
     }
   });
   it.each(["over the last three hours", "over 121 minutes", "yesterday", "since noon", "in the last few minutes",
-    "in the last 15 minutes or the past hour", "over the last 30 to 60 minutes", "over 29 minutes"])(
+    "in the last 15 minutes or the past hour", "over the last 30 to 60 minutes", "over the last 30\u201360 minutes", "over 29 minutes"])(
     "clarifies %s before issuing a tool", async phrase => {
       const f = await fixture({ investigation: { question: "Compare checkout duration " + phrase }, normalEntry: true });
       await f.process();
