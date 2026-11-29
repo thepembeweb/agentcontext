@@ -750,3 +750,74 @@ it("isolates trace loss during an approved write, response, checkpoint and settl
   expect(page.budget.tokens.consumed).toBeGreaterThan(0);
   expect(page.events.some(e => e.detail.kind === "write")).toBe(false);
 });
+
+it("withholds protected effect and approval links when the independent reviewer's current authority is withdrawn", async () => {
+  const f = await start(), ref = await approve(f);
+  await f.process();
+  const read = () => f.state.executionService.tracePage(owner, workspace, f.record.id, undefined, current);
+  const prepared = await read(), original = await f.inspect();
+  const consumed = f.state.approvals.consumedWrite(f.record, ref.invocationId);
+  await f.state.workspaces.changeMemberRole(owner, workspace, "membership-jira-reviewer", "viewer");
+  expect(prepared.current()).toBe(false);
+  await expect(read()).rejects.toThrow();
+  await expect(f.state.approvals.detail(reviewer, workspace, ref.approvalId, current)).rejects.toThrow();
+  expect(f.state.approvals.consumedWrite(f.record, ref.invocationId)).toEqual(consumed);
+  expect(await f.inspect()).toEqual(original);
+  expect(f.state.jira!.counters).toMatchObject({ entries: 1, creations: 1 });
+});
+
+it("isolates a throwing recorder across native model, checkpoint, receipt, approval and actual effect boundaries", async () => {
+  const f = await start(), calls = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  const original = f.state.traces.record.bind(f.state.traces), dropped = new Set<string>();
+  vi.spyOn(f.state.traces, "record").mockImplementation((scope, evidence, detail, at) => {
+    if (scope.id === f.record.id && ["model-entry","model-attempt","invocation","checkpoint","gateway","approval","write"].includes(detail.kind)) {
+      dropped.add(detail.kind === "gateway" ? detail.stage : detail.kind === "write" ? detail.operation :
+        detail.kind === "approval" ? detail.status : detail.kind);
+      throw Error("Recorder unavailable");
+    }
+    original(scope, evidence, detail, at);
+  });
+  const ref = await approve(f); await f.process();
+  const [intent] = await f.state.executionRepository.toolInvocations.listInvocations(f.scope);
+  const receipt = f.state.approvals.consumedWrite(f.record, ref.invocationId)?.receipt;
+  expect(receipt?.attemptId).toBe(intent!.attempts[0]!.attemptId);
+  expect(intent!.attempts[0]!.evidence).toMatchObject({ effect: "completed" });
+  expect([...dropped]).toEqual(expect.arrayContaining(["model-entry","model-attempt","invocation","checkpoint","claimed",
+    "response","published","consumed","write-entered","write-confirmed"]));
+  expect(await f.inspect()).toMatchObject({ status: "succeeded", budget: { tokens: { consumed: 20 }, costUsdMicros: { consumed: 18 } } });
+  const page = await trace(f);
+  expect(page).toMatchObject({ completeness: "partial", retainedCounts: { modelEntries: 0, providerEntries: 0 } });
+  expect(calls).toHaveBeenCalledTimes(2);
+  expect(f.state.jira!.counters).toMatchObject({ entries: 1, creations: 1, replays: 0 });
+  const other = await f.state.executionService.create(owner, workspace, { agentProfileId: f.record.agentProfileId,
+    jiraTask: { question: "Create a follow-up task for the checkout investigation." } });
+  await f.process();
+  expect((await f.state.executionRepository.findById(other.id))?.status).toBe("waiting-human");
+  expect(f.state.jira!.createdIssues()).toHaveLength(1);
+});
+
+it("pins the original unknown outcome while a throwing recorder loses late Jira confirmation", async () => {
+  let unavailable = true;
+  const clock = observationClock(), f = await start({ scheduler: clock.scheduler,
+    jiraFaults: { afterMutation: lostReply, lookupUnavailable: () => unavailable } });
+  const ref = await approve(f); await f.process();
+  const original = await f.inspect(), receipt = f.state.approvals.consumedWrite(f.record, ref.invocationId)!.receipt;
+  const capture = () => f.state.executionService.captureTrajectory(owner, workspace, f.record.id, current);
+  const earlier = await capture(), first = (await earlier.read())();
+  expect(first.header).toMatchObject({ status: "failed", failureCode: "TOOL_OUTCOME_UNKNOWN",
+    ledger: { entries: [{ attemptId: receipt.attemptId, originalEffect: "unknown", lateEffect: null }] } });
+  const record = f.state.traces.record.bind(f.state.traces);
+  vi.spyOn(f.state.traces, "record").mockImplementation((scope, evidence, detail, at) => {
+    if (detail.kind === "write" && detail.operation === "write-reconciliation-confirmed") throw Error("Lost confirmation telemetry");
+    record(scope, evidence, detail, at);
+  });
+  unavailable = false;
+  await clock.elapse(f, 25);
+  const subsequent = (await (await capture()).read())();
+  expect(subsequent.header).toMatchObject({ status: "failed", revision: first.header.revision, budget: first.header.budget,
+    observationLoss: true, completeness: "partial", ledger: { entries: [{ attemptId: receipt.attemptId, originalEffect: "unknown", lateEffect: "completed" }] } });
+  expect((await earlier.read())()).toEqual(first);
+  expect(await f.inspect()).toEqual(original);
+  expect(await late(f, ref.invocationId)).toMatchObject({ effect: "completed" });
+  expect(f.state.jira!.counters).toMatchObject({ entries: 1, creations: 1, replays: 0 });
+});

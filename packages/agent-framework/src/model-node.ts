@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import type { ModelGateway } from "@agentcontext/ports";
 import { modelOutputBlock, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
@@ -29,6 +30,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
   if (!request.success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const fingerprint = await requestFingerprint(request.data);
   const access = await run.graphAccess();
+  const traceModel = safeTraceObserver(access.traceModel, access.traceLost);
   let result = access.modelOutcome(modelCallId, fingerprint);
   const replay = result !== null;
   if (!result) {
@@ -39,7 +41,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       maxCostUsdMicros: Math.min(available.costUsdMicros.available ?? Infinity, 10000)
     };
     if (allowance.maxTotalTokens < 1 || allowance.maxCostUsdMicros < 1) {
-      access.traceModel?.("diagnostic", { kind: "model-budget", modelCallId, reason: "insufficient" });
+      traceModel("diagnostic", { kind: "model-budget", modelCallId, reason: "insufficient" });
       throw new GraphExecutionError("MODEL_BUDGET_EXHAUSTED");
     }
     await barrier?.("before-reservation");
@@ -52,7 +54,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
     result = await model.invoke(request.data, {
-      traceModel: access.traceModel, trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
+      traceModel, traceModelLost: access.traceLost, trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
       executionDeadlineMs: deadlineMs, signal: run.signal,
       dispatchGuard: async () => {
         try {
@@ -86,7 +88,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
   }
   const outcome = ModelResultDto.parse(result).outcome;
   const blocked = modelOutputBlock(outcome, trustedSystemMessages);
-  if (blocked) access.traceModel?.("diagnostic", { kind: "guardrail", modelCallId, ruleVersion: 1, reason: blocked, replay });
+  if (blocked) traceModel("diagnostic", { kind: "guardrail", modelCallId, ruleVersion: 1, reason: blocked, replay });
   requireSafeModelOutcome(outcome, trustedSystemMessages);
   const messages = [...state.messages];
   if (outcome.kind === "tool-calls") messages.push({ role: "assistant", toolCalls: outcome.calls,

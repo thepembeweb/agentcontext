@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import { canonicalJson, modelOutputBlock, guardrailLimits, inspectJson, safeContent } from "@agentcontext/domain";
 import type {
   ModelAttemptMetadata, ModelCapabilities, ModelExposure, ModelFailureCode, ModelJson, ModelJsonObject, ModelLimits,
@@ -93,7 +94,7 @@ export class DefaultModelGateway implements ModelGateway {
         const permitted = this.permitAttempt(prepared.providerRequest, provider, budget);
         if ("kind" in permitted) return finish(permitted);
         deadline.check();
-        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard, controls.traceModel);
+        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard, safeTraceObserver(controls.traceModel, controls.traceModelLost));
         attempts.push(result.metadata);
         deadline.check();
         const { outcome, retryAfterMs } = result;

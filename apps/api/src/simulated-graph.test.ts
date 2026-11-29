@@ -74,6 +74,31 @@ describe("M3.6 compiled graph through the execution worker", () => {
     } finally { release.open(); await work; provider.mockRestore(); }
   });
 
+  it("settles real model usage and reuses the original settlement after graph observation callbacks throw", async () => {
+    const reached = latch(), release = latch(); let once = true;
+    const env = await fixture({ first: "single-tool", barrier: async stage => {
+      if (stage === "after-model-commit" && once) { once = false; reached.open(); await release.wait; }
+    } });
+    const record = env.state.traces.record.bind(env.state.traces);
+    vi.spyOn(env.state.traces, "record").mockImplementation((scope, evidence, detail, at) => {
+      if (["model-entry", "model-attempt", "checkpoint-read"].includes(detail.kind)) throw Error("Observer unavailable");
+      record(scope, evidence, detail, at);
+    });
+    const provider = vi.spyOn(scriptedProvider, "invoke"), work = env.process();
+    try {
+      await Promise.race([reached.wait, work.then(() => { throw Error("Missing settlement barrier"); })]);
+      env.expire(); await env.replace();
+      const details = trajectory(env.state, env.record).map(e => e.detail);
+      expect(details).toContainEqual(expect.objectContaining({ kind: "model-replay", modelCallId: "turn-1" }));
+      expect(details.filter(d => d.kind === "model-entry")).toHaveLength(0);
+      expect(details.filter(d => d.kind === "model-settlement")).toHaveLength(2);
+      expect(env.state.traces.page(env.record, 0)?.lost).toBe(true);
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(env.adapter.dispatchCount).toBe(1);
+      expect(await env.inspect()).toMatchObject({ status: "succeeded", budget: { revision: 4, tokens: { consumed: 20 } } });
+    } finally { release.open(); await work; provider.mockRestore(); }
+  });
+
   it("caps provider issue using the repository's last observed time when the clock moves backwards", async () => {
     const env = await fixture({ first: "structured", limits: { maxDurationMs: 60 }, barrier: async (stage) => {
       if (stage !== "before-provider-issue") return;

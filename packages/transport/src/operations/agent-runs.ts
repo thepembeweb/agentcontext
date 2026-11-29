@@ -42,17 +42,10 @@ export function runOperations(
       const params = apiContract.listAgentRuns.pathParams.safeParse(request.params),
         query = apiContract.listAgentRuns.query.safeParse(request.query ?? {});
       if (!params.success || !query.success) return invalid();
-      return {
-        status: 200,
-        body: {
-          data: await context.service.history(
-            { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId },
-            params.data.id,
-            query.data.after,
-            current
-          )
-        }
-      };
+      const history = await context.service.historyDisclosure(
+        { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId },
+        params.data.id, query.data.after, current);
+      return { status: 200, body: { data: history.data }, sessionCurrent: current, disclosureCurrent: history.current };
     },
     readExecutionTrace: async request => {
       const { authentication, service } = await deps.investigationContext();

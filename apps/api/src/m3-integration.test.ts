@@ -172,6 +172,8 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
     expect(doc.refinerySource).toEqual({ sourceId: source.id, sessionId: reviewed.session.id });
     const service = f.state.executionService;
     const observe = await service.observation(owner, workspace, original.record.id, undefined, () => true);
+    const readTrace = () => service.tracePage(owner, workspace, original.record.id, undefined, () => true);
+    const tracePage = await readTrace();
     const denied = await f.state.resourceGrants.add(maya, ws, {
       resourceType: "knowledge-source",
       resourceId: source.id,
@@ -182,6 +184,8 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
       expiresAt: null
     });
     expect(observe).toThrow();
+    expect(tracePage.current()).toBe(false);
+    await expect(readTrace()).rejects.toThrow();
     await expect(service.getResult(owner, workspace, original.record.id)).rejects.toThrow();
     await expect(service.question(owner, workspace, original.record.id, () => true)).rejects.toThrow();
     await expect(service.listCheckpoints(owner, workspace, original.record.id)).rejects.toThrow();
@@ -293,7 +297,11 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
       mode: "independent",
       connectorId: pending.id
     });
+    const readFirstTrace = () => f.state.executionService.tracePage(owner, workspace, first.record.id, undefined, () => true);
+    const preparedTrace = await readFirstTrace();
     f.advance(3_600_000);
+    expect(preparedTrace.current()).toBe(false);
+    await expect(readFirstTrace()).rejects.toThrow();
     expect(await aws.discover(owner, workspace)).toEqual([]);
     await expect(f.state.executionService.getResult(owner, workspace, first.record.id)).rejects.toThrow();
     await expect(f.state.management.executionAdmission(owner, workspace, profile.id)).rejects.toThrow();
@@ -306,6 +314,7 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
     });
     expect(await aws.discover(owner, workspace)).toEqual([]);
     await aws.operate(owner, workspace, pending.id, { operation: "verify", expectedRevision: renewed.accessRevision });
+    await expect(readFirstTrace()).rejects.toThrow();
     const next = await run(f, profile.id, "renewed", { investigation });
     expect(InvestigationReportDto.parse(next.result).charts[0]?.resource).toEqual(report.charts[0]?.resource);
     expect(next.record.id).not.toBe(first.record.id);

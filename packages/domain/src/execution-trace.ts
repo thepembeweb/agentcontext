@@ -54,6 +54,14 @@ export type TraceConnectorEvidence = Pick<Extract<TraceDetail, { kind: "connecto
 export interface TraceWindow { authoritiesComplete: boolean; authorities: TraceConnectorEvidence[]; events: TraceEvent[]; floor: number; head: number; lost: boolean; available: boolean; next: string | null;
   retainedCounts: { modelCalls: number; modelEntries: number; invocations: number; providerEntries: number }; waitingMs: number | null }
 
+/** Bounded, detached projection of original invocation receipts and separately retained late outcomes. */
+export interface TrajectoryLedger {
+  complete: boolean;
+  entries: { invocationId: string; tool: VersionedReference; revision: number; status: ToolInvocationStatus;
+    attemptId: string | null; originalEffect: import("./tool-invocation").ToolAttemptEvidence["effect"] | null;
+    lateEffect: import("./tool-invocation").ToolAttemptEvidence["effect"] | null }[];
+}
+
 export function executionTraceId(s: TraceScope) {
   return [s.simulationGeneration, s.organisationId, s.workspaceId, s.id].map(v => encodeURIComponent(v).replaceAll("~", "%7E")).join("~");
 }

@@ -146,4 +146,4 @@ export interface ExecutionHandler {
   }): Promise<ExecutionHandlerResult>;
 }
 
-export type { ExecutionTraceRepository } from "./execution-trace";
+export { recordTrace, safeTraceObserver, type ExecutionTraceRepository } from "./execution-trace";

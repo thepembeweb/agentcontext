@@ -1,6 +1,6 @@
 import { guardrailLimits, inspectJson, inspectText, safeContent } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
-import { executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
+import { traceLimits, executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
@@ -11,6 +11,12 @@ import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./auth
 import { type CompositionValidator, InvalidCompositionError } from "./agent-composition";
 import type { AuditService } from "./audit";
 import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
+
+function disclosedTraceEvents(events: import("@agentcontext/domain/execution").TraceEvent[]) {
+  // Selectors and governing references belong to policy management and audit inspection.
+  return events.map(event => event.detail.kind === "policy"
+    ? { ...event, detail: { ...event.detail, governing: null } } : event);
+}
 
 export type ExecutionDecoder<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
 
@@ -63,6 +69,7 @@ export class ExecutionCancellationRegistry {
 
 interface ExecutionServiceDependencies {
   readonly traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
+  readonly trajectoryLedger?: (e: ExecutionRecord) => import("@agentcontext/domain/execution").TrajectoryLedger | null;
   readonly traceAuthority?: (e: ExecutionRecord, authorities: import("@agentcontext/domain/execution").TraceWindow["authorities"]) => Promise<(time: number) => boolean>;
   readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
   readonly repository: ExecutionRepository & CheckpointRepository;
@@ -267,6 +274,10 @@ export class ExecutionService {
   }
 
   async history(actor:RequestActor,workspaceId:string,after?:string,session:()=>boolean=()=>true) {
+    return (await this.historyDisclosure(actor,workspaceId,after,session)).data;
+  }
+
+  async historyDisclosure(actor: RequestActor, workspaceId: string, after: string | undefined, session: () => boolean) {
     const records = (await this.list(actor,workspaceId)).filter(row=>row.principalId===actor.principalId &&
       row.simulationGeneration === this.deps.simulationGeneration() && this.deps.protectedInputKind?.(row.compositionSnapshot)).reverse();
     const offset = after ? records.findIndex(r=>r.id===after)+1 : 0;
@@ -274,10 +285,14 @@ export class ExecutionService {
     const batch=records.slice(offset,offset+25);
     const proofs=await Promise.all(batch.map(r=>this.deps.authorisation.evaluateWithValidity({...actor,workspaceId,
       action:"agent:read",resource:{id:r.agentProfileId,workspaceId,type:"agent"}})));
-    const now=this.deps.clock.now().getTime();
-    if(!session() || batch.some((r,i)=>r.simulationGeneration!==this.deps.simulationGeneration() || !proofs[i]?.decision.allowed || !this.deps.authorisationCurrent(proofs[i]!,now))) throw new ExecutionNotFoundError();
+    const current = () => {
+      const time = this.deps.clock.now().getTime();
+      return session() && batch.every((r,i) => r.simulationGeneration === this.deps.simulationGeneration() &&
+        proofs[i]?.decision.allowed && this.deps.authorisationCurrent(proofs[i]!,time));
+    };
+    if (!current()) throw new ExecutionNotFoundError();
     const runs = batch.map(r=>this.summary(r));
-    return {runs,next:offset+runs.length < records.length ? runs.at(-1)!.id : null};
+    return { current, data: {runs,next:offset+runs.length < records.length ? runs.at(-1)!.id : null} };
   }
 
   async owned(actor:RequestActor,ws:string,id:string) {
@@ -297,7 +312,8 @@ export class ExecutionService {
       this.skillAccessCurrent(execution,skills,time) && this.deps.protectedContentCurrent(execution,time);
   }
 
-  async tracePage(actor: RequestActor, ws: string, id: string, after: string | undefined, session: () => boolean) {
+  private async prepareTrace(actor: RequestActor, ws: string, id: string, after: string | undefined,
+    session: () => boolean, captureLedger = false) {
     const owned = await this.owned(actor, ws, id);
     const e = this.deps.repository.observe(owned, 0, session)?.record;
     if (!e) throw new ExecutionNotFoundError();
@@ -309,6 +325,7 @@ export class ExecutionService {
     // Freeze the eligible window before capturing current proofs for its tool dependencies.
     const window = this.deps.traces?.page(e, sequence);
     if (!window) throw new ExecutionConflictError("Trace page unavailable");
+    const ledger = captureLedger ? this.deps.trajectoryLedger?.(e) : undefined;
     if (!window.authoritiesComplete) throw new ExecutionNotFoundError();
     const bindings = await this.deps.connectorGovernance.bindings(actor, ws, e.compositionSnapshot.connectorBindings);
     const content = await this.contentGuard(actor, e);
@@ -316,17 +333,63 @@ export class ExecutionService {
     try { tools = await this.deps.traceAuthority?.(e, window.authorities); } catch { throw new ExecutionNotFoundError(); }
     const current = () => {
       const time = this.deps.clock.now().getTime();
-      return session() && content(time) && bindings() && tools?.(time) === true;
+      try { return session() && content(time) && bindings() && tools?.(time) === true; }
+      catch { return false; }
     };
     if (!current()) throw new ExecutionNotFoundError();
-    const { events, retainedCounts, floor, head, next, waitingMs } = window;
+    return { e, traceId, window, ledger, current };
+  }
+
+  private traceCompleteness(window: import("@agentcontext/domain/execution").TraceWindow, e: ExecutionRecord) {
+    return !window.available ? "unavailable" : window.floor > 0 ? "truncated" : window.lost ? "partial" :
+      e.terminalOutcome ? "retained" : "in-progress";
+  }
+
+  async tracePage(actor: RequestActor, ws: string, id: string, after: string | undefined, session: () => boolean) {
+    const { e, traceId, window, current } = await this.prepareTrace(actor, ws, id, after, session);
+    const { retainedCounts, floor, head, next, waitingMs } = window;
+    const events = disclosedTraceEvents(window.events);
     const pinned = e.compositionSnapshot;
     return { current, data: { traceId, executionId: e.id, organisationId: e.organisationId, workspaceId: ws,
       generation: e.simulationGeneration, principalId: e.principalId, correlationId: e.correlationId,
       profile: { id: e.agentProfileId, version: pinned.agentProfileVersion }, profileVersionId: pinned.agentProfileVersionId,
       graph: pinned.graph, providerId: pinned.modelConfiguration.providerId, modelId: pinned.modelConfiguration.modelId,
       status: e.status, budget: e.budget, events, retainedCounts, head, floor, next, waitingMs,
-      completeness: !window.available ? "unavailable" : floor > 0 ? "truncated" : window.lost ? "partial" : e.terminalOutcome ? "retained" : "in-progress" } };
+      completeness: this.traceCompleteness(window, e) } };
+  }
+
+  /** Trusted process-local capability. Each detached page is disclosed only under fresh requester authority. */
+  async captureTrajectory(actor: RequestActor, ws: string, id: string, session: () => boolean) {
+    const captured = await this.prepareTrace(actor, ws, id, undefined, session, true);
+    const { e, traceId, window, ledger } = captured;
+    if (!ledger || !captured.current()) throw new ExecutionNotFoundError();
+    const { head, floor } = window;
+    const snapshotId = traceId + "/" + this.deps.ids.next("trajectory") + "/" + head;
+    const header = { snapshotId, traceId, organisationId: e.organisationId, workspaceId: ws, generation: e.simulationGeneration,
+      executionId: id, head, floor, available: window.available, observationLoss: window.lost, completeness: this.traceCompleteness(window, e),
+      status: e.status, revision: e.revision, completedAt: e.completedAt, terminalStatus: e.terminalOutcome?.status ?? null,
+      failureCode: e.terminalOutcome?.status === "failed" ? e.terminalOutcome.code : null,
+      budget: e.budget, retainedCounts: window.retainedCounts, ledger };
+    return { read: async (cursor?: string) => {
+      const after = cursor === undefined ? floor : Number(cursor.slice(cursor.lastIndexOf("/") + 1));
+      if (cursor !== undefined && (cursor !== snapshotId + "/" + after || !Number.isSafeInteger(after) ||
+          after <= floor || after >= head || (after - floor) % traceLimits.page !== 0)) {
+        throw new PlatformInvalidInputError("Invalid trajectory continuation");
+      }
+      const prepared = await this.prepareTrace(actor, ws, id, after ? traceId + "/" + after : undefined, session);
+      if (prepared.traceId !== traceId) throw new ExecutionNotFoundError();
+      const page = prepared.window;
+      const events = page.events.filter(event => event.sequence <= head);
+      if (page.head < head || page.floor > after || events.length !== Math.min(traceLimits.page, head - after) ||
+          events.some((event, i) => event.sequence !== after + i + 1)) {
+        throw new ExecutionConflictError("Captured trajectory range is unavailable");
+      }
+      const last = after + events.length;
+      return () => {
+        if (!prepared.current()) throw new ExecutionNotFoundError();
+        return structuredClone({ header, events: disclosedTraceEvents(events), next: last < head ? snapshotId + "/" + last : null });
+      };
+    } };
   }
 
   async question(actor:RequestActor,ws:string,id:string,session:()=>boolean) {

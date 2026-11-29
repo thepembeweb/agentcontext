@@ -1,5 +1,6 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import { isJiraCreate, jiraCreate, type ConsumedWriteOperation } from "@agentcontext/domain";
-import { sameToolAttemptReceipt as sameReceipt, toolResourceMembersKey } from "@agentcontext/domain/execution";
+import { traceLimits, sameToolAttemptReceipt as sameReceipt, toolResourceMembersKey } from "@agentcontext/domain/execution";
 import {
   toolRecoveryDecision, type CheckpointScope, type ExecutionCheckpointInput, type ExecutionFence, type ExecutionRecord,
   type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent,
@@ -67,7 +68,9 @@ function conflictsWithEvidence(known: ToolOutcomeEvidence | null | undefined, pr
 export class InMemoryToolInvocationRepository implements ToolInvocationRepository {
   private readonly executions = new Map<string, Accounting>();
 
+  private readonly observe: NonNullable<typeof this.deps.trace>;
   constructor(private readonly deps: {
+    traceLost?: (scope: CheckpointScope) => void;
     trace?: (scope: CheckpointScope, evidence: import("@agentcontext/domain/execution").TraceEvidence,
       detail: import("@agentcontext/domain/execution").TraceDetail, at?: string) => void;
     activity?(id:string,type:"write-proposed"|"tool-admitted"|"tool-succeeded"|"tool-failed"|"tool-outcome-unknown",at:string,ordinal:number):void;
@@ -78,7 +81,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     /** Only isolated, network-free test fixtures can elect to model synthetic write effects. */
     syntheticWriteEffects?: boolean;
     registeredWrite?: (intent: ToolInvocationIntent) => boolean;
-  }) {}
+  }) { this.observe = safeTraceObserver(deps.trace, scope => deps.traceLost?.(scope)); }
 
   admissionStart(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, operationKey: string,
     tool: ToolInvocationIntent["tool"], resource: ToolInvocationIntent["resource"], hash: string): number | null {
@@ -134,7 +137,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const created: ToolInvocationRecord = { ...record, status: "pending", revision: 1, attempts: [], createdAt: at, updatedAt: at };
     account.entries.set(intent.invocationId, { record: created, resultRef: null, late: new Map() });
     this.executions.set(execution.id, account);
-    this.deps.trace?.(authority.scope, "committed", { kind: "invocation", invocationId: created.invocationId, checkpointId: created.checkpointId,
+    this.observe(authority.scope, "committed", { kind: "invocation", invocationId: created.invocationId, checkpointId: created.checkpointId,
       ordinal: created.occurrence.ordinal, modelCallId: created.proposal?.modelCallId ?? null, tool: created.tool, effect: created.effect,
       connectorId: created.connectorId, fence: created.intentFence.fencingToken }, at);
     if (this.supportedWrite(created)) this.deps.activity?.(execution.id,"write-proposed",at,intent.occurrence.ordinal);
@@ -149,6 +152,20 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
   async findInvocation(scope: CheckpointScope, invocationId: string): Promise<ToolInvocationRecord | null> {
     const entry = this.entry(scope, invocationId);
     return entry ? structuredClone(entry.record) : null;
+  }
+
+  trajectoryLedger(scope: CheckpointScope): import("@agentcontext/domain/execution").TrajectoryLedger | null {
+    if (!this.deps.execution(scope)) return null;
+    const entries: import("@agentcontext/domain/execution").TrajectoryLedger["entries"] = [];
+    for (const { record, late } of this.executions.get(scope.executionId)?.entries.values() ?? []) {
+      for (const attempt of record.attempts.length ? record.attempts : [null]) {
+        if (entries.length >= traceLimits.events) return { complete: false, entries };
+        entries.push({ invocationId: record.invocationId, tool: { ...record.tool }, revision: record.revision, status: record.status,
+          attemptId: attempt?.attemptId ?? null, originalEffect: attempt?.evidence?.effect ?? null,
+          lateEffect: attempt ? late.get(attempt.attemptId)?.effect ?? null : null });
+      }
+    }
+    return { complete: true, entries };
   }
 
   async listInvocations(scope: CheckpointScope): Promise<readonly ToolInvocationRecord[]> {
@@ -352,7 +369,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
   private traceAttempt(record: ToolInvocationRecord, receipt: ToolAttemptReceipt, state: ToolInvocationRecord["status"] | "replayed", at: string) {
     const attempt = record.attempts.find(a => a.attemptId === receipt.attemptId);
     const durationMs = attempt?.completedAt ? Date.parse(attempt.completedAt) - Date.parse(attempt.admittedAt) : null;
-    this.deps.trace?.(record, state === "replayed" ? "historical-replay" : "committed", { kind: "attempt", state, durationMs, invocationId: record.invocationId,
+    this.observe(record, state === "replayed" ? "historical-replay" : "committed", { kind: "attempt", state, durationMs, invocationId: record.invocationId,
       attemptId: receipt.attemptId, ordinal: receipt.ordinal, fence: receipt.fence.fencingToken }, at);
   }
 

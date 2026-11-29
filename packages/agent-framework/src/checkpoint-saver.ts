@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import {
   BaseCheckpointSaver, compareWritesSortKeys, writesSortKey, WRITES_IDX_MAP,
   type Checkpoint, type CheckpointTuple, type CheckpointMetadata, type CheckpointListOptions,
@@ -108,7 +109,7 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
     const checkpoint = access.checkpoint(id);
     if (!checkpoint) return undefined;
     const tuple = await this.tuple(checkpoint);
-    access.checkpointRestored?.(checkpoint.id);
+    safeTraceObserver(access.checkpointRestored, access.traceLost)(checkpoint.id);
     return tuple;
   }
 

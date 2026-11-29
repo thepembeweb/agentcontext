@@ -1,3 +1,4 @@
+import { traceLimits } from "@agentcontext/domain/execution";
 import { trajectory } from "./trace-test-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { awsLambdaId, defaultConnectorRestrictions } from "@agentcontext/domain";
@@ -189,12 +190,36 @@ describe("personal connector governance through native execution", () => {
     const original = await proof();
     expect(history.length).toBeGreaterThan(0);
     expect(original(start)).toBe(true);
+    for (let i = 0; i < traceLimits.events; i++) f.state.traces.record(f.record, "diagnostic",
+      { kind: "delivery", deliveryId: "duplicate", workerId: "w", attempt: i + 1 });
     const { data } = await g.inspect(owner, workspace, id, () => true);
     const retired = await g.revoke(owner, workspace, id, data.grants[0]!.id, data.revision, () => true);
+    expect(trajectory(f.state, f.record).map(event => event.detail)).toContainEqual(expect.objectContaining({
+      kind: "connector-mutation", grantId: data.grants[0]!.id, revision: retired.data.revision }));
     await g.create(owner, workspace, id, delegation(retired.data.revision), () => true);
     expect(original(start)).toBe(false);
     expect((await proof())(start)).toBe(false);
     expect((await f.state.toolGateway.traceAuthority(f.record, row!, []))(start)).toBe(true);
+  });
+
+  it.each(["expiry", "credential replacement"])("rejects original historical resource proof at final disclosure after %s", async fault => {
+    const f = fault === "expiry" ? await setup(true) : await setup(false, owner.principalId);
+    await f.process();
+    const [row] = await f.state.executionRepository.toolInvocations.listInvocations(f.scope);
+    const historical = f.state.traces.page(f.record, 0)!.authorities, id = connectorId(f);
+    const prepared = await f.tools.traceAuthority(f.record, row!, historical);
+    expect(prepared(start)).toBe(true);
+    if (fault === "expiry") f.advance(75);
+    else {
+      const revision = () => f.state.awsRepository.get(id)!.accessRevision;
+      await f.state.awsConnectors.operate(owner, workspace, id, { operation: "configure", expectedRevision: revision(),
+        settings: { name: "Replacement session", enabledRegions: ["eu-west-1"] } });
+      await f.state.awsConnectors.operate(owner, workspace, id, { operation: "verify", expectedRevision: revision() });
+      expect((await f.tools.traceAuthority(f.record, row!, []))(start)).toBe(true);
+      expect((await f.tools.traceAuthority(f.record, row!, historical))(start)).toBe(false);
+    }
+    expect(prepared(start + 75)).toBe(false);
+    expect(f.adapter.dispatchCount).toBe(1);
   });
 
   it.each(["revoke", "expiry", "provider", "policy", "replacement", "owner removed", "owner disabled", "credential revoked"] as const)(
