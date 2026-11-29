@@ -70,7 +70,7 @@ export class ExecutionCancellationRegistry {
 interface ExecutionServiceDependencies {
   readonly traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
   readonly trajectoryLedger?: (e: ExecutionRecord) => import("@agentcontext/domain/execution").TrajectoryLedger | null;
-  readonly traceAuthority?: (e: ExecutionRecord, authorities: import("@agentcontext/domain/execution").TraceWindow["authorities"]) => Promise<(time: number) => boolean>;
+  readonly traceAuthority?: (e: ExecutionRecord, window: Pick<import("@agentcontext/domain/execution").TraceWindow, "authorities" | "available" | "lost">) => Promise<(time: number) => boolean>;
   readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
   readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
@@ -330,7 +330,7 @@ export class ExecutionService {
     const bindings = await this.deps.connectorGovernance.bindings(actor, ws, e.compositionSnapshot.connectorBindings);
     const content = await this.contentGuard(actor, e);
     let tools;
-    try { tools = await this.deps.traceAuthority?.(e, window.authorities); } catch { throw new ExecutionNotFoundError(); }
+    try { tools = await this.deps.traceAuthority?.(e, window); } catch { throw new ExecutionNotFoundError(); }
     const current = () => {
       const time = this.deps.clock.now().getTime();
       try { return session() && content(time) && bindings() && tools?.(time) === true; }

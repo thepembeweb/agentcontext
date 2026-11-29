@@ -77,13 +77,17 @@ function harness(name: Parameters<typeof demoModelScenario>[0] = "text", overrid
 }
 
 describe("scripted model outcomes", () => {
-  it("returns actual response and usage when the supplied observation and loss callbacks both throw", async () => {
+  it.each(["throw", "reject"] as const)("returns real response and usage when observation and loss callbacks %s", async failure => {
     const { request, gateway, invoke } = harness("text");
-    const lost = vi.fn(() => { throw Error("Loss reporter unavailable"); });
+    const fail = () => {
+      if (failure === "reject") return Promise.reject(Error("Observer unavailable"));
+      throw Error("Observer unavailable");
+    };
+    const lost = vi.fn(fail);
     const observed: string[] = [];
     const result = await gateway.invoke(request, { ...controls, traceModelLost: lost, traceModel: (_evidence, detail) => {
       observed.push(detail.kind);
-      throw Error("Observer unavailable");
+      return fail();
     } });
     expect(observed).toEqual(["model-entry", "model-attempt"]);
     expect(lost).toHaveBeenCalledTimes(2);

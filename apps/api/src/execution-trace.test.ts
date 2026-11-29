@@ -141,12 +141,16 @@ it("pins the original head, execution, accounting and receipt evidence over a mu
   await expect(snap.read(first.next!)).rejects.toThrow();
 });
 
-it("captures unavailable telemetry independently of a committed successful execution", async () => {
-  const f = await start();
+function fillTraceCapacity(f: Env) {
   for (let i = 0; i < traceLimits.executions; i++) {
     f.state.traces.record({ ...f.record, id: "capacity-" + i }, "diagnostic",
       { kind: "delivery", deliveryId: "capacity", workerId: "fixture", attempt: 1 });
   }
+}
+
+it("captures unavailable telemetry independently of a committed successful execution", async () => {
+  const f = await start();
+  fillTraceCapacity(f);
   await f.process();
   const other = await f.state.executionService.create(owner, workspace, { agentProfileId: f.record.agentProfileId, knowledgeQuestion: { question } });
   await f.process();
@@ -156,4 +160,18 @@ it("captures unavailable telemetry independently of a committed successful execu
     status: "succeeded", budget: { tokens: { consumed: 30 } }, retainedCounts: { modelEntries: 0 } } });
   expect(page.header.ledger.entries).toHaveLength(2);
   await expect(snapshot.read((await (await capture(f)).read())().next!)).rejects.toThrow();
+});
+
+it("withholds a surviving connector ledger when recorder capacity prevented original authority capture", async () => {
+  const investigation = { question: "Why has checkout Lambda duration increased?" };
+  const f = await fixture({ investigation, normalEntry: true });
+  fillTraceCapacity(f);
+  await f.process();
+  const other = await f.state.executionService.create(owner, workspace, { agentProfileId: f.record.agentProfileId, investigation });
+  await f.process();
+  expect(f.state.traces.page(other, 0)).toMatchObject({ available: false, authorities: [] });
+  expect((await f.state.executionRepository.findById(other.id))?.status).toBe("succeeded");
+  await expect(f.state.executionService.tracePage(owner, workspace, other.id, undefined, current)).rejects.toThrow();
+  await expect(f.state.executionService.captureTrajectory(owner, workspace, other.id, current)).rejects.toThrow();
+  expect((await f.state.executionService.history(owner, workspace)).runs.find(r => r.id === other.id)?.status).toBe("succeeded");
 });

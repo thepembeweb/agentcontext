@@ -588,9 +588,12 @@ async function buildState(
   };
   const executionService = new ExecutionService({ connectorGovernance, traces,
     trajectoryLedger: execution => executionRepository.trajectoryLedger(execution),
-    traceAuthority: async (execution, authorities) => {
+    traceAuthority: async (execution, { authorities, available, lost }) => {
       const records = await executionRepository.toolInvocations.listInvocations({ ...execution, executionId: execution.id });
       if (authorities.some(proof => !records.some(record => record.invocationId === proof.invocationId))) return () => false;
+      // A missing recorder cannot vouch for the original credential or grant of a historical connector operation.
+      if ((!available || lost) && records.some(record => record.connectorId &&
+        !authorities.some(proof => proof.invocationId === record.invocationId))) return () => false;
       const guards = await Promise.all(records.flatMap(record => [
         toolGateway.traceAuthority(execution, record, authorities.filter(a => a.invocationId === record.invocationId)),
         approvals.traceVisibility(execution, record.invocationId)

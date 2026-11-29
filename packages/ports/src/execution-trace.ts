@@ -7,22 +7,28 @@ export interface ExecutionTraceRepository {
   page(scope: TraceScope, after: number): TraceWindow | null;
 }
 
-/** Diagnostic delivery is synchronous. Neither the sink nor loss reporting controls the caller. */
+/** Normal observers finish synchronously. Contain accidental promise rejections without awaiting the observer. */
+function observe(work: () => unknown, lost: () => unknown): void {
+  const reportLoss = () => {
+    try {
+      const report = lost();
+      if (report !== undefined) void Promise.resolve(report).catch(() => {});
+    } catch { /* The independent loss signal can also be unavailable. */ }
+  };
+  try {
+    const result = work();
+    if (result !== undefined) void Promise.resolve(result).catch(reportLoss);
+  } catch { reportLoss(); }
+}
+
 export function safeTraceObserver<A extends unknown[]>(observer?: ((...args: A) => void) | undefined,
   lost?: ((...args: A) => void) | undefined) {
   return (...args: A): void => {
-    try { observer?.(...args); }
-    catch {
-      try { lost?.(...args); } catch { /* The loss reporter may also be unavailable. */ }
-    }
+    if (observer) observe(() => observer(...args), () => lost?.(...args));
   };
 }
 
 export function recordTrace(sink: ExecutionTraceRepository | undefined, scope: TraceScope, evidence: TraceEvidence,
   detail: TraceDetail, occurredAt?: string): void {
-  if (!sink) return;
-  try { sink.record(scope, evidence, detail, occurredAt); }
-  catch {
-    try { sink.markLost?.(scope, detail.kind === "connector"); } catch { /* No independent loss signal remains. */ }
-  }
+  if (sink) observe(() => sink.record(scope, evidence, detail, occurredAt), () => sink.markLost?.(scope, detail.kind === "connector"));
 }
