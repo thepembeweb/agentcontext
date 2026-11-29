@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import {
   canonicalJson, isJiraCreate, jiraCreate, jiraProjectId, sha256,
   type JiraEffect, type JiraIssueInput, type WriteObservation, type WriteOperationBinding
@@ -34,7 +35,7 @@ export class SyntheticJira implements ProviderWriteAdapter {
   constructor(private readonly scope: { organisationId: string; workspaceId: string; generation: number },
     private readonly clock: Clock, private readonly parse: (raw: unknown) => JiraIssueInput, private readonly faults: JiraFaults = {},
     private readonly event?: (binding: WriteOperationBinding, type: "write-entered" | "write-confirmed", effectId?: string) => void,
-    private readonly generationCurrent = () => true) { }
+    private readonly generationCurrent = () => true, private readonly traceLost?: (binding: WriteOperationBinding) => void) { }
   revision() { return this.version; }
   setAccess(active: boolean, shared: boolean) {
     if (active !== this.enabled || shared !== this.shared) { this.version++; this.enabled = active; this.shared = shared; }
@@ -66,7 +67,7 @@ export class SyntheticJira implements ProviderWriteAdapter {
     return async (_timeout: number, active: AbortSignal) => {
       if (!this.scoped(b) || signal.aborted || active.aborted || !this.enabled || !this.shared) throw new Error("Synthetic Jira unavailable");
       this.counters.entries++;
-      this.event?.(b, "write-entered");
+      safeTraceObserver(this.event, this.traceLost)(b, "write-entered");
       const previous = this.operations.get(b.operationKey);
       if (previous) {
         if (!same(previous.binding, b) || !previous.effect) throw new Error("Conflicting or closed Jira operation");
@@ -91,7 +92,7 @@ export class SyntheticJira implements ProviderWriteAdapter {
       this.issues.set(issueKey, { input: proposed, effect });
       this.operations.set(b.operationKey, { binding: b, effect });
       this.counters.creations++;
-      this.event?.(b, "write-confirmed", effect.issue.issueId);
+      safeTraceObserver(this.event, this.traceLost)(b, "write-confirmed", effect.issue.issueId);
       return this.faults.afterMutation ? this.faults.afterMutation(structuredClone(effect)) : structuredClone(effect);
     };
   }

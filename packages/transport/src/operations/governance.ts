@@ -9,6 +9,10 @@ export function governanceOperations(deps: {
   governance: () => Promise<GovernanceService>;
   grants: () => Promise<ResourceGrantService>;
 }) {
+  async function auditReader(request: Parameters<Handler>[0]) {
+    const auth = await deps.authentication(), { user, current } = await auth.observationSession(request.sessionToken ?? "");
+    return { actor: { organisationId: user.organisationId, principalId: user.id, requestId: request.requestId }, session: current, service: await deps.governance() };
+  }
   return {
     getOrganisationPublicationPolicy: async (request) => ({
       status: 200, body: { data: await (await deps.governance()).publicationPolicy(await actor(request, await deps.authentication(), false)) }
@@ -98,10 +102,10 @@ export function governanceOperations(deps: {
       status: 200, body: { data: await (await deps.governance()).overview(await actor(request, await deps.authentication(), false)) }
     }),
     listAuditEvents: async (request) => {
-      const user = await actor(request, await deps.authentication(), false);
+      const { actor: user, session, service } = await auditReader(request);
       const query = apiContract.listAuditEvents.query.safeParse(request.query);
       if (!query.success) return invalid();
-      return { status: 200, body: { data: await (await deps.governance()).events(user, {
+      return { status: 200, sessionCurrent: session, disclosureCurrent: await service.auditDisclosure(user, query.data.workspaceId), body: { data: await service.events(user, {
         offset: query.data.offset, limit: query.data.limit,
         ...(query.data.workspaceId !== undefined ? { workspaceId: query.data.workspaceId } : {}),
         ...(query.data.action !== undefined ? { action: query.data.action } : {}),
@@ -110,11 +114,11 @@ export function governanceOperations(deps: {
       }) } };
     },
     getAuditEvent: async (request) => {
-      const user = await actor(request, await deps.authentication(), false);
+      const { actor: user, session, service } = await auditReader(request);
       const params = apiContract.getAuditEvent.pathParams.safeParse(request.params);
       const query = apiContract.getAuditEvent.query.safeParse(request.query);
       if (!params.success || !query.success) return invalid();
-      return { status: 200, body: { data: await (await deps.governance()).event(user, params.data.id, query.data.workspaceId) } };
+      return { status: 200, sessionCurrent: session, disclosureCurrent: await service.auditDisclosure(user, query.data.workspaceId), body: { data: await service.event(user, params.data.id, query.data.workspaceId) } };
     }
   } satisfies Record<
     "listUsers" | "getUser" | "updateUser" | "revokeUserSessions" | "resetUserCredentials" |

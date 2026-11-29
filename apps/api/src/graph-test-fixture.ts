@@ -24,6 +24,7 @@ export function latch() {
 }
 
 export async function fixture(options: {
+  beforeTraceAppend?: import("@agentcontext/demo-runtime").DemoRuntimeOptions["beforeTraceAppend"];
   approvals?: boolean;
   jira?: boolean;
   jiraFaults?: import("@agentcontext/adapters-mock/execution").JiraFaults;
@@ -62,6 +63,7 @@ export async function fixture(options: {
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
     syntheticMetricsAdapter: adapter,
+    ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
     ...(options.jiraFaults && {jiraFaults:options.jiraFaults}),
     ...(options.lambdaData && { syntheticLambdaData: options.lambdaData }),
     clock, hasher, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },

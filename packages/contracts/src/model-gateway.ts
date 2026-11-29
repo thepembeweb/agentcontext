@@ -121,7 +121,7 @@ const providerOutcome = z.discriminatedUnion("kind", [
 ]);
 export const ProviderModelAttemptDto = envelope(guardrailLimits.providerBytes).pipe(z.object({ outcome: providerOutcome, usage: ModelUsageDto.optional() }).strict() satisfies z.ZodType<ProviderModelAttempt>);
 
-const attemptMetadata = z.object({
+export const ModelAttemptMetadataDto = z.object({
   attempt: z.number().int().min(1).max(11),
   startedAt: timestamp, completedAt: timestamp, latencyMs: uint, usage: ModelUsageDto.optional(),
   finishReason: z.enum(["text", "structured", "tool-calls", "refusal", "incomplete", "failure"]), errorCode: failureCode.optional()
@@ -140,7 +140,7 @@ export const ModelResultDto = z.object({
     z.object({ kind: z.literal("failure"), code: failureCode }).strict()
   ]),
   metadata: callMetadata.optional(),
-  attempts: z.array(attemptMetadata).max(11),
+  attempts: z.array(ModelAttemptMetadataDto).max(11),
   usage: usageFields.extend({ provenance: z.enum([...ModelUsageSources, "mixed"]) }).strict().superRefine(validateUsageFields).optional(),
   usageComplete: z.boolean()
 }).strict().superRefine((result, ctx) => {

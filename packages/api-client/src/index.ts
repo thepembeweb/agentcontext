@@ -276,6 +276,11 @@ export class AgentContextApiClient {
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
+  async executionTrace(id: string, executionId: string, after?: string, signal?: AbortSignal) {
+    const r = await this.client.readExecutionTrace({ params: { id, executionId }, query: after ? { after } : {}, ...(signal && { fetchOptions: { signal } }) });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return r.body.data;
+  }
   async runEvents(id:string,executionId:string,after?:string,signal?:AbortSignal) {
     const r=await this.client.readRunEvents({params:{id,executionId},query:after?{after}:{},...(signal && {fetchOptions:{signal}})});
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));

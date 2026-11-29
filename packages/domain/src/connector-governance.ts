@@ -106,8 +106,8 @@ export function credentialStatus(c: CredentialAuthority, policy: OrganisationCon
 }
 /** Directory supplies only verified inventory intersected with the exact workspace share.
  * Membership and IAM are checked by the caller, including the personal owner's eligibility. */
-export function connectorValidity(credential: CredentialAuthority, policy: OrganisationConnectorPolicy, workspaceId: string,
-  principalId: string, use: ConnectorUse, grants: readonly ConnectorGrant[], now: number): number | null {
+export function connectorAuthorityEvidence(credential: CredentialAuthority, policy: OrganisationConnectorPolicy, workspaceId: string,
+  principalId: string, use: ConnectorUse, grants: readonly ConnectorGrant[], now: number) {
   const personal = credential.ownerId !== null;
   const local = credential.ownership.type === "workspace";
   const rules = policy.restrictions ?? defaultConnectorRestrictions;
@@ -133,10 +133,21 @@ export function connectorValidity(credential: CredentialAuthority, policy: Organ
   const delegated = personal && principalId !== credential.ownerId;
   const pin = consent?.authorisation.kind === "background-consent" ? consent.authorisation.delegationId : null;
   if (consent && delegated !== !!pin) return null;
-  const delegation = delegated ? Math.max(-Infinity, ...applicable.filter(g => (!consent || g.id === pin) &&
-    g.authorisation.kind === "delegation" && g.authorisation.purposes.includes(use.purpose)).map(g => g.expiresAt)) : Infinity;
-  const deadline = Math.min(end, delegation, consent?.expiresAt ?? Infinity);
-  return now < deadline ? deadline : null;
+  // The longest applicable delegation establishes the effective validity boundary.
+  let delegation: ConnectorGrant | undefined;
+  if (delegated) {
+    for (const g of applicable) {
+      if ((!consent || g.id === pin) && g.authorisation.kind === "delegation" && g.authorisation.purposes.includes(use.purpose) &&
+          (!delegation || g.expiresAt > delegation.expiresAt)) delegation = g;
+    }
+    if (!delegation) return null;
+  }
+  const deadline = Math.min(end, delegation?.expiresAt ?? Infinity, consent?.expiresAt ?? Infinity);
+  return now < deadline ? { deadline, delegationId: delegation?.id ?? null, consentId: consent?.id ?? null } : null;
+}
+
+export function connectorValidity(...args: Parameters<typeof connectorAuthorityEvidence>): number | null {
+  return connectorAuthorityEvidence(...args)?.deadline ?? null;
 }
 
 /** Called only for a currently visible recipient and target. A delegation contributes purposes to an operation's authority check. */

@@ -51,6 +51,7 @@ export interface TransportRequest {
 }
 export interface TransportResponse {
   sessionCurrent?: () => boolean;
+  disclosureCurrent?: () => boolean;
   policyCurrent?: () => boolean;
   status: number;
   body: unknown;
@@ -118,6 +119,9 @@ export function operationWorkspaceScope(operation: Operation, params: unknown): 
 export function discloseResponse(response: TransportResponse, requestId: string): TransportResponse {
   if (response.sessionCurrent && !response.sessionCurrent()) {
     return {status:401, body:ApiError.parse({code:"UNAUTHORIZED",message:"Invalid credentials or session",requestId})};
+  }
+  if (response.disclosureCurrent && !response.disclosureCurrent()) {
+    return { status: 404, body: ApiError.parse({ code: "NOT_FOUND", message: "Protected resource unavailable", requestId }) };
   }
   if (response.policyCurrent && !response.policyCurrent()) {
     return { status: 409, body: ApiError.parse({ code: "CONFLICT", message: "Policy configuration or access changed", requestId }) };

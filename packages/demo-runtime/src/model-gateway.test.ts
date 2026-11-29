@@ -77,6 +77,24 @@ function harness(name: Parameters<typeof demoModelScenario>[0] = "text", overrid
 }
 
 describe("scripted model outcomes", () => {
+  it.each(["throw", "reject"] as const)("returns real response and usage when observation and loss callbacks %s", async failure => {
+    const { request, gateway, invoke } = harness("text");
+    const fail = () => {
+      if (failure === "reject") return Promise.reject(Error("Observer unavailable"));
+      throw Error("Observer unavailable");
+    };
+    const lost = vi.fn(fail);
+    const observed: string[] = [];
+    const result = await gateway.invoke(request, { ...controls, traceModelLost: lost, traceModel: (_evidence, detail) => {
+      observed.push(detail.kind);
+      return fail();
+    } });
+    expect(observed).toEqual(["model-entry", "model-attempt"]);
+    expect(lost).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(result.outcome.kind).toBe("text");
+    expect(result.attempts[0]!.usage?.totalTokens).toBeGreaterThan(0);
+  });
   it.each([
     ["text", { kind: "text" }],
     ["structured", { kind: "structured", schema: { id: "schema-investigation-findings", version: 1 } }],

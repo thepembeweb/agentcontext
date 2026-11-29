@@ -1,3 +1,4 @@
+import { recordTrace } from "@agentcontext/ports/execution";
 import { toolPayloadDecision, guardrailLimits, inspectJson, safeContent, isJiraCreate, sameWriteOperation, type ConsumedWriteOperation, type WriteActivity, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
 import { ApprovalConsumptionCommittedError, canonicalJson, sha256, type ToolPolicyDecision, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError, maxInventoryScope, sameToolAttemptReceipt, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolOutcomeEvidence } from "@agentcontext/domain/execution";
@@ -41,6 +42,7 @@ export interface ToolGatewayDependencies {
   readonly approvals: () => import("@agentcontext/ports").RuntimeApprovals;
   readonly approvalPreview: (tool: VersionedReference, args: ModelJsonObject) => import("@agentcontext/domain").ApprovalPreview;
   readonly catalog: { readTool(tool: VersionedReference): ToolDefinition | null; toolAccessRevision(): number };
+  readonly traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
   readonly registry: ToolRegistry;
   readonly execution: (access: ExecutionGraphAccess) => ExecutionRecord;
   readonly iam: AuthorisationService;
@@ -171,7 +173,30 @@ export class ProtectedToolGateway implements ToolGateway {
       connectorId: allowed.connectorId, capability: def.connectorRequirement?.capabilities[0] ?? null, resource, argumentHash,
       invocationId, attemptId });
   }
-  /** Trusted worker entry. Reconstruct the operation from canonical arguments and the registered selection. */
+  /** Disclosure-only proof over the original intent. It has no receipt or dispatch capability. */
+  async traceAuthority(e: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord,
+    historical: import("@agentcontext/domain/execution").TraceWindow["authorities"]) {
+    const definition = this.definition(intent.tool);
+    const allowed = await this.authority(e, definition, false, this.deps.catalog.toolAccessRevision());
+    const policy = this.policy(e, allowed, definition, intent.resource, intent.argumentsHash, intent.invocationId,
+      intent.attempts.at(-1)?.attemptId ?? null);
+    if (allowed.connectorId !== intent.connectorId) throw new ToolGatewayError("RESULT_ACCESS");
+    if (intent.resource) allowed.resolve(intent.resource);
+    for (const member of intent.resource?.members ?? []) allowed.resolve(member);
+    return (time: number) => {
+      if (!allowed.current(time) || policy(time).effect === "deny") return false;
+      if (!historical.length) return true;
+      const proof = "traceAuthority" in allowed && allowed.traceAuthority?.();
+      return !!proof && historical.every(old => old.connectorId === proof.connectorId && old.credentialVersion === proof.credentialVersion &&
+        old.delegationIds.every(id => proof.delegationIds.includes(id)));
+    };
+  }
+
+  private tracePolicy(e: ExecutionRecord, stage: PolicyAuditStage, d: ToolPolicyDecision) {
+    recordTrace(this.deps.traces, e, "diagnostic", { kind: "policy", stage, invocationId: d.context.invocationId, attemptId: d.context.attemptId,
+      epoch: d.epoch, effect: d.effect, reason: d.reason, governing: d.governing, evaluatedAt: d.evaluatedAt, validUntil: d.validUntil });
+  }
+
   private async verifyProposal(access: ExecutionGraphAccess, intent: import("@agentcontext/domain/execution").ToolInvocationRecord, input: ModelJsonObject) {
     checkPayload(intent.tool, input);
     const parsed = this.deps.codecs.args.safeParse(input);
@@ -198,7 +223,7 @@ export class ProtectedToolGateway implements ToolGateway {
   }
 
   async approvalAuthority(execution: ExecutionRecord, intent: import("@agentcontext/domain/execution").ToolInvocationRecord,
-    citation: import("@agentcontext/domain").ApprovalCitation | null, reviewer?: string) {
+    citation: import("@agentcontext/domain").ApprovalCitation | null, reviewer?: string, observeDecision = true) {
     const e = reviewer ? { ...execution, principalId: reviewer } : execution;
     const def = this.definition(intent.tool);
     const internal = this.deps.registry.internal(def);
@@ -210,8 +235,13 @@ export class ProtectedToolGateway implements ToolGateway {
     const exact = internal?.approvalCitationGuard;
     if (Boolean(exact) !== Boolean(citation)) throw new ToolGatewayError("RESOURCE_SCOPE");
     const citationCurrent = exact && citation && await exact(e, citation, reviewer !== undefined);
+    const policy = this.policy(execution, allowed, def, intent.resource, intent.argumentsHash, intent.invocationId, intent.attempts.at(-1)?.attemptId ?? null);
     return { role: allowed.role, current: (time: number) => allowed.current(time) && (!citationCurrent || citationCurrent(time)),
-      decision: this.policy(execution, allowed, def, intent.resource, intent.argumentsHash, intent.invocationId, intent.attempts.at(-1)?.attemptId ?? null) };
+      decision: (time: number) => {
+        const decision = policy(time);
+        if (!reviewer && observeDecision) this.tracePolicy(execution, "preparation", decision);
+        return decision;
+      } };
   }
 
   private enforce(decision: ToolPolicyDecision) {
@@ -224,12 +254,17 @@ export class ProtectedToolGateway implements ToolGateway {
     const pinned = e.compositionSnapshot.tools.find(b => sameToolVersion(b.tool, tool))?.tool;
     const correlated = receipt && /^[a-f0-9]{64}$/u.test(receipt.invocationId) &&
       receipt.attemptId.startsWith(receipt.invocationId + ":a") && /^[a-f0-9]{64}:a[1-9][0-9]{0,15}$/u.test(receipt.attemptId);
-    await this.deps.audit.record({ organisationId: e.organisationId, workspaceId: e.workspaceId, actorId: e.principalId,
+    try {
+      await this.deps.audit.record({ organisationId: e.organisationId, workspaceId: e.workspaceId, actorId: e.principalId,
       requestId: e.correlationId, resourceType: "tool", resourceId: pinned?.id ?? null, action, outcome,
       metadata: { correlationId: e.id, policyStage: stage, ...(policy && { policyEpoch: policy.epoch,
         policyEffect: policy.effect, policyReason: policy.reason, policyEvaluatedAt: policy.evaluatedAt }),
         ...(policy?.governing && { policyId: policy.governing.id, policyRevision: policy.governing.version }), ...(pinned && { toolVersion: pinned.version }), reasonCode: reason,
         ...(correlated && { invocationId: receipt.invocationId, attemptId: receipt.attemptId }) } });
+    } catch (error) {
+      if (correlated) recordTrace(this.deps.traces, e, "diagnostic", { kind: "audit-unavailable", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage });
+      throw error;
+    }
   }
 
   async dispatch(context: ToolGatewayContext, request: Dispatch): Promise<ToolAttemptOutcome> {
@@ -242,8 +277,12 @@ export class ProtectedToolGateway implements ToolGateway {
     let confirmedRef: string | undefined;
     let interrupted = false;
     let receipt = request.receipt;
+    const guardrail = (reason: "knowledge-withheld" | "output-withheld" | "instruction-flagged") => recordTrace(this.deps.traces, e, "diagnostic", {
+      kind: "tool-guardrail", invocationId: receipt.invocationId, attemptId: receipt.attemptId, ruleVersion: 1, reason });
     let stage: PolicyAuditStage = "preparation";
     let decision: ToolPolicyDecision | undefined;
+    let issueObservation: (() => void) | undefined;
+    const flushIssue = () => { issueObservation?.(); issueObservation = undefined; };
     try {
       checkPayload(request.tool, request.arguments);
       const checked = this.deps.codecs.args.safeParse(request.arguments);
@@ -297,11 +336,23 @@ export class ProtectedToolGateway implements ToolGateway {
         decision = undefined;
         const timerRemaining = timer.check();
         const { nowMs } = admission();
-        if (!allowed.current(nowMs)) throw new ToolGatewayError("TOOL_PERMISSION");
+        const permitted = allowed.current(nowMs);
+        const connector = "traceAuthority" in allowed && allowed.traceAuthority ? allowed.traceAuthority() : null;
+        const observe = (evaluated?: ToolPolicyDecision) => {
+          if (connector) recordTrace(this.deps.traces, e, "diagnostic", { kind: "connector", stage: boundary, ...connector,
+            invocationId: receipt.invocationId, attemptId: receipt.attemptId, decision: permitted ? "allowed" : "denied" }, new Date(nowMs).toISOString());
+          if (evaluated) this.tracePolicy(e, boundary, evaluated);
+        };
+        if (boundary === "issue") issueObservation = observe;
+        else if (!permitted) observe();
+        if (!permitted) throw new ToolGatewayError("TOOL_PERMISSION");
         if (publication && !publication.current(nowMs)) throw new ToolGatewayError("RESULT_ACCESS");
         const remaining = Math.min(timerRemaining, expires - nowMs);
         if (remaining <= 0) throw new ToolGatewayError("TOOL_TIMEOUT");
         decision = policy(nowMs);
+        const evaluated = decision;
+        if (boundary === "issue") issueObservation = () => observe(evaluated);
+        else observe(evaluated);
         if (approvalId) {
           if (decision.effect !== "approval-required") {
             this.enforce(decision);
@@ -312,7 +363,7 @@ export class ProtectedToolGateway implements ToolGateway {
         return remaining;
       };
       verify("preparation");
-      const issue = internal ? () => internal.read(e, args) : external && adapterRequest ?
+      const issue = internal ? () => internal.read(e, args, () => guardrail("knowledge-withheld")) : external && adapterRequest ?
         await timer.run(() => external.adapter.kind === "write" ? external.adapter.prepareWrite(writeBinding!,args,timer.signal) : external.adapter.prepare(adapterRequest, timer.signal)) : null;
       if (!issue) throw new ToolGatewayError("RESOURCE_SCOPE");
       await timer.run(() => this.audit(e, "tool:dispatch", "success", tool, "ALLOWED", receipt, "preparation", decision));
@@ -326,12 +377,18 @@ export class ProtectedToolGateway implements ToolGateway {
           try {
             response = issue(timeoutMs, timer.signal).then(async value => {
               adapterReturned = true;
+              recordTrace(this.deps.traces, e, internal ? "diagnostic" : "provider-response",
+                { kind: "gateway", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: "response" });
               if (!write && (interrupted || acknowledgementLost)) await context.retainLate(receipt, { effect: "completed" });
               return value;
             });
             // Observe rejection even if the enclosing consumption acknowledgement subsequently fails.
             void response.catch(() => {});
           } finally {
+            flushIssue();
+            recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: "claimed" });
+            if (!write) recordTrace(this.deps.traces, e, internal ? "diagnostic" : "provider-action", { kind: "gateway",
+              invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: internal ? "internal-entered" : "adapter-entered" });
             void this.audit(e, "tool:issue", "success", tool, "ISSUED", receipt, "issue", decision).catch(() => {});
           }
           return undefined;
@@ -364,6 +421,7 @@ export class ProtectedToolGateway implements ToolGateway {
       if (!value || !value.success) throw new ToolGatewayError("INVALID_OUTPUT");
       const projection = inspectJson(value.data, guardrailLimits.providerBytes, { content: true });
       if (projection !== "allow" && projection !== "instruction-like") throw new ToolGatewayError("OUTPUT_WITHHELD");
+      if (projection === "instruction-like") guardrail("instruction-flagged");
       const publication = await timer.run(() => this.authority(e, def, false, revision));
       if (resource) publication.resolve(resource);
       for (const member of resource?.members ?? []) publication.resolve(member);
@@ -376,9 +434,11 @@ export class ProtectedToolGateway implements ToolGateway {
       const ref = "tool:" + receipt.attemptId;
       this.deps.results.put(e, receipt.invocationId, ref, { tool, connectorId: allowed.connectorId, resource,
         ...(approvalId && { approvalId }), attemptId: receipt.attemptId, argumentHash: hash, value: value.data });
+      recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: "published" });
       void this.audit(e, "tool:result", "success", tool, "PUBLISHED", receipt, "publication", decision).catch(() => {});
       return { effect: "completed", resultRef: ref, ...(confirmedRef && { externalRef: confirmedRef }) };
     } catch (failure) {
+      flushIssue();
       const err = failure instanceof ApprovalConsumptionCommittedError ? failure.cause : failure;
       if (failure instanceof ApprovalConsumptionCommittedError) {
         // Local observation of callback entry is weaker than an observed adapter return.
@@ -396,6 +456,7 @@ export class ProtectedToolGateway implements ToolGateway {
         { effect: "unknown", code: reason === "OUTPUT_WITHHELD" ? "output-withheld" : reason === "TOOL_CANCELLED" ? "cancelled" : reason === "TOOL_TIMEOUT" ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
+      if (reason === "OUTPUT_WITHHELD") guardrail("output-withheld");
       if (writeBinding && evidence.effect === "unknown") {
         const original = { binding: writeBinding, receipt };
         if (confirmedRef) await this.retainWriteEvidence(e, original, { effect: "completed", externalRef: confirmedRef });
@@ -579,6 +640,8 @@ export class ProtectedToolGateway implements ToolGateway {
         throw new ToolGatewayError(evaluationUnavailable ? "TOOL_POLICY_UNAVAILABLE" : "RESULT_ACCESS");
       }
       this.deps.results.depend(e, id, ref, current, refresh);
+      if (decision) this.tracePolicy(e, "consumption", decision);
+      recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: id, attemptId: record.attemptId, stage: "consumed" });
       void this.audit(e, "tool:retrieve", "success", record.tool, "CONSUMED", receipt, "consumption", decision).catch(() => {});
       return record.value;
     } catch (err) {

@@ -7,6 +7,7 @@ export interface SyntheticConnectorScope {
   readonly connection: "synthetic" | "personal";
   readonly inventory: readonly CompositionConnectorResource[];
   readonly shares: readonly (Pick<ConnectorWorkspaceShare, "workspaceId" | "organisationId" | "connectorId" | "status"> & {
+    readonly revision?: number;
     readonly resources: readonly CompositionConnectorResource[];
   })[];
 }
@@ -15,6 +16,9 @@ export class ToolConnectorDirectory implements CurrentToolConnectors {
   constructor(private readonly records: { get(id: string): SyntheticConnectorScope | undefined; revision(): number },
     private readonly sources?: SourceDirectory) {}
   revision() { return this.records.revision(); }
+  shareRevision(workspaceId: string, id: string) {
+    return this.records.get(id)?.shares.find(s => s.workspaceId === workspaceId && s.status === "active")?.revision ?? null;
+  }
   syntheticConnection(id: string) { return this.records.get(id)?.connection === "synthetic"; }
   visible(workspace: Workspace, id: string) {
     const scope = this.records.get(id);

@@ -1,3 +1,4 @@
+import { recordTrace } from "@agentcontext/ports/execution";
 import { ConnectorGovernance } from "@agentcontext/application";
 import { InMemoryConnectorGovernance, simulatedResources } from "@agentcontext/adapters-mock";
 import { permitsCredential, sourceAuthentication, type CredentialAuthority } from "@agentcontext/domain";
@@ -40,7 +41,7 @@ import {
 import type { AuditEvent, RefineryRecord, RequestedExecutionLimits } from "@agentcontext/domain";
 import type { AccountRecord, AuthorisationWriteProof, Clock, CompositionDefinitions, DurableIdentityRepository, DurableIdentityState, LambdaDataProvider, ModelScheduler, PasswordHasher, SessionTokenProvider } from "@agentcontext/ports";
 import {
-  InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
+  InMemoryExecutionTraces, InMemoryExecutionQueue, InMemoryExecutionRepository, ScriptedExecutionHandler
 } from "@agentcontext/adapters-mock/execution";
 import type { ExecutionHandler } from "@agentcontext/ports/execution";
 import {
@@ -68,7 +69,11 @@ import { ApprovalReconciler } from "@agentcontext/application/execution";
 import { ExecutionPump } from "./execution-pump";
 import { WriteReconciler } from "./write-reconciler";
 
+import { TraceDetailDto } from "@agentcontext/contracts";
+import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
+
 export interface DemoRuntimeOptions {
+  beforeTraceAppend?: (detail: import("@agentcontext/domain/execution").TraceDetail) => void;
   clock: Clock;
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
@@ -147,16 +152,32 @@ async function buildState(
   const awsRepository: InMemoryAwsConnectors = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
     record => awsProvider.provision(record), () => identity.currentAccessRevision());
   const awsProvider = new SyntheticAwsProvider(awsRepository.clock);
+  const traces = new InMemoryExecutionTraces(options.clock, currentGeneration, detail => TraceDetailDto.safeParse(detail).success, options.beforeTraceAppend);
+  const lostBinding = (b: Pick<WriteOperationBinding, "executionId" | "organisationId" | "workspaceId" | "generation">) =>
+    traces.markLost({ id: b.executionId, organisationId: b.organisationId, workspaceId: b.workspaceId, simulationGeneration: b.generation }, false);
   const jira = jiraScenario && (options.executionHandlerFactory || options.executionHandler) ? new SyntheticJira({
     organisationId:snapshot.organisation.id, workspaceId:"workspace-platform",generation:simulationGeneration
-  },options.clock,raw=>JiraCreateInputDto.parse(raw),options.jiraFaults,(b,type,effectId)=>writeEvent(b,type,effectId), generationCurrent) : undefined;
+  },options.clock,raw=>JiraCreateInputDto.parse(raw),options.jiraFaults,(b,type,effectId)=>writeEvent(b,type,effectId), generationCurrent, lostBinding) : undefined;
   const compositionConnectors: ToolConnectorDirectory = new ToolConnectorDirectory({
     get: id => id === jiraConnectorId ? jira?.connector() : awsRepository.scope(id), revision: () => awsRepository.revision() + (jira?.revision() ?? 0)
   }, identity.sources);
   if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
-  const audit = new AuditService(identity.audit, options.clock, ids);
+  const audit = new AuditService(identity.audit, options.clock, ids, event => {
+    const m = event.metadata, stage = traceStages.find(s => s === m.policyStage);
+    if (event.resourceType === "execution" && event.workspaceId && event.resourceId &&
+        (event.action === "execution:create" || event.action === "execution:transition" || event.action === "execution:cancel")) {
+      const status = ExecutionStatuses.find(s => s === m.executionStatus);
+      if (status) recordTrace(traces, { id: event.resourceId, organisationId: event.organisationId, workspaceId: event.workspaceId, simulationGeneration },
+        "diagnostic", { kind: "execution-audit", auditId: event.id, action: event.action, status }, event.timestamp);
+    }
+    if (event.resourceType === "tool" && stage && event.workspaceId && typeof m.correlationId === "string" &&
+        typeof m.invocationId === "string" && typeof m.attemptId === "string" && typeof m.reasonCode === "string") {
+      recordTrace(traces, { organisationId: event.organisationId, workspaceId: event.workspaceId, id: m.correlationId, simulationGeneration },
+        "diagnostic", { kind: "audit", auditId: event.id, invocationId: m.invocationId, attemptId: m.attemptId, stage, reason: m.reasonCode }, event.timestamp);
+    }
+  });
   const organisation = OrganisationDto.parse(snapshot.organisation);
   if (!await identity.seedOrganisation(organisation)) throw new Error("Duplicate demo organisation");
   const passwordHashes = await fixtureHashes(options.hasher);
@@ -274,7 +295,7 @@ async function buildState(
       targets: resources.map(r => ({ providerResourceId: r.providerResourceId, capability: "read", region: null })) };
   };
   const directory = new InMemoryConnectorGovernance(credential, () => compositionConnectors.revision(),
-    (event, clock, apply) => identity.commitConnectorGovernance(event, clock, apply));
+    (event, clock, apply) => identity.commitConnectorGovernance(event, clock, apply, committed => traces.relatedConnectorMutation(committed)));
   const authorisation = new PolicyAuthorisationService({
     governance: (): ConnectorGovernance => connectorGovernance,
     accounts: identity.accounts, organisations: identity.organisations, workspaces: identity.workspaces,
@@ -346,6 +367,7 @@ async function buildState(
   }
   const permitsWriteObservation = (b: WriteOperationBinding) => generationCurrent() && b.generation === simulationGeneration && identity.permitsJiraObservation(b.organisationId);
   const executionRepository: InMemoryExecutionRepository = new InMemoryExecutionRepository({
+    traces,
     writeOutcome: record => writeReconciler?.outcome(record),
     confirmWriteEvidence(e,{ binding: b, receipt },outcome) {
       const original = approvals.consumedWrite(e,b.invocationId);
@@ -467,13 +489,17 @@ async function buildState(
   const writeDiagnostic = (binding: WriteOperationBinding, reason: string) => writeAudit(binding, reason, "tool:reconcile", "failure");
   function writeEvent(b: WriteOperationBinding, type: import("@agentcontext/domain").WriteActivity, effectId?: string) {
     if (!generationCurrent() || b.generation !== simulationGeneration) return;
+    recordTrace(traces, { id: b.executionId, organisationId: b.organisationId, workspaceId: b.workspaceId, simulationGeneration: b.generation },
+      type === "write-entered" || type === "write-reconciliation-attempted" ? "provider-action" : "provider-response",
+      { kind: "write", operation: type, operationKey: b.operationKey, approvalId: b.approvalId, invocationId: b.invocationId,
+        attemptId: b.attemptId, effectId: effectId ?? null });
     const reconciliation = type.startsWith("write-reconciliation");
     try { executionRepository.writeEvent(b.executionId,type); }
     catch { writeAudit(b, reconciliation ? "WRITE_RECONCILIATION_EVENT_FAILED" : "WRITE_EVENT_FAILED", reconciliation ? "tool:reconcile" : "tool:write", "failure"); }
     writeAudit(b, type.replaceAll("-","_").toUpperCase(), reconciliation ? "tool:reconcile" : "tool:write",
       type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
-  const toolGateway = createToolGateway({ permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+  const toolGateway = createToolGateway({ traces, permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
@@ -484,7 +510,17 @@ async function buildState(
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData(), jira);
   const approvals: HumanApprovals = new HumanApprovals({
-    onCommitted: (row, at) => executionRepository.approvalEvent(row, at),
+    traceLost: lostBinding,
+    onConsumptionReplay: (execution, row, receipt) => recordTrace(traces, execution, "historical-replay", { kind: "approval-replay",
+      approvalId: row.id, invocationId: receipt.invocationId, attemptId: receipt.attemptId, revision: row.revision }),
+    onCommitted: (row, at, auditId) => {
+      executionRepository.approvalEvent(row, at);
+      const b = row.binding;
+      recordTrace(traces, { id: b.executionId, organisationId: b.organisationId, workspaceId: b.workspaceId, simulationGeneration: b.generation },
+        "committed", { kind: "approval", approvalId: row.id, invocationId: b.invocationId, attemptId: row.consumption?.receipt.attemptId ?? null,
+          auditId, revision: row.revision, status: row.status, requestedAt: row.createdAt, expiresAt: row.expiresAt,
+          resolvedAt: row.resolution?.at ?? null, consumedAt: row.consumption?.at ?? null, reason: row.resolution?.reason ?? null }, at);
+    },
     onWriteConsumed: operation => writeReconciler?.track(operation),
     repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
       { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed })),
@@ -550,7 +586,20 @@ async function buildState(
       await protectedResults.refresh(e,options.clock.now().getTime());
     }
   };
-  const executionService = new ExecutionService({ connectorGovernance,
+  const executionService = new ExecutionService({ connectorGovernance, traces,
+    trajectoryLedger: execution => executionRepository.trajectoryLedger(execution),
+    traceAuthority: async (execution, { authorities, available, lost }) => {
+      const records = await executionRepository.toolInvocations.listInvocations({ ...execution, executionId: execution.id });
+      if (authorities.some(proof => !records.some(record => record.invocationId === proof.invocationId))) return () => false;
+      // A missing recorder cannot vouch for the original credential or grant of a historical connector operation.
+      if ((!available || lost) && records.some(record => record.connectorId &&
+        !authorities.some(proof => proof.invocationId === record.invocationId))) return () => false;
+      const guards = await Promise.all(records.flatMap(record => [
+        toolGateway.traceAuthority(execution, record, authorities.filter(a => a.invocationId === record.invocationId)),
+        approvals.traceVisibility(execution, record.invocationId)
+      ]));
+      return (time: number) => guards.every(current => current(time));
+    },
     refreshContent, trustedModelText, safeCheckpointModelContent,
     protectedInputKind,
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
@@ -570,7 +619,7 @@ async function buildState(
     cancellations
   });
   const createExecutionWorker = (workerId: string) => new ExecutionWorker({
-    workerId,
+    traces, workerId,
     leaseDurationMs: options.executionLeaseDurationMs ?? 30_000,
     repository: executionRepository,
     queue: executionQueue,
@@ -598,6 +647,7 @@ async function buildState(
     clock: options.clock, audit
   });
   const governance = new GovernanceService({
+    current: proof => generationCurrent() && authorisationCurrent(proof),
     authorisation, accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
@@ -607,7 +657,7 @@ async function buildState(
     reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
-    jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
+    traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
       return { service: executionService, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };

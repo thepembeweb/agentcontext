@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import { eligibleToolPayload } from "@agentcontext/domain";
 import { isJiraCreate, jiraCreate, approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
   type ApprovalWitnessState, type ConsumedWriteOperation, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
@@ -16,7 +17,9 @@ import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from 
 type Resolution = Pick<NonNullable<HumanApproval["resolution"]>, "decision" | "reason" | "expectedRevision">;
 interface Dependencies {
   repo: ApprovalRepository;
-  onCommitted?(row: HumanApproval, at: string): void;
+  traceLost?(binding: ApprovalBinding): void;
+  onConsumptionReplay?(execution: ExecutionRecord, row: HumanApproval, receipt: ToolAttemptReceipt): void;
+  onCommitted?(row: HumanApproval, at: string, auditId: string): void;
   onWriteConsumed?(operation: ConsumedWriteOperation): void;
   subject: ApprovalSubjectReader;
   execution(access: ExecutionGraphAccess): ExecutionRecord;
@@ -259,7 +262,7 @@ export class HumanApprovals implements RuntimeApprovals {
     if (!row || row.id !== approvalId || row.status !== "consumed" || !row.resolution ||
         row.consumption?.receipt.attemptId !== attemptId || row.binding.principalId !== e.principalId) throw hidden();
     const op = this.subject(row);
-    const requester = await this.d.gateway.approvalAuthority(e, op.invocation, row.binding.citation);
+    const requester = await this.d.gateway.approvalAuthority(e, op.invocation, row.binding.citation, undefined, false);
     const reviewer = await this.review(op, row, row.resolution.actorId);
     return (time: number) => {
       const decision = requester.decision(time);
@@ -280,7 +283,7 @@ export class HumanApprovals implements RuntimeApprovals {
         policyId: governing.id, policyRevision: governing.version, reasonCode: reasonCode.toUpperCase().replaceAll("-","_"),
         ...(row.consumption && { attemptId: row.consumption.receipt.attemptId }) } });
     return this.d.repo.commit(row, row.revision - 1, event, guard, (accepted, at) => {
-      const recordEvent = () => this.d.onCommitted?.(accepted, at);
+      const recordEvent = () => safeTraceObserver(this.d.onCommitted, () => this.d.traceLost?.(accepted.binding))(accepted, at, event.id);
       if (committed) return committed(accepted, recordEvent);
       recordEvent();
       return undefined;
@@ -332,6 +335,18 @@ export class HumanApprovals implements RuntimeApprovals {
         this.d.policies.epoch(row.binding.organisationId, row.binding.workspaceId) === row.epoch));
     } catch { throw hidden(); }
   }
+  /** Historical links use the original approval even when its trace events have aged out. */
+  async traceVisibility(e: ExecutionRecord, invocationId: string) {
+    const row = this.invocationRow(e, invocationId);
+    if (!row) return () => this.invocationRow(e, invocationId) === undefined;
+    const visible = await this.visible(actorOf(e), row);
+    const status = this.status(row);
+    const reviewer = row.resolution?.decision === "approved" && await this.review(this.subject(row), row, row.resolution.actorId);
+    return (time: number) => visible(time) && this.status(row) === status &&
+      this.invocationRow(e, invocationId)?.revision === row.revision && (!reviewer || (reviewer(time) &&
+        this.d.policies.epoch(e.organisationId, e.workspaceId) === row.epoch));
+  }
+
   private summary(row: HumanApproval) {
     return { id: row.id, revision: row.revision, status: this.status(row), createdAt: row.createdAt, expiresAt: row.expiresAt };
   }
@@ -420,6 +435,7 @@ export class HumanApprovals implements RuntimeApprovals {
       admission();
       const time = this.d.now();
       if (!prepared.current(time) || !reviewer(time)) throw conflict();
+      safeTraceObserver(this.d.onConsumptionReplay, () => this.d.traceLost?.(winner.binding))(e, winner, receipt);
       return { kind: "historical" as const, witness: "not-repeated" as const, consumption: winner.consumption! };
     };
     if (sameReceipt(row)) return historical(row);

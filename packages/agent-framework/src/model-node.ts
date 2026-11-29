@@ -1,3 +1,4 @@
+import { safeTraceObserver } from "@agentcontext/ports/execution";
 import type { ModelGateway } from "@agentcontext/ports";
 import { modelOutputBlock, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
@@ -29,7 +30,9 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
   if (!request.success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const fingerprint = await requestFingerprint(request.data);
   const access = await run.graphAccess();
+  const traceModel = safeTraceObserver(access.traceModel, access.traceLost);
   let result = access.modelOutcome(modelCallId, fingerprint);
+  const replay = result !== null;
   if (!result) {
     const available = access.budget();
     // Trusted per-call ceilings. M3.2 checks the provider exposure estimate against the grant.
@@ -37,7 +40,10 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       maxTotalTokens: Math.min(available.tokens.available ?? Infinity, 4096),
       maxCostUsdMicros: Math.min(available.costUsdMicros.available ?? Infinity, 10000)
     };
-    if (allowance.maxTotalTokens < 1 || allowance.maxCostUsdMicros < 1) throw new GraphExecutionError("MODEL_BUDGET_EXHAUSTED");
+    if (allowance.maxTotalTokens < 1 || allowance.maxCostUsdMicros < 1) {
+      traceModel("diagnostic", { kind: "model-budget", modelCallId, reason: "insufficient" });
+      throw new GraphExecutionError("MODEL_BUDGET_EXHAUSTED");
+    }
     await barrier?.("before-reservation");
     const reservation = await run.budget.reserve(modelCallId, allowance);
     if (reservation !== "reserved") throw new GraphExecutionError(
@@ -48,7 +54,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
     result = await model.invoke(request.data, {
-      trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
+      traceModel, traceModelLost: access.traceLost, trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
       executionDeadlineMs: deadlineMs, signal: run.signal,
       dispatchGuard: async () => {
         try {
@@ -81,6 +87,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     await barrier?.("after-model-commit");
   }
   const outcome = ModelResultDto.parse(result).outcome;
+  const blocked = modelOutputBlock(outcome, trustedSystemMessages);
+  if (blocked) traceModel("diagnostic", { kind: "guardrail", modelCallId, ruleVersion: 1, reason: blocked, replay });
   requireSafeModelOutcome(outcome, trustedSystemMessages);
   const messages = [...state.messages];
   if (outcome.kind === "tool-calls") messages.push({ role: "assistant", toolCalls: outcome.calls,
