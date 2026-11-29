@@ -61,7 +61,7 @@ export class ExecutionCancellationRegistry {
 }
 
 interface ExecutionServiceDependencies {
-  readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | undefined;
+  readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
   readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
   readonly compositions: CompositionRepository;
@@ -72,7 +72,7 @@ interface ExecutionServiceDependencies {
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
-    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown }>;
+    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
     readonly checkpointNamespace: ExecutionDecoder<string>;
     readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
@@ -97,14 +97,14 @@ export class ExecutionService {
     session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
     const parsed = this.deps.codecs.create.safeParse(input);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
-    const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion } = parsed.data;
+    const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
     const simulationGeneration = this.deps.simulationGeneration();
     if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
       throw new Error("Invalid simulated runtime generation");
     }
     const resource = { id: agentProfileId, workspaceId, type: "agent" as const };
     const initialProof = await this.requireExecution(actor, workspaceId, resource);
-    const protectedInput = investigation ?? knowledgeQuestion;
+    const protectedInput = investigation ?? knowledgeQuestion ?? jiraTask;
     const inputJson = protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput));
     if(idempotencyKey && admission) {
       const prior=this.deps.repository.findStart({...actor,workspaceId,simulationGeneration},idempotencyKey,inputJson,time=>this.validSession(session,time));
@@ -112,7 +112,7 @@ export class ExecutionService {
       if(prior==="input_conflict") throw new ExecutionConflictError("Execution start key is already in use");
       if(prior) {
         const row=prior.existing, kind=this.deps.protectedInputKind?.(row.compositionSnapshot);
-        if(row.agentProfileId!==agentProfileId || kind!==(investigation ? "investigation" : "knowledgeQuestion")) throw new ExecutionConflictError("Execution start key is already in use");
+        if(row.agentProfileId!==agentProfileId || kind!==(jiraTask ? "jiraTask" : investigation ? "investigation" : "knowledgeQuestion")) throw new ExecutionConflictError("Execution start key is already in use");
         if(!(await this.contentGuard(actor,row))()) throw new ExecutionNotFoundError();
         this.validSession(session);
         if(row.status==="queued") await this.publish(row);
@@ -139,7 +139,7 @@ export class ExecutionService {
       throw new ExecutionProfileUnavailableError();
     }
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
-    if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined)) {
+    if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
       throw new PlatformInvalidInputError("Protected input must match the selected graph");
     }
     const finalProof = await withSkillReadProof(await this.requireExecution(actor, workspaceId, resource),
@@ -290,13 +290,17 @@ export class ExecutionService {
     };
   }
 
-  async getResult(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion", session:()=>boolean=()=>true) {
+  async getResult(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask", session:()=>boolean=()=>true) {
+    return (await this.resultDisclosure(actor,workspaceId,executionId,expected,session)).data;
+  }
+
+  async resultDisclosure(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask", session:()=>boolean=()=>true) {
     const execution = await this.get(actor, workspaceId, executionId);
     if ((expected && this.deps.protectedInputKind?.(execution.compositionSnapshot) !== expected) || execution.principalId !== actor.principalId || execution.status !== "succeeded") throw new ExecutionNotFoundError();
     const current=await this.contentGuard(actor,execution);
     const value = this.deps.repository.protectedResult(execution,time=>session() && current(time));
     if (!value) throw new ExecutionNotFoundError();
-    return value;
+    return {data:value,current};
   }
 
   private async disclosureProof(base: AuthorisationWriteProof, actor: RequestActor, execution: ExecutionRecord) {

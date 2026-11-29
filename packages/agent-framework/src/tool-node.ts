@@ -47,6 +47,15 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
       return { value, link: { invocationId: recovery.record.invocationId, attemptId: attempt.attemptId } };
     }
     if (recovery.status !== "decision") return rejected(recovery.status);
+    if (approval?.status === "consumed" && recovery.record.effect !== "read-only" &&
+        ["reconciliation_required","provider_guarantee_required"].includes(recovery.decision)) {
+      if (!await gateway.reconcile?.(await toolContext(run), recovery.record.invocationId, recovery.record.revision)) return rejected("blocked_unknown");
+      revision = recovery.record.revision + 1;
+      continue;
+    }
+    if (recovery.decision === "known_failure" && recovery.record.effect !== "read-only" &&
+        recovery.record.attempts.at(-1)?.evidence?.effect === "not-executed" &&
+        recovery.record.attempts.at(-1)?.evidence?.externalRef === recovery.record.idempotencyKey) throw new GraphExecutionError("WRITE_CONFIRMED_ABSENT");
     if (recovery.decision !== "pending" && recovery.decision !== "retryable") return rejected(recovery.decision);
     if (approval?.status === "consumed") throw new GraphExecutionError("TOOL_OUTCOME_UNKNOWN");
     const admitted = await run.toolLedger.admitAttempt(recovery.record.invocationId, recovery.record.revision);
@@ -67,7 +76,17 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     } catch (error) {
       if (error instanceof ToolGatewayError) {
         const result = await run.toolLedger.recordOutcome(receipt, admitted.revision, error.evidence);
-        if (result !== "recorded" && result !== "unchanged") await run.toolLedger.retainLateEvidence(receipt, error.evidence);
+        // The protected write gateway retains confirmed observations independently of worker advancement.
+        if (result !== "recorded" && result !== "unchanged" && recovery.record.effect === "read-only") {
+          await run.toolLedger.retainLateEvidence(receipt, error.evidence);
+        }
+        if (result === "recorded" && error.evidence.effect === "unknown" && recovery.record.effect !== "read-only") {
+          if (await gateway.reconcile?.(await toolContext(run),receipt.invocationId,admitted.revision + 1)) {
+            revision = admitted.revision + 2;
+            continue;
+          }
+          return rejected("blocked_unknown");
+        }
       }
       if (error instanceof GraphExecutionError) throw error;
       outcome = { effect: "unknown", code: "unobserved" } as const;
@@ -75,7 +94,11 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     await barrier?.("after-tool-effect");
     const stored = await run.toolLedger.recordOutcome(receipt, admitted.revision, outcome);
     if (stored !== "recorded" && stored !== "unchanged") {
-      await run.toolLedger.retainLateEvidence(receipt, outcome.effect === "completed" ? { effect: "completed" } : outcome);
+      const evidence = outcome.effect === "completed" ? { effect: "completed",
+        ...(recovery.record.effect !== "read-only" && { externalRef: outcome.externalRef }) } : outcome;
+      const retained = run.toolLedger.retainLateEvidence(receipt, evidence);
+      if (recovery.record.effect === "read-only") await retained;
+      else await retained.catch(() => {});
       return rejected(stored);
     }
     await barrier?.("after-tool-outcome");

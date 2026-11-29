@@ -1,8 +1,8 @@
-import { approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
-  type ApprovalWitnessState, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
+import { isJiraCreate, jiraCreate, approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
+  type ApprovalWitnessState, type ConsumedWriteOperation, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import { AuthorisationDeniedError } from "./authorisation";
-import { GraphExecutionError, type CheckpointScope, type ExecutionRecord, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
+import { GraphExecutionError, sameToolAttemptReceipt, type CheckpointScope, type ExecutionRecord, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import type { ApprovalMutation, ApprovalRepository, ApprovalSubject, ApprovalSubjectReader, RuntimeApprovals, AuthorisationService, AuthorisationWriteProof,
   CompositionRepository, IdGenerator, MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { ExecutionGraphAccess } from "@agentcontext/ports/execution";
@@ -16,6 +16,7 @@ type Resolution = Pick<NonNullable<HumanApproval["resolution"]>, "decision" | "r
 interface Dependencies {
   repo: ApprovalRepository;
   onCommitted?(row: HumanApproval, at: string): void;
+  onWriteConsumed?(operation: ConsumedWriteOperation): void;
   subject: ApprovalSubjectReader;
   execution(access: ExecutionGraphAccess): ExecutionRecord;
   gateway: Pick<ProtectedToolGateway, "approvalArguments" | "approvalAuthority" | "proposalAuthority">;
@@ -99,7 +100,7 @@ export class HumanApprovals implements RuntimeApprovals {
     const { citation, preview } = operation;
     const { execution: e, invocation: i } = op;
     if (!e.startedAt || e.cancellationRequestedAt || !["running","waiting-human"].includes(e.status) ||
-        !["running","pending"].includes(i.status) || i.effect !== "read-only") throw conflict();
+        !["running","pending"].includes(i.status) || (i.effect !== "read-only" && !(isJiraCreate(i.tool) && i.effect === jiraCreate.effect))) throw conflict();
     const proof = await this.requester(op, citation);
     const initial = this.d.now(), decision = proof.decision(initial);
     if (decision.effect !== "approval-required" || !decision.governing) throw conflict();
@@ -178,7 +179,10 @@ export class HumanApprovals implements RuntimeApprovals {
     const time = this.d.now();
     access.check();
     if (!authority.current(time)) throw hidden();
-    if (authority.decision(time).effect !== "approval-required") return null;
+    if (authority.decision(time).effect !== "approval-required") {
+      if (op.invocation.effect !== "read-only") throw new ToolGatewayError("TOOL_POLICY_DENIED");
+      return null;
+    }
     return this.request(access, invocationId, args);
   }
 
@@ -225,6 +229,26 @@ export class HumanApprovals implements RuntimeApprovals {
     const op = this.subject(row), prepared = await this.operation(op, row.binding);
     const reviewer = await this.review(op, row, row.resolution.actorId);
     return (time: number) => prepared.epoch === row.epoch && this.status(row) === "approved" && prepared.current(time) && reviewer(time);
+  }
+
+  consumedWrite(e: ExecutionRecord, invocationId: string) {
+    if (!this.d.generationCurrent() || e.simulationGeneration !== this.d.generation()) return null;
+    const row = this.invocationRow(e, invocationId);
+    return row?.status === "consumed" ? this.writeOperation(e, row, this.subject(row).invocation) : null;
+  }
+
+  private writeOperation(e: ExecutionRecord, row: HumanApproval, i: ApprovalSubject["invocation"]): ConsumedWriteOperation | null {
+    if (!this.d.generationCurrent() || e.simulationGeneration !== this.d.generation() || row.status !== "consumed" || !row.consumption) return null;
+    const b = row.binding, receipt = row.consumption.receipt;
+    if (!isJiraCreate(i.tool) || i.effect !== jiraCreate.effect || b.tool.id !== i.tool.id || b.tool.version !== i.tool.version ||
+        b.generation !== e.simulationGeneration || b.executionId !== e.id || b.principalId !== e.principalId ||
+        b.workspaceId !== e.workspaceId || b.organisationId !== e.organisationId || !i.connectorId || !i.resource ||
+        b.connectorId !== i.connectorId || b.resource?.id !== i.resource.id || b.argumentHash !== i.argumentsHash ||
+        b.capability !== jiraCreate.capability || receipt.invocationId !== i.invocationId ||
+        b.invocationId !== i.invocationId || !i.attempts.some(a => sameToolAttemptReceipt(a,receipt))) return null;
+    return {receipt, binding: { provider: "synthetic-jira" as const, organisationId: b.organisationId, workspaceId:b.workspaceId,
+      generation:b.generation, executionId:e.id, connectorId:i.connectorId, projectId:i.resource.id, invocationId:i.invocationId,
+      operationKey:i.idempotencyKey, argumentHash:i.argumentsHash, tool:i.tool, approvalId:row.id, attemptId:receipt.attemptId }};
   }
 
   /** Correlates protected historical output with its original consumption. No receipt can be claimed here. */
@@ -405,6 +429,8 @@ export class HumanApprovals implements RuntimeApprovals {
         return prepared.current(time) && reviewer(time) && this.status(row) === "approved";
       }, (record, recordEvent) => {
         installed = record;
+        const operation = this.writeOperation(e, record, op.invocation);
+        if (operation) this.d.onWriteConsumed?.(operation);
         recordEvent();
         if (atCommit) {
           admission();

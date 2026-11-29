@@ -1,3 +1,4 @@
+import { JiraCreateInputDto } from "./jira-write";
 import { z } from "zod";
 import { approvalReasons, approvalStatuses, maxWorkspaceToolPolicies, WorkspaceRoles, type ApprovalBinding, type ApprovalPreview } from "@agentcontext/domain";
 import { KnowledgeScopeDto, VersionedReferenceDto } from "./agent-composition";
@@ -12,6 +13,7 @@ const intent = ToolInvocationIntentDto.shape;
 export const ApprovalSuspensionDto = z.object({ approvalId: id, invocationId: intent.invocationId, checkpointId: z.string().min(1).max(128) }).strict();
 export const NativeApprovalInterruptDto = z.object({ id: z.string().min(1).max(128), value: ApprovalSuspensionDto }).strict();
 export const ApprovalPreviewDto = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("jira-create-issue@1"), parameters: JiraCreateInputDto, issueType: z.literal("Task"), provider: z.literal("synthetic-jira") }).strict(),
   z.object({ operation: z.literal("lambda-list@2"), parameters: LambdaListInputDto }).strict(),
   z.object({ operation: z.literal("lambda-config@2"), parameters: LambdaConfigInputDto }).strict(),
   z.object({ operation: z.literal("lambda-metrics@1"), parameters: LambdaMetricsInputDto }).strict(),

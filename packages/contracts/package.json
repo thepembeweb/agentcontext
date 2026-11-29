@@ -11,6 +11,7 @@
     "./model-gateway-fixtures": "./src/model-gateway-fixtures.ts",
     "./graph-runtime": "./src/graph-runtime.ts",
     "./execution": "./src/execution.ts",
+    "./jira-write": "./src/jira-write.ts",
     "./lambda-tools": "./src/lambda-tools.ts",
     "./knowledge-assistant": "./src/knowledge-assistant.ts",
     "./investigation": "./src/investigation.ts"

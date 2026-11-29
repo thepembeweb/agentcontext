@@ -1,3 +1,5 @@
+import { JiraTaskRequestDto, JiraTaskAckDto, JiraToolResultDto } from "@agentcontext/contracts/jira-write";
+import { isJiraCreate, jiraTaskAckSchema } from "@agentcontext/domain";
 import { KnowledgeDecisionDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeContext, validateKnowledgeCalls, knowledgeMessages } from "./knowledge-plan";
 import { buildKnowledgeAnswer } from "./knowledge-answer";
@@ -32,6 +34,12 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   const snapshot = run.execution.compositionSnapshot;
   const graph = registry.find((entry) => same(entry, snapshot.graph) && entry.archetype === snapshot.archetype.id);
   if (!graph) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
+  if (graph.kind === "jira") {
+    const [binding] = snapshot.tools;
+    const output = snapshot.modelConfiguration.outputSchema;
+    if (!deps.approvals || !binding?.connectorId || snapshot.tools.length !== 1 || !isJiraCreate(binding.tool) ||
+        !output || !same(output, jiraTaskAckSchema)) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
+  }
   const archetype = ArchetypeDefinitionDto.safeParse(await deps.catalog.findArchetype(snapshot.archetype));
   if (!archetype.success || !same(archetype.data, snapshot.archetype) || !same(archetype.data.graph, graph) ||
       graph.required.some((cap) => !archetype.data.supportedCapabilities.includes(cap))) throw new GraphExecutionError("UNSUPPORTED_GRAPH");
@@ -48,7 +56,10 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
     instructionAccess.check();
     messages.push({ role: "system", text: skill.data.instructions });
   }
-  if (graph.kind === "knowledge") {
+  if (graph.kind === "jira") {
+    const input = JiraTaskRequestDto.parse(instructionAccess.protectedInput());
+    messages.push({role:"user",text:input.question});
+  } else if (graph.kind === "knowledge") {
     const input = KnowledgeQuestionDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...knowledgeMessages(input,run.execution.effectiveLimits));
   } else if (graph.kind === "investigation") {
@@ -59,7 +70,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   for (const { tool } of snapshot.tools) {
     const found = ToolDefinitionDto.safeParse(await deps.catalog.findTool(tool));
     if (!found.success || !same(found.data, tool)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
-    if (found.data.sideEffect === "read-only" && deps.tools.supports(found.data) && await deps.tools.eligible(await toolContext(run), tool)) {
+    if ((found.data.sideEffect === "read-only" || (graph.kind === "jira" && !!deps.approvals && isJiraCreate(tool))) && deps.tools.supports(found.data) && await deps.tools.eligible(await toolContext(run), tool)) {
       tools.push(tool);
     }
   }
@@ -103,7 +114,10 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
         const authority = await toolContext(run);
         const investigation = kind === "investigation" ? investigationContext(current.messages) : undefined;
         if (investigation) validateInvestigationCalls(investigation, data.outcome.calls, available, data.turn, current.steps);
-        else validateKnowledgeCalls(knowledgeContext(current.messages),data.outcome.calls,available,current.steps);
+        else if (kind === "jira") {
+          if (data.turn !== 1 || data.outcome.calls.length !== 1 || !isJiraCreate(data.outcome.calls[0]!.tool) ||
+              !available.some(isJiraCreate)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        } else validateKnowledgeCalls(knowledgeContext(current.messages),data.outcome.calls,available,current.steps);
         for (const call of data.outcome.calls) {
           const member = investigation?.targets.find(r => r.resourceId === call.arguments.resourceId && r.region === call.arguments.region);
           const scope = member ? [{ id: member.resourceId, region: member.region }] : [];
@@ -131,11 +145,11 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     .addEdge("tools", "model").addEdge("finalise", END).compile({ checkpointer: saver });
 }
 
-type ProtectedKind = "investigation" | "knowledge" | undefined;
+type ProtectedKind = "investigation" | "knowledge" | "jira" | undefined;
 const registration = (archetype: string, required: CompositionCapability[], version = 1, kind?: ProtectedKind) => ({
   id: "graph-" + archetype, version, kind, archetype, format: 1 as const, required, compile
 });
-const registry = [registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
+const registry = [registration("workflow",["external-write"],1,"jira"),registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
   registration(showcaseGraphs.investigation.archetype, ["external-read","structured-output","knowledge"],showcaseGraphs.investigation.version,"investigation"), registration(showcaseGraphs.knowledge.archetype,["knowledge","structured-output"],showcaseGraphs.knowledge.version,"knowledge")];
 
 export class LangGraphExecutionHandler implements ExecutionHandler {
@@ -172,6 +186,7 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
         if (approval?.id !== suspension.approvalId) throw new GraphExecutionError("APPROVAL_INVALIDATED");
         if (approval.status === "pending") return { status: "waiting-human", suspension };
         command = new Command({ resume: approval.id });
+        await this.deps.barrier?.("after-resume-claim");
       }
       const final = await compiled.invoke(command ?? (run.checkpoint ? null : { data: initial }), {
         configurable: { thread_id: run.execution.id, checkpoint_ns: "" }, durability: "sync",
@@ -189,6 +204,17 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       if (!state.success || !state.data.finished || state.data.executionId !== run.execution.id ||
           !same(state.data.graph, run.execution.compositionSnapshot.graph)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       const outcome = state.data.outcome;
+      if (graph.kind === "jira") {
+        const results = state.data.messages.filter(m=>m.role === "tool");
+        if (outcome?.kind !== "structured" || !JiraTaskAckDto.safeParse(outcome.value).success || results.length !== 1 ||
+            results[0]?.role !== "tool") throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        const result = JiraToolResultDto.parse(results[0].value);
+        await this.deps.barrier?.("before-artifact");
+        (await run.graphAccess()).stageResult({kind:"jira-task",executionId:run.execution.id,...result});
+        await this.deps.barrier?.("before-terminal");
+        (await run.graphAccess()).check();
+        return {status:"succeeded",summary:"Protected synthetic task result available."};
+      }
       if (graph.kind && (outcome?.kind === "structured" || outcome?.kind === "text")) {
         const decision = graph.kind === "knowledge" ? KnowledgeDecisionDto : InvestigationDecisionDto;
         if (outcome.kind !== "structured" || !decision.safeParse(outcome.value).success) throw new GraphExecutionError("INVALID_GRAPH_STATE");

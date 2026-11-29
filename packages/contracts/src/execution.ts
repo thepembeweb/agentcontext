@@ -1,3 +1,4 @@
+import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 import { InvestigationInputDto } from "./investigation";
 import { z } from "zod";
@@ -102,6 +103,6 @@ export const ExecutionQueueMessageDto = z.object({
   simulationGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 }).strict();
 
-export const CreateExecutionInputDto = z.object({ agentProfileId: identifier, idempotencyKey: identifier.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional() }).strict();
+export const CreateExecutionInputDto = z.object({ agentProfileId: identifier, idempotencyKey: identifier.optional(), jiraTask:JiraTaskRequestDto.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional() }).strict();
 export type ExecutionRecordDtoType = z.infer<typeof ExecutionRecordDto>;
 export type ExecutionStatusDtoType = z.infer<typeof ExecutionStatusDto>;

@@ -1,6 +1,6 @@
 import type { ToolSideEffects, VersionedReference } from "./agent-composition";
 import type { ExecutionFence } from "./execution-recovery";
-import type { ModelJsonObject } from "./model-gateway";
+import { sha256, type ModelJsonObject } from "./model-gateway";
 
 export const ToolInvocationStatuses = ["pending", "running", "succeeded", "failed", "outcome-unknown"] as const;
 export const ToolAttemptFailureCodes = ["not-dispatched", "transient", "rejected", "timeout", "cancelled", "unobserved"] as const;
@@ -31,6 +31,12 @@ export interface ToolInvocationResource extends ToolResourceIdentity {
 export const toolResourceKey = (resource: ToolResourceIdentity) => JSON.stringify([resource.id, resource.region]);
 export const toolResourceMembersKey = (resource?: ToolInvocationResource) => resource?.members?.map(toolResourceKey);
 
+export function toolOperationKey(invocationId: string, tool: VersionedReference, connectorId: string | null,
+  resource: ToolInvocationResource | undefined, argumentsHash: string) {
+  return sha256(JSON.stringify(["agentcontext-operation-v1",invocationId,tool.id,tool.version,connectorId,
+    resource?.id,resource?.region,argumentsHash,...(resource?.members ? [toolResourceMembersKey(resource)] : [])]));
+}
+
 export interface ToolInvocationInput {
   readonly occurrence: ToolOccurrence;
   readonly checkpointId: string;
@@ -60,6 +66,12 @@ export interface ToolAttemptReceipt {
   readonly attemptId: string;
   readonly ordinal: number;
   readonly fence: ExecutionFence;
+}
+
+export function sameToolAttemptReceipt(a: ToolAttemptReceipt, b: ToolAttemptReceipt): boolean {
+  return a.invocationId === b.invocationId && a.attemptId === b.attemptId && a.ordinal === b.ordinal &&
+    a.fence.executionId === b.fence.executionId && a.fence.simulationGeneration === b.fence.simulationGeneration &&
+    a.fence.leaseId === b.fence.leaseId && a.fence.workerId === b.fence.workerId && a.fence.fencingToken === b.fence.fencingToken;
 }
 
 export interface ToolAttemptRecord extends ToolAttemptReceipt {

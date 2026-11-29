@@ -4,6 +4,7 @@ export const executionActivity = [
   "recovered",
   "waiting-human",
   "approval-requested", "approval-approved", "approval-denied", "approval-expired", "approval-invalidated", "approval-consumed", "resume-queued", "resumed",
+  "write-proposed", "write-entered", "write-confirmed", "write-reconciliation-attempted", "write-reconciliation-confirmed", "write-reconciliation-absent", "write-reconciliation-unresolved",
   "waiting-tool",
   "succeeded",
   "failed",

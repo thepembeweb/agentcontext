@@ -1,6 +1,7 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+import { JiraTaskResultDto } from "./jira-write";
 import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
 export * from "./execution-experience";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
@@ -87,7 +88,7 @@ export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
 export const DemoScenarioId = z.enum([
   "healthy", "new-organisation", "restricted-user", "suspended-account",
-  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation", "knowledge-assistant"
+  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation", "knowledge-assistant", "jira-follow-up"
 ]);
 export const DemoScenario = z.object({
   id: DemoScenarioId, name: z.string().min(1), description: z.string().min(1)
@@ -642,7 +643,7 @@ const protectedStartResponse = z.object({ data: z.object({
 const answerContract = c.router({
   startKnowledgeQuestion: {
     method: "POST", path: "/api/v1/workspaces/:id/knowledge-questions", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({investigation:true}).required({knowledgeQuestion:true}),
+    body: CreateExecutionInputDto.omit({investigation:true,jiraTask:true}).required({knowledgeQuestion:true}),
     responses: {202: protectedStartResponse,...knowledgeErrors}, summary: "Ask one protected question against the pinned published knowledge"
   },
   getKnowledgeAnswer: {
@@ -658,13 +659,14 @@ const runsContract = c.router({
   startAgentRun: {method:"POST",path:runsPath,pathParams:WorkspaceParams,body:RunStartDto,responses:{202:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Queue one protected single-turn execution"},
   listAgentRuns: {method:"GET",path:runsPath,pathParams:WorkspaceParams,query:cursorQuery,responses:{200:z.object({data:z.object({runs:z.array(RunSummaryDto).max(25),next:CursorDto.nullable()}).strict()}).strict(),...knowledgeErrors},summary:"Page through the initiating principal's execution history"},
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
+  getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},
   getRunQuestion: {method:"GET",path:runsPath+"/:executionId/question",pathParams:runParams,responses:{200:z.object({data:RunInputDto}).strict(),...knowledgeErrors},summary:"Read the original protected execution input"},
   cancelAgentRun: {method:"POST",path:runsPath+"/:executionId/cancel",pathParams:runParams,body:z.object({}).strict(),responses:{200:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Request cooperative cancellation for this execution"}
 });
 const investigationContract = c.router({
   startInvestigation: {
     method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({knowledgeQuestion:true}).required({ investigation: true }),
+    body: CreateExecutionInputDto.omit({knowledgeQuestion:true,jiraTask:true}).required({ investigation: true }),
     responses: { 202: protectedStartResponse, ...knowledgeErrors },
     summary: "Start one bounded investigation using the authenticated principal"
   },

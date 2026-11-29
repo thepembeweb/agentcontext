@@ -10,7 +10,10 @@ function Preview({ detail }: { detail: Detail }) {
     fields.push(["Capability", target.capability], [target.resource.members ? "Inventory anchor" : "Resource", target.resource.id]);
     if (target.resource.region) fields.push([target.resource.members ? "Anchor region" : "Region", target.resource.region]);
   } else fields.push(["Knowledge workspaces", target.workspaces.join(", ")]);
-  if ("parameters" in p) {
+  if (p.operation === "jira-create-issue@1") {
+    fields.push(["Provider","Simulated Jira"],["Project",p.parameters.projectKey],["Issue type",p.issueType],
+      ["Summary",p.parameters.summary],["Description",p.parameters.description],["Required reviewer role",detail.minimumRole]);
+  } else if ("parameters" in p) {
     for (const [name, value] of Object.entries(p.parameters)) {
       if (name === "resourceId" || (name === "region" && p.operation !== "lambda-list@2")) continue;
       if (name === "window" && typeof value === "object") {

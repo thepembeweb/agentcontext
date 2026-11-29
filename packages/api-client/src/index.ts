@@ -295,9 +295,9 @@ export class AgentContextApiClient {
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion",signal?:AbortSignal) {
+  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion"|"jiraTask",signal?:AbortSignal) {
     const request={params:{id,executionId},...(signal && {fetchOptions:{signal}})};
-    const r=kind==="investigation"?await this.client.getInvestigationResult(request):await this.client.getKnowledgeAnswer(request);
+    const r=kind==="jiraTask"?await this.client.getJiraTaskResult(request):kind==="investigation"?await this.client.getInvestigationResult(request):await this.client.getKnowledgeAnswer(request);
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     if (r.body.data.executionId !== executionId) throw new Error("Execution result scope changed");
     return r.body.data;

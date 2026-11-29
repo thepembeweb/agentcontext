@@ -30,7 +30,7 @@ function libraryDemonstration(request: ModelRequest): ProviderModelOutcome | nul
 }
 
 /** Server-only synthetic workload. Each provider assignment is bound to this exact logical request. */
-export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals) {
+export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals, barrier?: (stage:string)=>Promise<void>) {
   const model: ModelGateway = { invoke(request, controls) {
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
@@ -46,7 +46,12 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
       (controls.remaining.maxTotalTokens ?? Infinity) >= usage.totalTokens + exposure.maxInputTokens + usage.outputTokens &&
       (controls.remaining.maxCostUsdMicros ?? Infinity) >= (usage.costUsdMicros ?? 0) +
         (exposure.maxBaseCostUsdMicros ?? 0) + usage.outputTokens * (exposure.maxOutputTokenCostUsdMicros ?? 0);
-    const demo = investigation ? null : libraryDemonstration(request);
+    const jira = request.composition.graph.id === "graph-workflow" && request.composition.graph.version === 1 &&
+      schema?.id === "schema-jira-follow-up-ack" && schema.version === 1;
+    const demo: ProviderModelOutcome | null = jira ? request.modelCallId === "turn-1" ?
+      {kind:"tool-calls",calls:[{id:"checkout-follow-up", tool:{id:"jira-create-issue",version:1},arguments:{
+        projectKey:"CHECKOUT",summary:"Investigate checkout latency",description:"Review the synthetic checkout investigation and verify the latency regression."}}]} :
+      {kind:"structured",value:{complete:true}} : investigation ? null : libraryDemonstration(request);
     const scripted = createScriptedModelGateway({ clock, catalog,
       ...((investigation || knowledge) && { decide: provider => (knowledge ? knowledgeDecision : investigationDecision)({ modelCallId: provider.identity.modelCallId,
         messages: provider.messages, tools: provider.tools.map(t => t.tool) }, canFundNextTurn) }), ...(scheduler && { scheduler }), assignments: [{
@@ -56,5 +61,5 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
     }] });
     return scripted.invoke(request, controls);
   } };
-  return new LangGraphExecutionHandler({ model, tools, catalog, approvals });
+  return new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(barrier && {barrier}) });
 }

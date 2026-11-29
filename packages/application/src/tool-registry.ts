@@ -1,3 +1,5 @@
+import { isJiraCreate, jiraCreate } from "@agentcontext/domain";
+import type { ProviderWriteAdapter } from "@agentcontext/ports/execution";
 import type { ToolDefinition, VersionedReference } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { ModelSchemaRegistry } from "@agentcontext/ports";
@@ -8,9 +10,9 @@ export const sameToolVersion = (a: VersionedReference, b: VersionedReference) =>
 
 export class ToolRegistry {
   private readonly entries = new Map<string, ExecutableTool>();
-  private readonly adapters = new Map<string, ReadToolAdapter>();
+  private readonly adapters = new Map<string, ReadToolAdapter | ProviderWriteAdapter>();
   private readonly knowledge = new Map<string, ProtectedKnowledgeTool>();
-  constructor(entries: readonly ExecutableTool[], adapters: readonly ReadToolAdapter[], private readonly schemas: ModelSchemaRegistry,
+  constructor(entries: readonly ExecutableTool[], adapters: readonly (ReadToolAdapter | ProviderWriteAdapter)[], private readonly schemas: ModelSchemaRegistry,
     knowledge: readonly ProtectedKnowledgeTool[] = []) {
     for (const op of knowledge) {
       if (this.isInternal(op.tool)) throw new Error("Duplicate internal tool registration");
@@ -25,6 +27,11 @@ export class ToolRegistry {
       if (this.entries.has(key(entry.tool))) throw new Error("Duplicate executable tool");
       this.entries.set(key(entry.tool), entry);
     }
+  }
+  writeObserver(tool: VersionedReference) {
+    if (!isJiraCreate(tool)) return null;
+    const adapter = this.adapters.get(this.entries.get(key(tool))?.adapterId ?? "");
+    return adapter?.kind === "write" && adapter.id === jiraCreate.adapterId && adapter.guarantee === jiraCreate.effect ? adapter : null;
   }
   isInternal(tool: VersionedReference) { return this.knowledge.has(key(tool)); }
   internal(def: ToolDefinition) {
@@ -45,10 +52,20 @@ export class ToolRegistry {
   }
   resolve(definition: ToolDefinition) {
     if (definition.status !== "active") throw new ToolGatewayError("DISABLED_TOOL");
-    if (definition.sideEffect !== "read-only" || definition.capabilities.includes("external-write")) throw new ToolGatewayError("WRITE_DISABLED");
+    const write = definition.sideEffect !== "read-only" || definition.capabilities.includes("external-write");
+    if (write && !isJiraCreate(definition)) throw new ToolGatewayError("WRITE_DISABLED");
     const entry = this.entry(definition);
     const adapter = this.adapters.get(entry.adapterId);
     if (!adapter) throw new ToolGatewayError("UNREGISTERED_TOOL");
+    if (write || adapter.kind === "write" || isJiraCreate(definition)) {
+      if (!isJiraCreate(definition) || definition.sideEffect !== jiraCreate.effect || definition.maxAttempts !== 1 ||
+          definition.capabilities.length !== 1 || definition.capabilities[0] !== "external-write" ||
+          adapter.kind !== "write" || adapter.guarantee !== jiraCreate.effect || adapter.id !== jiraCreate.adapterId ||
+          entry.provider !== jiraCreate.provider || entry.capability !== jiraCreate.capability ||
+          !sameToolVersion(entry.inputSchema, jiraCreate.inputSchema) || !sameToolVersion(entry.outputSchema, jiraCreate.outputSchema)) {
+        throw new ToolGatewayError("WRITE_DISABLED");
+      }
+    }
     const required = definition.connectorRequirement;
     if (!required || required.providerId !== entry.provider || required.capabilities.length !== 1 ||
         required.capabilities[0] !== entry.capability || adapter.capability !== entry.capability ||

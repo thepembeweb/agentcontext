@@ -48,6 +48,7 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   MODEL_REFUSAL: "The model declined the request.",
   MODEL_INCOMPLETE: "The model returned an incomplete response.",
   TOOL_BUDGET_EXHAUSTED: "The tool invocation budget is exhausted.",
+  WRITE_CONFIRMED_ABSENT: "The provider confirmed that the original write had no effect.",
   TOOL_OUTCOME_UNKNOWN: "The tool effect is unknown.",
   TOOL_RETRY_EXHAUSTED: "The tool retry allowance is exhausted.",
   TOOL_TIMEOUT: "The tool deadline elapsed.",

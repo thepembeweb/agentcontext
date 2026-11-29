@@ -10,6 +10,7 @@ import { buildServer } from "./server";
 
 type Operation = keyof typeof apiContract;
 interface RequestOptions {
+  approvalId?: string;
   id?: string;
   policyId?: string;
   agentId?: string;
@@ -119,7 +120,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId)}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -141,7 +142,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -361,6 +362,35 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("startKnowledgeQuestion",409,{...member,body:JSON.stringify({...start,knowledgeQuestion:{question:"Changed?"}})});
     });
 
+    it("requires native approval and current requester access for a synthetic Jira result",async()=>{
+      const login=async(name:string)=>session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      const admin=await login("olivia");
+      await check("loadDemoScenario",204,{...admin,id:"jira-follow-up",body:"{}"});
+      const member=await login("daniel"),reviewer=await login("maya"),viewer=await login("jordan");
+      const body=JSON.stringify({agentProfileId:"agent-checkout-follow-up",idempotencyKey:"jira-http",
+        jiraTask:{question:"Create a follow-up task for the checkout investigation."}});
+      await check("getJiraTaskResult",401);
+      await check("startAgentRun",403,{cookie:member.cookie,body});
+      if(mode==="mock"){
+        await check("startAgentRun",404,{...member,body}); await check("getJiraTaskResult",404,member);
+        expect(await check("listHumanApprovals",200,reviewer)).toEqual({data:[]}); return;
+      }
+      const run=apiContract.startAgentRun.responses[202].parse(await check("startAgentRun",202,{...member,body})).data;
+      expect(run.kind).toBe("jiraTask");const executionId=run.id;
+      const list=async()=>apiContract.listHumanApprovals.responses[200].parse(await check("listHumanApprovals",200,reviewer)).data;
+      await expect.poll(async()=>(await list()).length).toBe(1); const approvalId=(await list())[0]!.id;
+      await check("getJiraTaskResult",404,{...member,executionId});
+      await check("getHumanApproval",404,{...viewer,approvalId});
+      const resolve={approvalId,body:JSON.stringify({expectedRevision:1,decision:"approved",reason:"reviewed"})};
+      await check("resolveHumanApproval",404,{...member,...resolve});
+      await check("resolveHumanApproval",200,{...reviewer,...resolve});
+      await expect.poll(async()=>apiContract.readRunEvents.responses[200].parse(await check("readRunEvents",200,{...member,executionId})).data.run.status).toBe("succeeded");
+      expect(await check("getJiraTaskResult",200,{...member,executionId})).toMatchObject({data:{executionId,issue:{provider:"synthetic-jira",issueKey:"CHECKOUT-1"}}});
+      await check("getJiraTaskResult",404,{...reviewer,executionId});
+      await check("getJiraTaskResult",404,{...member,executionId,id:"workspace-cloud"});
+      await check("getInvestigationResult",404,{...member,executionId});
+    });
+
     it.each(["investigation","knowledgeQuestion"] as const)("queues and reopens an authorised %s interaction",async kind=>{
       const login=async(name:string)=>session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin=await login("olivia");
@@ -450,7 +480,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "startAgentRun","listAgentRuns","readRunEvents","getRunQuestion","cancelAgentRun",
+        "startAgentRun","listAgentRuns","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult",
         "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
@@ -2575,7 +2605,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(10);
+      expect(inventory.data.scenarios).toHaveLength(11);
+      expect(inventory.data.scenarios.map(s => s.id)).toContain("jira-follow-up");
       expect(inventory.data.scenarios.map(s => s.id)).toContain("lambda-investigation");
       await check("listDemoScenarios", 401);
       await check("listDemoScenarios", 403, viewer);

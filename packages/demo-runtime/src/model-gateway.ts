@@ -1,3 +1,4 @@
+import { JiraTaskAckDto, JiraCreateInputDto, JiraToolResultDto } from "@agentcontext/contracts/jira-write";
 import { KnowledgeDecisionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeRegistrations } from "./knowledge-tools";
 import { InvestigationDecisionDto, PublishedSearchInputDto, PublishedSearchOutputDto } from "@agentcontext/contracts/investigation";
@@ -23,6 +24,9 @@ export const modelFixtureSchemas: ModelSchemaRegistry = {
     const library = lambdaToolSchema(reference.id, reference.version);
     if (library || reference.version !== 1) return library;
     switch (reference.id) {
+      case "schema-jira-create-issue-input": return JiraCreateInputDto;
+      case "schema-jira-create-issue-output": return JiraToolResultDto;
+      case "schema-jira-follow-up-ack": return JiraTaskAckDto;
       case "schema-knowledge-decision": return KnowledgeDecisionDto;
       case "schema-investigation-decision": return InvestigationDecisionDto;
       case "schema-lambda-library-ack": return LambdaLibraryAcknowledgementDto;

@@ -1,4 +1,5 @@
-import { toolResourceMembersKey } from "@agentcontext/domain/execution";
+import { isJiraCreate, jiraCreate, type ConsumedWriteOperation } from "@agentcontext/domain";
+import { sameToolAttemptReceipt as sameReceipt, toolResourceMembersKey } from "@agentcontext/domain/execution";
 import {
   toolRecoveryDecision, type CheckpointScope, type ExecutionCheckpointInput, type ExecutionFence, type ExecutionRecord,
   type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent,
@@ -36,11 +37,6 @@ function copyFence(fence: ExecutionFence): ExecutionFence {
   return { executionId, simulationGeneration, leaseId, workerId, fencingToken };
 }
 
-function sameReceipt(left: ToolAttemptReceipt, right: ToolAttemptReceipt): boolean {
-  return left.invocationId === right.invocationId && left.attemptId === right.attemptId &&
-    left.ordinal === right.ordinal && sameFence(left.fence, right.fence);
-}
-
 function sameIntent(left: ToolInvocationIntent, right: ToolInvocationIntent): boolean {
   const keys = (entry: ToolInvocationIntent) => [
     entry.invocationId, entry.idempotencyKey, entry.occurrence.namespace, entry.occurrence.nodeId,
@@ -48,7 +44,7 @@ function sameIntent(left: ToolInvocationIntent, right: ToolInvocationIntent): bo
     entry.argumentsHash, entry.argumentHashAlgorithm, entry.proposal?.modelCallId, entry.proposal?.proposalId,
     entry.resource?.id, entry.resource?.region, toolResourceMembersKey(entry.resource), entry.connectorId, entry.effect, entry.maxAttempts
   ];
-  return JSON.stringify(keys(left)) === JSON.stringify(keys(right));
+  return (left.effect === "read-only" || left.checkpointId === right.checkpointId) && JSON.stringify(keys(left)) === JSON.stringify(keys(right));
 }
 
 function operationalEvidence(value: ToolOutcomeEvidence): ToolOutcomeEvidence {
@@ -61,24 +57,32 @@ function sameEvidence(a: ToolOutcomeEvidence, b: ToolOutcomeEvidence): boolean {
   return JSON.stringify(operationalEvidence(a)) === JSON.stringify(operationalEvidence(b));
 }
 
+function conflictsWithEvidence(known: ToolOutcomeEvidence | null | undefined, proposed: ToolOutcomeEvidence): boolean {
+  return !!known && known.effect !== "unknown" && proposed.effect !== "unknown" &&
+    (known.effect !== proposed.effect || ("code" in known && "code" in proposed && known.code !== proposed.code) ||
+      (known.externalRef !== undefined && proposed.externalRef !== undefined && known.externalRef !== proposed.externalRef));
+}
+
 /** The owning execution repository supplies synchronous reads and commit fences. */
 export class InMemoryToolInvocationRepository implements ToolInvocationRepository {
   private readonly executions = new Map<string, Accounting>();
 
   constructor(private readonly deps: {
-    activity?(id:string,type:"tool-admitted"|"tool-succeeded"|"tool-failed"|"tool-outcome-unknown",at:string,ordinal:number):void;
+    activity?(id:string,type:"write-proposed"|"tool-admitted"|"tool-succeeded"|"tool-failed"|"tool-outcome-unknown",at:string,ordinal:number):void;
+    writeOutcome?(record: ToolInvocationRecord): void;
     execution(scope: CheckpointScope): ExecutionRecord | null;
     advance(authority: ToolInvocationAuthority): Advance;
     checkpointHead(scope: CheckpointScope, namespace: string): string | null;
     /** Only isolated, network-free test fixtures can elect to model synthetic write effects. */
     syntheticWriteEffects?: boolean;
+    registeredWrite?: (intent: ToolInvocationIntent) => boolean;
   }) {}
 
   admissionStart(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, operationKey: string,
     tool: ToolInvocationIntent["tool"], resource: ToolInvocationIntent["resource"], hash: string): number | null {
     const entry = this.entry(authority.scope, receipt.invocationId);
     const attempt = entry?.record.attempts.at(-1);
-    if (!entry || !attempt || entry.record.status !== "running" || entry.record.effect !== "read-only" ||
+    if (!entry || !attempt || entry.record.status !== "running" || (entry.record.effect !== "read-only" && !this.supportedWrite(entry.record)) ||
         entry.record.tool.id !== tool.id || entry.record.tool.version !== tool.version ||
         entry.record.resource?.id !== resource?.id || entry.record.resource?.region !== resource?.region ||
         JSON.stringify(toolResourceMembersKey(entry.record.resource)) !== JSON.stringify(toolResourceMembersKey(resource)) ||
@@ -128,6 +132,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const created: ToolInvocationRecord = { ...record, status: "pending", revision: 1, attempts: [], createdAt: at, updatedAt: at };
     account.entries.set(intent.invocationId, { record: created, resultRef: null, late: new Map() });
     this.executions.set(execution.id, account);
+    if (this.supportedWrite(created)) this.deps.activity?.(execution.id,"write-proposed",at,intent.occurrence.ordinal);
     return { status: "created", record: structuredClone(created) };
   }
 
@@ -162,7 +167,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     if (record.status === "succeeded") return { status: "invalid_transition" };
     const decision = this.recoveryDecision(authority.scope, record, this.budget(execution));
     if (decision !== "pending" && decision !== "retryable") return { status: decision };
-    if (record.effect !== "read-only" && !this.deps.syntheticWriteEffects) return { status: "effect_disabled" };
+    if (record.effect !== "read-only" && !this.supportedWrite(record) && !this.deps.syntheticWriteEffects) return { status: "effect_disabled" };
     const ordinal = record.attempts.length + 1;
     const revision = record.revision + 1;
     if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(account.attempts + 1)) return { status: "revision_exhausted" };
@@ -180,6 +185,30 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return { status: "admitted", receipt: structuredClone(receipt), idempotencyKey: record.idempotencyKey, revision };
   }
 
+  reconcileWrite(authority: ToolInvocationAuthority, { binding: b, receipt }: ConsumedWriteOperation, revision: number,
+    outcome: ToolAttemptOutcome, current: (time: number) => boolean, publish: () => void) {
+    const entry = this.entry(authority.scope,b.invocationId);
+    if (!entry || outcome.effect !== "completed" && outcome.effect !== "not-executed") return false;
+    const r = entry.record, attempt = r.attempts.at(-1);
+    if (!this.supportedWrite(r) || r.status !== "outcome-unknown" || r.revision !== revision || !Number.isSafeInteger(revision + 1) ||
+        !attempt || !sameReceipt(attempt, receipt) || attempt.attemptId !== b.attemptId || attempt.evidence?.effect !== "unknown" ||
+        r.tool.id !== b.tool.id || r.tool.version !== b.tool.version || r.idempotencyKey !== b.operationKey ||
+        r.argumentsHash !== b.argumentHash || r.connectorId !== b.connectorId || r.resource?.id !== b.projectId ||
+        r.simulationGeneration !== b.generation || r.executionId !== b.executionId || r.workspaceId !== b.workspaceId ||
+        r.organisationId !== b.organisationId || r.checkpointId !== this.deps.checkpointHead(authority.scope,r.occurrence.namespace)) return false;
+    const checked = this.deps.advance(authority);
+    if ("status" in checked || !current(checked.time) || entry.record !== r ||
+        conflictsWithEvidence(attempt.evidence, outcome) || conflictsWithEvidence(entry.late.get(attempt.attemptId), outcome)) return false;
+    const at = new Date(checked.time).toISOString();
+    publish();
+    entry.resultRef = outcome.effect === "completed" ? outcome.resultRef : null;
+    entry.record = {...r, revision:revision+1, status:outcome.effect === "completed" ? "succeeded" : "failed", updatedAt:at,
+      attempts:[...r.attempts.slice(0,-1),{...attempt,completedAt:at,evidence:operationalEvidence(outcome)}]};
+    this.notifyWriteOutcome(entry.record);
+    this.deps.activity?.(r.executionId,outcome.effect === "completed" ? "tool-succeeded" : "tool-failed",at,attempt.ordinal);
+    return true;
+  }
+
   async recordOutcome(authority: ToolInvocationAuthority, receipt: ToolAttemptReceipt, expectedRevision: number,
     outcome: ToolAttemptOutcome): ReturnType<ToolInvocationRepository["recordOutcome"]> {
     const entry = this.entry(authority.scope, receipt.invocationId);
@@ -194,6 +223,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     if (attempt.evidence) return sameEvidence(attempt.evidence, evidence) && entry.resultRef === resultRef ? "unchanged" : "conflict";
     if (record.revision !== expectedRevision) return "stale_revision";
     if (record.status !== "running" || record.attempts.at(-1) !== attempt) return "invalid_transition";
+    if (isJiraCreate(record.tool) && conflictsWithEvidence(entry.late.get(attempt.attemptId), evidence)) return "conflict";
     if (!Number.isSafeInteger(record.revision + 1)) return "revision_exhausted";
     const at = new Date(checked.time).toISOString();
     entry.record = {
@@ -204,6 +234,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       }]
     };
     entry.resultRef = resultRef;
+    this.notifyWriteOutcome(entry.record);
     this.deps.activity?.(record.executionId, outcome.effect === "completed" ? "tool-succeeded" : outcome.effect === "unknown" ? "tool-outcome-unknown" : "tool-failed", at, receipt.ordinal);
     return "recorded";
   }
@@ -227,6 +258,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       if ("status" in abandoned) return abandoned;
       record = abandoned.record;
       entry.record = record;
+      this.notifyWriteOutcome(record);
       this.deps.activity?.(record.executionId,"tool-outcome-unknown",record.updatedAt,record.attempts.length);
     }
     return {
@@ -246,10 +278,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     for (const observation of [attempt.evidence, previous]) {
       if (!observation || observation.effect === "unknown") continue;
       if (evidence.effect === "unknown") return "unchanged";
-      if (observation.effect !== evidence.effect ||
-          ("code" in observation && "code" in evidence && observation.code !== evidence.code) ||
-          (observation.externalRef !== undefined && evidence.externalRef !== undefined &&
-            observation.externalRef !== evidence.externalRef)) return "conflict";
+      if (conflictsWithEvidence(observation, evidence)) return "conflict";
     }
     if (previous && (evidence.effect === "unknown" || (previous.effect !== "unknown" &&
         (evidence.externalRef === undefined || previous.externalRef === evidence.externalRef)))) return "unchanged";
@@ -294,6 +323,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return () => {
       for (const { entry, record } of updates) {
         entry.record = record;
+        this.notifyWriteOutcome(record);
         this.deps.activity?.(executionId,"tool-outcome-unknown",record.updatedAt,record.attempts.length);
       }
     };
@@ -305,6 +335,15 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
           (record.status === "pending" || record.status === "running" || record.status === "outcome-unknown")) return true;
     }
     return false;
+  }
+
+  private supportedWrite(intent: ToolInvocationIntent) {
+    return isJiraCreate(intent.tool) && intent.effect === jiraCreate.effect && intent.maxAttempts === 1 &&
+      !!this.deps.registeredWrite?.(intent);
+  }
+
+  private notifyWriteOutcome(record: ToolInvocationRecord) {
+    if (isJiraCreate(record.tool)) this.deps.writeOutcome?.(record);
   }
 
   private entry(scope: CheckpointScope, invocationId: string): Entry | undefined {

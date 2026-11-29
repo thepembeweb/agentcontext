@@ -91,6 +91,10 @@ limit is 1 MiB. Browser mock cookies and state are only a simulation; the
 simulated backend uses HTTP-only session cookies and a local identity file.
 Browser mock ownership persistence lasts only until the page is reloaded.
 
+### M4.4 synthetic Jira Tasks
+
+Both transports expose the strict Jira Task start input, informed approval preview and `getJiraTaskResult` read. Fastify returns the independently approved, observed issue to its initiating principal under current access. Browser mock has no registered write provider and declines the start. The shared HTTP test covers CSRF, identity, workspace scope, a premature result read, independent resolution and the synthetic provider identity. [Execution and evidence](milestone-4/m4.04-safe-write-execution.md) · [Shared HTTP tests](../apps/api/src/server.test.ts)
+
 ### M4.3 approval interruption and resumption
 
 Start, waiting summary, eligible approval list/detail, resolution, cancellation, history, events and protected result reads use the shared authenticated contracts. Only simulated Fastify runs the compiled graph and issues governed reads. The mock project continues to label its replay; the native Playwright cases run in simulated mode. An execution stream carries safe status and event names. Reading the operation preview requires a separate authorised detail request. [Integration and failure matrix](milestone-4/m4.03-approval-interruption-resumption.md) · [Browser journeys](../apps/web/tests/approval-resumption.spec.ts)

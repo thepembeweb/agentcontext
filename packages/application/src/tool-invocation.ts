@@ -1,6 +1,6 @@
 import { canonicalJson, sha256, type ToolDefinition } from "@agentcontext/domain";
 import {
-  toolArgumentsHashAlgorithm, toolResourceMembersKey, type ToolOccurrence, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
+  toolArgumentsHashAlgorithm, toolOperationKey, type ToolOccurrence, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
   type ToolInvocationInput, type ToolInvocationIntent, type ToolOutcomeEvidence
 } from "@agentcontext/domain/execution";
 import type { AuthorisationWriteProof, CompositionRepository } from "@agentcontext/ports";
@@ -72,8 +72,7 @@ export function executionToolLedger(deps: {
     if ((connectorId && !connector) || (resource && [resource, ...(resource.members ?? [])].some(row =>
       !connector?.resourceIds.includes(row.id) || (row.region !== undefined && !connector.regions?.includes(row.region))))) return "invalid";
     const [invocationId, argumentsHash] = await Promise.all([invocationFor(input.occurrence), sha256(canonicalArguments)]);
-    const idempotencyKey = await sha256(JSON.stringify(["agentcontext-operation-v1", invocationId,
-      binding.tool.id, binding.tool.version, connectorId, resource?.id, resource?.region, argumentsHash, ...(resource?.members ? [toolResourceMembersKey(resource)] : [])]));
+    const idempotencyKey = await toolOperationKey(invocationId,binding.tool,connectorId,resource,argumentsHash);
     return {
       invocationId, idempotencyKey, occurrence: input.occurrence, checkpointId: input.checkpointId, tool: binding.tool,
       argumentsHash, argumentHashAlgorithm: toolArgumentsHashAlgorithm,

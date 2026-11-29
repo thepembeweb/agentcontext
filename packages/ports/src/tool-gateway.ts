@@ -19,10 +19,23 @@ export interface ToolAdapterRequest {
   readonly inventory: readonly VerifiedToolResource[];
 }
 export interface ReadToolAdapter {
+  readonly kind?: "read";
   readonly id: string;
   readonly capability: string;
   /** Preparation may await local work. Only the returned operation may issue the protected effect. */
   prepare(request: ToolAdapterRequest, signal: AbortSignal): Promise<(timeoutMs: number, signal: AbortSignal) => Promise<unknown>>;
+}
+export interface ProviderWriteAdapter {
+  readonly kind: "write";
+  readonly guarantee: "provider-idempotent";
+  readonly id: string;
+  readonly capability: string;
+  prepareWrite(binding: import("@agentcontext/domain").WriteOperationBinding, args: ModelJsonObject, signal: AbortSignal):
+    Promise<(timeoutMs: number, signal: AbortSignal) => Promise<unknown>>;
+  /** Read the exact operation. Missing or unavailable evidence is inconclusive. */
+  reconcile(binding: import("@agentcontext/domain").WriteOperationBinding): import("@agentcontext/domain").WriteObservation;
+  confirmsAbsence(binding: import("@agentcontext/domain").WriteOperationBinding): boolean;
+  confirms(binding: import("@agentcontext/domain").WriteOperationBinding, effect: unknown): effect is import("@agentcontext/domain").JiraEffect;
 }
 export interface ExecutableTool {
   readonly tool: VersionedReference;
