@@ -69,6 +69,7 @@ export class ExecutionCancellationRegistry {
 
 interface ExecutionServiceDependencies {
   readonly traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
+  readonly evaluationOperations?: (e: ExecutionRecord, ledger: import("@agentcontext/domain/execution").TrajectoryLedger) => import("@agentcontext/domain").EvaluationOperations;
   readonly trajectoryLedger?: (e: ExecutionRecord) => import("@agentcontext/domain/execution").TrajectoryLedger | null;
   readonly traceAuthority?: (e: ExecutionRecord, window: Pick<import("@agentcontext/domain/execution").TraceWindow, "authorities" | "available" | "lost">) => Promise<(time: number) => boolean>;
   readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
@@ -326,6 +327,7 @@ export class ExecutionService {
     const window = this.deps.traces?.page(e, sequence);
     if (!window) throw new ExecutionConflictError("Trace page unavailable");
     const ledger = captureLedger ? this.deps.trajectoryLedger?.(e) : undefined;
+    const operations = ledger && this.deps.evaluationOperations?.(e, ledger);
     if (!window.authoritiesComplete) throw new ExecutionNotFoundError();
     const bindings = await this.deps.connectorGovernance.bindings(actor, ws, e.compositionSnapshot.connectorBindings);
     const content = await this.contentGuard(actor, e);
@@ -337,10 +339,14 @@ export class ExecutionService {
       catch { return false; }
     };
     if (!current()) throw new ExecutionNotFoundError();
-    return { e, traceId, window, ledger, current };
+    return { e, traceId, window, ledger, operations, current };
   }
 
-  private traceCompleteness(window: import("@agentcontext/domain/execution").TraceWindow, e: ExecutionRecord) {
+  async trajectoryDisclosure(actor: RequestActor, ws: string, id: string, session: () => boolean) {
+    return (await this.prepareTrace(actor, ws, id, undefined, session)).current;
+  }
+
+  private traceCompleteness(window: import("@agentcontext/domain/execution").TraceWindow, e: ExecutionRecord): import("@agentcontext/domain").EvaluationWindow["completeness"] {
     return !window.available ? "unavailable" : window.floor > 0 ? "truncated" : window.lost ? "partial" :
       e.terminalOutcome ? "retained" : "in-progress";
   }
@@ -370,7 +376,10 @@ export class ExecutionService {
       status: e.status, revision: e.revision, completedAt: e.completedAt, terminalStatus: e.terminalOutcome?.status ?? null,
       failureCode: e.terminalOutcome?.status === "failed" ? e.terminalOutcome.code : null,
       budget: e.budget, retainedCounts: window.retainedCounts, ledger };
-    return { read: async (cursor?: string) => {
+    return { current: captured.current, operations: () => {
+      if (!captured.current()) throw new ExecutionNotFoundError();
+      return structuredClone(captured.operations);
+    }, read: async (cursor?: string) => {
       const after = cursor === undefined ? floor : Number(cursor.slice(cursor.lastIndexOf("/") + 1));
       if (cursor !== undefined && (cursor !== snapshotId + "/" + after || !Number.isSafeInteger(after) ||
           after <= floor || after >= head || (after - floor) % traceLimits.page !== 0)) {

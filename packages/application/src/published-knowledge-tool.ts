@@ -42,6 +42,19 @@ function projectCitation(citation: KnowledgeCitation, length: 1200 | 2400, title
   return safeContent(title === undefined ? projected : [title, projected], guardrailLimits.messageBytes) ? projected : null;
 }
 
+/** Exact historical publication read. Its proof remains required at every derived disclosure. */
+export async function readScopedPublication(deps: PublishedKnowledgeDependencies, execution: ExecutionRecord, pointer: Pointer) {
+  const { actor, permits } = selection(execution, false);
+  if (!permits(pointer.workspaceId, pointer.documentId, pointer.collectionId)) throw new ToolGatewayError("RESOURCE_SCOPE");
+  const proof = await deps.knowledge.citationReadProof(actor, pointer.workspaceId, pointer.documentId);
+  const citation = await deps.retrieval.getCitation(actor, pointer.workspaceId, pointer.documentId, pointer.revisionId, pointer.chunkId);
+  if (citation.collectionId !== pointer.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
+  const projected = projectCitation(citation, 2400);
+  if (!projected) throw new ToolGatewayError("OUTPUT_WITHHELD");
+  const source = deps.sourceGuard(citation);
+  return { excerpt: projected.excerpt, current: (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical") };
+}
+
 export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencies,
   registration: Omit<ProtectedKnowledgeTool, "read" | "authorise">, decode: Operation & {
     citations(value: ModelJson): KnowledgeCitation[];
@@ -51,14 +64,8 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
     ...(decode.kind === "exact" && {
       approvalCitation: decode.pointer,
       async approvalCitationGuard(e: ExecutionRecord, pointer: Pointer, reviewer: boolean) {
-        const { actor, permits } = selection(e, false);
-        if (!permits(pointer.workspaceId, pointer.documentId, pointer.collectionId) || (!reviewer && !decode.discovered(e, pointer))) throw new ToolGatewayError("RESOURCE_SCOPE");
-        const citation = await deps.retrieval.getCitation(actor, pointer.workspaceId, pointer.documentId, pointer.revisionId, pointer.chunkId);
-        if (citation.collectionId !== pointer.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
-        if (!projectCitation(citation, 2400)) throw new ToolGatewayError("OUTPUT_WITHHELD");
-        const proof = await deps.knowledge.citationReadProof(actor, pointer.workspaceId, pointer.documentId);
-        const source = deps.sourceGuard(citation);
-        return (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical");
+        if (!reviewer && !decode.discovered(e, pointer)) throw new ToolGatewayError("RESOURCE_SCOPE");
+        return (await readScopedPublication(deps, e, pointer)).current;
       }
     }),
     async read(execution, args, withheld) {

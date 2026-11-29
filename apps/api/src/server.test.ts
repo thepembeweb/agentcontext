@@ -99,7 +99,7 @@ function url(operation: Operation, id = "workspace-platform", agentId = "agent-l
     .replace(":sourceId", encodeURIComponent(sourceId)).replace(":jobId", encodeURIComponent(jobId))
     .replace(":sessionId", encodeURIComponent(sessionId)).replace(":reviewId", encodeURIComponent(reviewId))
     .replace(":publicationId", encodeURIComponent(publicationId)).replace(":revisionId", encodeURIComponent(revisionId))
-    .replace(":executionId", encodeURIComponent(executionId))
+    .replace(":executionId", encodeURIComponent(executionId)).replace(":evaluationId", encodeURIComponent(executionId)).replace(":candidateId", encodeURIComponent(datasetId))
     .replace(":chunkId", encodeURIComponent(chunkId)).replace(":datasetId", encodeURIComponent(datasetId)) + query;
 }
 
@@ -524,6 +524,28 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("readRunEvents",409,{...own,query:"?after="+run.simulationGeneration+".99999."+run.id});
       const fetchPage=async(after?:string)=>apiContract.readRunEvents.responses[200].parse(await check("readRunEvents",200,{...own,...(after && {query:"?after="+after})})).data;
       await expect.poll(async()=>(await fetchPage()).run.status).toBe("succeeded");
+      if (kind === "knowledgeQuestion") {
+        const dataset = { name: "HTTP retrospective", description: "", cases: [{ id: "case", name: "Terminal run", referenceExecutionId: run.id,
+          referenceAnswer: null, assertions: [{ id: "terminal", required: true, rule: { kind: "terminal", status: "succeeded" } }], harmonicMetrics: [] }] };
+        const body = JSON.stringify(dataset);
+        await check("createAgentDataset", 403, { cookie: member.cookie, body });
+        const saved = apiContract.createAgentDataset.responses[201].parse(await check("createAgentDataset", 201, { ...member, body })).data;
+        const datasetId = saved.id;
+        await check("listAgentDatasets", 200, member);
+        await check("createAgentDatasetVersion", 201, { ...member, datasetId, body: JSON.stringify({ ...dataset, expectedVersion: 1 }) });
+        await check("listAgentDatasetVersions", 200, { ...member, datasetId });
+        const submission = { datasetId, datasetVersion: 1, caseId: "case", executionId: run.id, idempotencyKey: "http" };
+        const evaluated = apiContract.submitAgentEvaluation.responses[201].parse(await check("submitAgentEvaluation", 201,
+          { ...member, body: JSON.stringify(submission) })).data;
+        expect(evaluated).toMatchObject({ verdict: "pass", window: { mode: mode === "mock" ? "browser-replay" : "simulated-graph" } });
+        await check("listAgentEvaluations", 200, member);
+        await check("getAgentEvaluation", 200, { ...member, executionId: evaluated.id });
+        await check("getAgentEvaluation", 401, { executionId: evaluated.id });
+        const compare = { ...member, executionId: evaluated.id, datasetId: evaluated.id };
+        expect(await check("compareAgentEvaluations", 200, compare)).toMatchObject({ data: { mode: "repeatability", compatible: true, changes: [] } });
+        expect(await check("compareAgentEvaluations", 200, { ...compare, query: "?mode=candidate" })).toMatchObject({ data: { mode: "candidate", compatible: true } });
+        await check("compareAgentEvaluations", 400, { ...compare, query: "?mode=other" });
+      }
       const first=await fetchPage();
       let page=first;
       const events=[...page.events];
@@ -536,6 +558,20 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(await check("cancelAgentRun",200,{...own,body:"{}"})).toMatchObject({data:{status:"succeeded"}});
       expect(await check("listAgentRuns",200,other)).toMatchObject({data:{runs:[]}});
       expect(await check("listAgentRuns",200,member)).toMatchObject({data:{runs:[{id:run.id,profileVersion:run.profileVersion}]}});
+      if (kind === "knowledgeQuestion") {
+        const [evaluation] = apiContract.listAgentEvaluations.responses[200].parse(await check("listAgentEvaluations", 200, member)).data;
+        const schema = apiContract.getAgentEvaluation.responses[200], parse = schema.parse.bind(schema);
+        const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
+          const prepared = parse(...args);
+          timestamp = new Date(Date.parse(timestamp) + 86400_000 * 30).toISOString();
+          return prepared;
+        });
+        try {
+          const reply = await check("getAgentEvaluation", 401, { ...member, executionId: evaluation!.id });
+          expect(JSON.stringify(reply)).not.toContain("verdict");
+          expect(boundary).toHaveBeenCalledOnce();
+        } finally { boundary.mockRestore(); }
+      }
     });
 
     it("onboards, verifies, shares and revokes simulated AWS in both transport modes", async () => {
@@ -592,6 +628,7 @@ for (const mode of ["mock", "simulated"] as const) {
 
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
+        "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
         "listWorkspaces", "createWorkspace", "getWorkspace", "updateWorkspace", "archiveWorkspace",
         "listMembers", "addMember", "updateMember", "removeMember",

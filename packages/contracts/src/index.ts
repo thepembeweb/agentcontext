@@ -1,6 +1,8 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+export * from "./agent-evaluation";
+import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
 import { JiraTaskResultDto } from "./jira-write";
 import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
 import { TracePageDto, TraceCursorDto } from "./execution-trace";
@@ -138,6 +140,26 @@ const connectorGovernanceContract = c.router({
     responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Revoke one personal credential grant" },
   revokeConnectorCredential: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/revoke", pathParams: ConnectorParams, body: ConnectorRevisionInput,
     responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Retire the current personal credential version" }
+});
+
+const agentEvaluationParams = WorkspaceParams.extend({ evaluationId: AgentEvalSubmitDto.shape.executionId });
+const agentEvaluationContract = c.router({
+  listAgentDatasets: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/datasets", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: z.array(AgentDatasetDto).max(128) }).strict(), ...knowledgeErrors }, summary: "List eligible agent evaluation datasets" },
+  createAgentDataset: { method: "POST", path: "/api/v1/workspaces/:id/agent-evaluations/datasets", pathParams: WorkspaceParams, body: AgentDatasetInputDto,
+    responses: { 201: z.object({ data: AgentDatasetDto }).strict(), ...knowledgeErrors }, summary: "Create a retrospective agent evaluation dataset" },
+  listAgentDatasetVersions: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/datasets/:datasetId/versions", pathParams: EvaluationDatasetVersionParams,
+    responses: { 200: z.object({ data: z.array(AgentDatasetDto).max(128) }).strict(), ...knowledgeErrors }, summary: "Inspect immutable eligible dataset versions" },
+  createAgentDatasetVersion: { method: "POST", path: "/api/v1/workspaces/:id/agent-evaluations/datasets/:datasetId/versions", pathParams: EvaluationDatasetVersionParams, body: AgentDatasetVersionInputDto,
+    responses: { 201: z.object({ data: AgentDatasetDto }).strict(), ...knowledgeErrors }, summary: "Append an immutable agent dataset version" },
+  submitAgentEvaluation: { method: "POST", path: "/api/v1/workspaces/:id/agent-evaluations/runs", pathParams: WorkspaceParams, body: AgentEvalSubmitDto,
+    responses: { 201: z.object({ data: AgentEvalRunDto }).strict(), ...knowledgeErrors }, summary: "Evaluate an eligible terminal execution" },
+  listAgentEvaluations: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/runs", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: z.array(AgentEvalRunDto).max(256) }).strict(), ...knowledgeErrors }, summary: "List eligible historical agent evaluations" },
+  getAgentEvaluation: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/runs/:evaluationId", pathParams: agentEvaluationParams,
+    responses: { 200: z.object({ data: AgentEvalRunDto }).strict(), ...knowledgeErrors }, summary: "Inspect a protected agent evaluation" },
+  compareAgentEvaluations: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/runs/:evaluationId/compare/:candidateId", pathParams: agentEvaluationParams.extend({ candidateId: AgentEvalSubmitDto.shape.executionId }),
+    query: AgentComparisonQuery, responses: { 200: z.object({ data: AgentComparisonDto }).strict(), ...knowledgeErrors }, summary: "Compare two eligible agent evaluations" }
 });
 
 const publicationContract = c.router({
@@ -825,7 +847,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...agentEvaluationContract,
   ...connectorGovernanceContract,
   ...runsContract,
   ...managementContract,

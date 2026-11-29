@@ -28,6 +28,15 @@ export class SyntheticJira implements ProviderWriteAdapter {
   readonly kind = "write";
   private readonly operations = new Map<string, RecordValue>();
   private readonly issues = new Map<string, { input: JiraIssueInput; effect: JiraEffect }>();
+  private readonly executionEntries = new Map<string, number>();
+  /** Provider-local counts for one workspace and generation. Overflow withholds the count. */
+  evaluationCounts(scope: import("@agentcontext/domain/execution").TraceScope) {
+    if (!this.generationCurrent() || scope.workspaceId !== this.scope.workspaceId || scope.organisationId !== this.scope.organisationId ||
+        scope.simulationGeneration !== this.scope.generation) return null;
+    let effects = 0;
+    for (const { effect } of this.issues.values()) if (effect.binding.executionId === scope.id) effects++;
+    return { entries: this.executionEntries.get(scope.id) ?? (this.executionEntries.size < 4096 ? 0 : null), effects };
+  }
   private version = 0;
   private shared = true;
   private enabled = true;
@@ -67,6 +76,9 @@ export class SyntheticJira implements ProviderWriteAdapter {
     return async (_timeout: number, active: AbortSignal) => {
       if (!this.scoped(b) || signal.aborted || active.aborted || !this.enabled || !this.shared) throw new Error("Synthetic Jira unavailable");
       this.counters.entries++;
+      if (this.executionEntries.has(b.executionId) || this.executionEntries.size < 4096) {
+        this.executionEntries.set(b.executionId, (this.executionEntries.get(b.executionId) ?? 0) + 1);
+      }
       safeTraceObserver(this.event, this.traceLost)(b, "write-entered");
       const previous = this.operations.get(b.operationKey);
       if (previous) {

@@ -23,6 +23,8 @@ export type AuditAction =
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"
   | "refinery:create" | "refinery:answer" | "refinery:assess" | "refinery:generate" | "refinery:edit" | "refinery:review" | "refinery:convert" | "refinery:cancel"
+  | "agent-evaluation:dataset" | "agent-evaluation:version" | "agent-evaluation:submit" | "agent-evaluation:complete"
+  | "agent-evaluation:processing" | "agent-evaluation:compare" | "agent-evaluation:access"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`
@@ -55,7 +57,7 @@ export interface AuditInput {
     previousOrganisationRole?: OrganisationRole; organisationRole?: OrganisationRole;
     previousStatus?: UserStatus; status?: UserStatus;
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
-    approvalRevision?: number; requesterId?: string;
+    evaluatorVersion?: 1 | 2; approvalRevision?: number; requesterId?: string;
     policyStage?: PolicyAuditStage; policyReason?: ToolPolicyDecision["reason"]; policyEvaluatedAt?: number;
     operationKey?: string; approvalId?: string; effectId?: string;
     invocationId?: string; attemptId?: string; toolVersion?: number; policyEpoch?: number; policyRevision?: number; policyId?: string; policyEffect?: ToolPolicyEffect; toolId?: string;
@@ -164,6 +166,7 @@ export class AuditService {
       if (!/^[a-zA-Z0-9_.:-]{1,128}$/u.test(input.metadata.datasetId)) throw new Error("Invalid evaluation audit dataset");
       metadata.datasetId = input.metadata.datasetId;
     }
+    if (input.metadata?.evaluatorVersion === 1 || input.metadata?.evaluatorVersion === 2) metadata.evaluatorVersion = input.metadata.evaluatorVersion;
     if (input.metadata?.datasetVersion !== undefined) {
       if (!Number.isSafeInteger(input.metadata.datasetVersion) || input.metadata.datasetVersion < 1) throw new Error("Invalid evaluation audit version");
       metadata.datasetVersion = input.metadata.datasetVersion;

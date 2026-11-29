@@ -1,3 +1,4 @@
+import { AgentDatasetInputDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, type AgentComparisonQuery } from "@agentcontext/contracts";
 import {consumeRunStream, RunAccessLost} from "./execution-stream";
 export {RunAccessLost} from "./execution-stream";
 import {RunStartDto,type RunPage} from "@agentcontext/contracts";
@@ -185,6 +186,46 @@ export class AgentContextApiClient {
     const response = await this.client.getKnowledgeFreshness({ params: { id } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return KnowledgeFreshnessResponse.parse(response.body).data;
+  }
+  async listAgentDatasets(id: string, signal?: AbortSignal) {
+    const response = await this.client.listAgentDatasets({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createAgentDataset(id: string, input: z.infer<typeof AgentDatasetInputDto>, signal?: AbortSignal) {
+    const response = await this.client.createAgentDataset({ params: { id }, body: input, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listAgentDatasetVersions(id: string, datasetId: string, signal?: AbortSignal) {
+    const response = await this.client.listAgentDatasetVersions({ params: { id, datasetId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createAgentDatasetVersion(id: string, datasetId: string, input: z.infer<typeof AgentDatasetVersionInputDto>, signal?: AbortSignal) {
+    const response = await this.client.createAgentDatasetVersion({ params: { id, datasetId }, body: input, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async submitAgentEvaluation(id: string, input: z.infer<typeof AgentEvalSubmitDto>, signal?: AbortSignal) {
+    const response = await this.client.submitAgentEvaluation({ params: { id }, body: input, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listAgentEvaluations(id: string, signal?: AbortSignal) {
+    const response = await this.client.listAgentEvaluations({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getAgentEvaluation(id: string, evaluationId: string, signal?: AbortSignal) {
+    const response = await this.client.getAgentEvaluation({ params: { id, evaluationId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async compareAgentEvaluations(id: string, evaluationId: string, candidateId: string, signal?: AbortSignal, mode?: z.infer<typeof AgentComparisonQuery>["mode"]) {
+    const response = await this.client.compareAgentEvaluations({ params: { id, evaluationId, candidateId }, query: { mode }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
   }
   async listEvaluationDatasets(id: string) {
     const response = await this.client.listEvaluationDatasets({ params: { id } });

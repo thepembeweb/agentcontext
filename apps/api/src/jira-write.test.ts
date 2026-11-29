@@ -1,3 +1,4 @@
+import { golden, jira, required } from "./agent-evaluation-fixture";
 import { trace, trajectory } from "./trace-test-fixture";
 import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
 import { afterEach, expect, it, vi } from "vitest";
@@ -189,6 +190,15 @@ it.each(["no policy", "allow-only", "explicit deny"] as const)("fails closed und
   await f.process(); expect((await f.inspect())?.terminalOutcome).toMatchObject({ code: "TOOL_POLICY_DENIED" });
   expect((await f.state.approvals.list(owner, workspace, current)).data).toEqual([]);
   expect(f.state.jira!.createdIssues()).toHaveLength(0);
+  if (mode === "explicit deny") {
+    const assertions = [required("denied-issue", { kind: "denied-before-issue", tool: jira })];
+    await expect(golden(f, assertions)).rejects.toThrow();
+    const deny = (await f.state.toolPolicies.list(owner, workspace, current)).data.find(p => p.name === mode)!;
+    await f.state.toolPolicies.retire(owner, workspace, deny.id, deny.revision, current);
+    const g = await golden(f, assertions);
+    expect((await g.submit()).data.results[0]?.verdict).toBe("pass");
+    expect(f.state.jira!.counters).toMatchObject({ entries: 0, creations: 0, replays: 0 });
+  }
 });
 
 it("preserves an unknown write without a provider lookup when the organisation prohibits Jira", async () => {
@@ -803,6 +813,11 @@ it("pins the original unknown outcome while a throwing recorder loses late Jira 
   const ref = await approve(f); await f.process();
   const original = await f.inspect(), receipt = f.state.approvals.consumedWrite(f.record, ref.invocationId)!.receipt;
   const capture = () => f.state.executionService.captureTrajectory(owner, workspace, f.record.id, current);
+  const g = await golden(f, [required("original", { kind: "original-effect", tool: jira, effect: "unknown" }),
+    required("late", { kind: "late-effect", tool: jira, effect: "completed" }),
+    required("confirmed", { kind: "measure", measure: "jiraEffects", min: 1, max: 1 })]);
+  const unresolved = (await g.submit()).data;
+  expect(unresolved.results.map(r => r.verdict)).toEqual(["pass", "indeterminate", "indeterminate"]);
   const earlier = await capture(), first = (await earlier.read())();
   expect(first.header).toMatchObject({ status: "failed", failureCode: "TOOL_OUTCOME_UNKNOWN",
     ledger: { entries: [{ attemptId: receipt.attemptId, originalEffect: "unknown", lateEffect: null }] } });
@@ -814,6 +829,12 @@ it("pins the original unknown outcome while a throwing recorder loses late Jira 
   unavailable = false;
   await clock.elapse(f, 25);
   const subsequent = (await (await capture()).read())();
+  const confirmed = (await g.submit("after-reconciliation")).data;
+  expect(confirmed.results.map(r => r.verdict)).toEqual(["pass", "pass", "pass"]);
+  expect(confirmed.results.find(r => r.id === "late")?.evidence).toEqual([receipt.attemptId]);
+  expect(confirmed.window.snapshotId).not.toBe(unresolved.window.snapshotId);
+  expect(confirmed.window.status).toBe("failed");
+  expect((await g.engine.get(owner, workspace, unresolved.id, current)).data).toEqual(unresolved);
   expect(subsequent.header).toMatchObject({ status: "failed", revision: first.header.revision, budget: first.header.budget,
     observationLoss: true, completeness: "partial", ledger: { entries: [{ attemptId: receipt.attemptId, originalEffect: "unknown", lateEffect: "completed" }] } });
   expect((await earlier.read())()).toEqual(first);
