@@ -127,6 +127,42 @@
                         "minLength": 1,
                         "maxLength": 128
                       },
+                      "jiraTask": {
+                        "type": "object",
+                        "properties": {
+                          "question": {
+                            "type": "string",
+                            "enum": [
+                              "Create a follow-up task for the checkout investigation."
+                            ]
+                          }
+                        },
+                        "required": [
+                          "question"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "agentProfileId",
+                      "idempotencyKey",
+                      "jiraTask"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "agentProfileId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "idempotencyKey": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
                       "knowledgeQuestion": {
                         "type": "object",
                         "properties": {
@@ -339,7 +375,8 @@
                           "type": "string",
                           "enum": [
                             "investigation",
-                            "knowledgeQuestion"
+                            "knowledgeQuestion",
+                            "jiraTask"
                           ]
                         },
                         "failureCode": {
@@ -365,6 +402,7 @@
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
                             "TOOL_OUTCOME_UNKNOWN",
+                            "WRITE_CONFIRMED_ABSENT",
                             "TOOL_RETRY_EXHAUSTED",
                             "TOOL_TIMEOUT",
                             "TOOL_ACCESS_DENIED",
@@ -976,7 +1014,8 @@
                                 "type": "string",
                                 "enum": [
                                   "investigation",
-                                  "knowledgeQuestion"
+                                  "knowledgeQuestion",
+                                  "jiraTask"
                                 ]
                               },
                               "failureCode": {
@@ -1002,6 +1041,7 @@
                                   "MODEL_INCOMPLETE",
                                   "TOOL_BUDGET_EXHAUSTED",
                                   "TOOL_OUTCOME_UNKNOWN",
+                                  "WRITE_CONFIRMED_ABSENT",
                                   "TOOL_RETRY_EXHAUSTED",
                                   "TOOL_TIMEOUT",
                                   "TOOL_ACCESS_DENIED",
@@ -1638,7 +1678,8 @@
                               "type": "string",
                               "enum": [
                                 "investigation",
-                                "knowledgeQuestion"
+                                "knowledgeQuestion",
+                                "jiraTask"
                               ]
                             },
                             "failureCode": {
@@ -1664,6 +1705,7 @@
                                 "MODEL_INCOMPLETE",
                                 "TOOL_BUDGET_EXHAUSTED",
                                 "TOOL_OUTCOME_UNKNOWN",
+                                "WRITE_CONFIRMED_ABSENT",
                                 "TOOL_RETRY_EXHAUSTED",
                                 "TOOL_TIMEOUT",
                                 "TOOL_ACCESS_DENIED",
@@ -1743,6 +1785,13 @@
                                   "approval-consumed",
                                   "resume-queued",
                                   "resumed",
+                                  "write-proposed",
+                                  "write-entered",
+                                  "write-confirmed",
+                                  "write-reconciliation-attempted",
+                                  "write-reconciliation-confirmed",
+                                  "write-reconciliation-absent",
+                                  "write-reconciliation-unresolved",
                                   "waiting-tool",
                                   "succeeded",
                                   "failed",
@@ -1795,6 +1844,478 @@
                         "reset",
                         "floor",
                         "more"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "413",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "415",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspaces/{id}/agent-executions/{executionId}/jira-task": {
+      "get": {
+        "summary": "Read the initiating principal’s confirmed synthetic issue under current authority",
+        "tags": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "executionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "operationId": "getJiraTaskResult",
+        "responses": {
+          "200": {
+            "description": "200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "jira-task"
+                          ]
+                        },
+                        "executionId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                        },
+                        "reconciled": {
+                          "type": "boolean"
+                        },
+                        "issue": {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "synthetic-jira"
+                              ]
+                            },
+                            "projectId": {
+                              "type": "string",
+                              "maxLength": 32
+                            },
+                            "projectKey": {
+                              "type": "string",
+                              "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                            },
+                            "issueType": {
+                              "type": "string",
+                              "enum": [
+                                "Task"
+                              ]
+                            },
+                            "issueId": {
+                              "type": "string",
+                              "pattern": "^synthetic-jira-issue-[1-9][0-9]{0,14}$"
+                            },
+                            "issueKey": {
+                              "type": "string",
+                              "maxLength": 40
+                            },
+                            "createdAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "required": [
+                            "provider",
+                            "projectId",
+                            "projectKey",
+                            "issueType",
+                            "issueId",
+                            "issueKey",
+                            "createdAt"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "executionId",
+                        "reconciled",
+                        "issue"
                       ],
                       "additionalProperties": false
                     }
@@ -2275,6 +2796,21 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1200
+                            }
+                          },
+                          "required": [
+                            "question"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "question": {
+                              "type": "string",
+                              "enum": [
+                                "Create a follow-up task for the checkout investigation."
+                              ]
                             }
                           },
                           "required": [
@@ -2871,7 +3407,8 @@
                           "type": "string",
                           "enum": [
                             "investigation",
-                            "knowledgeQuestion"
+                            "knowledgeQuestion",
+                            "jiraTask"
                           ]
                         },
                         "failureCode": {
@@ -2897,6 +3434,7 @@
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
                             "TOOL_OUTCOME_UNKNOWN",
+                            "WRITE_CONFIRMED_ABSENT",
                             "TOOL_RETRY_EXHAUSTED",
                             "TOOL_TIMEOUT",
                             "TOOL_ACCESS_DENIED",
@@ -3834,6 +4372,61 @@
                             "propertyName": "operation"
                           },
                           "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira-create-issue@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "projectKey": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                    },
+                                    "summary": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 600
+                                    }
+                                  },
+                                  "required": [
+                                    "projectKey",
+                                    "summary",
+                                    "description"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "issueType": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Task"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "synthetic-jira"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters",
+                                "issueType",
+                                "provider"
+                              ],
+                              "additionalProperties": false
+                            },
                             {
                               "type": "object",
                               "properties": {
@@ -4985,6 +5578,61 @@
                             "propertyName": "operation"
                           },
                           "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira-create-issue@1"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "projectKey": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                    },
+                                    "summary": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 600
+                                    }
+                                  },
+                                  "required": [
+                                    "projectKey",
+                                    "summary",
+                                    "description"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "issueType": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Task"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "synthetic-jira"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters",
+                                "issueType",
+                                "provider"
+                              ],
+                              "additionalProperties": false
+                            },
                             {
                               "type": "object",
                               "properties": {
@@ -6212,6 +6860,40 @@
                                   "kind": {
                                     "type": "string",
                                     "enum": [
+                                      "jira-project"
+                                    ]
+                                  },
+                                  "connectorId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                  },
+                                  "projectKey": {
+                                    "type": "string",
+                                    "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                  },
+                                  "capability": {
+                                    "type": "string",
+                                    "enum": [
+                                      "jira:issue:create"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "connectorId",
+                                  "projectKey",
+                                  "capability"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
                                       "resource"
                                     ]
                                   },
@@ -6937,6 +7619,40 @@
                           "kind": {
                             "type": "string",
                             "enum": [
+                              "jira-project"
+                            ]
+                          },
+                          "connectorId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                          },
+                          "projectKey": {
+                            "type": "string",
+                            "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                          },
+                          "capability": {
+                            "type": "string",
+                            "enum": [
+                              "jira:issue:create"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "connectorId",
+                          "projectKey",
+                          "capability"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
                               "resource"
                             ]
                           },
@@ -7227,6 +7943,40 @@
                               "required": [
                                 "kind",
                                 "connectorId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira-project"
+                                  ]
+                                },
+                                "connectorId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                },
+                                "projectKey": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                },
+                                "capability": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira:issue:create"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "connectorId",
+                                "projectKey",
+                                "capability"
                               ],
                               "additionalProperties": false
                             },
@@ -8866,6 +9616,40 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
+                                  "jira-project"
+                                ]
+                              },
+                              "connectorId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                              },
+                              "projectKey": {
+                                "type": "string",
+                                "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                              },
+                              "capability": {
+                                "type": "string",
+                                "enum": [
+                                  "jira:issue:create"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "connectorId",
+                              "projectKey",
+                              "capability"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
                                   "resource"
                                 ]
                               },
@@ -9163,6 +9947,40 @@
                               "required": [
                                 "kind",
                                 "connectorId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira-project"
+                                  ]
+                                },
+                                "connectorId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                },
+                                "projectKey": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                },
+                                "capability": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira:issue:create"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "connectorId",
+                                "projectKey",
+                                "capability"
                               ],
                               "additionalProperties": false
                             },
@@ -86923,7 +87741,8 @@
                             "explicit-resource-denial",
                             "indexing-failure",
                             "lambda-investigation",
-                            "knowledge-assistant"
+                            "knowledge-assistant",
+                            "jira-follow-up"
                           ]
                         },
                         "scenarios": {
@@ -86943,7 +87762,8 @@
                                   "explicit-resource-denial",
                                   "indexing-failure",
                                   "lambda-investigation",
-                                  "knowledge-assistant"
+                                  "knowledge-assistant",
+                                  "jira-follow-up"
                                 ]
                               },
                               "name": {
@@ -87806,6 +88626,7 @@
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
                             "TOOL_OUTCOME_UNKNOWN",
+                            "WRITE_CONFIRMED_ABSENT",
                             "TOOL_RETRY_EXHAUSTED",
                             "TOOL_TIMEOUT",
                             "TOOL_ACCESS_DENIED",
@@ -89414,6 +90235,7 @@
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
                             "TOOL_OUTCOME_UNKNOWN",
+                            "WRITE_CONFIRMED_ABSENT",
                             "TOOL_RETRY_EXHAUSTED",
                             "TOOL_TIMEOUT",
                             "TOOL_ACCESS_DENIED",

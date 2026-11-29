@@ -25,6 +25,8 @@ export function latch() {
 
 export async function fixture(options: {
   approvals?: boolean;
+  jira?: boolean;
+  jiraFaults?: import("@agentcontext/adapters-mock/execution").JiraFaults;
   question?: string;
   investigation?: import("@agentcontext/contracts/investigation").InvestigationInput;
   profile?: string; first?: Scenario; restricted?: boolean; principal?: string; toolGrant?: boolean; grantDuration?: number; normalEntry?: boolean; recursionCeiling?: number; limits?: Partial<RequestedExecutionLimits>;
@@ -59,6 +61,7 @@ export async function fixture(options: {
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
     syntheticMetricsAdapter: adapter,
+    ...(options.jiraFaults && {jiraFaults:options.jiraFaults}),
     ...(options.lambdaData && { syntheticLambdaData: options.lambdaData }),
     clock, hasher, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
     executionScheduler: scheduler, executionLeaseDurationMs: 100,
@@ -67,16 +70,17 @@ export async function fixture(options: {
     executionHandlerFactory: (catalog, tools, approvalService) => {
       modelCatalog = catalog;
       const approvals = options.approvals ? approvalService : undefined;
-      const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler, approvals) :
+      const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler, approvals,options.barrier) :
         new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
       return { execute: (run) => { runs.push(run); return handler.execute(run); } };
     }
   });
+  if (options.jira) await runtime.load("jira-follow-up");
   if (options.question) await runtime.load("knowledge-assistant");
   if (options.investigation) await runtime.load("lambda-investigation");
   const state = runtime.state;
   const actor = { ...owner, principalId: options.principal ?? (options.restricted ? "user-jordan" : owner.principalId) };
-  const agentProfileId = options.profile ?? (options.question ? knowledge : investigator);
+  const agentProfileId = options.profile ?? (options.jira ? "agent-checkout-follow-up" : options.question ? knowledge : investigator);
   if (agentProfileId === knowledge && !options.question) {
     await state.identity.seedAgent({ id: knowledge, workspaceId: workspace, name: "Synthetic knowledge fixture", archetype: "knowledge", status: "active" });
   }
@@ -105,7 +109,7 @@ export async function fixture(options: {
     effect: "allow", actions: ["tool:execute"], expiresAt: options.grantDuration ? new Date(clock.now().getTime() + options.grantDuration).toISOString() : null
   });
   await options.configure?.(state, ms => { elapsed += ms; });
-  const record = await state.executionService.create(actor, workspace, { agentProfileId, ...(options.question && {knowledgeQuestion:{question:options.question}}), ...(options.investigation && { investigation: options.investigation }) });
+  const record = await state.executionService.create(actor, workspace, { agentProfileId, ...(options.jira && {jiraTask:{question:"Create a follow-up task for the checkout investigation."}}), ...(options.question && {knowledgeQuestion:{question:options.question}}), ...(options.investigation && { investigation: options.investigation }) });
   const scope = { executionId: record.id, workspaceId: workspace, organisationId: owner.organisationId,
     simulationGeneration: record.simulationGeneration };
   // Malformed projections are injected only by fault tests, outside the normal management and runtime APIs.

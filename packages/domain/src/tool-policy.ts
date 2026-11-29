@@ -1,3 +1,4 @@
+import { isJiraCreate, jiraProjectId } from "./jira-write";
 import type { AwsCapability, AwsRegion } from "./aws-connector";
 import type { VersionedReference } from "./agent-composition";
 import type { WorkspaceRole } from "./identity";
@@ -13,7 +14,7 @@ export interface ToolPolicyInput {
   subject: { kind: "members" } | { kind: "user"; userId: string } | { kind: "role"; role: WorkspaceRole };
   tool: { kind: "family"; id: string } | ({ kind: "exact" } & VersionedReference);
   agentProfileId: string | null;
-  scope: { kind: "any" } | { kind: "connector"; connectorId: string } |
+  scope: { kind: "jira-project"; connectorId: string; projectKey: string; capability: "jira:issue:create" } | { kind: "any" } | { kind: "connector"; connectorId: string } |
     { kind: "resource"; connectorId: string; resourceId: string; region: AwsRegion; capability: AwsCapability };
   approval?: { minimumRole: WorkspaceRole; lifetimeMs: number } | undefined;
   effect: ToolPolicyEffect;
@@ -71,6 +72,8 @@ export function evaluateToolPolicies(context: ToolPolicyContext, policies: reado
         tool.id !== context.tool.id || (tool.kind === "exact" && tool.version !== context.tool.version) ||
         (subject.kind === "role" && subject.role !== context.role) || (subject.kind === "user" && subject.userId !== context.principalId)) continue;
     if (scope.kind !== "any" && scope.connectorId !== context.connectorId) continue;
+    if (scope.kind === "jira-project" && (context.capability !== scope.capability ||
+        context.resource?.id !== jiraProjectId(scope.projectKey) || context.resource.region !== undefined || context.resource.members)) continue;
     if (scope.kind === "resource") {
       const matches = (row: ToolResourceIdentity) => row.id === scope.resourceId && row.region === scope.region;
       if (scope.capability !== context.capability || !context.resource ||
@@ -91,6 +94,7 @@ export function evaluateToolPolicies(context: ToolPolicyContext, policies: reado
     }
   }
   applicable.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  if (isJiraCreate(context.tool) && effect === "allow") effect = "deny";
   return { context, epoch, evaluatedAt: time, validUntil, applicable, governing, effect, reason: effect === "deny" ? "TOOL_POLICY_DENIED" :
     effect === "approval-required" ? "TOOL_APPROVAL_REQUIRED" : applicable.length ? "POLICY_ALLOWED" : "NO_MATCH" };
 }

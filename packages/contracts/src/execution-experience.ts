@@ -2,6 +2,7 @@ import { z } from "zod";
 import { executionActivity, executionCursor, executionReplayLimit } from "@agentcontext/domain/execution";
 import { ExecutionRecordDto, ExecutionFailureCodeDto, CreateExecutionInputDto } from "./execution";
 import { InvestigationInputDto } from "./investigation";
+import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 
 export { executionCursor } from "@agentcontext/domain/execution";
@@ -39,7 +40,7 @@ export const RunSummaryDto = ExecutionRecordDto.innerType()
   })
   .extend({
     profileVersion: sequence.positive(),
-    kind: z.enum(["investigation", "knowledgeQuestion"]),
+    kind: z.enum(["investigation", "knowledgeQuestion","jiraTask"]),
     failureCode: ExecutionFailureCodeDto.nullable()
   })
   .strict();
@@ -65,9 +66,10 @@ export const RunPageDto = z
     "Invalid execution replay page"
   );
 export const RunStartDto = z.union([
-  CreateExecutionInputDto.omit({ knowledgeQuestion: true }).required({ investigation: true, idempotencyKey: true }),
-  CreateExecutionInputDto.omit({ investigation: true }).required({ knowledgeQuestion: true, idempotencyKey: true })
+  CreateExecutionInputDto.omit({ knowledgeQuestion: true, jiraTask:true }).required({ investigation: true, idempotencyKey: true }),
+  CreateExecutionInputDto.omit({ investigation:true, knowledgeQuestion:true }).required({jiraTask:true,idempotencyKey:true}),
+  CreateExecutionInputDto.omit({ investigation: true, jiraTask:true }).required({ knowledgeQuestion: true, idempotencyKey: true })
 ]);
-export const RunInputDto = z.union([InvestigationInputDto, KnowledgeQuestionDto]);
+export const RunInputDto = z.union([InvestigationInputDto, KnowledgeQuestionDto,JiraTaskRequestDto]);
 export type RunPage = z.infer<typeof RunPageDto>;
 export type RunSummary = z.infer<typeof RunSummaryDto>;

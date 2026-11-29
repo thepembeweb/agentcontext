@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AgentContextApiClient } from "@agentcontext/api-client";
+import { JiraTaskRequestDto } from "@agentcontext/contracts/jira-write";
 import { RunStartDto, type RunSummary } from "@agentcontext/contracts";
 import { OperationReview } from "./operation-review";
 import { RunInspector } from "./run-inspector";
@@ -25,7 +26,7 @@ function Composer({
   client: AgentContextApiClient;
   ws: string;
   id: string;
-  kind: "knowledge" | "investigator";
+  kind: "knowledge" | "investigator" | "workflow";
   targets: { region: string; resource: string }[];
   started: (r: RunSummary) => void;
 }) {
@@ -61,7 +62,7 @@ function Composer({
     function windowAt(i: number) {
       return windows[i] || windows[i + 1] ? { start: utc(windows[i]), end: utc(windows[i + 1]) } : undefined;
     }
-    const input =
+    const input = kind === "workflow" ? {jiraTask:{question:JiraTaskRequestDto.shape.question.value}} :
       kind === "knowledge"
         ? { knowledgeQuestion: { question } }
         : {
@@ -98,6 +99,10 @@ function Composer({
       setBusy(false);
     }
   }
+  if (kind === "workflow") return <form className="card stack" onSubmit={submit}>
+    <h3>Checkout investigation follow-up</h3><p>Request an independent review before creating a Task in the synthetic Jira project.</p>
+    {error && <p role="alert">{error}</p>}<button disabled={busy}>Propose checkout Task</button>
+  </form>;
   return (
     <form className="card stack" onSubmit={submit}>
       <h3>Ask a question</h3>
@@ -242,7 +247,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
                 {rows.data.runs.map((r) => (
                   <li key={r.id}>
                     <button className="quiet" onClick={() => setRun(r)}>
-                      {r.kind === "investigation" ? "Lambda Insights" : "Knowledge Assistant"} · v{r.profileVersion} ·{" "}
+                      {r.kind === "jiraTask" ? "Checkout follow-up" : r.kind === "investigation" ? "Lambda Insights" : "Knowledge Assistant"} · v{r.profileVersion} ·{" "}
                       {r.status} · {r.createdAt}
                     </button>
                   </li>
@@ -292,7 +297,8 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
               </>
             )}
           </article>
-          {d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator") && (
+          {d?.archetype === "workflow" && mode === "mock" && <p>Creating a synthetic Jira Task requires simulated server mode.</p>}
+          {d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator" || (d.archetype === "workflow" && mode === "simulated")) && (
             <Composer
               key={selected}
               client={client}

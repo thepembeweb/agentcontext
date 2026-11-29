@@ -22,6 +22,8 @@ export interface ExecutionGraphAccess {
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
     resource: ToolInvocationInput["resource"], argumentsHash: string): { firstAdmissionMs: number; nowMs: number };
+  reconcileWrite?(binding: import("@agentcontext/domain").WriteOperationBinding, revision: number, evidence: ToolAttemptOutcome,
+    current: (time: number) => boolean, publish: () => void): boolean;
   checkResult(invocationId: string, resultRef: string, result?: import("./tool-gateway").ProtectedToolResult): void;
   budget(): ExecutionBudgetSnapshot;
   checkpoint(id?: string): ExecutionCheckpoint | null;
@@ -39,6 +41,7 @@ export interface ToolGatewayContext {
 }
 
 export interface ToolGateway {
+  reconcile?(context: ToolGatewayContext, invocationId: string, revision: number): Promise<boolean>;
   selectResource(context: ToolGatewayContext, tool: VersionedReference, args: ModelJsonObject): Promise<ToolInvocationInput["resource"]>;
   supports(tool: ToolDefinition): boolean;
   eligible(context: ToolGatewayContext, tool: VersionedReference, targets?: readonly import("@agentcontext/domain/execution").ToolResourceIdentity[]): Promise<boolean>;

@@ -26,6 +26,7 @@ export type AuditAction =
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`
   | "tool-policy:retire" | "tool-policy:create" | "tool-policy:update" | "tool-policy:disable" | "tool-policy:enable"
+  | "tool:write" | "tool:reconcile"
   | "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve";
 
 export const policyAuditStages = ["preparation", "issue", "publication", "consumption"] as const;
@@ -55,6 +56,7 @@ export interface AuditInput {
     datasetId?: string; datasetVersion?: number; executionStatus?: ExecutionStatus; correlationId?: string;
     approvalRevision?: number; requesterId?: string;
     policyStage?: PolicyAuditStage; policyReason?: ToolPolicyDecision["reason"]; policyEvaluatedAt?: number;
+    operationKey?: string; approvalId?: string; effectId?: string;
     invocationId?: string; attemptId?: string; toolVersion?: number; policyEpoch?: number; policyRevision?: number; policyId?: string; policyEffect?: ToolPolicyEffect; toolId?: string;
   };
 }
@@ -164,6 +166,18 @@ export class AuditService {
     if (input.metadata?.executionStatus !== undefined) {
       if (!ExecutionStatuses.some((status) => status === input.metadata?.executionStatus)) throw new Error("Invalid execution audit status");
       metadata.executionStatus = input.metadata.executionStatus;
+    }
+    if (input.metadata?.effectId !== undefined) {
+      if (!/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u.test(input.metadata.effectId)) throw new Error("Invalid synthetic effect reference");
+      metadata.effectId = input.metadata.effectId;
+    }
+    if (input.metadata?.operationKey !== undefined) {
+      if (!/^[a-f0-9]{64}$/u.test(input.metadata.operationKey)) throw new Error("Invalid provider operation key");
+      metadata.operationKey = input.metadata.operationKey;
+    }
+    if (input.metadata?.approvalId !== undefined) {
+      if (!/^[a-zA-Z0-9_.:-]{1,128}$/u.test(input.metadata.approvalId)) throw new Error("Invalid approval identity");
+      metadata.approvalId = input.metadata.approvalId;
     }
     for (const key of ["invocationId", "attemptId"] as const) {
       const value = input.metadata?.[key];

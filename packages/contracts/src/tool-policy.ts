@@ -1,3 +1,4 @@
+import { JiraProjectKeyDto } from "./jira-write";
 import { z } from "zod";
 import { WorkspaceRoles, awsReadCapabilities, toolPolicyEffects } from "@agentcontext/domain";
 import { AwsResourceScopeDto } from "./aws-connector";
@@ -20,6 +21,7 @@ const policyInput = z.object({
   scope: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("any") }).strict(),
     z.object({ kind: z.literal("connector"), connectorId: id }).strict(),
+    z.object({ kind: z.literal("jira-project"), connectorId: id, projectKey: JiraProjectKeyDto, capability: z.literal("jira:issue:create") }).strict(),
     z.object({ kind: z.literal("resource"), connectorId: id, resourceId: AwsResourceScopeDto.shape.providerResourceId,
       region: AwsResourceScopeDto.shape.region, capability: z.enum(awsReadCapabilities) }).strict()
   ]),

@@ -14,7 +14,7 @@ export async function logout(page: Page) {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 }
-export async function loadScenario(page: Page, scenario: "knowledge-assistant" | "lambda-investigation" | "healthy") {
+export async function loadScenario(page: Page, scenario: "jira-follow-up" | "knowledge-assistant" | "lambda-investigation" | "healthy") {
   await logout(page);
   await login(page, "olivia");
   await navigate(page, "Demo environment");

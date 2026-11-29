@@ -209,7 +209,10 @@ export function RunInspector({
         {notice && <p>{notice}</p>}
         {run.failureCode && (
           <p role="alert">
-            Execution failed · {run.failureCode}. Review current configuration and access before starting again.
+            Execution failed · {run.failureCode}. {run.kind === "jiraTask" && run.failureCode === "TOOL_OUTCOME_UNKNOWN" ?
+              "The synthetic Jira effect could not be confirmed. Review the original operation before proposing another Task." :
+              run.failureCode === "WRITE_CONFIRMED_ABSENT" ? "Simulated Jira confirmed that the original operation created no Task." :
+              "Review current configuration and access before starting again."}
           </p>
         )}
         {run.status === "waiting-human" && <p>Awaiting an independent decision. The proposed tool is paused. Review its status in Executions.</p>}

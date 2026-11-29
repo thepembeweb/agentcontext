@@ -37,6 +37,7 @@ interface Dependencies {
   validator: CompositionValidator;
   knowledge: KnowledgeService;
   aws: AwsConnectorService;
+  jiraProjects?(ws: string, connector: string): Promise<readonly string[]>;
   workspaces: WorkspaceDirectory;
   audit: AuditService;
   clock: Clock;
@@ -275,6 +276,12 @@ export class AgentManagementService {
     const connectors = composition.connectorBindings.length ? await this.d.aws.discover(a.actor, a.ws) : [];
     let connectorReady = true;
     for (const binding of composition.connectorBindings) {
+      if (binding.requiredCapabilities.includes("jira:issue:create")) {
+        const shared = await this.d.jiraProjects?.(a.ws,binding.connectorId) ?? [];
+        if (binding.mode !== "managed" || binding.regions || binding.requiredCapabilities.length !== 1 ||
+            !binding.resourceIds.every(id => shared.includes(id)) || !await a.allow("connector:read",resource(a.ws,"connector",binding.connectorId))) connectorReady = false;
+        continue;
+      }
       const connector = connectors.find((c) => c.id === binding.connectorId && c.mode === binding.mode);
       const rows =
         connector?.resources.filter(

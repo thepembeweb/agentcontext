@@ -3,6 +3,8 @@ import { SyntheticMetricsAdapter, syntheticCheckoutResource } from "@agentcontex
 import { ToolArgumentsDto, CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 
+import { jiraRegistration } from "./jira-task";
+import type { SyntheticJira } from "@agentcontext/adapters-mock/execution";
 import { approvalPreview } from "./approval-preview";
 import { SyntheticMetricsEnvelopeDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { LambdaDataProvider } from "@agentcontext/ports";
@@ -22,8 +24,8 @@ export const metricsRegistration = {
     return { synthetic, p95Ms, minutes };
   }
 } satisfies ExecutableTool;
-export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs" | "approvalPreview"> & { knowledge?: readonly ProtectedKnowledgeTool[] }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider) {
+export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs" | "approvalPreview"> & { knowledge?: readonly ProtectedKnowledgeTool[] }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider, jira?: SyntheticJira) {
   const { registrations, adapters } = lambdaExecutables(data);
-  return new ProtectedToolGateway({ ...deps, approvalPreview, registry: new ToolRegistry([metricsRegistration, ...registrations], [adapter, ...adapters], modelFixtureSchemas, deps.knowledge),
+  return new ProtectedToolGateway({ ...deps, approvalPreview, registry: new ToolRegistry([metricsRegistration, ...registrations, ...(jira ? [jiraRegistration] : [])], [adapter, ...adapters, ...(jira ? [jira] : [])], modelFixtureSchemas, deps.knowledge),
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto } });
 }

@@ -1,4 +1,4 @@
-import { maxWorkspaceToolPolicies, type ToolPermissionPolicy, type ToolPolicyInput, type ToolDefinition } from "@agentcontext/domain";
+import { isJiraCreate, jiraProjectId, maxWorkspaceToolPolicies, type ToolPermissionPolicy, type ToolPolicyInput, type ToolDefinition } from "@agentcontext/domain";
 import type { AccountRepository, AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, ManagementRepository,
   MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
@@ -16,6 +16,7 @@ interface Dependencies {
   memberships: MembershipRepository;
   iam: AuthorisationService;
   aws: AwsConnectorService;
+  jiraProjects?(ws: string, connector: string): Promise<readonly string[]>;
   audit: AuditService;
   ids: IdGenerator;
   clock: Clock;
@@ -64,6 +65,11 @@ export class ToolPolicyManagement {
         if (profile?.organisationId !== actor.organisationId || !await allow("agent", profile.id)) return false;
       }
       if (scope.kind === "any") return true;
+      if (scope.kind === "jira-project" || (scope.kind === "connector" && versions.every(t => t.connectorRequirement?.providerId === "jira"))) {
+        if (!versions.every(t => isJiraCreate(t)) || !await allow("connector",scope.connectorId)) return false;
+        const projects = await this.d.jiraProjects?.(ws,scope.connectorId) ?? [];
+        return scope.kind === "connector" ? projects.length > 0 : projects.includes(jiraProjectId(scope.projectKey));
+      }
       if (!versions.every(t => t.connectorRequirement?.providerId === "aws" &&
           (scope.kind === "connector" || t.connectorRequirement.capabilities.includes(scope.capability)))) return false;
       if (!await allow("connector", scope.connectorId)) return false;

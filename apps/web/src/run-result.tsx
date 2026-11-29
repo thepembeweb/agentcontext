@@ -1,8 +1,9 @@
 import type { InvestigationReport } from "@agentcontext/contracts/investigation";
 import type { KnowledgeAnswer } from "@agentcontext/contracts/knowledge-assistant";
-type Result = InvestigationReport | KnowledgeAnswer;
+type Result = InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
 type Citation = KnowledgeAnswer["evidence"][number]["citation"];
 export function citations(result: Result) {
+  if (result.kind === "jira-task") return [];
   return result.kind === "knowledge-answer"
     ? result.evidence.map((e) => ({ id: e.id, citation: e.citation }))
     : result.citations.map((e) => ({ id: e.evidence, citation: e.citation }));
@@ -103,6 +104,9 @@ export function RunResult({
   inspect: (id: string) => void;
   citation: Citation | null;
 }) {
+  if (result.kind === "jira-task") return <article className="card run-result">
+    <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> · {result.issue.projectKey} · {result.issue.issueType}</p>
+    <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} · {result.issue.createdAt}</p></article>;
   return (
     <article className="card run-result">
       <h3>{result.kind === "knowledge-answer" ? "Knowledge answer" : "Investigation report"}</h3>

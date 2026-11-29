@@ -15,6 +15,7 @@ export const defaultApprovalRule = { minimumRole: "owner", lifetimeMs: 300_000 }
 export type ApprovalCitation = Pick<KnowledgeCitation, "workspaceId" | "collectionId" | "documentId" | "revisionId" | "chunkId">;
 type LambdaTarget = Pick<LambdaResource, "resourceId" | "region">;
 export type ApprovalPreview =
+  | { operation: "jira-create-issue@1"; parameters: import("./jira-write").JiraIssueInput; issueType: "Task"; provider: "synthetic-jira" }
   | { operation: "lambda-list@2"; parameters: { region?: AwsRegion | undefined } }
   | { operation: "lambda-config@2"; parameters: LambdaTarget }
   | { operation: "lambda-metrics@1"; parameters: { functionName: string; minutes: number } }
@@ -25,6 +26,7 @@ export type ApprovalPreview =
   | { operation: "exact-citation@2"; citation: ApprovalCitation };
 
 export const approvalDescriptions = {
+  "jira-create-issue@1": "Create one Task in the displayed synthetic Jira project.",
   "lambda-list@2": "List eligible Lambda functions in the requested inventory scope.",
   "lambda-config@2": "Inspect configuration metadata for the selected Lambda function.",
   "lambda-metrics@1": "Read the selected function’s synthetic p95 latency for the requested minutes.",

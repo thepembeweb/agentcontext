@@ -1,3 +1,4 @@
+import { isJiraCreate, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
 import { ApprovalConsumptionCommittedError, canonicalJson, sha256, type ToolPolicyDecision, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError, maxInventoryScope, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import { ToolGatewayError, type ToolRejection } from "@agentcontext/domain/tool-gateway";
@@ -23,6 +24,8 @@ function freezeJson(value: ModelJson): void {
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
+  readonly observeWrite?: (e: ExecutionRecord, receipt: ToolAttemptReceipt, evidence: import("@agentcontext/domain/execution").ToolOutcomeEvidence) => Promise<unknown>;
+  readonly writeEvent?: (binding: WriteOperationBinding, type: import("@agentcontext/domain").WriteActivity, effectId?: string) => void;
   readonly approvals: () => import("@agentcontext/ports").RuntimeApprovals;
   readonly approvalPreview: (tool: VersionedReference, args: ModelJsonObject) => import("@agentcontext/domain").ApprovalPreview;
   readonly catalog: { readTool(tool: VersionedReference): ToolDefinition | null; toolAccessRevision(): number };
@@ -95,7 +98,7 @@ export class ProtectedToolGateway implements ToolGateway {
       }
       throw new ToolGatewayError("UNKNOWN_TOOL");
     }
-    if (raw.sideEffect !== "read-only" || raw.capabilities.includes("external-write")) throw new ToolGatewayError("WRITE_DISABLED");
+    if (!isJiraCreate(raw) && (raw.sideEffect !== "read-only" || raw.capabilities.includes("external-write"))) throw new ToolGatewayError("WRITE_DISABLED");
     const parsed = this.deps.codecs.definition.safeParse(raw);
     if (!parsed.success || !sameToolVersion(parsed.data, tool)) throw new ToolGatewayError("UNSUPPORTED_VERSION");
     return parsed.data;
@@ -220,6 +223,9 @@ export class ProtectedToolGateway implements ToolGateway {
     const approvalId = request.approvalId;
     let issued = false, adapterReturned = false, responseAccepted = false, acknowledgementLost = false;
     let deadline: ModelDeadline | undefined;
+    const write = isJiraCreate(request.tool);
+    let writeBinding: WriteOperationBinding | undefined;
+    let confirmedRef: string | undefined;
     let interrupted = false;
     let receipt = request.receipt;
     let stage: PolicyAuditStage = "preparation";
@@ -263,6 +269,12 @@ export class ProtectedToolGateway implements ToolGateway {
       const inventory = Object.freeze((resource?.members ?? []).map(row => Object.freeze(allowed.resolve(row))));
       const adapterRequest = external && resource && allowed.connectorId ? Object.freeze({ arguments: args, resource, capability: external.entry.capability,
         connectorId: allowed.connectorId, attemptId: receipt.attemptId, operationKey: idempotencyKey, observedAt: e.createdAt, inventory }) : null;
+      if (external?.adapter.kind === "write") {
+        if (!approvalId || !resource || !allowed.connectorId) throw new ToolGatewayError("TOOL_APPROVAL_REQUIRED");
+        writeBinding = {provider:"synthetic-jira",organisationId:e.organisationId,workspaceId:e.workspaceId,generation:e.simulationGeneration,
+          executionId:e.id,connectorId:allowed.connectorId,projectId:resource.id,invocationId:receipt.invocationId,
+          operationKey:idempotencyKey,argumentHash:hash,tool,approvalId,attemptId:receipt.attemptId};
+      }
       const policy = this.policy(e, allowed, def, resource, hash, receipt.invocationId, receipt.attemptId);
       let evidenceCurrent: ((time: number) => boolean) | undefined;
       const verify = (boundary: PolicyAuditStage, publication?: typeof allowed) => {
@@ -286,7 +298,7 @@ export class ProtectedToolGateway implements ToolGateway {
       };
       verify("preparation");
       const issue = internal ? () => internal.read(e, args) : external && adapterRequest ?
-        await timer.run(() => external.adapter.prepare(adapterRequest, timer.signal)) : null;
+        await timer.run(() => external.adapter.kind === "write" ? external.adapter.prepareWrite(writeBinding!,args,timer.signal) : external.adapter.prepare(adapterRequest, timer.signal)) : null;
       if (!issue) throw new ToolGatewayError("RESOURCE_SCOPE");
       await timer.run(() => this.audit(e, "tool:dispatch", "success", tool, "ALLOWED", receipt, "preparation", decision));
       const raw = await timer.run(async () => {
@@ -298,7 +310,7 @@ export class ProtectedToolGateway implements ToolGateway {
           try {
             response = issue(timeoutMs, timer.signal).then(async value => {
               adapterReturned = true;
-              if (interrupted || acknowledgementLost) await context.retainLate(receipt, { effect: "completed" });
+              if (!write && (interrupted || acknowledgementLost)) await context.retainLate(receipt, { effect: "completed" });
               return value;
             });
             // Observe rejection even if the enclosing consumption acknowledgement subsequently fails.
@@ -322,6 +334,10 @@ export class ProtectedToolGateway implements ToolGateway {
       if (!bounded.success || JSON.stringify(raw).length > 65_536) throw new ToolGatewayError("INVALID_OUTPUT");
       const decoded = (internal?.output ?? external!.entry.rawOutput).safeParse(bounded.data);
       if (!decoded.success) throw new ToolGatewayError("INVALID_OUTPUT");
+      if (external?.adapter.kind === "write") {
+        if (!writeBinding || !external.adapter.confirms(writeBinding,decoded.data)) throw new ToolGatewayError("INVALID_OUTPUT");
+        confirmedRef = decoded.data.issue.issueId;
+      }
       const projected = internal ? decoded : external!.output.safeParse(external!.entry.project(decoded.data, adapterRequest!));
       const value = projected.success && this.deps.codecs.bounded.safeParse(projected.data);
       if (!value || !value.success) throw new ToolGatewayError("INVALID_OUTPUT");
@@ -338,13 +354,13 @@ export class ProtectedToolGateway implements ToolGateway {
       this.deps.results.put(e, receipt.invocationId, ref, { tool, connectorId: allowed.connectorId, resource,
         ...(approvalId && { approvalId }), attemptId: receipt.attemptId, argumentHash: hash, value: value.data });
       void this.audit(e, "tool:result", "success", tool, "PUBLISHED", receipt, "publication", decision).catch(() => {});
-      return { effect: "completed", resultRef: ref };
+      return { effect: "completed", resultRef: ref, ...(confirmedRef && { externalRef: confirmedRef }) };
     } catch (failure) {
       const err = failure instanceof ApprovalConsumptionCommittedError ? failure.cause : failure;
       if (failure instanceof ApprovalConsumptionCommittedError) {
         // Local observation of callback entry is weaker than an observed adapter return.
         acknowledgementLost = true;
-        if (adapterReturned) await context.retainLate(receipt, { effect: "completed" });
+        if (!write && adapterReturned) await context.retainLate(receipt, { effect: "completed" });
       }
       interrupted = err instanceof ModelInterrupted;
       const reason: ToolRejection = err instanceof ToolGatewayError ? err.reason : err instanceof ModelInterrupted ?
@@ -352,8 +368,10 @@ export class ProtectedToolGateway implements ToolGateway {
         err instanceof GraphExecutionError ? "INVALID_RECEIPT" : issued ? "UNKNOWN_OUTCOME" : "AUDIT_UNAVAILABLE";
       // An interruption can win the deadline race even after the adapter has returned.
       // Keep observed completion separate from the interrupted attempt's publishable outcome.
-      if (interrupted && adapterReturned && !responseAccepted) await context.retainLate(receipt, { effect: "completed" });
-      const evidence: ToolAttemptOutcome = responseAccepted ? { effect: "completed-failure", code: "rejected" } :
+      if (!write && interrupted && adapterReturned && !responseAccepted) await context.retainLate(receipt, { effect: "completed" });
+      if (writeBinding) await this.observeWrite(e,receipt.invocationId);
+      const evidence: ToolAttemptOutcome = write && (issued || failure instanceof ApprovalConsumptionCommittedError) ?
+        { effect: "unknown", code: interrupted ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
       const auditReason = err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) ? err.code : reason;
@@ -362,11 +380,62 @@ export class ProtectedToolGateway implements ToolGateway {
         reason === "TOOL_POLICY_DENIED" || reason === "TOOL_APPROVAL_REQUIRED" ? decision : undefined).catch(() => {});
       if (err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) &&
           (err.code === "EXECUTION_TIMEOUT" || err.code === "EXECUTION_LEASE_LOST" || err.code === "AUTHORIZATION_REVOKED")) {
-        await context.retainLate(receipt, adapterReturned ? { effect: "completed" } : evidence);
+        await context.retainLate(receipt, !write && adapterReturned ? { effect: "completed" } : evidence);
         throw err;
       }
       throw new ToolGatewayError(reason, evidence);
     } finally { deadline?.dispose(); }
+  }
+
+  /** Operational lookup is scoped by persisted consumption, even after cancellation or revocation. */
+  async observeWrite(e: ExecutionRecord, invocationId: string) {
+    const original = this.deps.approvals().consumedWrite?.(e,invocationId);
+    if (!original) return null;
+    const {binding,receipt} = original;
+    const adapter = this.deps.registry.writeObserver(binding.tool);
+    if (!adapter) return null;
+    this.deps.writeEvent?.(binding,"write-reconciliation-attempted");
+    let observation: WriteObservation;
+    try { observation = adapter.reconcile(binding); } catch { observation = { status:"unknown" }; }
+    if (observation.status === "confirmed" && !adapter.confirms(binding,observation.effect) ||
+        observation.status === "absent" && (!adapter.confirmsAbsence(binding) || JSON.stringify(observation.binding) !== JSON.stringify(binding))) observation = {status:"unknown"};
+    this.deps.writeEvent?.(binding,observation.status === "unknown" ? "write-reconciliation-unresolved" : observation.status === "absent" ? "write-reconciliation-absent" : "write-reconciliation-confirmed",
+      observation.status === "confirmed" ? observation.effect.issue.issueId : undefined);
+    if (observation.status !== "unknown") await this.deps.observeWrite?.(e,receipt,observation.status === "confirmed" ?
+      {effect:"completed",externalRef:observation.effect.issue.issueId} : {effect:"not-executed",code:"rejected",externalRef:binding.operationKey});
+    return {binding,observation};
+  }
+
+  async reconcile(context: ToolGatewayContext, invocationId: string, revision: number) {
+    const {access} = context, e = this.deps.execution(access);
+    const observed = await this.observeWrite(e,invocationId);
+    if (!observed || observed.observation.status === "unknown") return false;
+    const {binding:b,observation} = observed, def = this.definition(b.tool), executable = this.deps.registry.resolve(def);
+    if (executable.adapter.kind !== "write") return false;
+    const allowed = await this.authority(e,def,false,this.deps.catalog.toolAccessRevision());
+    const resource = {id:b.projectId};
+    allowed.resolve(resource);
+    const evidence = await this.deps.approvals().evidence(e,invocationId,b.attemptId,b.approvalId);
+    const current = (at: number) => allowed.current(at) && evidence(at) && allowed.connectorId === b.connectorId;
+    if (!current(this.now(access))) throw new ToolGatewayError("RESULT_ACCESS");
+    if (observation.status === "absent") return access.reconcileWrite?.(b,revision,
+      {effect:"not-executed",code:"rejected",externalRef:b.operationKey},current,()=>{}) ?? false;
+    if (!executable.entry.rawOutput.safeParse(observation.effect).success) return false;
+    const validated = executable.output.safeParse({issue:observation.effect.issue,reconciled:true});
+    const value = validated.success && this.deps.codecs.bounded.safeParse(validated.data);
+    if (!value || !value.success) return false;
+    const resultRef = "tool:" + b.attemptId;
+    const prior = this.deps.results.get(e,invocationId,resultRef);
+    if (prior) {
+      const direct = this.deps.codecs.bounded.safeParse({issue:observation.effect.issue,reconciled:false});
+      if (prior.approvalId !== b.approvalId || !sameToolVersion(prior.tool,b.tool) || prior.argumentHash !== b.argumentHash ||
+          prior.connectorId !== b.connectorId || prior.attemptId !== b.attemptId || toolResourceKeyOrNull(prior.resource) !== toolResourceKeyOrNull(resource) ||
+          !direct.success || (canonicalJson(prior.value) !== canonicalJson(direct.data) && canonicalJson(prior.value) !== canonicalJson(value.data))) return false;
+    }
+    return access.reconcileWrite?.(b,revision,{effect:"completed",externalRef:observation.effect.issue.issueId,resultRef},current,() => {
+      if (!prior) this.deps.results.put(e,invocationId,resultRef,{
+        approvalId:b.approvalId,argumentHash:b.argumentHash,tool:b.tool,connectorId:b.connectorId,resource,attemptId:b.attemptId,value:value.data});
+    }) ?? false;
   }
 
   async retrieve(context: ToolGatewayContext, id: string, ref: string): Promise<ModelJson> {

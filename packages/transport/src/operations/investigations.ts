@@ -21,13 +21,15 @@ export function investigationOperations(deps: Pick<TransportDependencies, "inves
         }
       };
     };
-  const result = (kind: "investigation" | "knowledgeQuestion"): Handler => async request => {
+  const result = (kind: "investigation" | "knowledgeQuestion" | "jiraTask"): Handler => async request => {
       const { service, authentication } = await deps.investigationContext();
       const {user,current}=await authentication.observationSession(request.sessionToken ?? "");
       const params = apiContract.getInvestigationResult.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
-      return { status: 200, body: { data: await service.getResult({principalId:user.id,organisationId:user.organisationId,requestId:request.requestId}, params.data.id, params.data.executionId,kind,current) } };
+      const actor = {principalId:user.id,organisationId:user.organisationId,requestId:request.requestId};
+      const disclosure = await service.resultDisclosure(actor,params.data.id,params.data.executionId,kind,current);
+      return {status:200,sessionCurrent:current,policyCurrent:disclosure.current,body:{data:disclosure.data}};
     };
-  return {startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
+  return {getJiraTaskResult:result("jiraTask"),startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
     startKnowledgeQuestion:start(apiContract.startKnowledgeQuestion), getKnowledgeAnswer:result("knowledgeQuestion")};
 }

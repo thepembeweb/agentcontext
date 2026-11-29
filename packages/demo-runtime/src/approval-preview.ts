@@ -1,3 +1,4 @@
+import { JiraCreateInputDto } from "@agentcontext/contracts/jira-write";
 import type { ApprovalPreview, ModelJsonObject, VersionedReference } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import { LambdaConfigInputDto, LambdaListInputDto, LambdaLogsInputDto, LambdaMetricsV2InputDto } from "@agentcontext/contracts/lambda-tools";
@@ -7,6 +8,7 @@ import { KnowledgeSearchDto, CitationPointerDto } from "@agentcontext/contracts/
 /** The protected gateway has already verified the canonical hash and registry resource selection. */
 export function approvalPreview(tool: VersionedReference, args: ModelJsonObject): ApprovalPreview {
   switch (tool.id + "@" + tool.version) {
+    case "jira-create-issue@1": return { operation: "jira-create-issue@1", parameters: JiraCreateInputDto.parse(args), issueType: "Task", provider: "synthetic-jira" };
     case "lambda-list@2": {
       const { region } = LambdaListInputDto.parse(args);
       return { operation: "lambda-list@2", parameters: region ? { region } : {} };

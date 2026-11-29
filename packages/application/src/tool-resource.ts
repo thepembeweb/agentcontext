@@ -17,6 +17,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   if (!org || org.id !== execution.organisationId || org.status !== "active" ||
       !workspace || workspace.id !== execution.workspaceId || workspace.type !== "agent" || workspace.status !== "active" ||
       workspace.organisationId !== org.id || workspace.connectorAccessMode !== binding.mode) throw new ToolGatewayError("CONNECTOR_MODE");
+  if (definition.sideEffect !== "read-only" && binding.mode !== "managed") throw new ToolGatewayError("CONNECTOR_MODE");
   if (binding.mode === "independent" && !org.connectorPolicy.allowIndependentConnectors) throw new ToolGatewayError("ORGANISATION_POLICY");
   if (!connector || connector.status !== "active" || connector.id !== binding.connectorId) throw new ToolGatewayError("SHARE_UNAVAILABLE");
   if (!matchesConnectorOwner(workspace, connector.ownership)) throw new ToolGatewayError("CONNECTOR_MODE");
