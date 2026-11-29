@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   executionCheckpointFormat, type ExecutionCheckpoint, type ExecutionCheckpointInput, type ExecutionLease
 } from "@agentcontext/domain/execution";
-import type { ModelJson } from "@agentcontext/domain";
+import { credentialKey, guardrailLimits, inspectJson, type ModelJson } from "@agentcontext/domain";
 import { VersionedReferenceDto } from "./agent-composition";
 
 const id = z.string().min(1).max(128);
@@ -17,46 +17,10 @@ export const ExecutionLeaseDto = z.object({
 }).strict().refine((lease) => Date.parse(lease.acquiredAt) <= Date.parse(lease.renewedAt) &&
   Date.parse(lease.renewedAt) < Date.parse(lease.expiresAt)) satisfies z.ZodType<ExecutionLease>;
 
-const reservedKeys = new Set([
-  "authorization", "cookie", "credentials", "password", "passwd", "accesstoken", "refreshtoken",
-  "sessiontoken", "idtoken", "token", "apikey", "privatekey", "secretaccesskey", "clientsecret",
-  "secret", "proto", "constructor", "prototype"
-]);
-const containsCredentialName = (key: string) => reservedKeys.has(key.replaceAll(/[^a-z0-9]/giu, "").toLowerCase());
-
-// Inspect data descriptors so a runtime object cannot execute an accessor during decoding.
-function isCheckpointJson(input: unknown): input is ModelJson {
-  let size = 0;
-  const visiting = new Set<object>();
-  function visit(value: unknown, depth: number): boolean {
-    size += typeof value === "string" ? value.length + 1 : 1;
-    if (size > 256_000 || depth > 32) return false;
-    if (value === null || typeof value === "boolean" || typeof value === "string") return true;
-    if (typeof value === "number") return Number.isFinite(value);
-    if (typeof value !== "object" || visiting.has(value)) return false;
-    const array = Array.isArray(value);
-    const prototype = Object.getPrototypeOf(value);
-    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
-    const keys = Reflect.ownKeys(value);
-    if (array && keys.length !== value.length + 1) return false;
-    visiting.add(value);
-    for (const key of keys) {
-      if (array && key === "length") continue;
-      if (typeof key !== "string" || (array && (!/^(0|[1-9]\d*)$/u.test(key) || Number(key) >= value.length)) ||
-          (!array && containsCredentialName(key))) return false;
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      size += key.length;
-      if (!descriptor?.enumerable || !("value" in descriptor) || !visit(descriptor.value, depth + 1)) return false;
-    }
-    visiting.delete(value);
-    return true;
-  }
-  try {
-    return visit(input, 0);
-  } catch {
-    return false;
-  }
-}
+const containsCredentialName = (key: string) => credentialKey(key) ||
+  ["proto", "constructor", "prototype"].includes(key.replace(/[^a-z0-9]/giu, "").toLowerCase());
+const isCheckpointJson = (value: unknown): value is ModelJson =>
+  inspectJson(value, guardrailLimits.checkpointBytes, { credentialKeys: true }) === "allow";
 
 export const CheckpointJsonDto = z.custom<ModelJson>(isCheckpointJson, "Expected bounded JSON data without credential fields");
 export const ToolInvocationIdDto = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -77,8 +41,7 @@ function validCheckpoint(input: ExecutionCheckpointInput): boolean {
   const links = input.invocationResults ?? [];
   return new Set(links.map(({ invocationId }) => invocationId)).size === links.length &&
     isCheckpointJson([input.state, input.pendingWrites, links]) &&
-    new Set(input.pendingWrites.map(({ taskId, index }) => JSON.stringify([taskId, index]))).size === input.pendingWrites.length &&
-    JSON.stringify([input.state, input.pendingWrites, links]).length <= 256_000;
+    new Set(input.pendingWrites.map(({ taskId, index }) => JSON.stringify([taskId, index]))).size === input.pendingWrites.length;
 }
 
 export const ExecutionCheckpointInputDto = z.object(checkpointInput).strict()

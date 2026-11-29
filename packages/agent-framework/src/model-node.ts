@@ -1,5 +1,5 @@
 import type { ModelGateway } from "@agentcontext/ports";
-import { canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
+import { eligibleToolPayload, guardrailLimits, inspectJson, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { ModelRequestDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
@@ -13,7 +13,7 @@ async function requestFingerprint(request: ModelRequest): Promise<string> {
 }
 
 export async function runModelNode(run: GraphRun, model: ModelGateway, state: RuntimeGraphState,
-  tools: readonly VersionedReference[], barrier?: GraphBarrier) {
+  tools: readonly VersionedReference[], trustedSystemMessages: readonly string[], barrier?: GraphBarrier) {
   const { execution } = run;
   const turn = state.turn + 1;
   const modelCallId = "turn-" + turn;
@@ -43,7 +43,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
     result = await model.invoke(request.data, {
-      policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
+      trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
       executionDeadlineMs: deadlineMs, signal: run.signal,
       dispatchGuard: async () => {
         try {
@@ -74,6 +74,14 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     await barrier?.("after-model-commit");
   }
   const outcome = ModelResultDto.parse(result).outcome;
+  if (outcome.kind === "failure" && outcome.code === "output_withheld") throw new GraphExecutionError("OUTPUT_WITHHELD");
+  if (outcome.kind === "failure" && outcome.code === "tool_payload_blocked") throw new GraphExecutionError("TOOL_PAYLOAD_BLOCKED");
+  if (outcome.kind === "tool-calls" && outcome.calls.some(call => !eligibleToolPayload(call.tool, call.arguments))) {
+    throw new GraphExecutionError("TOOL_PAYLOAD_BLOCKED");
+  }
+  if (inspectJson(outcome, guardrailLimits.checkpointBytes, { content: true, optionalFields: true }) === "sensitive") {
+    throw new GraphExecutionError("OUTPUT_WITHHELD");
+  }
   const messages = [...state.messages];
   if (outcome.kind === "tool-calls") messages.push({ role: "assistant", toolCalls: outcome.calls,
     ...(outcome.text ? { text: outcome.text } : {}) });

@@ -1,3 +1,4 @@
+import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
 import { awsRegions, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
 import { KnowledgeCitationDto } from "./knowledge-resources";
@@ -6,7 +7,7 @@ import { ToolInvocationResultLinkDto } from "./execution-recovery";
 import { VersionedReferenceDto } from "./agent-composition";
 
 export const InvestigationInputDto = z.object({
-  question: z.string().trim().min(1).max(1200),
+  question: GuardedQuestionDto,
   resource: z.union([z.string().regex(/^[\w-]{1,64}$/u), z.string().regex(lambdaResourcePattern)]).optional(),
   region: z.enum(awsRegions).optional(), incident: LambdaWindowDto.optional(), baseline: LambdaWindowDto.optional()
 }).strict();

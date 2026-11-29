@@ -211,6 +211,8 @@ export function RunInspector({
           <p role="alert">
             Execution failed · {run.failureCode}. {run.kind === "jiraTask" && run.failureCode === "TOOL_OUTCOME_UNKNOWN" ?
               "The synthetic Jira effect could not be confirmed. Review the original operation before proposing another Task." :
+              run.failureCode === "OUTPUT_WITHHELD" ? "Protected output was withheld." :
+              run.failureCode === "TOOL_PAYLOAD_BLOCKED" ? "The proposed tool operation was blocked before issue." :
               run.failureCode === "WRITE_CONFIRMED_ABSENT" ? "Simulated Jira confirmed that the original operation created no Task." :
               "Review current configuration and access before starting again."}
           </p>

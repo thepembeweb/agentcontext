@@ -56,7 +56,7 @@ export async function fixture(options: {
     const scripted = options.script && { ...assignment, exposure: options.modelExposure ?? assignment.exposure, steps: [{ result: {
       outcome: options.script(request), usage: options.modelUsage ?? { inputTokens: 6, outputTokens: 4, totalTokens: 10, costUsdMicros: 9, provenance: "scripted" as const }
     } }] };
-    return createScriptedModelGateway({ clock, scheduler, ...((options.investigation || options.question) && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
+    return createScriptedModelGateway({ clock, scheduler, ...((options.investigation || options.question || options.jira) && modelCatalog && { catalog: modelCatalog }), assignments: [scripted || assignment] }).invoke(request, controls);
   } };
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({

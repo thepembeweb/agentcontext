@@ -1,3 +1,4 @@
+import { guardrailLimits, safeContent } from "@agentcontext/domain";
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
@@ -319,6 +320,7 @@ async function buildState(
     },
     approvalState: (e, ref) => approvals.suspensionState(e, ref),
     validateResult(value, execution, input, linked) {
+      if (!safeContent(value, guardrailLimits.checkpointBytes)) return false;
       const graph = execution.compositionSnapshot.graph;
       if (graph.id === "graph-workflow" && graph.version === 1) {
         const artifact = JiraTaskResultDto.safeParse(value);

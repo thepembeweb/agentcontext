@@ -1,3 +1,4 @@
+import { fitsUtf8, guardrailLimits } from "@agentcontext/domain";
 import type { ApiErrorType } from "@agentcontext/contracts";
 import type { AuthenticationService, RequestActor } from "@agentcontext/application";
 import type { TransportRequest } from "./index";
@@ -16,6 +17,13 @@ export function parseBody(body: string | undefined): unknown {
     if (error instanceof SyntaxError) throw new RequestError(400, "BAD_REQUEST", "Request body must be valid JSON");
     throw error;
   }
+}
+
+export function parseExecutionBody(body: string | undefined): unknown {
+  if (body !== undefined && !fitsUtf8(body, guardrailLimits.admissionBytes)) {
+    throw new RequestError(400, "BAD_REQUEST", "Execution input is too large");
+  }
+  return parseBody(body);
 }
 
 export function requireOrigin(request: TransportRequest): void {

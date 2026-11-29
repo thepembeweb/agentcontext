@@ -7,7 +7,7 @@ import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/c
 import { investigationContext, validateInvestigationCalls, investigationMessages } from "./investigation-plan";
 import { buildInvestigationReport } from "./investigation-report";
 import { Annotation, Command, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
-import { showcaseGraphs } from "@agentcontext/domain";
+import { guardrailLimits, safeContent, showcaseGraphs } from "@agentcontext/domain";
 import type { CompositionCapability, VersionedReference } from "@agentcontext/domain";
 import { canReserveModelCall, GraphExecutionError } from "@agentcontext/domain/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto, type RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
@@ -66,6 +66,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
     const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits));
   } else messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
+  if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const tools: VersionedReference[] = [];
   for (const { tool } of snapshot.tools) {
     const found = ToolDefinitionDto.safeParse(await deps.catalog.findTool(tool));
@@ -82,17 +83,24 @@ function rootCheckpointId(map: unknown): unknown {
   return map && typeof map === "object" && "" in map ? map[""] : undefined;
 }
 
-function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedReference[], saver: ExecutionCheckpointSaver, kind: ProtectedKind) {
+function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedReference[], saver: ExecutionCheckpointSaver, kind: ProtectedKind, initialMessages: RuntimeGraphState["messages"]) {
   const enter = async (state: typeof State.State, parent: unknown) => {
     await saver.committed(rootCheckpointId(parent));
     const parsed = RuntimeGraphStateDto.safeParse(state.data);
     if (!parsed.success || parsed.data.executionId !== run.execution.id || !same(parsed.data.graph, run.execution.compositionSnapshot.graph)) {
       throw new GraphExecutionError("INVALID_GRAPH_STATE");
     }
+    // Every single-turn graph reconstructs this prefix from current pinned skills and the immutable input.
+    const history = parsed.data.messages;
+    if (initialMessages.some((message, index) => JSON.stringify(message) !== JSON.stringify(history[index])) ||
+        history.slice(initialMessages.length).some(message => message.role === "system" || message.role === "user")) {
+      throw new GraphExecutionError("INVALID_GRAPH_STATE");
+    }
     if (parsed.data.steps >= run.execution.effectiveLimits.maxSteps) throw new GraphExecutionError("GRAPH_STEP_LIMIT");
     (await run.graphAccess()).check();
     return { ...parsed.data, steps: parsed.data.steps + 1 };
   };
+  const trustedSystemMessages = initialMessages.flatMap(message => message.role === "system" ? [message.text] : []);
   return new StateGraph(State)
     .addNode("initialise", async (state, config) => ({ data: await enter(state, config.configurable?.checkpoint_map) }))
     .addNode("model", async (state, config) => {
@@ -105,8 +113,9 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
         const checked = await Promise.all(tools.map(t => deps.tools.eligible(context,t,scope)));
         available = tools.filter((_,i) => checked[i]);
       }
-      const data = await runModelNode(run, deps.model, current, available, deps.barrier);
-      if (kind && data.outcome.kind === "tool-calls") {
+      const data = await runModelNode(run, deps.model, current, available, trustedSystemMessages, deps.barrier);
+      if (data.outcome.kind === "tool-calls") {
+        if (current.steps >= run.execution.effectiveLimits.maxSteps) throw new GraphExecutionError("GRAPH_STEP_LIMIT");
         const logical = await run.toolLedger.invocationBudget();
         if (!logical || data.outcome.calls.length > logical.logicalLimit - logical.logicalInvocations) {
           throw new GraphExecutionError("TOOL_BUDGET_EXHAUSTED");
@@ -117,7 +126,7 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
         else if (kind === "jira") {
           if (data.turn !== 1 || data.outcome.calls.length !== 1 || !isJiraCreate(data.outcome.calls[0]!.tool) ||
               !available.some(isJiraCreate)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
-        } else validateKnowledgeCalls(knowledgeContext(current.messages),data.outcome.calls,available,current.steps);
+        } else if (kind === "knowledge") validateKnowledgeCalls(knowledgeContext(current.messages),data.outcome.calls,available,current.steps);
         for (const call of data.outcome.calls) {
           const member = investigation?.targets.find(r => r.resourceId === call.arguments.resourceId && r.region === call.arguments.region);
           const scope = member ? [{ id: member.resourceId, region: member.region }] : [];
@@ -167,7 +176,7 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       }
       const { graph, messages, tools } = await resolveContext(run, this.deps);
       const saver = new ExecutionCheckpointSaver(run, this.deps.barrier, true);
-      const compiled = graph.compile(run, this.deps, tools, saver, graph.kind);
+      const compiled = graph.compile(run, this.deps, tools, saver, graph.kind, messages);
       const initial: RuntimeGraphState = { format: graph.format, executionId: run.execution.id, graph: run.execution.compositionSnapshot.graph,
         messages, turn: 0, steps: 0, finished: false, edge: null, outcome: null };
       const access = await run.graphAccess();

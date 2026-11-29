@@ -1,3 +1,4 @@
+import { fitsUtf8 } from "@agentcontext/domain";
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
 import { approvalOperations } from "./operations/approvals";
 import { toolPolicyOperations } from "./operations/tool-policies";
@@ -44,6 +45,7 @@ export interface TransportRequest {
   clientKey: string;
   trustedOrigin: boolean;
   body: string | undefined;
+  bodyTooLarge?: true;
   requestId: string;
 }
 export interface TransportResponse {
@@ -131,7 +133,7 @@ function validate(operation: Operation, response: TransportResponse): TransportR
 
 export async function executeOperation(operation: Operation, request: TransportRequest, deps: TransportDependencies): Promise<TransportResponse> {
   try {
-    if (request.body !== undefined && new TextEncoder().encode(request.body).byteLength > MAX_BODY_BYTES) {
+    if (request.bodyTooLarge || (request.body !== undefined && !fitsUtf8(request.body, MAX_BODY_BYTES))) {
       throw new RequestError(413, "PAYLOAD_TOO_LARGE", "Request body is too large");
     }
     if (request.body !== undefined && request.body.length > 0 &&

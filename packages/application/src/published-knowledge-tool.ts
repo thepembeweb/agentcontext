@@ -1,3 +1,4 @@
+import { guardrailLimits, safeContent } from "@agentcontext/domain";
 import type { KnowledgeCitation, ModelJson, ModelJsonObject } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -60,20 +61,23 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
         const citation = await deps.retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
         if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
-        return { citation: bounded(citation, 2400) };
+        const excerpt = bounded(citation, 2400);
+        if (!safeContent(excerpt, guardrailLimits.messageBytes)) throw new ToolGatewayError("OUTPUT_WITHHELD");
+        return { citation: excerpt };
       }
       const parameters = decode.kind === "search" ? decode.parameters(args) :
         { query: decode.query(args), strategy: "lexical" as const, topK: 3, rerank: true };
       const lists = await Promise.all(workspaces.map(workspaceId => deps.retrieval.search(actor, workspaceId, {
         ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
       })));
-      if (decode.kind === "lexical") return { citations: lists[0]!.map(hit => bounded(hit.citation)) };
+      if (decode.kind === "lexical") return { citations: lists[0]!.map(hit => bounded(hit.citation)).filter(c => safeContent(c, guardrailLimits.messageBytes)) };
       // Interleave workspace-local ranks. Scores retain their original M2 meaning.
       const hits = [];
       for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
         const hit = list[i];
         if (hit && hits.length < parameters.topK) {
           const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
+          if (!safeContent([title, bounded(hit.citation)], guardrailLimits.messageBytes)) continue;
           hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation: bounded(hit.citation) });
         }
       }

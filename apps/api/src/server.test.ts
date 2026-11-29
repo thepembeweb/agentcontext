@@ -399,6 +399,12 @@ for (const mode of ["mock", "simulated"] as const) {
       const question=kind==="investigation"?"Why has checkout Lambda duration increased?":"Which service handles checkout order processing?";
       const input={agentProfileId:kind==="investigation"?"agent-lambda-investigator":"agent-knowledge-assistant",idempotencyKey:"first-ui", [kind]:{question}};
       const body=JSON.stringify(input);
+      const priorRuns = await check("listAgentRuns",200,member);
+      for (const rejected of ["界".repeat(801), "AC_CANARY_HTTP_INPUT", " ".repeat(4096) + question]) {
+        const reply = await check("startAgentRun",400,{...member,body:JSON.stringify({...input,[kind]:{question:rejected}})});
+        expect(JSON.stringify(reply)).not.toContain(rejected);
+      }
+      expect(await check("listAgentRuns",200,member)).toEqual(priorRuns);
       await check("startAgentRun",403,{cookie:member.cookie,body});
       const run=apiContract.startAgentRun.responses[202].parse(await check("startAgentRun",202,{...member,body})).data;
       expect(run.status).toBe("queued");

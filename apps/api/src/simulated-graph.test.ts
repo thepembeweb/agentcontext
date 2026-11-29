@@ -537,3 +537,47 @@ describe("M3.6 compiled graph through the execution worker", () => {
     } finally { release.open(); await work; }
   });
 });
+
+it("rejects the entire two-call proposal against a one-invocation allowance", async () => {
+  const f = await fixture({ first: "multiple-tools", limits: { maxToolInvocations: 1 } });
+  await f.process();
+  expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "TOOL_BUDGET_EXHAUSTED" }, budget: { tokens: { consumed: 10 } } });
+  expect(f.requests).toHaveLength(1);
+  expect(f.adapter.dispatchCount).toBe(0);
+  expect(await f.state.executionRepository.toolInvocations.listInvocations(f.scope)).toEqual([]);
+});
+
+it.each([{ maxTotalTokens: 1 }, { maxCostUsdMicros: 1 }])("stops at the exposure check before a provider or tool call for %j", async limits => {
+  const provider = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  try {
+    const f = await fixture({ limits });
+    await f.process();
+    expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "MODEL_BUDGET_EXHAUSTED" },
+      budget: { tokens: { consumed: 0 }, costUsdMicros: { consumed: 0 } } });
+    expect(provider).not.toHaveBeenCalled();
+    expect(f.adapter.dispatchCount).toBe(0);
+  } finally { provider.mockRestore(); }
+});
+
+it("settles a withheld model response once across worker replacement without retaining its text", async () => {
+  const provider = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  const entered = latch(), release = latch();
+  let pause = true;
+  try {
+    const f = await fixture({ script: () => ({ kind: "text", text: "AC_CANARY_GENERATED" }), barrier: async stage => {
+      if (pause && stage === "after-model-commit") { pause = false; entered.open(); await release.wait; }
+    } });
+    const running = f.process();
+    await Promise.race([entered.wait, running.then(() => { throw Error("Missing model commit"); })]);
+    f.expire();
+    await f.replace();
+    release.open();
+    await running;
+    expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "OUTPUT_WITHHELD" },
+      budget: { revision: 2, tokens: { consumed: 10 }, costUsdMicros: { consumed: 9 } } });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(f.adapter.dispatchCount).toBe(0);
+    expect(JSON.stringify([await f.inspect(), await f.history(), await f.state.identity.audit.listByOrganisation(owner.organisationId)]))
+      .not.toContain("AC_CANARY_GENERATED");
+  } finally { release.open(); provider.mockRestore(); }
+});

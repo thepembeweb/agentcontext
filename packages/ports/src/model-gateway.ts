@@ -3,6 +3,8 @@ import type {
 } from "@agentcontext/domain";
 
 export interface ModelCallControls {
+  /** Worker-owned system prefix reconstructed from authorised pins and the registered graph. */
+  readonly trustedSystemMessages?: readonly string[];
   /** Trusted absolute ceiling from the running execution, independent of relative per-call limits. */
   readonly executionDeadlineMs?: number;
   /** Check current authority at issue. A numeric return further caps the provider timeout in milliseconds. */

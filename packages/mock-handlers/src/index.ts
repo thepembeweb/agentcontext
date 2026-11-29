@@ -2,10 +2,28 @@ import { http, HttpResponse } from "msw";
 import { apiContract } from "@agentcontext/contracts";
 import { BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
 import {
-  discloseResponse, executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
+  MAX_BODY_BYTES, discloseResponse, executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
 } from "@agentcontext/transport";
 import type { Clock } from "@agentcontext/ports";
 import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
+
+async function readBody(request: Request): Promise<Pick<TransportRequest, "body" | "bodyTooLarge">> {
+  if (!request.body) return { body: undefined };
+  const reader = request.body.getReader(), decoder = new TextDecoder();
+  let bytes = 0, body = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return { body: body + decoder.decode() };
+      bytes += chunk.value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => {});
+        return { body: undefined, bodyTooLarge: true };
+      }
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally { reader.releaseLock(); }
+}
 
 export function createContractHandler(
   route: { method: string; path: string },
@@ -36,7 +54,7 @@ export function createContractHandler(
       clientKey: "browser-demo",
       trustedOrigin: (!request.headers.get("origin") || request.headers.get("origin") === new URL(request.url).origin) &&
         request.headers.get("sec-fetch-site") !== "cross-site",
-      body: request.body === null ? undefined : await request.text(),
+      ...await readBody(request),
       requestId
     }),requestId);
     const headers = new Headers();

@@ -47,6 +47,8 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
       return { value, link: { invocationId: recovery.record.invocationId, attemptId: attempt.attemptId } };
     }
     if (recovery.status !== "decision") return rejected(recovery.status);
+    const lastEvidence = recovery.record.attempts.at(-1)?.evidence;
+    if (lastEvidence?.effect === "unknown" && lastEvidence.code === "output-withheld") throw new GraphExecutionError("OUTPUT_WITHHELD");
     if (approval?.status === "consumed" && recovery.record.effect !== "read-only" &&
         ["reconciliation_required","provider_guarantee_required"].includes(recovery.decision)) {
       if (!await gateway.reconcile?.(await toolContext(run), recovery.record.invocationId, recovery.record.revision)) return rejected("blocked_unknown");
@@ -80,6 +82,8 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
         if (result !== "recorded" && result !== "unchanged" && recovery.record.effect === "read-only") {
           await run.toolLedger.retainLateEvidence(receipt, error.evidence);
         }
+        // The provider may have committed. Observation can retain that fact, but a withheld output cannot advance this graph.
+        if (error.reason === "OUTPUT_WITHHELD") throw error;
         if (result === "recorded" && error.evidence.effect === "unknown" && recovery.record.effect !== "read-only") {
           if (await gateway.reconcile?.(await toolContext(run),receipt.invocationId,admitted.revision + 1)) {
             revision = admitted.revision + 2;

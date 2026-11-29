@@ -3,7 +3,7 @@ import type { ExecutionFence } from "./execution-recovery";
 import { sha256, type ModelJsonObject } from "./model-gateway";
 
 export const ToolInvocationStatuses = ["pending", "running", "succeeded", "failed", "outcome-unknown"] as const;
-export const ToolAttemptFailureCodes = ["not-dispatched", "transient", "rejected", "timeout", "cancelled", "unobserved"] as const;
+export const ToolAttemptFailureCodes = ["not-dispatched", "transient", "rejected", "timeout", "cancelled", "unobserved", "output-withheld"] as const;
 export const toolArgumentsHashAlgorithm = "sha256-json-v1";
 export type ToolEffect = (typeof ToolSideEffects)[number];
 export type ToolInvocationStatus = (typeof ToolInvocationStatuses)[number];
