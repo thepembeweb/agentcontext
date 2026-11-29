@@ -294,3 +294,25 @@ M2-001 through M2-010, the close-out findings M2-F01 through M2-F06 and the
 residual hardening findings M2-R11 through M2-R13 are complete locally in both
 runtime modes. Hosted Linux/Windows CI evidence and independent final approval
 remain outstanding before merge.
+
+
+## Deferred design — taxonomy, ontology and knowledge graph governance (2026-11-29)
+
+Status: recorded for reconsideration during M6 MongoDB integration planning; not an implementation commitment or a change to M3–M5 acceptance gates. Full GraphRAG remains backlog until explicitly approved. The seeded Graph Explorer remains a demo only.
+
+Separate four capabilities: taxonomy (controlled vocabulary and hierarchical classification), ontology (versioned entity types, relationship types, properties and constraints), knowledge graph (evidence-backed instances), and GraphRAG (connected evidence retrieval). Retain MongoDB-native direction; no Neo4j dependency is approved.
+
+Candidate scope for the integration review:
+- Workspace-scoped taxonomy manager and versioned ontology registry; reusable software engineering, AWS infrastructure, enterprise knowledge and incident-management templates. Define ownership, review/publish permissions and compatibility/migration policy.
+- AI-assisted ontology proposals with domain-expert approval; ingestion must not silently extend a published ontology. Knowledge Refinery interviews may clarify missing relationships and conflicting claims.
+- Ontology-aware extraction, schema validation, canonical entity resolution, duplicate/conflict review, and explicit distinction between source assertions, interview evidence and inferred facts.
+- Store graph nodes/edges with stable identifiers, ontology version, source snapshot, published revision/chunk or supporting passage, evidence type, review status and timestamps. Preserve multiple supporting sources and conflicting assertions; do not treat extraction confidence as verification.
+- Enforce existing workspace, document, source and connector provenance permissions on every traversed node, edge and returned evidence path. Prevent leakage through counts, intermediate nodes, caches and inferred facts; revalidate before returning. Handle revocation, expiry, supersession, archive and reindexing consistently with existing publication rules.
+- Evaluate MongoDB collections, indexes, bounded $graphLookup/application traversal, transactional publication/index activation, idempotent ingestion and invalidation. Establish depth/fanout/time budgets, tenant isolation and failure behavior before selecting physical schemas.
+- Compare lexical/vector/hybrid baseline with graph-assisted retrieval and evidence fusion/reranking. Preserve exact source citations and abstention; graph paths are evidence, not proof of model reasoning.
+- Candidate UI: taxonomy manager, ontology registry/templates, extraction review, permission-aware graph explorer and provenance inspection. Later candidates: ontology assistant, rule inference, graph quality dashboard and ontology migration tooling.
+- Evaluation: entity precision/recall, relationship accuracy, ontology compliance, entity resolution, path relevance, multi-hop answer accuracy, provenance coverage, permission leakage tests, latency and cost. Compare against identical versioned datasets and authorized corpus; require zero unauthorized disclosures.
+
+M6 review deliverable: decide scope and sequencing, document schema/index/traversal tradeoffs, migration and security design, benchmark criteria and acceptance tests before implementation. Do not expand current milestones or introduce a graph database without a separate decision.
+
+Design input: [DataMuscle video](https://www.youtube.com/watch?v=1oyvw3300qE) and its [Neo4j source article](https://neo4j.com/blog/knowledge-graph/taxonomy-vs-ontology-vs-knowledge-graph/). Property graphs are one representation; RDF is also valid, and performance/quality benefits require measurement.
