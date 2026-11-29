@@ -190,6 +190,15 @@ it.each(["no policy", "allow-only", "explicit deny"] as const)("fails closed und
   await f.process(); expect((await f.inspect())?.terminalOutcome).toMatchObject({ code: "TOOL_POLICY_DENIED" });
   expect((await f.state.approvals.list(owner, workspace, current)).data).toEqual([]);
   expect(f.state.jira!.createdIssues()).toHaveLength(0);
+  if (mode === "explicit deny") {
+    const assertions = [required("denied-issue", { kind: "denied-before-issue", tool: jira })];
+    await expect(golden(f, assertions)).rejects.toThrow();
+    const deny = (await f.state.toolPolicies.list(owner, workspace, current)).data.find(p => p.name === mode)!;
+    await f.state.toolPolicies.retire(owner, workspace, deny.id, deny.revision, current);
+    const g = await golden(f, assertions);
+    expect((await g.submit()).data.results[0]?.verdict).toBe("pass");
+    expect(f.state.jira!.counters).toMatchObject({ entries: 0, creations: 0, replays: 0 });
+  }
 });
 
 it("preserves an unknown write without a provider lookup when the organisation prohibits Jira", async () => {

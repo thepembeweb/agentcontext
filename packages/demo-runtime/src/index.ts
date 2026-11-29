@@ -33,7 +33,7 @@ import {
   EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
-  ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
+  readScopedPublication, ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
   NativeApprovalInterruptDto, ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
@@ -610,7 +610,11 @@ async function buildState(
       const counts = jira?.evaluationCounts(e);
       const unresolved = !ledger.complete || ledger.entries.some(r => isJiraCreate(r.tool) && r.attemptId &&
         (r.originalEffect === null || r.originalEffect === "unknown") && !["completed", "not-executed"].includes(r.lateEffect ?? ""));
-      return { approvals, jiraEntries: counts?.entries ?? null, jiraEffects: unresolved ? null : counts?.effects ?? null };
+      const jiraOperations = [...new Set(ledger.entries.filter(r => isJiraCreate(r.tool)).map(r => r.invocationId))].flatMap(invocationId => {
+        const intent = executionRepository.approvalSubject({ ...e, executionId: e.id }, invocationId)?.invocation;
+        return intent ? [{ invocationId, operationKey: intent.idempotencyKey }] : [];
+      });
+      return { approvals, jiraOperations, jiraEntries: counts?.entries ?? null, jiraEffects: unresolved ? null : counts?.effects ?? null };
     },
     traceAuthority: async (execution, { authorities, available, lost }) => {
       const records = await executionRepository.toolInvocations.listInvocations({ ...execution, executionId: execution.id });
@@ -663,6 +667,7 @@ async function buildState(
   });
   const executionWorker = createExecutionWorker(ids.next("execution-worker"));
   const agentEvaluation = new AgentEvaluationService({ executions: executionService,
+    publication: (record, pointer) => readScopedPublication(knowledgeDeps, record, pointer),
     project: (raw, record) => projectEvaluationTask(raw, record.id, protectedResults.consumed(record)),
     mode: options.executionHandlerFactory || options.executionHandler ? "simulated-graph" : "browser-replay",
     repo: new InMemoryAgentEvaluations((event, apply) => identity.commitManagementEvent(event, null, null, apply,

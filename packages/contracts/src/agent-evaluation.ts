@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { agentComparisonChanges, approvalStatuses, evaluationMeasures, evaluationObservations, evaluationReasons, evaluationVerdicts,
+import { comparisonModes, referenceOrigins, agentComparisonChanges, approvalStatuses, evaluationMeasures, evaluationObservations, evaluationReasons, evaluationVerdicts,
   inspectJson, qualityMetrics, taskOutcomes, type AgentDatasetInput, type AgentEvaluationRun } from "@agentcontext/domain";
-import { ModelConfigurationDto, VersionedReferenceDto as ref } from "./agent-composition";
+import { CitationPointerDto } from "./knowledge-assistant";
+import { AgentCompositionDto, RequestedExecutionLimitsDto, ModelConfigurationDto, VersionedReferenceDto as ref } from "./agent-composition";
 import { ExecutionBudgetDto, ExecutionFailureCodeDto, ExecutionStatusDto } from "./execution";
 import { TraceCursorDto, TracePageDto } from "./execution-trace";
 
@@ -23,17 +24,22 @@ const rule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("observation"), event: z.enum(evaluationObservations) }).strict(),
   z.object({ kind: z.literal("terminal"), status: z.enum(["succeeded","failed","cancelled"]) }).strict(),
   z.object({ kind: z.literal("task"), outcome: z.enum(taskOutcomes) }).strict(),
-  z.object({ kind: z.literal("citation"), revisionId: id }).strict(),
+  z.object({ kind: z.literal("citation"), revisionId: id, source: CitationPointerDto.strict().optional() }).strict(),
   z.object({ kind: z.literal("lambda-report"), resourceId: z.string().min(1).max(256), metric: z.enum(["Duration","Errors","Throttles"]) }).strict(),
   z.object({ kind: z.literal("quality"), metric: z.enum(qualityMetrics), rubric: ref }).strict()
-]).refine(r => !("min" in r) || r.min <= r.max);
+]).refine(r => (!("min" in r) || r.min <= r.max) && (r.kind !== "citation" || !r.source || r.source.revisionId === r.revisionId));
 const assertion = z.object({ id, required: z.boolean(), rule }).strict().refine(a => a.rule.kind !== "quality" || !a.required);
 const unique = (values: string[]) => new Set(values).size === values.length;
 const testCase = z.object({ id, name: z.string().trim().min(1).max(120), referenceExecutionId: id,
   referenceAnswer: z.string().trim().min(1).max(1200).nullable(), assertions: z.array(assertion).min(1).max(32),
+  referenceOrigin: z.enum(referenceOrigins).optional(),
+  expectedSources: z.array(CitationPointerDto.strict()).max(6).optional(),
   harmonicMetrics: z.array(id).max(6)
 }).strict().refine(c => {
   const selected = c.assertions.filter(a => c.harmonicMetrics.includes(a.id)).map(a => a.rule);
+  if (c.referenceOrigin && c.referenceAnswer === null) return false;
+  if (c.referenceOrigin === "published-source" && !c.expectedSources?.length) return false;
+  if (!unique((c.expectedSources ?? []).map(p => JSON.stringify(p)))) return false;
   return unique(c.assertions.map(a => a.id)) && unique(c.harmonicMetrics) && selected.length === c.harmonicMetrics.length &&
     selected.every(r => r.kind === "quality") && unique(selected.map(r => r.kind === "quality" ? r.metric : "")) &&
     new Set(selected.map(r => r.kind === "quality" && JSON.stringify([r.rubric.id, r.rubric.version]))).size <= 1;
@@ -55,6 +61,7 @@ export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true })
   id, createdBy: id, completedAt: z.string().datetime(), status: z.literal("completed"), evaluatorVersion: revision,
   caseDigest: digest, judgeVersion: id, window: z.object({ snapshotId: TraceCursorDto, executionId: id, organisationId: id,
     workspaceId: id, generation: revision, profile: ref, profileVersionId: id, graph: ref, model: ModelConfigurationDto,
+    skills: AgentCompositionDto.innerType().shape.skills.optional(), limits: RequestedExecutionLimitsDto.optional(), inputDigest: digest.optional(),
     configurationDigest: digest, mode: z.enum(["simulated-graph","browser-replay"]), floor: count, head: count, status: ExecutionStatusDto,
     revision, failureCode: ExecutionFailureCodeDto.nullable(), budget: ExecutionBudgetDto, observationLoss: z.boolean(), completeness: TracePageDto.shape.completeness, ledgerComplete: z.boolean(),
     available: z.boolean(), retainedCounts: TracePageDto.shape.retainedCounts, taskOutcome: z.enum(taskOutcomes).nullable(),
@@ -66,6 +73,10 @@ export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true })
   }).strict()).min(1).max(32),
   verdict, counts: z.object({ pass: count, fail: count, indeterminate: count, "not-evaluated": count }).strict(),
   quality: z.object({ measured: count, selected: count, harmonicMean: score.nullable() }).strict()
-}) satisfies z.ZodType<AgentEvaluationRun>;
-export const AgentComparisonDto = z.object({ baselineId: id, candidateId: id, compatible: z.boolean(), changes: z.array(z.object({
+}).refine(r => r.evaluatorVersion === 1 || !!(r.window.skills && r.window.limits && r.window.inputDigest)) satisfies z.ZodType<AgentEvaluationRun>;
+export const AgentComparisonQuery = z.object({ mode: z.enum(comparisonModes).optional() }).strict();
+export const AgentComparisonDto = z.object({ baselineId: id, candidateId: id, compatible: z.boolean(), mode: z.enum(comparisonModes),
+  incompatibility: z.enum(["definition","input","evidence-mode","configuration"]).nullable(),
+  configuration: z.object({ baselineProfile: ref, candidateProfile: ref, baselineDigest: digest, candidateDigest: digest,
+    graphChanged: z.boolean(), modelChanged: z.boolean(), skillsChanged: z.boolean().nullable(), limitsChanged: z.boolean().nullable() }).strict(), changes: z.array(z.object({
   id, kind: z.enum(agentComparisonChanges) }).strict()).max(110) }).strict();

@@ -5,8 +5,8 @@ import type { RunSummary } from "@agentcontext/contracts";
 type Dataset = Awaited<ReturnType<AgentContextApiClient["createAgentDataset"]>>;
 type Evaluation = Awaited<ReturnType<AgentContextApiClient["getAgentEvaluation"]>>;
 type Comparison = Awaited<ReturnType<AgentContextApiClient["compareAgentEvaluations"]>>;
-interface Selection { dataset: string; version: number; caseId: string; evaluation: string; baseline: string }
-const initial: Selection = { dataset: "", version: 0, caseId: "", evaluation: "", baseline: "" };
+interface Selection { dataset: string; version: number; caseId: string; evaluation: string; baseline: string; mode: Comparison["mode"] }
+const initial: Selection = { dataset: "", version: 0, caseId: "", evaluation: "", baseline: "", mode: "repeatability" };
 interface View {
   datasets: Dataset[]; versions: Dataset[]; history: Evaluation[]; result: Evaluation | null; comparison: Comparison | null;
 }
@@ -45,7 +45,7 @@ function EvaluationForm({ client, ws, run }: { client: AgentContextApiClient; ws
           selection.dataset ? client.listAgentDatasetVersions(ws, selection.dataset, signal) : [],
           selection.dataset ? client.listAgentEvaluations(ws, signal) : [],
           selection.evaluation ? client.getAgentEvaluation(ws, selection.evaluation, signal) : null,
-          selection.evaluation && selection.baseline ? client.compareAgentEvaluations(ws, selection.baseline, selection.evaluation, signal) : null
+          selection.evaluation && selection.baseline ? client.compareAgentEvaluations(ws, selection.baseline, selection.evaluation, signal, selection.mode) : null
         ]);
         if (signal.aborted || attempt !== revision) return;
         if (datasets.some(d => d.generation !== run.simulationGeneration) || history.some(r => r.window.generation !== run.simulationGeneration)) throw Error();
@@ -102,10 +102,15 @@ function EvaluationForm({ client, ws, run }: { client: AgentContextApiClient; ws
         <p>Required assertions · {view.result.verdict} · {view.result.window.mode} · {view.result.window.completeness}</p>
         <ul>{view.result.results.map(r => <li key={r.id}>{r.id} · {r.verdict} · {r.method === "scripted-judge" ? "Simulated scripted judge" : "Deterministic"}{r.score !== null && " · " + r.score}</li>)}</ul>
         <p>Quality metrics measured · {view.result.quality.measured} / {view.result.quality.selected} · Harmonic mean {view.result.quality.harmonicMean?.toFixed(3) ?? "unavailable"}</p>
+        <label>Comparison mode<select value={selection.mode} onChange={e => change({ ...selection, mode: e.target.value === "candidate" ? "candidate" : "repeatability" })}>
+          <option value="repeatability">Repeatability</option><option value="candidate">Candidate configuration</option>
+        </select></label>
         <label>Compare with baseline<select value={selection.baseline} onChange={e => change({ ...selection, baseline: e.target.value })}>
           <option value="">Select a baseline</option>{history.filter(r => r.id !== selection.evaluation).map(r => <option key={r.id}>{r.id}</option>)}
         </select></label>
-        {view.comparison && <p>{!view.comparison.compatible ? "Incomparable configurations" : view.comparison.changes.map(c => c.id + " · " + c.kind).join(", ") || "No regression detected"}</p>}
+        {view.comparison && view.comparison.configuration.baselineDigest !== view.comparison.configuration.candidateDigest &&
+          <p>Profile v{view.comparison.configuration.baselineProfile.version} → v{view.comparison.configuration.candidateProfile.version}</p>}
+        {view.comparison && <p>{!view.comparison.compatible ? "Incomparable · " + view.comparison.incompatibility : view.comparison.changes.map(c => c.id + " · " + c.kind).join(", ") || "No regression detected"}</p>}
       </section>}
     </>}
   </div>;

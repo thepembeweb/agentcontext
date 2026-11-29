@@ -541,8 +541,10 @@ for (const mode of ["mock", "simulated"] as const) {
         await check("listAgentEvaluations", 200, member);
         await check("getAgentEvaluation", 200, { ...member, executionId: evaluated.id });
         await check("getAgentEvaluation", 401, { executionId: evaluated.id });
-        expect(await check("compareAgentEvaluations", 200, { ...member, executionId: evaluated.id, datasetId: evaluated.id }))
-          .toMatchObject({ data: { compatible: true, changes: [] } });
+        const compare = { ...member, executionId: evaluated.id, datasetId: evaluated.id };
+        expect(await check("compareAgentEvaluations", 200, compare)).toMatchObject({ data: { mode: "repeatability", compatible: true, changes: [] } });
+        expect(await check("compareAgentEvaluations", 200, { ...compare, query: "?mode=candidate" })).toMatchObject({ data: { mode: "candidate", compatible: true } });
+        await check("compareAgentEvaluations", 400, { ...compare, query: "?mode=other" });
       }
       const first=await fetchPage();
       let page=first;

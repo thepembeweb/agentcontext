@@ -24,12 +24,18 @@ export type EvalRule =
   | { kind: "observation"; event: typeof evaluationObservations[number] }
   | { kind: "terminal"; status: "succeeded" | "failed" | "cancelled" }
   | { kind: "task"; outcome: typeof taskOutcomes[number] }
-  | { kind: "citation"; revisionId: string }
+  | { kind: "citation"; revisionId: string; source?: GoldenSource | undefined }
   | { kind: "lambda-report"; resourceId: string; metric: "Duration" | "Errors" | "Throttles" }
   | { kind: "quality"; metric: QualityMetric; rubric: VersionedReference };
 export interface EvaluationAssertion { id: string; required: boolean; rule: EvalRule }
+export type GoldenSource = Pick<import("./knowledge-resources").KnowledgeCitation, "workspaceId" | "collectionId" | "documentId" | "revisionId" | "chunkId">;
+export const referenceOrigins = ["execution-excerpt", "reviewer-authored", "published-source"] as const;
+export const comparisonModes = ["repeatability", "candidate"] as const;
+export type ComparisonMode = typeof comparisonModes[number];
 export interface AgentEvalCase {
   id: string; name: string; referenceExecutionId: string; referenceAnswer: string | null;
+  referenceOrigin?: typeof referenceOrigins[number] | undefined;
+  expectedSources?: GoldenSource[] | undefined;
   assertions: EvaluationAssertion[]; harmonicMetrics: string[];
 }
 export interface AgentDatasetInput { name: string; description: string; cases: AgentEvalCase[] }
@@ -41,16 +47,19 @@ export interface EvaluationReceipt {
   approvalId: string; attemptId: string | null; resolvedAt: string | null; consumedAt: string | null;
 }
 export interface EvaluationOperations {
+  jiraOperations: { invocationId: string; operationKey: string }[];
   approvals: EvaluationReceipt[]; jiraEntries: number | null; jiraEffects: number | null;
 }
 export interface TaskProjection {
   mode: "simulated-graph" | "browser-replay"; outcome: typeof taskOutcomes[number];
-  revisions: string[]; charts: { resourceId: string; metric: string }[]; answer: string | null; excerpts: string[];
+  claims: string | null; citations: GoldenSource[]; charts: { resourceId: string; metric: string }[]; answer: string | null; excerpts: string[];
 }
 export interface EvaluationWindow {
   snapshotId: string; executionId: string; organisationId: string; workspaceId: string; generation: number;
   profile: VersionedReference; profileVersionId: string; graph: VersionedReference; model: ModelConfiguration;
-  configurationDigest: string; mode: "simulated-graph" | "browser-replay";
+  /** Version 1 snapshots predate these component projections. */
+  skills?: VersionedReference[] | undefined; limits?: import("./agent-composition").RequestedExecutionLimits | undefined;
+  inputDigest?: string | undefined; configurationDigest: string; mode: "simulated-graph" | "browser-replay";
   floor: number; head: number; status: ExecutionStatus; failureCode: import("./execution").ExecutionFailureCode | null; revision: number; budget: ExecutionBudgetSnapshot;
   observationLoss: boolean; completeness: "in-progress" | "retained" | "partial" | "truncated" | "unavailable";
   available: boolean; retainedCounts: import("./execution-trace").TraceWindow["retainedCounts"];
@@ -75,6 +84,9 @@ export interface AgentEvaluationRun extends Omit<AgentRunInput, "idempotencyKey"
 export const agentComparisonChanges = ["pass-to-fail", "required-failed", "pass-to-unresolved", "score-decreased", "usage-increased",
   "metric-unavailable", "task-outcome-changed", "evidence-changed"] as const;
 export interface AgentComparison {
-  baselineId: string; candidateId: string; compatible: boolean;
+  baselineId: string; candidateId: string; compatible: boolean; mode: ComparisonMode;
+  incompatibility: "definition" | "input" | "evidence-mode" | "configuration" | null;
+  configuration: { baselineProfile: VersionedReference; candidateProfile: VersionedReference;
+    baselineDigest: string; candidateDigest: string; graphChanged: boolean; modelChanged: boolean; skillsChanged: boolean | null; limitsChanged: boolean | null };
   changes: { id: string; kind: typeof agentComparisonChanges[number] }[];
 }

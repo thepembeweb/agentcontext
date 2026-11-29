@@ -552,6 +552,44 @@
                                               "revisionId": {
                                                 "type": "string",
                                                 "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                              },
+                                              "source": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "workspaceId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "collectionId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "documentId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "revisionId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "chunkId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  }
+                                                },
+                                                "required": [
+                                                  "workspaceId",
+                                                  "collectionId",
+                                                  "documentId",
+                                                  "revisionId",
+                                                  "chunkId"
+                                                ],
+                                                "additionalProperties": false
                                               }
                                             },
                                             "required": [
@@ -651,6 +689,56 @@
                                   },
                                   "minItems": 1,
                                   "maxItems": 32
+                                },
+                                "referenceOrigin": {
+                                  "type": "string",
+                                  "enum": [
+                                    "execution-excerpt",
+                                    "reviewer-authored",
+                                    "published-source"
+                                  ]
+                                },
+                                "expectedSources": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "workspaceId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "collectionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "documentId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "revisionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "chunkId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      }
+                                    },
+                                    "required": [
+                                      "workspaceId",
+                                      "collectionId",
+                                      "documentId",
+                                      "revisionId",
+                                      "chunkId"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 6
                                 },
                                 "harmonicMetrics": {
                                   "type": "array",
@@ -1630,6 +1718,44 @@
                                       "revisionId": {
                                         "type": "string",
                                         "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                      },
+                                      "source": {
+                                        "type": "object",
+                                        "properties": {
+                                          "workspaceId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "collectionId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "documentId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "revisionId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "chunkId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          }
+                                        },
+                                        "required": [
+                                          "workspaceId",
+                                          "collectionId",
+                                          "documentId",
+                                          "revisionId",
+                                          "chunkId"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [
@@ -1729,6 +1855,56 @@
                           },
                           "minItems": 1,
                           "maxItems": 32
+                        },
+                        "referenceOrigin": {
+                          "type": "string",
+                          "enum": [
+                            "execution-excerpt",
+                            "reviewer-authored",
+                            "published-source"
+                          ]
+                        },
+                        "expectedSources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "workspaceId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "collectionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "documentId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "revisionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "chunkId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              }
+                            },
+                            "required": [
+                              "workspaceId",
+                              "collectionId",
+                              "documentId",
+                              "revisionId",
+                              "chunkId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 6
                         },
                         "harmonicMetrics": {
                           "type": "array",
@@ -2296,6 +2472,44 @@
                                             "revisionId": {
                                               "type": "string",
                                               "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                            },
+                                            "source": {
+                                              "type": "object",
+                                              "properties": {
+                                                "workspaceId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "collectionId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "documentId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "revisionId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "chunkId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "workspaceId",
+                                                "collectionId",
+                                                "documentId",
+                                                "revisionId",
+                                                "chunkId"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [
@@ -2395,6 +2609,56 @@
                                 },
                                 "minItems": 1,
                                 "maxItems": 32
+                              },
+                              "referenceOrigin": {
+                                "type": "string",
+                                "enum": [
+                                  "execution-excerpt",
+                                  "reviewer-authored",
+                                  "published-source"
+                                ]
+                              },
+                              "expectedSources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "workspaceId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "collectionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "workspaceId",
+                                    "collectionId",
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 6
                               },
                               "harmonicMetrics": {
                                 "type": "array",
@@ -3391,6 +3655,44 @@
                                               "revisionId": {
                                                 "type": "string",
                                                 "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                              },
+                                              "source": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "workspaceId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "collectionId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "documentId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "revisionId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  },
+                                                  "chunkId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 128
+                                                  }
+                                                },
+                                                "required": [
+                                                  "workspaceId",
+                                                  "collectionId",
+                                                  "documentId",
+                                                  "revisionId",
+                                                  "chunkId"
+                                                ],
+                                                "additionalProperties": false
                                               }
                                             },
                                             "required": [
@@ -3490,6 +3792,56 @@
                                   },
                                   "minItems": 1,
                                   "maxItems": 32
+                                },
+                                "referenceOrigin": {
+                                  "type": "string",
+                                  "enum": [
+                                    "execution-excerpt",
+                                    "reviewer-authored",
+                                    "published-source"
+                                  ]
+                                },
+                                "expectedSources": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "workspaceId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "collectionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "documentId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "revisionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "chunkId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      }
+                                    },
+                                    "required": [
+                                      "workspaceId",
+                                      "collectionId",
+                                      "documentId",
+                                      "revisionId",
+                                      "chunkId"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 6
                                 },
                                 "harmonicMetrics": {
                                   "type": "array",
@@ -4480,6 +4832,44 @@
                                       "revisionId": {
                                         "type": "string",
                                         "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                      },
+                                      "source": {
+                                        "type": "object",
+                                        "properties": {
+                                          "workspaceId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "collectionId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "documentId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "revisionId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "chunkId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          }
+                                        },
+                                        "required": [
+                                          "workspaceId",
+                                          "collectionId",
+                                          "documentId",
+                                          "revisionId",
+                                          "chunkId"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [
@@ -4579,6 +4969,56 @@
                           },
                           "minItems": 1,
                           "maxItems": 32
+                        },
+                        "referenceOrigin": {
+                          "type": "string",
+                          "enum": [
+                            "execution-excerpt",
+                            "reviewer-authored",
+                            "published-source"
+                          ]
+                        },
+                        "expectedSources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "workspaceId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "collectionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "documentId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "revisionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "chunkId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              }
+                            },
+                            "required": [
+                              "workspaceId",
+                              "collectionId",
+                              "documentId",
+                              "revisionId",
+                              "chunkId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 6
                         },
                         "harmonicMetrics": {
                           "type": "array",
@@ -5153,6 +5593,44 @@
                                             "revisionId": {
                                               "type": "string",
                                               "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+                                            },
+                                            "source": {
+                                              "type": "object",
+                                              "properties": {
+                                                "workspaceId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "collectionId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "documentId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "revisionId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "chunkId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "workspaceId",
+                                                "collectionId",
+                                                "documentId",
+                                                "revisionId",
+                                                "chunkId"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [
@@ -5252,6 +5730,56 @@
                                 },
                                 "minItems": 1,
                                 "maxItems": 32
+                              },
+                              "referenceOrigin": {
+                                "type": "string",
+                                "enum": [
+                                  "execution-excerpt",
+                                  "reviewer-authored",
+                                  "published-source"
+                                ]
+                              },
+                              "expectedSources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "workspaceId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "collectionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "workspaceId",
+                                    "collectionId",
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 6
                               },
                               "harmonicMetrics": {
                                 "type": "array",
@@ -5951,6 +6479,78 @@
                                 "maxOutputTokens"
                               ],
                               "additionalProperties": false
+                            },
+                            "skills": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "minItems": 0,
+                              "maxItems": 100
+                            },
+                            "limits": {
+                              "type": "object",
+                              "properties": {
+                                "maxSteps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000
+                                },
+                                "maxToolInvocations": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000
+                                },
+                                "maxDurationMs": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 86400000
+                                },
+                                "maxRetries": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 10
+                                },
+                                "maxTotalTokens": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000000
+                                },
+                                "maxCostUsdMicros": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "maxSteps",
+                                "maxToolInvocations",
+                                "maxDurationMs",
+                                "maxRetries"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "inputDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
                             },
                             "configurationDigest": {
                               "type": "string",
@@ -7070,6 +7670,78 @@
                                   "maxOutputTokens"
                                 ],
                                 "additionalProperties": false
+                              },
+                              "skills": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                    },
+                                    "version": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "version"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 0,
+                                "maxItems": 100
+                              },
+                              "limits": {
+                                "type": "object",
+                                "properties": {
+                                  "maxSteps": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 10000
+                                  },
+                                  "maxToolInvocations": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 10000
+                                  },
+                                  "maxDurationMs": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 86400000
+                                  },
+                                  "maxRetries": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 10
+                                  },
+                                  "maxTotalTokens": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 10000000
+                                  },
+                                  "maxCostUsdMicros": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 1000000000
+                                  }
+                                },
+                                "required": [
+                                  "maxSteps",
+                                  "maxToolInvocations",
+                                  "maxDurationMs",
+                                  "maxRetries"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "inputDigest": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
                               },
                               "configurationDigest": {
                                 "type": "string",
@@ -8201,6 +8873,78 @@
                               ],
                               "additionalProperties": false
                             },
+                            "skills": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "minItems": 0,
+                              "maxItems": 100
+                            },
+                            "limits": {
+                              "type": "object",
+                              "properties": {
+                                "maxSteps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000
+                                },
+                                "maxToolInvocations": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000
+                                },
+                                "maxDurationMs": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 86400000
+                                },
+                                "maxRetries": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 10
+                                },
+                                "maxTotalTokens": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10000000
+                                },
+                                "maxCostUsdMicros": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "maxSteps",
+                                "maxToolInvocations",
+                                "maxDurationMs",
+                                "maxRetries"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "inputDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
                             "configurationDigest": {
                               "type": "string",
                               "pattern": "^[a-f0-9]{64}$"
@@ -9127,6 +9871,17 @@
               "type": "string",
               "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
             }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "repeatability",
+                "candidate"
+              ]
+            }
           }
         ],
         "operationId": "compareAgentEvaluations",
@@ -9151,6 +9906,103 @@
                         },
                         "compatible": {
                           "type": "boolean"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "repeatability",
+                            "candidate"
+                          ]
+                        },
+                        "incompatibility": {
+                          "type": "string",
+                          "enum": [
+                            "definition",
+                            "input",
+                            "evidence-mode",
+                            "configuration"
+                          ],
+                          "nullable": true
+                        },
+                        "configuration": {
+                          "type": "object",
+                          "properties": {
+                            "baselineProfile": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "version"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "candidateProfile": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "version"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "baselineDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "candidateDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "graphChanged": {
+                              "type": "boolean"
+                            },
+                            "modelChanged": {
+                              "type": "boolean"
+                            },
+                            "skillsChanged": {
+                              "type": "boolean",
+                              "nullable": true
+                            },
+                            "limitsChanged": {
+                              "type": "boolean",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "baselineProfile",
+                            "candidateProfile",
+                            "baselineDigest",
+                            "candidateDigest",
+                            "graphChanged",
+                            "modelChanged",
+                            "skillsChanged",
+                            "limitsChanged"
+                          ],
+                          "additionalProperties": false
                         },
                         "changes": {
                           "type": "array",
@@ -9188,6 +10040,9 @@
                         "baselineId",
                         "candidateId",
                         "compatible",
+                        "mode",
+                        "incompatibility",
+                        "configuration",
                         "changes"
                       ],
                       "additionalProperties": false
@@ -96485,7 +97340,8 @@
                                   "evaluatorVersion": {
                                     "type": "number",
                                     "enum": [
-                                      1
+                                      1,
+                                      2
                                     ]
                                   }
                                 },
@@ -97232,7 +98088,8 @@
                             "evaluatorVersion": {
                               "type": "number",
                               "enum": [
-                                1
+                                1,
+                                2
                               ]
                             }
                           },

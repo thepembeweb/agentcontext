@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ScriptedAgentJudge } from "@agentcontext/adapters-mock";
+import { CitationPointerDto } from "@agentcontext/contracts/knowledge-assistant";
 import { AgentEvalRunDto } from "@agentcontext/contracts";
 import { discloseResponse } from "@agentcontext/transport";
 import { fixture, owner, workspace } from "./graph-test-fixture";
@@ -20,7 +21,7 @@ it("detects a real early-stop regression against a reviewed case with the same i
     required("answer", { kind: "task", outcome: "answered" }), required("citation", { kind: "citation", revisionId: doc.currentDraftRevisionId! }),
     required("tools", { kind: "ordered", tools: [search, exact] }), required("exact-read", { kind: "invocations", tool: exact, unit: "admitted", min: 1, max: 1 }),
     quality("faithfulness", "faithfulness"), quality("correctness", "answer-correctness")
-  ], "Order Worker handles checkout order processing.");
+  ], "Order Worker handles checkout order processing.", { referenceOrigin: "reviewer-authored" });
   const baseline = AgentEvalRunDto.parse((await g.submit()).data);
   expect(baseline.verdict).toBe("pass");
   expect(baseline.quality.harmonicMean).toBeCloseTo(2 / (1 / 0.9 + 1 / 0.85));
@@ -135,11 +136,21 @@ it("requires the original connector delegation when reopening derived metrics", 
   const reviewer = { ...owner, principalId: "user-maya" }, sourceWorkspace = "workspace-checkout";
   const source = (await f.state.sources.listSources(reviewer, sourceWorkspace)).find(s => s.name === "Journal design sources")!;
   if (!source.connectorId) throw Error("Missing fixture connector");
+  const hits = await f.state.retrieval.search(owner, sourceWorkspace, {query:"journal design interview", strategy:"lexical", topK:5});
+  const pointer = CitationPointerDto.strip().parse(hits.find(h => h.title === "Journal design interview")!.citation);
+  const standalone = await f.state.executionService.create(owner, workspace, { agentProfileId:f.record.agentProfileId, knowledgeQuestion:{ question:"Hello?" } });
+  await f.process();
+  const independent = (await g.engine.save(owner, workspace, { ...g.input, cases:[{...g.input.cases[0]!, referenceExecutionId:standalone.id,
+    expectedSources:[pointer], referenceOrigin:"reviewer-authored", referenceAnswer:"The journal preserves event ordering."}] }, current)).data;
+  const retained = (await g.engine.submit(owner, workspace, {datasetId:independent.id,datasetVersion:1,caseId:"golden",
+    executionId:standalone.id,idempotencyKey:"separate-journal-source"},current));
   const governance = f.state.connectorGovernance;
   const detail = await governance.inspect(reviewer, sourceWorkspace, source.connectorId, current);
   const grant = detail.data.grants.find(g => g.authorisation.kind === "delegation" && g.principalId === owner.principalId)!;
   await governance.revoke(reviewer, sourceWorkspace, source.connectorId, grant.id, detail.data.revision, current);
   expect(run.current()).toBe(false);
+  expect(retained.current()).toBe(false);
+  await expect(g.engine.get(f.actor, workspace, retained.data.id, current)).rejects.toThrow();
   await expect(g.engine.get(f.actor, workspace, run.data.id, current)).rejects.toThrow();
 });
 
@@ -155,8 +166,11 @@ it("withholds evaluations derived from a retired private skill", async () => {
   await f.process();
   const g = await golden(f, [required("terminal", { kind: "terminal", status: "succeeded" })]);
   const run = await g.submit();
-  expect(JSON.stringify(run.data)).not.toContain(privateDraft.instructions);
+  const comparison = await g.engine.compare(owner, workspace, run.data.id, run.data.id, current, "candidate");
+  expect(JSON.stringify([run.data, comparison.data])).not.toContain(privateDraft.instructions);
   await f.state.management.saveSkill(owner, workspace, { ...privateDraft, skillId, expectedVersion: 1, status: "disabled" });
+  expect(comparison.current()).toBe(false);
+  await expect(g.engine.compare(owner, workspace, run.data.id, run.data.id, current, "candidate")).rejects.toThrow();
   expect(run.current()).toBe(false);
   await expect(g.engine.get(owner, workspace, run.data.id, current)).rejects.toThrow();
 });

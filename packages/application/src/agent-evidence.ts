@@ -8,7 +8,7 @@ export const evaluationDigest = (value: unknown) => sha256(canonicalEvaluationVa
 export type ProjectTask = (value: unknown, record: import("@agentcontext/domain/execution").ExecutionRecord) => TaskProjection | null;
 
 export async function readAgentEvidence(service: ExecutionService, project: ProjectTask, mode: EvaluationWindow["mode"],
-  actor: RequestActor, ws: string, id: string, session: () => boolean) {
+  actor: RequestActor, ws: string, id: string, session: () => boolean, input: ModelJson) {
   const record = await service.owned(actor, ws, id);
   if (!record.terminalOutcome) throw new ExecutionConflictError("Evaluate a terminal execution");
   const snapshot = await service.captureTrajectory(actor, ws, id, session);
@@ -39,6 +39,7 @@ export async function readAgentEvidence(service: ExecutionService, project: Proj
   const window: EvaluationWindow = {
     snapshotId: header.snapshotId, executionId: id, organisationId: header.organisationId, workspaceId: ws, generation: header.generation,
     profile: { id: record.agentProfileId, version: config.agentProfileVersion }, profileVersionId: config.agentProfileVersionId,
+    skills: [...config.skills], limits: record.effectiveLimits, inputDigest: await evaluationDigest(input),
     graph: config.graph, model: config.modelConfiguration, configurationDigest: await evaluationDigest([config, record.effectiveLimits]),
     mode: task?.mode ?? mode, floor: header.floor, head: header.head, revision: header.revision, status: header.status, failureCode: header.failureCode, budget,
     observationLoss: header.observationLoss, completeness: header.completeness, ledgerComplete: ledger.complete,

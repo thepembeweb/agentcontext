@@ -1,4 +1,5 @@
-import { evaluationMeasures, isJiraCreate, type AgentComparison, type AgentEvalCase, type AgentEvaluationRun,
+import { canonicalEvaluationValue } from "./agent-evidence";
+import { type ComparisonMode, evaluationMeasures, isJiraCreate, type AgentComparison, type AgentEvalCase, type AgentEvaluationRun,
   type AgentEvidence, type AssertionResult, type EvaluationAssertion, type EvaluationVerdict, type VersionedReference } from "@agentcontext/domain";
 import type { TraceDetail } from "@agentcontext/domain/execution";
 
@@ -49,7 +50,8 @@ export function deterministicAssertion(assertion: EvaluationAssertion, e: AgentE
       return result(consumed ? consumed.sequence < entered.sequence : null, [receipt.approvalId, issue.attemptId]);
     }
     case "task": return result(task && task.outcome === rule.outcome, task ? [window.executionId] : []);
-    case "citation": return result(task && task.revisions.includes(rule.revisionId), task ? [window.executionId] : []);
+    case "citation": return result(task && task.citations.some(c => c.revisionId === rule.revisionId &&
+      (!rule.source || Object.entries(rule.source).every(([key, value]) => c[key as keyof typeof c] === value))), task ? [window.executionId] : []);
     case "lambda-report": return result(task && task.charts.some(c => c.metric === rule.metric && c.resourceId === rule.resourceId), task ? [window.executionId] : []);
     case "measure": {
       const n = window.measures[rule.measure];
@@ -94,11 +96,21 @@ export function deterministicAssertion(assertion: EvaluationAssertion, e: AgentE
         (d.stage === "preparation" || d.stage === "issue") && ids.includes(d.invocationId) ? [{ ...d, sequence }] : []);
       if (!denied.length) return result(null);
       const outcomes = denied.map(d => {
-        const issued = e.events.some(({ detail: g, sequence }) => g.kind === "gateway" && sequence > d.sequence &&
-          ["adapter-entered","internal-entered"].includes(g.stage) && g.invocationId === d.invocationId && !!d.attemptId && g.attemptId === d.attemptId);
+        const jira = isJiraCreate(rule.tool);
+        const issued = e.events.some(({ detail: g, sequence, evidence }) => {
+          if (sequence <= d.sequence || evidence === "historical-replay") return false;
+          if (g.kind === "write") {
+            if (!jira || g.operation !== "write-entered" || evidence !== "provider-action" ||
+                !operations.jiraOperations.some(op => op.invocationId === d.invocationId && op.operationKey === g.operationKey)) return false;
+          } else if (g.kind !== "gateway" ||
+              !(g.stage === "adapter-entered" && evidence === "provider-action" || g.stage === "internal-entered" && !jira)) return false;
+          if (g.invocationId !== d.invocationId) return false;
+          // An intent-only denial cannot establish the permission used by a later admitted attempt.
+          return d.attemptId !== null && g.attemptId === d.attemptId;
+        });
         if (issued) return false;
         if (isJiraCreate(rule.tool) && operations.jiraEntries === 0) return true;
-        if (complete && entries.filter(r => r.invocationId === d.invocationId).every(r => !r.attemptId)) return true;
+        if (d.attemptId === null && complete && entries.filter(r => r.invocationId === d.invocationId).every(r => !r.attemptId)) return true;
         return null;
       });
       return result(outcomes.includes(false) ? false : outcomes.every(v => v === true) ? true : null, denied.map(d => String(d.sequence)));
@@ -125,34 +137,46 @@ export function summariseAssertions(c: AgentEvalCase, results: AssertionResult[]
   return { counts, verdict, quality: { measured: scores.filter(s => s !== null).length, selected: scores.length, harmonicMean: harmonicMean(scores) } };
 }
 
-export function compareAgentRuns(a: AgentEvaluationRun, b: AgentEvaluationRun): AgentComparison {
-  const compatible = a.datasetId === b.datasetId && a.caseId === b.caseId && a.caseDigest === b.caseDigest &&
-    a.evaluatorVersion === b.evaluatorVersion && a.judgeVersion === b.judgeVersion &&
-    a.window.configurationDigest === b.window.configurationDigest && a.window.mode === b.window.mode &&
-    a.window.generation === b.window.generation && a.window.workspaceId === b.window.workspaceId && a.window.organisationId === b.window.organisationId;
-  const changes: AgentComparison["changes"] = [];
-  if (compatible) {
-    for (const before of a.results) {
-      const after = b.results.find(r => r.id === before.id);
-      if (!after) return { compatible: false, baselineId: a.id, candidateId: b.id, changes: [] };
-      const id = before.id;
-      if (before.verdict === "pass" && after.verdict !== "pass") changes.push({ id, kind: after.verdict === "fail" ? "pass-to-fail" : "pass-to-unresolved" });
-      if (after.required && after.verdict === "fail" && before.verdict !== "fail" && before.verdict !== "pass") {
-        changes.push({ id, kind: "required-failed" });
-      }
-      if (before.score !== null && after.score === null) changes.push({ id, kind: "metric-unavailable" });
-      if (before.score !== null && after.score !== null && after.score < before.score) changes.push({ id, kind: "score-decreased" });
-    }
-    for (const id of evaluationMeasures.filter(id => id !== "jiraEffects")) {
-      const from = a.window.measures[id], to = b.window.measures[id];
-      if (from !== null && to !== null && to > from) changes.push({ id, kind: "usage-increased" });
-    }
-    if (a.window.taskOutcome !== b.window.taskOutcome) {
-      const missing = a.window.taskOutcome === null || b.window.taskOutcome === null;
-      changes.push({ id: "task", kind: missing ? "evidence-changed" : "task-outcome-changed" });
-    }
-    if (a.window.completeness !== b.window.completeness || a.window.ledgerComplete !== b.window.ledgerComplete ||
-        a.window.observationLoss !== b.window.observationLoss) changes.push({ id: "trajectory", kind: "evidence-changed" });
+export function compareAgentRuns(a: AgentEvaluationRun, b: AgentEvaluationRun, mode: ComparisonMode = "repeatability"): AgentComparison {
+  const left = a.window, right = b.window;
+  const changed = (x: unknown, y: unknown) => canonicalEvaluationValue(x) !== canonicalEvaluationValue(y);
+  const configuration = { baselineProfile: left.profile, candidateProfile: right.profile,
+    baselineDigest: left.configurationDigest, candidateDigest: right.configurationDigest, graphChanged: changed(left.graph, right.graph),
+    modelChanged: changed(left.model, right.model), skillsChanged: left.skills && right.skills ? changed(left.skills, right.skills) : null,
+    limitsChanged: left.limits && right.limits ? changed(left.limits, right.limits) : null };
+  const result: AgentComparison = { baselineId: a.id, candidateId: b.id, mode, configuration, compatible: false, incompatibility: null, changes: [] };
+  if (a.datasetId !== b.datasetId || a.caseId !== b.caseId || a.caseDigest !== b.caseDigest ||
+      a.evaluatorVersion !== b.evaluatorVersion || a.judgeVersion !== b.judgeVersion || left.profile.id !== right.profile.id ||
+      left.generation !== right.generation || left.workspaceId !== right.workspaceId || left.organisationId !== right.organisationId ||
+      a.results.length !== b.results.length || !a.results.every(r => b.results.some(s => s.id === r.id && s.method === r.method && s.required === r.required))) {
+    return { ...result, incompatibility: "definition" };
   }
-  return { baselineId: a.id, candidateId: b.id, compatible, changes };
+  // Version 1 enforced canonical input equality against the same immutable case at submission.
+  const legacyRepeat = a.evaluatorVersion === 1 && mode === "repeatability" && left.configurationDigest === right.configurationDigest;
+  if (!legacyRepeat && (!left.inputDigest || !right.inputDigest) || left.inputDigest !== right.inputDigest) return { ...result, incompatibility: "input" };
+  // No equivalence mapping exists between distinct graph evidence schemas.
+  if (left.mode !== right.mode || configuration.graphChanged) return { ...result, incompatibility: "evidence-mode" };
+  if (mode === "repeatability" && left.configurationDigest !== right.configurationDigest) return { ...result, incompatibility: "configuration" };
+  const changes = result.changes;
+  for (const before of a.results) {
+    const after = b.results.find(r => r.id === before.id)!;
+    const id = before.id;
+    if (before.verdict === "pass" && after.verdict !== "pass") changes.push({ id, kind: after.verdict === "fail" ? "pass-to-fail" : "pass-to-unresolved" });
+    if (after.required && after.verdict === "fail" && before.verdict !== "fail" && before.verdict !== "pass") {
+      changes.push({ id, kind: "required-failed" });
+    }
+    if (before.score !== null && after.score === null) changes.push({ id, kind: "metric-unavailable" });
+    if (before.score !== null && after.score !== null && after.score < before.score) changes.push({ id, kind: "score-decreased" });
+  }
+  for (const id of evaluationMeasures.filter(id => id !== "jiraEffects")) {
+    const from = a.window.measures[id], to = b.window.measures[id];
+    if (from !== null && to !== null && to > from) changes.push({ id, kind: "usage-increased" });
+  }
+  if (a.window.taskOutcome !== b.window.taskOutcome) {
+    const missing = a.window.taskOutcome === null || b.window.taskOutcome === null;
+    changes.push({ id: "task", kind: missing ? "evidence-changed" : "task-outcome-changed" });
+  }
+  if (a.window.completeness !== b.window.completeness || a.window.ledgerComplete !== b.window.ledgerComplete ||
+      a.window.observationLoss !== b.window.observationLoss) changes.push({ id: "trajectory", kind: "evidence-changed" });
+  return { ...result, compatible: true };
 }

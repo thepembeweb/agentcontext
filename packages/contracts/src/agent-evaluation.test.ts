@@ -14,6 +14,15 @@ it("bounds cases and rejects executable, incompatible and sensitive configuratio
     expect(dataset(c)).toBe(false);
   }
 });
+it("binds source-backed expectations to bounded exact publication pointers", () => {
+  const source = {workspaceId:"w",collectionId:"c",documentId:"d",revisionId:"r",chunkId:"chunk"};
+  const sample = {...row, expectedSources:[source], referenceOrigin:"published-source", referenceAnswer:"reviewed"};
+  expect(dataset([sample])).toBe(true);
+  for (const change of [{ expectedSources:[] },{ expectedSources:[source,source] },{expectedSources:[{...source,excerpt:"injected"}]},
+    {referenceAnswer:null},{ referenceOrigin:"automatic" },{ assertions:[{id:"r", required:true,rule:{kind:"citation",revisionId:"wrong",source}}],harmonicMetrics:[] }]) {
+    expect(dataset([{...sample,...change}])).toBe(false);
+  }
+});
 it("validates simulated judge identity, reason, bounds and missing scores", () => {
   const reply = { method:"scripted-judge",simulated:true,metric:"faithfulness",rubric,judgeVersion:"v1",score:0,reason:"scripted-score" };
   expect(AgentJudgeReplyDto.safeParse(reply).success).toBe(true);

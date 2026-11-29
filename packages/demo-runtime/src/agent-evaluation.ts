@@ -1,17 +1,20 @@
 import type { TaskProjection } from "@agentcontext/domain";
-import { KnowledgeAnswerDto } from "@agentcontext/contracts/knowledge-assistant";
+import { CitationPointerDto, KnowledgeAnswerDto } from "@agentcontext/contracts/knowledge-assistant";
 import { InvestigationReportDto, PublishedSearchOutputDto } from "@agentcontext/contracts/investigation";
 import { LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { InMemoryToolResults } from "@agentcontext/adapters-mock/execution";
 import { JiraTaskResultDto } from "@agentcontext/contracts/jira-write";
+
+const pointer = CitationPointerDto.strip();
 
 /** Only allowlisted semantic facts leave the protected publication boundary. */
 export function projectEvaluationTask(raw: unknown, executionId: string, consumed: ReturnType<InMemoryToolResults["consumed"]>): TaskProjection | null {
   const answer = KnowledgeAnswerDto.safeParse(raw);
   if (answer.success && answer.data.executionId === executionId) {
     const a = answer.data;
-    return { mode: a.mode, outcome: a.status, revisions: a.evidence.map(e => e.citation.revisionId), charts: [],
-      excerpts: a.evidence.map(e => e.citation.excerpt), answer: a.claims.map(c => c.text).join(" ") || a.evidenceGaps.join(" ") || null };
+    const claims = a.claims.map(c => c.text).join(" ") || null;
+    return { mode: a.mode, outcome: a.status, claims, citations: a.evidence.map(e => pointer.parse(e.citation)), charts: [],
+      excerpts: a.evidence.map(e => e.citation.excerpt), answer: claims || a.evidenceGaps.join(" ") || null };
   }
   const report = InvestigationReportDto.safeParse(raw);
   if (report.success && report.data.executionId === executionId) {
@@ -37,9 +40,9 @@ export function projectEvaluationTask(raw: unknown, executionId: string, consume
           JSON.stringify(chart.points) !== JSON.stringify(m.datapoints)) return null;
       if (m.datapoints.some(p => p.value !== null)) charts.push(chart);
     }
-    return { mode: r.mode, outcome: r.status, revisions: r.citations.map(e => e.citation.revisionId),
+    return { mode: r.mode, outcome: r.status, claims: r.summary, citations: r.citations.map(e => pointer.parse(e.citation)),
       charts: charts.map(c => ({ resourceId: c.resource.resourceId, metric: c.metric })), excerpts: r.citations.map(c => c.citation.excerpt), answer: r.summary };
   }
   const issue = JiraTaskResultDto.safeParse(raw);
-  return issue.success && issue.data.executionId === executionId ? { mode: "simulated-graph", outcome: "issue-published", revisions: [], charts: [], excerpts: [], answer: null } : null;
+  return issue.success && issue.data.executionId === executionId ? { mode: "simulated-graph", outcome: "issue-published", claims: null, citations: [], charts: [], excerpts: [], answer: null } : null;
 }

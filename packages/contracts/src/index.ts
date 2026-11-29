@@ -2,7 +2,7 @@ import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementRea
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
 export * from "./agent-evaluation";
-import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto } from "./agent-evaluation";
+import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
 import { JiraTaskResultDto } from "./jira-write";
 import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
 import { TracePageDto, TraceCursorDto } from "./execution-trace";
@@ -159,7 +159,7 @@ const agentEvaluationContract = c.router({
   getAgentEvaluation: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/runs/:evaluationId", pathParams: agentEvaluationParams,
     responses: { 200: z.object({ data: AgentEvalRunDto }).strict(), ...knowledgeErrors }, summary: "Inspect a protected agent evaluation" },
   compareAgentEvaluations: { method: "GET", path: "/api/v1/workspaces/:id/agent-evaluations/runs/:evaluationId/compare/:candidateId", pathParams: agentEvaluationParams.extend({ candidateId: AgentEvalSubmitDto.shape.executionId }),
-    responses: { 200: z.object({ data: AgentComparisonDto }).strict(), ...knowledgeErrors }, summary: "Compare two eligible agent evaluations" }
+    query: AgentComparisonQuery, responses: { 200: z.object({ data: AgentComparisonDto }).strict(), ...knowledgeErrors }, summary: "Compare two eligible agent evaluations" }
 });
 
 const publicationContract = c.router({

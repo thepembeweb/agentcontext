@@ -13,8 +13,8 @@ const tool = { id: "search-published", version: 3 };
 const receipt = { tool, invocationId: "original", attemptId: "original:a1", status: "succeeded" as const, revision: 1, originalEffect: "completed" as const, lateEffect: null };
 function sample(complete: boolean): AgentEvidence {
   const dimension = { limit: 40, reserved: 0, consumed: 10, available: 30, unknownUsage: false, overflow: false };
-  return { ledger: { complete, entries: [receipt] }, events: [], operations: { approvals: [], jiraEntries: null, jiraEffects: null }, task: null,
-    window: { graph:tool, model:{ providerId:"offline", modelId:"test", maxOutputTokens:10 }, profile:tool, profileVersionId:"v1",
+  return { ledger: { complete, entries: [receipt] }, events: [], operations: { jiraOperations: [], approvals: [], jiraEntries: null, jiraEffects: null }, task: null,
+    window: { inputDigest:"same-input", skills:[], limits:{ maxSteps:4, maxToolInvocations:3, maxDurationMs:1000, maxRetries:1 }, graph:tool, model:{ providerId:"offline", modelId:"test", maxOutputTokens:10 }, profile:tool, profileVersionId:"v1",
       workspaceId:"w", organisationId:"o", generation:1, executionId:"e", snapshotId:"s", head:0, floor:0, configurationDigest:"c",
       mode:"simulated-graph", status:"succeeded", failureCode:null, revision:1, budget:{ revision:1, usageOverflow:false, tokens:dimension, costUsdMicros:dimension },
       available:true, taskOutcome:"answered", retainedCounts:{ modelCalls:0, modelEntries:0, invocations:0,providerEntries:0 },
@@ -42,6 +42,43 @@ it("requires authoritative absence independently of a retained, unavailable, par
   expect(check({ kind:"measure", measure:"costUsdMicros", min:0, max:9 })).toBe("indeterminate");
 });
 
+it("joins a historical denial to the actual provider entry for the original operation", () => {
+  const e = sample(true), jira = { id:"jira-create-issue", version:1 }, invocationId = receipt.invocationId, attemptId = receipt.attemptId;
+  e.ledger.entries[0]!.tool = jira;
+  e.operations.jiraOperations = [{ invocationId, operationKey:"operation" }];
+  const policy = { kind:"policy", invocationId, attemptId, stage:"issue", epoch:1, effect:"deny",
+    reason:"TOOL_POLICY_DENIED", governing:null, evaluatedAt:0, validUntil:null } as const;
+  const write = { kind:"write", operation:"write-entered", invocationId, attemptId, operationKey:"operation", approvalId:"review", effectId:null } as const;
+  const event = (sequence: number, detail: AgentEvidence["events"][number]["detail"], evidence: AgentEvidence["events"][number]["evidence"] = "diagnostic") =>
+    ({ sequence, detail, evidence, occurredAt:"now", observedAt:"now" });
+  const check = () => deterministicAssertion({id:"deny",required:true,rule:{kind:"denied-before-issue",tool:jira}},e).verdict;
+  e.events = [event(1,policy),event(2,write,"provider-action")];
+  expect(check()).toBe("fail");
+  for (const other of [{...write,invocationId:"other"}, {...write,attemptId:"other:a1"}, {...write,operationKey:"other"}]) {
+    e.events[1] = event(2,other,"provider-action");
+    expect(check()).toBe("indeterminate");
+  }
+  e.events = [event(1,write,"provider-action"),event(2,policy)];
+  expect(check()).toBe("indeterminate");
+  e.events = [event(1,policy),event(2,write,"historical-replay")];
+  expect(check()).toBe("indeterminate");
+  e.events = [event(1,policy)];
+  e.operations.jiraEntries = 0;
+  expect(check()).toBe("pass");
+  e.events.push(event(2,write,"provider-action"));
+  expect(check()).toBe("fail");
+  e.operations.jiraEntries = null;
+  e.events[0] = event(1,{...policy,stage:"preparation",attemptId:null});
+  expect(check()).toBe("indeterminate");
+  e.window.completeness = "retained"; e.window.observationLoss = false;
+  expect(check()).toBe("indeterminate");
+  e.events = [e.events[0]!,event(2,{...policy,effect:"approval-required",reason:"TOOL_APPROVAL_REQUIRED"}),event(3,write,"provider-action")];
+  expect(check()).toBe("indeterminate");
+  e.events = [];
+  e.operations.jiraEntries = 0;
+  expect(check()).toBe("indeterminate");
+});
+
 it("compares stable assertion identities and withholds comparisons for changed inputs", () => {
   const e = sample(true), r = deterministicAssertion({ id:"terminal", required:true, rule:{kind:"terminal",status:"succeeded"} },e);
   const a: AgentEvaluationRun = { id:"a", datasetId:"d", caseId:"case", datasetVersion:1, executionId:"e", createdBy:"p", completedAt:"now",
@@ -60,6 +97,17 @@ it("compares stable assertion identities and withholds comparisons for changed i
   ]));
   a.window.taskOutcome = null;
   expect(compareAgentRuns(a,b).changes).toContainEqual({ id:"task", kind:"evidence-changed" });
+  const legacy = structuredClone(a);
+  delete legacy.window.inputDigest; delete legacy.window.skills; delete legacy.window.limits;
+  expect(compareAgentRuns(legacy,legacy)).toMatchObject({compatible:true,configuration:{skillsChanged:null,limitsChanged:null}});
+  expect(compareAgentRuns(legacy,legacy,"candidate").incompatibility).toBe("input");
+  const candidate = { ...b, window:{ ...b.window, configurationDigest:"distinct", skills:[tool] } };
+  expect(compareAgentRuns(a,candidate,"candidate")).toMatchObject({ compatible:true, configuration:{skillsChanged:true} });
+  expect(compareAgentRuns(a,candidate,"repeatability").incompatibility).toBe("configuration");
+  for (const change of [{ caseDigest:"changed-rubric" },{ evaluatorVersion:9 },{ judgeVersion:"new-judge" },
+    { window:{ ...candidate.window, graph:{...tool, version:7} } },{ window:{...candidate.window,inputDigest:"different"} }]) {
+    expect(compareAgentRuns(a,{ ...candidate,...change },"candidate")).toMatchObject({compatible:false, changes:[]});
+  }
   for (const change of [{ caseId:"other" },{ caseDigest:"different" },{ evaluatorVersion:2 },{ judgeVersion:"v2" },{ window:{ ...a.window, configurationDigest:"other" } }]) {
     expect(compareAgentRuns(a,{ ...b,...change })).toMatchObject({ compatible:false,changes:[] });
   }

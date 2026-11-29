@@ -72,10 +72,11 @@ export function agentEvaluationOperations(deps: Pick<TransportDependencies, "inv
     },
     compareAgentEvaluations: async request => {
       const { actor, current, service } = await context(request, false);
-      const params = apiContract.compareAgentEvaluations.pathParams.safeParse(request.params);
-      if (!params.success) return invalid();
+      const route = apiContract.compareAgentEvaluations;
+      const params = route.pathParams.safeParse(request.params), query = route.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
       const ws = params.data.id;
-      const result = await service.auditedReadOrWrite(actor, ws, () => service.compare(actor, ws, params.data.evaluationId, params.data.candidateId, current));
+      const result = await service.auditedReadOrWrite(actor, ws, () => service.compare(actor, ws, params.data.evaluationId, params.data.candidateId, current, query.data.mode));
       return { status: 200, body: { data: result.data }, sessionCurrent: current, disclosureCurrent: result.current };
     }
   } satisfies Record<"listAgentDatasets" | "createAgentDataset" | "listAgentDatasetVersions" | "createAgentDatasetVersion" | "submitAgentEvaluation" | "listAgentEvaluations" | "getAgentEvaluation" | "compareAgentEvaluations", Handler>;

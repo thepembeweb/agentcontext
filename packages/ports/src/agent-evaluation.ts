@@ -1,8 +1,11 @@
-import type { AgentDataset, AgentEvaluationRun, AuditEvent, QualityMetric, VersionedReference } from "@agentcontext/domain";
+import type { AgentDataset, AgentEvaluationRun, AuditEvent, VersionedReference } from "@agentcontext/domain";
 
-export interface AgentJudgeInput {
-  metric: QualityMetric; rubric: VersionedReference; reference: string | null; answer: string; excerpts: string[];
-}
+export type AgentJudgeInput = { rubric: VersionedReference } & (
+  | { metric: "answer-relevancy"; question: string; answer: string }
+  | { metric: "answer-correctness" | "answer-similarity"; reference: string; answer: string }
+  | { metric: "faithfulness"; answer: string; excerpts: string[] }
+  | { metric: "context-precision" | "context-recall"; question: string; excerpts: string[]; expectedExcerpts: string[] }
+);
 export interface AgentJudge {
   readonly version: string;
   judge(input: AgentJudgeInput): Promise<unknown>;

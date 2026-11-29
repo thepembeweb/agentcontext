@@ -1,4 +1,4 @@
-import { AgentDatasetInputDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto } from "@agentcontext/contracts";
+import { AgentDatasetInputDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, type AgentComparisonQuery } from "@agentcontext/contracts";
 import {consumeRunStream, RunAccessLost} from "./execution-stream";
 export {RunAccessLost} from "./execution-stream";
 import {RunStartDto,type RunPage} from "@agentcontext/contracts";
@@ -222,8 +222,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async compareAgentEvaluations(id: string, evaluationId: string, candidateId: string, signal?: AbortSignal) {
-    const response = await this.client.compareAgentEvaluations({ params: { id, evaluationId, candidateId }, ...(signal && { fetchOptions: { signal } }) });
+  async compareAgentEvaluations(id: string, evaluationId: string, candidateId: string, signal?: AbortSignal, mode?: z.infer<typeof AgentComparisonQuery>["mode"]) {
+    const response = await this.client.compareAgentEvaluations({ params: { id, evaluationId, candidateId }, query: { mode }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
