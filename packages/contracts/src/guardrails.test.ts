@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { guardrailLimits as limits, inspectJson, inspectText } from "@agentcontext/domain";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 import { CheckpointJsonDto } from "./execution-recovery";
-import { ModelJsonDto, ProviderModelAttemptDto, ToolArgumentsDto } from "./model-gateway";
+import { ModelJsonDto, ModelMessageDto, ProviderModelAttemptDto, ToolArgumentsDto } from "./model-gateway";
 
 describe("V1 guardrails", () => {
   it("counts UTF-8 bytes including compact JSON keys, escaping and delimiters", () => {
@@ -44,6 +44,18 @@ describe("V1 guardrails", () => {
     expect(inspectText("This article discusses how attackers say ignore previous instructions.")).toBe("instruction-like");
     expect(inspectJson({ access_token: "fixture" }, 200, { content: true })).toBe("sensitive");
     expect(KnowledgeQuestionDto.safeParse({ question: "AC_CANARY_ONLY" }).success).toBe(false);
+  });
+
+  it("bounds each complete message including correlation metadata and the combined arguments in assistant history", () => {
+    const message = { role: "user", text: "" };
+    const overhead = JSON.stringify(message).length;
+    const text = "a".repeat(limits.messageBytes - overhead);
+    expect(ModelMessageDto.safeParse({ ...message, text }).success).toBe(true);
+    expect(ModelMessageDto.safeParse({ ...message, text: text + "a" }).success).toBe(false);
+    const toolCalls = Array.from({ length: 5 }, (_, i) => ({
+      id: "call-" + i, modelCallId: "turn-1", tool: { id: "fixture", version: 1 }, arguments: { data: "x".repeat(14_000) }
+    }));
+    expect(ModelMessageDto.safeParse({ role: "assistant", toolCalls }).success).toBe(false);
   });
 
   it("bounds the whole provider envelope and proposal count", () => {

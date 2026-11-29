@@ -1,3 +1,4 @@
+import { guardrailLimits, inspectJson } from "@agentcontext/domain";
 import type {
   CheckpointScope, ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFence, ExecutionLease, ExecutionScope,
   ExecutionModelCall, ExecutionQueueMessage, ExecutionRecord, ExecutionTerminalOutcome,
@@ -616,7 +617,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       putPending: (id, writes) => {
         const { execution } = check();
         const history = chain();
-        if (!history?.byId.has(id)) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+        if (!history?.byId.has(id) || writes.length > 256 ||
+            inspectJson(writes, guardrailLimits.checkpointBytes, { credentialKeys: true }) !== "allow") {
+          throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+        }
         const prior = this.graphWrites.get(key(id)) ?? [];
         const staged = [...prior];
         for (const write of writes) {

@@ -32,7 +32,7 @@ export const ModelMessageDto = z.union([
   z.object({ role: z.literal("assistant"), text }).strict(),
   z.object({ role: z.literal("assistant"), text: text.optional(), toolCalls: z.array(ModelToolCallDto).min(1).max(guardrailLimits.proposals) }).strict(),
   z.object({ role: z.literal("tool"), toolCallId: id, value: ModelJsonDto }).strict()
-]);
+]).refine(message => inspectJson(message, guardrailLimits.messageBytes, { optionalFields: true }) === "allow", "Message exceeds its limit");
 
 export const ModelLimitsDto = z.object({
   maxOutputTokens: uint.optional(), maxTotalTokens: uint.optional(), maxCostUsdMicros: uint.optional(),
@@ -44,8 +44,7 @@ const requestSchema = z.object({
   executionId: id,
   composition: CompositionSnapshotDto,
   messages: z.array(ModelMessageDto).min(1).max(guardrailLimits.messages).refine(messages =>
-    inspectJson(messages, guardrailLimits.contextBytes, { optionalFields: true }) === "allow" &&
-    messages.every(message => message.role !== "tool" || inspectJson(message.value, guardrailLimits.messageBytes) === "allow")),
+    inspectJson(messages, guardrailLimits.contextBytes, { optionalFields: true }) === "allow"),
   tools: z.array(VersionedReferenceDto).max(100),
   limits: ModelLimitsDto.optional()
 }).strict().superRefine((request, ctx) => {
