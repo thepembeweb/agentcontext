@@ -244,6 +244,9 @@ describe("investigation scope, provenance and disclosure", () => {
       revoke = () => sources.saveOrganisationShare(admin, connectorId, { ...share, status: "revoked", expectedRevision: active.revision });
     } else {
       connectorId = (await sources.createConnector(reviewer, ws, { name: "Incident source", provider: "github", configuration: { accountLabel: "" } })).id;
+      await f.state.connectorGovernance.create(reviewer, ws, connectorId, { expectedRevision: 0, principalId: owner.principalId,
+        expiresAt: Date.parse(f.record.createdAt) + 60000, target: { providerResourceId: "repo-checkout", capability: "read", region: null },
+        authorisation: { kind: "delegation", purposes: ["derived-read"] } }, () => true);
       revoke = () => f.state.governance.updateConnectorPolicy(admin, { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
     }
     const source = await sources.createSource(reviewer, ws, {

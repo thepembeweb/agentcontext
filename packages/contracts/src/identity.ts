@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
   ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
   Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
@@ -8,10 +9,12 @@ const id = z.string().min(1).max(128);
 const timestamp = z.string().datetime();
 const name = z.string().trim().min(1).max(100);
 
-export const OrganisationConnectorPolicyDto = z.object({ allowIndependentConnectors: z.boolean() }).strict();
+export const OrganisationConnectorPolicyDto = z.object({
+  allowIndependentConnectors: z.boolean(), restrictions: ConnectorRestrictionsDto.optional(), revision: z.number().int().positive().safe().optional()
+}).strict();
 export const OrganisationConnectorPolicyResponse = z.object({ data: OrganisationConnectorPolicyDto }).strict();
-export const UpdateOrganisationConnectorPolicyInput = OrganisationConnectorPolicyDto.extend({
-  expectedAllowIndependentConnectors: z.boolean()
+export const UpdateOrganisationConnectorPolicyInput = OrganisationConnectorPolicyDto.omit({ revision: true }).extend({
+  expectedRevision: z.number().int().nonnegative().safe().optional(), expectedAllowIndependentConnectors: z.boolean()
 }).strict();
 export const OrganisationPublicationPolicyDto = z.object({ requireIndependentReview: z.boolean() }).strict();
 export const OrganisationPublicationPolicyResponse = z.object({ data: OrganisationPublicationPolicyDto }).strict();

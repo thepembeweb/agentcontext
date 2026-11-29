@@ -4,7 +4,8 @@ import { KnowledgeAnswerDto, KnowledgeQuestionDto } from "@agentcontext/contract
 import type { ExecutionHandler } from "@agentcontext/ports/execution";
 
 export async function seedKnowledgeScenario(organisationId: string, knowledge: KnowledgeService, publication: PublicationService, grants: ResourceGrantService,
-  sources: SourceService, ingestion: IngestionService, refinery: RefineryService) {
+  sources: SourceService, ingestion: IngestionService, refinery: RefineryService,
+  governance: import("@agentcontext/application").ConnectorGovernance) {
   const author = { organisationId, principalId: "user-sam", requestId: "seed-knowledge" };
   const reviewer = { ...author, principalId: "user-maya" };
   const engineering = "workspace-engineering";
@@ -52,6 +53,11 @@ export async function seedKnowledgeScenario(organisationId: string, knowledge: K
   }
   const ws = "workspace-checkout";
   const connector = await sources.createConnector(reviewer, ws, { name: "Knowledge scenario repository", provider: "github", configuration: { accountLabel: "" } });
+  const distribution = await governance.inspect(reviewer, ws, connector.id, () => true);
+  await governance.create(reviewer, ws, connector.id, { expectedRevision: distribution.data.revision,
+    principalId: "user-daniel", expiresAt: Date.parse(connector.createdAt) + 7 * 86400000,
+    target: { providerResourceId: "repo-checkout", capability: "read", region: null },
+    authorisation: { kind: "delegation", purposes: ["derived-read"] } }, () => true);
   const source = await sources.createSource(reviewer, ws, {
     name: "Journal design sources", type: "git", connectorId: connector.id,
     configuration: { repository: "repo-checkout", branch: "main", directory: "", filePaths: [], extensions: [] }

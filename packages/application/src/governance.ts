@@ -42,21 +42,24 @@ export class GovernanceService {
     return { requireIndependentReview: input.requireIndependentReview };
   }
 
-  async updateConnectorPolicy(actor: RequestActor, input: { allowIndependentConnectors: boolean; expectedAllowIndependentConnectors: boolean }) {
+  async updateConnectorPolicy(actor: RequestActor, input: { allowIndependentConnectors: boolean; expectedAllowIndependentConnectors: boolean;
+    restrictions?: import("@agentcontext/domain").ConnectorRestrictions | undefined; expectedRevision?: number | undefined }, current = () => true) {
     const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:connector-policy:manage" });
     const event = this.deps.auditService.createEvent({
       organisationId: actor.organisationId, workspaceId: null, actorId: actor.principalId,
       action: "organisation:connector-policy:update", resourceType: "organisation", resourceId: actor.organisationId,
       outcome: "success", requestId: actor.requestId, metadata: {
+        ...(input.restrictions && input.expectedRevision !== undefined && { connectorAccessRevision: input.expectedRevision + 1 }),
         previousAllowIndependentConnectors: input.expectedAllowIndependentConnectors,
         allowIndependentConnectors: input.allowIndependentConnectors
       }
     });
     const result = await this.deps.transactions.updateConnectorPolicy(actor.organisationId, input.expectedAllowIndependentConnectors,
-      input.allowIndependentConnectors, event, revision);
+      input.allowIndependentConnectors, event, revision, input.restrictions
+        ? { restrictions: input.restrictions, expectedRevision: input.expectedRevision ?? -1 } : undefined, current);
     if (result === "not_found") throw new PlatformNotFoundError("Organisation not found");
     if (result !== "updated") throw new PlatformConflictError("Connector policy or access changed; retry");
-    return { allowIndependentConnectors: input.allowIndependentConnectors };
+    return this.connectorPolicy(actor);
   }
 
   async permissions(actor: RequestActor, workspaceId: string): Promise<Readonly<Record<WorkspaceRole, readonly Permission[]>>> {

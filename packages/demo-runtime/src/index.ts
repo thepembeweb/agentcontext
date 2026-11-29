@@ -1,3 +1,6 @@
+import { ConnectorGovernance } from "@agentcontext/application";
+import { InMemoryConnectorGovernance, simulatedResources } from "@agentcontext/adapters-mock";
+import { permitsCredential, sourceAuthentication, type CredentialAuthority } from "@agentcontext/domain";
 import { guardrailLimits, safeContent, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
 import { safeCheckpointModelContent } from "./protected-model-history";
@@ -138,7 +141,7 @@ async function buildState(
   const jiraScenario = scenario === "jira-follow-up";
   const investigation = scenario === "lambda-investigation";
   const snapshot = await repository.load();
-  const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id));
+  const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id), (): number => awsRepository.clock.now().getTime());
   let initialising = true;
   const generationCurrent = () => initialising || simulationGeneration === currentGeneration();
   const awsRepository: InMemoryAwsConnectors = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
@@ -246,10 +249,40 @@ async function buildState(
     sessionCreation: identity, passwordRotation: identity, hasher: options.hasher, tokens: options.tokens,
     throttle: new InMemoryLoginThrottle(), audit, clock: options.clock, ids
   });
+  const credential = async (ws: string, id: string): Promise<CredentialAuthority | null> => {
+    const aws = awsRepository.get(id);
+    if (aws) return { connectorId: id, ownership: aws.ownership, provider: "aws", authentication: aws.authentication,
+      ownerId: aws.authentication === "temporary-session" ? aws.createdBy : null, version: aws.configurationRevision,
+      active: aws.status === "connected", issuedAt: aws.sessionExpiresAt === null ? Date.parse(aws.createdAt) : aws.sessionExpiresAt - 3600000,
+      expiresAt: aws.sessionExpiresAt, targets: (aws.ownership.type === "organisation" ? await compositionConnectors.listSharedResources(ws, id)
+        : await compositionConnectors.listConnectorResources(id)).flatMap(row => (row.regions ?? []).flatMap(region =>
+          row.capabilities.map(capability => ({ providerResourceId: row.providerResourceId, region, capability })))) };
+    if (jira && id === jiraConnectorId) {
+      const scope = jira.connector();
+      return { connectorId: id, ownership: scope.connector.ownership, provider: "jira", authentication: "atlassian-integration", ownerId: null,
+        active: scope.connector.status === "active", version: 1, issuedAt: 0, expiresAt: null,
+        targets: (await compositionConnectors.listSharedResources(ws, id)).flatMap(row => row.capabilities.map(capability =>
+          ({ providerResourceId: row.providerResourceId, capability, region: null }))) };
+    }
+    const c = await identity.sources.findConnector(ws, id);
+    if (!c) return null;
+    const personal = c.ownership.type === "workspace";
+    const resources = personal ? await identity.sources.listConnectorResources(id) : await identity.sources.listSharedResources(ws, id);
+    return { connectorId: id, ownership: c.ownership, provider: c.provider, authentication: sourceAuthentication(c.provider, personal),
+      ownerId: personal ? c.createdBy : null, active: c.status === "active",
+      historicalRead: personal && !await identity.sources.requiresActiveConnectorForDerivedContent(ws, id), version: 1, issuedAt: Date.parse(c.createdAt), expiresAt: personal ? identity.personalCredentialExpiry(c.id) : null,
+      targets: resources.map(r => ({ providerResourceId: r.providerResourceId, capability: "read", region: null })) };
+  };
+  const directory = new InMemoryConnectorGovernance(credential, () => compositionConnectors.revision(),
+    (event, apply) => identity.commitConnectorGovernance(event, apply));
   const authorisation = new PolicyAuthorisationService({
+    governance: (): ConnectorGovernance => connectorGovernance,
     accounts: identity.accounts, organisations: identity.organisations, workspaces: identity.workspaces,
     memberships: identity.memberships, grants: identity.grants, sources: identity.sources, access: identity.access, clock: options.clock, audit
   });
+  const connectorGovernance: ConnectorGovernance = new ConnectorGovernance({ directory, agents, iam: authorisation,
+    organisations: identity.organisations, workspaces: identity.workspaces, ids, audit, generationCurrent, clock: awsRepository.clock,
+    current: (proof, time) => identity.isAuthorisationProofCurrent(proof, { now: () => new Date(time) }) });
   const workspaces = new WorkspaceService({
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
@@ -312,11 +345,12 @@ async function buildState(
     }
     return text;
   }
+  const permitsWriteObservation = (b: WriteOperationBinding) => generationCurrent() && b.generation === simulationGeneration && identity.permitsJiraObservation(b.organisationId);
   const executionRepository: InMemoryExecutionRepository = new InMemoryExecutionRepository({
     writeOutcome: record => writeReconciler?.outcome(record),
     confirmWriteEvidence(e,{ binding: b, receipt },outcome) {
       const original = approvals.consumedWrite(e,b.invocationId);
-      if (!jira || !original || !sameWriteOperation(original.binding,b) || !sameToolAttemptReceipt(original.receipt,receipt)) return false;
+      if (!jira || !original || !permitsWriteObservation(b) || !sameWriteOperation(original.binding,b) || !sameToolAttemptReceipt(original.receipt,receipt)) return false;
       const actual = jira.reconcile(original.binding);
       return actual.status === "confirmed" ? sameWriteOperation(b,actual.effect.binding) && jira.confirms(b, actual.effect) &&
         outcome.effect === "completed" && outcome.resultRef === "tool:" + b.attemptId && outcome.externalRef === actual.effect.issue.issueId :
@@ -370,8 +404,8 @@ async function buildState(
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
-  let seedConnectorId = scenario !== "new-organisation";
-  const awsConnectors = new AwsConnectorService({ repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
+  let seedConnectorId = scenario !== "new-organisation" && permitsCredential(organisation.connectorPolicy, "aws", "managed-role", false);
+  const awsConnectors = new AwsConnectorService({ governance: connectorGovernance, repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
     iam: authorisation, current: authorisationCurrent, generationCurrent, workspaces: identity.workspaces, organisations: identity.organisations,
     scheduler: options.executionScheduler ?? systemExecutionScheduler, audit, externalId: options.syntheticExternalId ?? (() => crypto.randomUUID()),
     nextId: () => {
@@ -393,7 +427,7 @@ async function buildState(
         [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
         capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
   }
-  const sources = new SourceService({
+  const sources = new SourceService({ catalogue: simulatedResources, governance: connectorGovernance, organisations: identity.organisations,
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
@@ -416,7 +450,7 @@ async function buildState(
     const approved = await publication.approve(reviewer, workspaceId, review.id, review.version);
     await publication.publish(reviewer, workspaceId, approved.id, approved.version);
   }
-  if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery);
+  if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery,connectorGovernance);
   const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
   const knowledgeDeps: import("@agentcontext/application/execution").PublishedKnowledgeDependencies = {
     knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
@@ -440,7 +474,7 @@ async function buildState(
     writeAudit(b, type.replaceAll("-","_").toUpperCase(), reconciliation ? "tool:reconcile" : "tool:write",
       type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
-  const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+  const toolGateway = createToolGateway({ permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
@@ -474,6 +508,8 @@ async function buildState(
       return result !== null && result.observation.status !== "unknown";
     }, writeDiagnostic);
   const jiraProjects = async (ws: string,id: string) => {
+    const org = await identity.organisations.findById(organisation.id);
+    if (!org || !permitsCredential(org.connectorPolicy, "jira", "atlassian-integration", false) || org.connectorPolicy.restrictions?.allowWrites === false) return [];
     const w = await identity.workspaces.findById(ws);
     if (!jira || id !== jiraConnectorId || w?.status !== "active" || w.type !== "agent" || w.connectorAccessMode !== "managed" ||
         w.organisationId !== organisation.id || (await compositionConnectors.findConnector(ws,id))?.status !== "active") return [];
@@ -483,10 +519,10 @@ async function buildState(
   const toolPolicies = new ToolPolicyManagement({ jiraProjects, repository: policyRepository, definitions: compositionRepository, supports: t => toolGateway.supports(t),
     accounts: identity.accounts, memberships: identity.memberships, workspaces: identity.workspaces, iam: authorisation, aws: awsConnectors,
     audit, ids, clock: options.clock, now: time => policies.now(time), current: authorisationCurrent, generationCurrent, stamp: policyStamp, input: ToolPolicyInputDto });
-  if (jira) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
+  if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
     "workspace-platform",jiraReviewPolicy,()=>true);
   initialising = false;
-  const management = new AgentManagementService({ jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
+  const management = new AgentManagementService({ governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,
     current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
@@ -515,7 +551,7 @@ async function buildState(
       await protectedResults.refresh(e,options.clock.now().getTime());
     }
   };
-  const executionService = new ExecutionService({
+  const executionService = new ExecutionService({ connectorGovernance,
     refreshContent, trustedModelText, safeCheckpointModelContent,
     protectedInputKind,
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
@@ -571,7 +607,7 @@ async function buildState(
   return {
     reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
-    identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

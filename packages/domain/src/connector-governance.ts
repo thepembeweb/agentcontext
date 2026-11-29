@@ -1,0 +1,104 @@
+import type { Connector } from "./knowledge-resources";
+
+export const governanceProviders = ["aws", "github", "jira", "confluence"] as const;
+export const authenticationCategories = ["managed-role", "workspace-role", "temporary-session", "github-installation",
+  "github-fine-grained-token", "atlassian-integration", "atlassian-delegated-oauth"] as const;
+export const connectorPurposes = ["interactive", "derived-read", "background"] as const;
+export type GovernanceProvider = typeof governanceProviders[number];
+export type AuthenticationCategory = typeof authenticationCategories[number];
+export type ConnectorPurpose = typeof connectorPurposes[number];
+export interface ConnectorRestrictions {
+  allowedProviders: GovernanceProvider[];
+  allowedAuthentication: AuthenticationCategory[];
+  allowWrites: boolean;
+  allowBackground: boolean;
+  maxPersonalLifetimeMs: number;
+  maxGrantLifetimeMs: number;
+}
+export const defaultConnectorRestrictions: ConnectorRestrictions = {
+  allowedProviders: [...governanceProviders], allowedAuthentication: [...authenticationCategories],
+  allowWrites: true, allowBackground: true, maxPersonalLifetimeMs: 90 * 86400000, maxGrantLifetimeMs: 30 * 86400000
+};
+export type OrganisationConnectorPolicy = {
+  allowIndependentConnectors: boolean;
+  restrictions?: ConnectorRestrictions | undefined;
+  revision?: number | undefined;
+};
+export interface ConnectorTarget {
+  providerResourceId: string;
+  capability: string;
+  region: string | null;
+}
+export interface ConnectorUse extends ConnectorTarget {
+  purpose: ConnectorPurpose;
+  agentProfileId?: string | undefined;
+  credentialVersion?: number | undefined;
+}
+export interface CredentialAuthority {
+  connectorId: string;
+  ownership: Connector["ownership"];
+  ownerId: string | null;
+  provider: GovernanceProvider;
+  authentication: AuthenticationCategory;
+  version: number;
+  active: boolean;
+  /** Accepted M2 offline history rule for a disabled local configuration. Independent credential revocation still wins. */
+  historicalRead?: boolean;
+  issuedAt: number;
+  expiresAt: number | null;
+  targets: readonly ConnectorTarget[];
+}
+export interface ConnectorGrant {
+  id: string;
+  organisationId: string;
+  workspaceId: string;
+  connectorId: string;
+  provider: GovernanceProvider;
+  ownerId: string;
+  credentialVersion: number;
+  principalId: string;
+  target: ConnectorTarget;
+  authorisation: { kind: "delegation"; purposes: ConnectorPurpose[] } | { kind: "background-consent"; agentProfileId: string };
+  createdAt: number;
+  expiresAt: number;
+  revision: number;
+  revokedAt: number | null;
+}
+export function sourceAuthentication(provider: Connector["provider"], personal: boolean): AuthenticationCategory {
+  if (provider === "github") return personal ? "github-fine-grained-token" : "github-installation";
+  return personal ? "atlassian-delegated-oauth" : "atlassian-integration";
+}
+export function permitsCredential(policy: OrganisationConnectorPolicy, provider: GovernanceProvider, auth: AuthenticationCategory, independent: boolean) {
+  const rules = policy.restrictions ?? defaultConnectorRestrictions;
+  return (!independent || policy.allowIndependentConnectors) && rules.allowedProviders.includes(provider) && rules.allowedAuthentication.includes(auth);
+}
+export function sameConnectorTarget(a: ConnectorTarget, b: ConnectorTarget) {
+  return a.providerResourceId === b.providerResourceId && a.capability === b.capability && a.region === b.region;
+}
+/** Directory supplies only verified inventory intersected with the exact workspace share.
+ * Membership and IAM are checked by the caller, including the personal owner's eligibility. */
+export function connectorValidity(credential: CredentialAuthority, policy: OrganisationConnectorPolicy, workspaceId: string,
+  principalId: string, use: ConnectorUse, grants: readonly ConnectorGrant[], now: number): number | null {
+  const personal = credential.ownerId !== null;
+  const local = credential.ownership.type === "workspace";
+  const rules = policy.restrictions ?? defaultConnectorRestrictions;
+  const end = Math.min(credential.expiresAt ?? Infinity, personal ? credential.issuedAt + rules.maxPersonalLifetimeMs : Infinity);
+  if ((credential.ownership.type === "workspace" && credential.ownership.workspaceId !== workspaceId) || !Number.isFinite(now) || !(now < end) || (!credential.active && !(credential.historicalRead && use.purpose === "derived-read")) ||
+      !permitsCredential(policy, credential.provider, credential.authentication, local) ||
+      (use.credentialVersion !== undefined && use.credentialVersion !== credential.version) ||
+      (use.purpose === "background" && (!rules.allowBackground || !use.agentProfileId)) ||
+      (use.capability === "jira:issue:create" && !rules.allowWrites) ||
+      !credential.targets.some(row => sameConnectorTarget(row, use))) return null;
+  const applicable = grants.filter(g => g.organisationId === credential.ownership.organisationId && g.workspaceId === workspaceId &&
+    g.connectorId === credential.connectorId && g.credentialVersion === credential.version && g.provider === credential.provider &&
+    (!personal || g.ownerId === credential.ownerId) && g.principalId === principalId && g.revokedAt === null &&
+    now >= g.createdAt && now < g.expiresAt && g.expiresAt - g.createdAt <= rules.maxGrantLifetimeMs && sameConnectorTarget(g.target, use));
+  const delegation = personal && principalId !== credential.ownerId
+    ? Math.max(-Infinity, ...applicable.filter(g => g.authorisation.kind === "delegation" && g.authorisation.purposes.includes(use.purpose)).map(g => g.expiresAt))
+    : Infinity;
+  const consent = use.purpose === "background"
+    ? Math.max(-Infinity, ...applicable.filter(g => g.authorisation.kind === "background-consent" && g.authorisation.agentProfileId === use.agentProfileId).map(g => g.expiresAt))
+    : Infinity;
+  const deadline = Math.min(end, delegation, consent);
+  return now < deadline ? deadline : null;
+}

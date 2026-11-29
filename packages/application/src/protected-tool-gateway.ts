@@ -33,6 +33,8 @@ function freezeJson(value: ModelJson): void {
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
+  readonly governance: import("./connector-governance").ConnectorGovernance;
+  readonly permitsWriteObservation: (binding: WriteOperationBinding) => boolean;
   readonly observeWrite?: (e: ExecutionRecord, receipt: ToolAttemptReceipt, evidence: ToolOutcomeEvidence) => Promise<ToolEvidenceResult>;
   readonly writeEvent?: (binding: WriteOperationBinding, type: WriteActivity, effectId?: string) => void;
   readonly writeDiagnostic?: (binding: WriteOperationBinding, reason: WriteDiagnostic) => void;
@@ -450,6 +452,7 @@ export class ProtectedToolGateway implements ToolGateway {
       return null;
     }
     const unresolved = () => ({ binding: b, receipt, observation: { status: "unknown" as const } });
+    if (!this.deps.permitsWriteObservation(b)) return unresolved();
     const adapter = this.deps.registry.writeObserver(b.tool);
     if (!adapter) return null;
     this.recordWriteEvent(b, "write-reconciliation-attempted");

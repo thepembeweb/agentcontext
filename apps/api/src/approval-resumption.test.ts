@@ -263,7 +263,7 @@ it.each(["membership", "account", "agent", "shared skill", "private skill", "too
   });
 
 it.each(["pending", "approved"] as const)("rejects an expired Independent connector session while %s", async phase => {
-  const f = await batch({ first: "single-tool", independent: true, sessionRemainingMs: 10 });
+  const f = await batch({ first: "single-tool", independent: true, delegatePersonalSession: true, sessionRemainingMs: 10 });
   await f.process();
   const ref = waiting(f);
   if (phase === "approved") await f.state.approvals.resolve(owner, workspace, ref.approvalId, accept, current);

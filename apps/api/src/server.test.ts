@@ -184,12 +184,44 @@ for (const mode of ["mock", "simulated"] as const) {
       return (await checkResponse(operation, expected, options)).body;
     }
 
+    async function delegateSource(actor: RequestOptions, connectorId: string, providerResourceId: string, principalId: string) {
+      return check("createConnectorGrant", 201, { ...actor, id: "workspace-checkout", connectorId, body: JSON.stringify({
+        expectedRevision: 0, principalId, target: { providerResourceId, capability: "read", region: null },
+        authorisation: { kind: "delegation", purposes: ["interactive", "derived-read"] }, expiresAt: Date.parse(timestamp) + 86400000
+      }) });
+    }
     function session(response: HttpResult) {
       const cookie = response.cookies.find((value) => value.startsWith("agentcontext_session="))?.split(";")[0];
       const data = response.body as { data: { csrfToken: string } };
       if (!cookie || !data.data.csrfToken) throw new Error("Missing session cookies");
       return { cookie, csrf: data.data.csrfToken };
     }
+
+    it("enforces personal connector grants, retirement and safe disclosure in both transports", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email, password: demoPassword }) }));
+      const creator = await login("maya@example.test"), member = await login("sam@example.test"), admin = await login("olivia@example.test");
+      const id = "workspace-checkout";
+      const created = await check("createConnector", 201, { ...creator, id, body: JSON.stringify({ provider: "github",
+        name: "Personal repository", configuration: { accountLabel: "Synthetic" } }) }) as { data: { id: string } };
+      const scope = { id, connectorId: created.data.id };
+      for (const actor of [member, admin]) await check("inspectConnectorGovernance", 404, { ...actor, ...scope });
+      await check("inspectConnectorGovernance", 401, scope);
+      const input = { principalId: "user-sam", expectedRevision: 0, authorisation: { kind: "delegation", purposes: ["interactive"] },
+        target: { providerResourceId: "repo-checkout", capability: "read", region: null }, expiresAt: Date.parse(timestamp) + 3600000 };
+      await check("createConnectorGrant", 403, { cookie: creator.cookie, ...scope, body: JSON.stringify(input) });
+      await check("createConnectorGrant", 400, { ...creator, ...scope, body: JSON.stringify({ ...input, trustedBackground: true }) });
+      await check("createConnectorGrant", 404, { ...member, ...scope, body: JSON.stringify(input) });
+      const grant = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, {
+        ...creator, ...scope, body: JSON.stringify(input) })).data.grants[0]!;
+      await check("createConnectorGrant", 409, { ...creator, ...scope, body: JSON.stringify(input) });
+      const list = async () => apiContract.listConnectors.responses[200].parse(await check("listConnectors", 200, { ...member, id })).data;
+      expect((await list()).find(c => c.id === scope.connectorId)?.resources.map(r => r.providerResourceId)).toEqual(["repo-checkout"]);
+      await check("revokeConnectorGrant", 200, { ...creator, ...scope, grantId: grant.id, body: JSON.stringify({ expectedRevision: 1 }) });
+      expect((await list()).some(c => c.id === scope.connectorId)).toBe(false);
+      const retired = apiContract.revokeConnectorCredential.responses[200].parse(await check("revokeConnectorCredential", 200, {
+        ...creator, ...scope, body: JSON.stringify({ expectedRevision: 2 }) }));
+      expect(retired.data).toMatchObject({ revision: 3, active: false, targets: [], grants: [] });
+    });
 
     it("requires current owner and mutation sessions for workspace tool policy management", async () => {
       const login = async (name: string) => session(await checkResponse("login", 200, {
@@ -475,6 +507,14 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("inspectIndependentAwsConnector", 404, { ...ws, connectorId, id: "workspace-cloud" });
       expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
         body: JSON.stringify({ operation: "verify", expectedRevision: 1 }) })).toMatchObject({ data: { status: "connected" } });
+      const route = { ...ws, connectorId };
+      const detail = apiContract.inspectConnectorGovernance.responses[200].parse(await check("inspectConnectorGovernance", 200, route)).data;
+      const grant = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, { ...route, body: JSON.stringify({
+        expectedRevision: detail.revision, principalId: "user-alex", target: detail.targets[0], expiresAt: Date.parse(timestamp) + 60000,
+        authorisation: { kind: "delegation", purposes: ["interactive"] }
+      }) })).data;
+      await check("revokeConnectorGrant", 200, { ...route, grantId: grant.grants[0]!.id, body: JSON.stringify({ expectedRevision: grant.revision }) });
+      await check("revokeConnectorCredential", 200, { ...route, body: JSON.stringify({ expectedRevision: 2 }) });
       expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
         body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
     });
@@ -499,6 +539,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
         "listToolPolicies", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
+        "inspectConnectorGovernance", "createConnectorGrant", "revokeConnectorGrant", "revokeConnectorCredential",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",
         "createManagedAwsConnector",
         "inspectManagedAwsConnector",
@@ -1353,6 +1394,8 @@ for (const mode of ["mock", "simulated"] as const) {
         configuration: { pageUrl: "https://example.test/page", space: null, pageId: null, includeChildren: false } };
       const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(external) }) as { data: { id: string } };
       const sourceCtx = { ...ctx, sourceId: source.data.id };
+      await check("getSource", 403, { ...jordan, ...sourceCtx });
+      await delegateSource(maya, connector.data.id, external.configuration.pageUrl, "user-jordan");
       expect(await check("getSource", 200, { ...maya, ...sourceCtx })).toMatchObject({ data: { ...external, syncStatus: "not-synced" } });
       await check("getSource", 200, { ...jordan, ...sourceCtx });
       const connectorDeny = await check("createResourceGrant", 201, { ...maya, ...ctx, body: JSON.stringify({
@@ -1400,7 +1443,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("disableConnector", 200, { ...maya, ...connection, body: "{}" });
       expect(await check("testConnector", 200, { ...maya, ...connection, body: "{}" }))
         .toMatchObject({ data: { simulated: true, status: "unavailable" } });
-      await check("createSource", 409, { ...maya, ...ctx, body: JSON.stringify(external) });
+      await check("createSource", 403, { ...maya, ...ctx, body: JSON.stringify(external) });
     });
 
     it("filters sources independently from connector and selected-resource access", async () => {
@@ -1604,6 +1647,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("publishReview", 200, { ...maya, ...ctx, reviewId: convertedReview.data.id,
         body: JSON.stringify({ expectedVersion: 2 }) });
       await check("listDocumentPublications", 403, { ...sam, ...convertedDocument });
+      await delegateSource(maya, connector.data.id, "https://example.test/architecture", "user-sam");
       await check("deleteResourceGrant", 204, { ...maya, ...ctx, grantId: convertedSourceDeny.data.id });
       await check("getDocument", 200, { ...sam, ...convertedDocument });
       await check("listDocumentPublications", 200, { ...sam, ...convertedDocument });
@@ -2093,6 +2137,7 @@ for (const mode of ["mock", "simulated"] as const) {
           effect: "allow", expiresAt: null
         }) });
       }
+      await delegateSource(maya, connector.id, "https://example.test/origin", "user-sam");
       const review = (await check("submitPublicationReview", 201, { ...maya, ...ctx, documentId: derived.id,
         body: JSON.stringify({ expectedRevisionId: derived.currentDraftRevisionId }) }) as { data: { id: string } }).data;
       await check("approvePublicationReview", 200, { ...sam, ...ctx, reviewId: review.id,
@@ -2372,6 +2417,8 @@ for (const mode of ["mock", "simulated"] as const) {
       }) as { data: { id: string } }).data.id;
       const oldConnector = await createConnector("Old connector");
       const newConnector = await createConnector("New connector");
+      await delegateSource(maya, oldConnector, "https://example.test/old", "user-jordan");
+      await delegateSource(maya, newConnector, "https://example.test/new", "user-jordan");
       const input = { name: "Source", type: "confluence", connectorId: oldConnector,
         configuration: { pageUrl: "https://example.test/old", space: null, pageId: null, includeChildren: false } };
       const source = await check("createSource", 201, { ...maya, ...ctx, body: JSON.stringify(input) }) as { data: { id: string } };

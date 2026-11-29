@@ -114,8 +114,8 @@ export function createMockHandlers(clock: Clock = new SystemClock()) {
       return { service: management, authentication };
     },
     awsContext: async () => {
-      const { awsConnectors, authentication } = (await getRuntime()).state;
-      return { service: awsConnectors, authentication };
+      const { awsConnectors, connectorGovernance, authentication } = (await getRuntime()).state;
+      return { service: awsConnectors, governance: connectorGovernance, authentication };
     },
     ingestion: async () => (await getRuntime()).state.ingestion,
     refinery: async () => (await getRuntime()).state.refinery,

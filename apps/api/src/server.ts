@@ -68,8 +68,8 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
       return { service: management, authentication };
     },
     awsContext: async () => {
-      const { awsConnectors, authentication } = (await runtime).state;
-      return { service: awsConnectors, authentication };
+      const { awsConnectors, connectorGovernance, authentication } = (await runtime).state;
+      return { service: awsConnectors, governance: connectorGovernance, authentication };
     },
     ingestion: async () => (await runtime).state.ingestion,
     refinery: async () => (await runtime).state.refinery,

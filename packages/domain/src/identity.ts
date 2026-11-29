@@ -67,7 +67,7 @@ export interface Organisation {
   name: string;
   slug: string;
   status: OrganisationStatus;
-  connectorPolicy: { allowIndependentConnectors: boolean };
+  connectorPolicy: import("./connector-governance").OrganisationConnectorPolicy;
   publicationPolicy: { requireIndependentReview: boolean };
   createdAt: string;
   updatedAt: string;

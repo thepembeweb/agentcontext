@@ -5,7 +5,10 @@ import { accept, current } from "./approval-test-fixture";
 import { JiraTaskResultDto } from "@agentcontext/contracts/jira-write";
 import { InMemoryToolResults } from "@agentcontext/adapters-mock/execution";
 
+import { defaultConnectorRestrictions } from "@agentcontext/domain";
+
 afterEach(() => vi.restoreAllMocks());
+
 const reviewer = { ...owner, principalId: "user-maya" };
 const start = (options: Parameters<typeof fixture>[0] = {}) => fixture({ jira: true, approvals: true, normalEntry: true, ...options });
 type Env = Awaited<ReturnType<typeof start>>;
@@ -47,6 +50,21 @@ async function approve(f: Env) {
   await f.state.reconcileApprovals();
   return ref;
 }
+
+it.each(["pending", "approved"])("blocks a %s Jira write when organisation write authority is withdrawn", async stage => {
+  const f = await start();
+  const ref = await waitForReview(f);
+  if (stage === "approved") await f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current);
+  await f.state.governance.updateConnectorPolicy({ ...owner, principalId: "user-olivia" }, {
+    allowIndependentConnectors: true, expectedAllowIndependentConnectors: true, expectedRevision: 0,
+    restrictions: { ...defaultConnectorRestrictions, allowWrites: false }
+  });
+  if (stage === "pending") await expect(f.state.approvals.resolve(reviewer, workspace, ref.approvalId, accept, current)).rejects.toThrow();
+  await f.state.reconcileApprovals();
+  await f.process();
+  expect(f.state.jira!.counters.entries).toBe(0);
+  expect(f.state.jira!.createdIssues()).toHaveLength(0);
+});
 
 it.each(["observed", "lost", "malformed", "unavailable", "refused"] as const)("correlates a %s response with the original provider state", async mode => {
   const modelIssue = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
@@ -153,6 +171,21 @@ it.each(["no policy", "allow-only", "explicit deny"] as const)("fails closed und
   await f.process(); expect((await f.inspect())?.terminalOutcome).toMatchObject({ code: "TOOL_POLICY_DENIED" });
   expect((await f.state.approvals.list(owner, workspace, current)).data).toEqual([]);
   expect(f.state.jira!.createdIssues()).toHaveLength(0);
+});
+
+it("preserves an unknown write without a provider lookup when the organisation prohibits Jira", async () => {
+  const f = await start({ jiraFaults: { afterMutation: lostReply, lookupUnavailable: () => true } });
+  const ref = await approve(f);
+  await f.process();
+  const history = await f.inspect(), before = { ...f.state.jira!.counters };
+  expect(history?.terminalOutcome?.code).toBe("TOOL_OUTCOME_UNKNOWN");
+  await f.state.governance.updateConnectorPolicy({ ...owner, principalId: "user-olivia" }, {
+    allowIndependentConnectors: true, expectedAllowIndependentConnectors: true, expectedRevision: 0,
+    restrictions: { ...defaultConnectorRestrictions, allowedProviders: ["aws"] }
+  });
+  expect((await f.tools.observeWrite(f.record, ref.invocationId))?.observation.status).toBe("unknown");
+  expect(f.state.jira!.counters).toEqual(before);
+  expect(await f.inspect()).toEqual(history);
 });
 
 it("automatically observes one original issue without changing terminal history, consumption or accounting", async () => {

@@ -6,7 +6,7 @@ import type { CurrentToolConnectors, VerifiedToolResource } from "@agentcontext/
 import { sameToolVersion } from "./tool-registry";
 
 export async function toolResourceScope(execution: ExecutionRecord, definition: ToolDefinition,
-  dirs: { connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory }) {
+  dirs: { governance: import("./connector-governance").ConnectorGovernance; connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory }) {
   const snapshot = execution.compositionSnapshot;
   const tool = snapshot.tools.find(b => sameToolVersion(b.tool, definition));
   const binding = snapshot.connectorBindings.find(c => c.connectorId === tool?.connectorId);
@@ -38,6 +38,10 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     if (!match) throw new ToolGatewayError("CAPABILITY_SCOPE");
     return match;
   };
+  const ctx = await dirs.governance.prepare({ principalId: execution.principalId, organisationId: execution.organisationId,
+    requestId: execution.correlationId }, workspace.id, connector.id);
+  if (!ctx) throw new ToolGatewayError("CONNECTOR_PERMISSION");
+  const observed = new Map<string, () => boolean>();
   const resolve = (resource: ToolResourceIdentity): VerifiedToolResource => {
     if (!binding.resourceIds.includes(resource.id)) throw new ToolGatewayError("RESOURCE_SCOPE");
     if (resource.region !== undefined ? !binding.regions?.includes(resource.region) : binding.regions !== undefined) {
@@ -45,6 +49,10 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     }
     const row = check(inventory, resource);
     if (shared !== inventory) check(shared, resource);
+    const permitted = () => required.capabilities.every(capability => ctx.validity({ providerResourceId: resource.id,
+      region: resource.region ?? null, capability, purpose: "interactive" }) !== null);
+    if (!permitted()) throw new ToolGatewayError("CONNECTOR_PERMISSION");
+    observed.set(toolResourceKey(resource), permitted);
     return { id: resource.id, ...(resource.region !== undefined && { region: resource.region }),
       ...(row.inventoryRevision !== undefined && { inventoryRevision: row.inventoryRevision }) };
   };
@@ -59,5 +67,5 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     }
     return [...candidates.keys()].sort().map(key => candidates.get(key)!);
   };
-  return { connectorId: connector.id, current: () => revision === dirs.connectors.revision(), resolve, eligible };
+  return { connectorId: connector.id, current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
 }

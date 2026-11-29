@@ -178,6 +178,8 @@ export interface Authorization {
   allows(principal: DemoPrincipal, workspaceId: string, action: "read" | "create"): Promise<boolean>;
 }
 
+export type { ConnectorGovernanceDirectory } from "./connector-governance";
+
 export interface AuthorisationRequest {
   principalId: string;
   organisationId: string;
@@ -195,6 +197,7 @@ export interface AuthorisationRequest {
   connectorMustBeActive?: boolean;
   /** Trusted shared-resource ID resolved from a source or immutable snapshot. */
   connectorResourceId?: string;
+  connectorUse?: import("@agentcontext/domain").ConnectorUse;
   /** Internal, trusted indication that this operation selects Independent mode. */
   selectIndependentMode?: boolean;
   requestId: string;
@@ -220,6 +223,7 @@ export interface ResourceScope {
   independentConnectorUse?: boolean;
   connectorMustBeActive?: boolean;
   connectorResourceId?: string;
+  connectorUse?: import("@agentcontext/domain").ConnectorUse;
 }
 
 export interface AuthorisationService {
@@ -344,7 +348,8 @@ export interface PlatformTransactions {
   createWorkspace(workspace: Workspace, owner: WorkspaceMembership, audit: readonly AuditEvent[], revision: number | null): Promise<PlatformWriteResult>;
   /** Compare the stored workspace snapshot and reject connector mode changes with incompatible bindings atomically. */
   updateWorkspace(workspace: Workspace, previous: Workspace, audit: AuditEvent, revision: number | null): Promise<PlatformWriteResult>;
-  updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
+  updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number,
+    change?: { restrictions: import("@agentcontext/domain").ConnectorRestrictions; expectedRevision: number }, current?: () => boolean): Promise<PlatformWriteResult>;
   updateOrganisationPublicationPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
   updateWorkspacePublicationPolicy(workspaceId: string, previous: PublicationPolicy, next: PublicationPolicy, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
   addMember(membership: WorkspaceMembership, account: AccountRecord | null, audit: readonly AuditEvent[], revision: number | null): Promise<PlatformWriteResult>;

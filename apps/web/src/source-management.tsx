@@ -1,3 +1,5 @@
+import { useCurrentConnectorRead } from "./current-connector-read";
+import { CredentialAccess } from "./credential-access";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
@@ -34,8 +36,7 @@ export function SourceManagementPanel({ client, workspace, userId }: {
       return current;
     }, refetchInterval: 1000, refetchIntervalInBackground: true
   });
-  const connectors = useQuery({ queryKey: ["sources", id, "connectors"], enabled: enabled && !blocked,
-    queryFn: () => client.listConnectors(id), refetchInterval: 1000, refetchIntervalInBackground: true });
+  const connectors = useCurrentConnectorRead(["sources", id, "connectors", userId], enabled && !blocked, () => client.listConnectors(id));
   const sources = useQuery({ queryKey: ["sources", id, "list"], enabled: enabled && !blocked,
     queryFn: () => client.listSources(id), refetchInterval: 1000, refetchIntervalInBackground: true });
   const collections = useQuery({ queryKey: ["sources", id, "collections"], enabled: enabled && !blocked,
@@ -167,6 +168,8 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
     onSuccess: refresh });
   const test = useMutation({ mutationFn: () => client.testConnector(workspaceId, connector.id) });
   return <div className="card"><h4>{connector.name} ({connector.provider}, {connector.status})</h4>
+    {connector.ownership.type === "workspace" && connector.createdBy === userId &&
+      <CredentialAccess key={userId + workspaceId + connector.id} client={client} workspaceId={workspaceId} connectorId={connector.id} />}
     <p>Accessible associated sources: {sources.map((source) => source.name).join(", ") || "none"}</p>
     <button className="secondary" onClick={() => test.mutate()} disabled={test.isPending}>Test simulated connection</button>
     {test.data && <p role="status">{test.data.message}</p>}

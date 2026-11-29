@@ -18,6 +18,7 @@ export type AuditAction =
   | "knowledge-collection:create" | "knowledge-collection:update" | "knowledge-collection:archive"
   | "knowledge-document:create" | "knowledge-document:archive" | "knowledge-revision:create"
   | "quick-note:create" | "quick-note:update" | "quick-note:archive" | "quick-note:promote"
+  | "connector:credential:revoke" | "connector:delegation:create" | "connector:delegation:revoke" | "connector:consent:create" | "connector:consent:revoke"
   | "connector:create" | "connector:update" | "connector:disable" | "connector:test" | "connector:share:update"
   | "knowledge-source:create" | "knowledge-source:update" | "knowledge-source:sync"
   | "ingestion:start" | "ingestion:advance" | "ingestion:complete" | "ingestion:fail" | "ingestion:retry" | "ingestion:cancel"

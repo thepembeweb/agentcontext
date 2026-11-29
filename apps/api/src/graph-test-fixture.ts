@@ -34,6 +34,7 @@ export async function fixture(options: {
   scheduler?: ModelScheduler;
   independent?: boolean;
   sessionRemainingMs?: number;
+  delegatePersonalSession?: boolean;
   configure?: (state: DemoRuntimeState, advance: (ms: number) => void) => Promise<void>;
   modelUsage?: import("@agentcontext/domain").ModelUsage;
   modelExposure?: import("@agentcontext/domain").ModelExposure;
@@ -98,6 +99,17 @@ export async function fixture(options: {
       tools: prior.tools.map(b => b.connectorId ? { ...b, connectorId } : b),
       connectorBindings: prior.connectorBindings.map(b => ({ ...b, mode: "independent", connectorId })) }, prior.id);
     if (updated !== "updated") throw new Error("Failed to pin Independent fixture");
+    if (options.delegatePersonalSession) {
+      const { data } = await state.connectorGovernance.inspect(owner, workspace, connectorId, () => true);
+      let revision = data.revision;
+      for (const target of data.targets.filter(t => prior.connectorBindings.some(b =>
+        b.resourceIds.includes(t.providerResourceId) && b.requiredCapabilities.includes(t.capability)))) {
+        const saved = await state.connectorGovernance.create(owner, workspace, connectorId, { expectedRevision: revision,
+          principalId: actor.principalId, authorisation: { kind: "delegation", purposes: ["interactive"] },
+          target, expiresAt: data.expiresAt! }, () => true);
+        revision = saved.data.revision;
+      }
+    }
     if (options.sessionRemainingMs !== undefined) elapsed += 3_600_000 - options.sessionRemainingMs;
   }
   const grant = options.restricted && await state.resourceGrants.add(owner, workspace, {

@@ -18,6 +18,7 @@ export class AuthorisationStateChangedError extends Error {
 
 export class PolicyAuthorisationService implements AuthorisationService {
   constructor(private readonly deps: {
+    governance?: () => import("./connector-governance").ConnectorGovernance;
     access: AccessRevision;
     accounts: AccountRepository;
     organisations: OrganisationRepository;
@@ -43,6 +44,11 @@ export class PolicyAuthorisationService implements AuthorisationService {
   async evaluateResources(request: Omit<AuthorisationRequest, "resource" | "parentResource" | "sourceResource"> & { workspaceId: string },
     resources: readonly ResourceScope[]): Promise<{ revision: number; decisions: readonly AuthorisationDecision[] }> {
     const revision = await this.deps.access.current();
+    if (resources.some(scope => scope.connectorUse)) {
+      const decisions = await Promise.all(resources.map(scope => this.evaluate({ ...request, ...scope })));
+      if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
+      return { revision, decisions };
+    }
     const [account, organisation, workspace] = await Promise.all([
       this.deps.accounts.findById(request.principalId),
       this.deps.organisations.findById(request.organisationId),
@@ -109,6 +115,14 @@ export class PolicyAuthorisationService implements AuthorisationService {
     const result = evaluateScopedPermission(context);
     const policy = this.applyConnectorPolicy(result.decision, organisation.connectorPolicy.allowIndependentConnectors,
       request.independentConnectorUse === true || request.selectIndependentMode === true);
+    if (policy.allowed && request.connectorUse) {
+      const ctx = request.resource?.type === "connector" && request.action === "connector:read" &&
+        await this.deps.governance?.().prepare(request, workspace.id, request.resource.id);
+      const end = ctx ? ctx.validity(request.connectorUse) : null;
+      if (end === null) return wrap({ ...policy, allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE" });
+      const deadline = Math.min(end, result.validUntil ?? Infinity);
+      return { decision: policy, evaluatedAt, validUntil: Number.isFinite(deadline) ? deadline : null };
+    }
     return { ...result, decision: await this.connectorAvailability(policy, request.workspaceId,
       request.resource ? { resource: request.resource, connectorMustBeActive: request.connectorMustBeActive ?? false,
         ...(request.connectorResourceId ? { connectorResourceId: request.connectorResourceId } : {}) } : undefined), evaluatedAt };
