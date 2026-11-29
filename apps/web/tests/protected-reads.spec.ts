@@ -38,6 +38,35 @@ test.afterEach(async ({ page }, info) => {
     await loadScenario(page, "healthy");
   }
 });
+test("changing the dataset fences a delayed evaluation score", async ({ page }) => {
+  await page.evaluate(async () => {
+    const base = "/api/v1/workspaces/workspace-platform";
+    const runs = await (await fetch(base + "/agent-executions")).json();
+    const csrf = document.cookie.split("; ").find(c => c.startsWith("agentcontext_csrf="))!.split("=")[1]!;
+    const response = await fetch(base + "/agent-evaluations/datasets", { method: "POST",
+      headers: { "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify({ name: "Protected regression", description: "", cases: [{ id: "answer", name: "Answer",
+        referenceExecutionId: runs.data.runs[0].id, referenceAnswer: null, assertions: [
+          { id: "quality", required: false, rule: { kind: "quality", metric: "faithfulness", rubric: { id: "reviewed-demo", version: 1 } } }
+        ], harmonicMetrics: ["quality"] }] }) });
+    if (response.status !== 201) throw Error("Case creation failed");
+  });
+  await page.getByText("Evaluate this execution", { exact: true }).click();
+  await page.getByLabel("Evaluation dataset").selectOption({ label: "Protected regression" });
+  await page.getByLabel("Dataset version").selectOption("1");
+  await page.getByLabel("Evaluation case").selectOption("answer");
+  await page.getByRole("button", { name: "Evaluate recorded execution" }).click();
+  const result = page.getByRole("region", { name: "Agent evaluation result" });
+  await expect(result).toContainText("Simulated scripted judge · 0.9");
+  await page.evaluate(() => window.protectedReads.arm("evaluation", "delayed-score"));
+  await focus(page);
+  await entered(page, "delayed-score");
+  await page.getByLabel("Evaluation dataset").selectOption("");
+  await expect(result).toHaveCount(0);
+  await release(page, "delayed-score", "success");
+  expect(await page.evaluate(() => window.protectedReads.state("delayed-score").aborted)).toBe(true);
+  await expect(result).toHaveCount(0);
+});
 test("a failed refresh fences a delayed citation and a fresh authorised read restores the answer", async ({ page }) => {
   await arm(page, "result", "refresh");
   await focus(page);

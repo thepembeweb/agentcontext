@@ -6,6 +6,7 @@ import { InMemoryToolResults, SyntheticLambdaData } from "@agentcontext/adapters
 import { discloseResponse } from "@agentcontext/transport";
 import { fixture, owner, workspace } from "./graph-test-fixture";
 import { trace } from "./trace-test-fixture";
+import { golden, required, search } from "./agent-evaluation-fixture";
 
 const question = "Which service handles checkout order processing?";
 describe("native execution observations", () => {
@@ -159,6 +160,11 @@ it("captures unavailable telemetry independently of a committed successful execu
   expect(page).toMatchObject({ events: [], next: null, header: { completeness: "unavailable", available: false, observationLoss: true,
     status: "succeeded", budget: { tokens: { consumed: 30 } }, retainedCounts: { modelEntries: 0 } } });
   expect(page.header.ledger.entries).toHaveLength(2);
+  const g = await golden(f, [required("selected", { kind: "selected", tool: search }),
+    required("invoked", { kind: "invocations", tool: search, unit: "admitted", min: 1, max: 1 })]);
+  const evaluated = (await g.submit("unavailable", other.id)).data;
+  expect(evaluated.results.map(r => r.verdict)).toEqual(["indeterminate", "pass"]);
+  expect(evaluated.window.completeness).toBe("unavailable");
   await expect(snapshot.read((await (await capture(f)).read())().next!)).rejects.toThrow();
 });
 

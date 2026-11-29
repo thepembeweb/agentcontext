@@ -4,6 +4,7 @@ import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@age
 import type { RunPage, RunSummary, TracePage } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
 import { RunResult, citations, citationKey } from "./run-result";
+import { AgentEvaluationPanel } from "./agent-evaluation";
 type Result = Awaited<ReturnType<AgentContextApiClient["runResult"]>>;
 type Content = { question: string; result: Result | null; selected: string | null };
 const emptyContent: Content = { question: "", result: null, selected: null };
@@ -290,6 +291,7 @@ export function RunInspector({
         </details>
       </article>
       {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} />}
+      {question && finished(run.status) && <AgentEvaluationPanel client={client} ws={ws} run={run} />}
     </section>
   );
 }

@@ -1,3 +1,8 @@
+import { AgentEvaluationService } from "@agentcontext/application";
+import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
+import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
+import { projectEvaluationTask } from "./agent-evaluation";
+import { validApprovalRecord } from "@agentcontext/domain";
 import { recordTrace } from "@agentcontext/ports/execution";
 import { ConnectorGovernance } from "@agentcontext/application";
 import { InMemoryConnectorGovernance, simulatedResources } from "@agentcontext/adapters-mock";
@@ -509,6 +514,8 @@ async function buildState(
     approvals: () => approvals, policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData(), jira);
+  const approvalRepository = new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
+    { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed }));
   const approvals: HumanApprovals = new HumanApprovals({
     traceLost: lostBinding,
     onConsumptionReplay: (execution, row, receipt) => recordTrace(traces, execution, "historical-replay", { kind: "approval-replay",
@@ -522,8 +529,7 @@ async function buildState(
           resolvedAt: row.resolution?.at ?? null, consumedAt: row.consumption?.at ?? null, reason: row.resolution?.reason ?? null }, at);
     },
     onWriteConsumed: operation => writeReconciler?.track(operation),
-    repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
-      { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed })),
+    repo: approvalRepository,
     subject: (scope, invocationId) => executionRepository.approvalSubject(scope, invocationId),
     execution: access => executionRepository.resolveToolExecution(access), gateway: toolGateway, policies: policyRepository,
     catalog: compositionRepository, memberships: identity.memberships, workspaces: identity.workspaces, generationCurrent,
@@ -588,6 +594,24 @@ async function buildState(
   };
   const executionService = new ExecutionService({ connectorGovernance, traces,
     trajectoryLedger: execution => executionRepository.trajectoryLedger(execution),
+    evaluationOperations: (e, ledger) => {
+      const rows = approvalRepository.list(e.organisationId, e.workspaceId, e.simulationGeneration)
+        .filter(row => row.binding.executionId === e.id);
+      const approvals = rows.map(row => {
+        const b = row.binding, receipt = row.consumption?.receipt;
+        const intent = executionRepository.approvalSubject({ ...e, executionId: e.id }, b.invocationId)?.invocation;
+        const valid = !!intent && validApprovalRecord(row) && b.principalId === e.principalId &&
+          b.profileVersionId === e.compositionSnapshot.agentProfileVersionId && b.tool.id === intent.tool.id &&
+          b.tool.version === intent.tool.version && b.argumentHash === intent.argumentsHash &&
+          (!receipt || intent.attempts.some(a => sameToolAttemptReceipt(a, receipt)));
+        return { invocationId: b.invocationId, tool: b.tool, approvalId: row.id, valid, status: row.status,
+          attemptId: receipt?.attemptId ?? null, resolvedAt: row.resolution?.at ?? null, consumedAt: row.consumption?.at ?? null };
+      });
+      const counts = jira?.evaluationCounts(e);
+      const unresolved = !ledger.complete || ledger.entries.some(r => isJiraCreate(r.tool) && r.attemptId &&
+        (r.originalEffect === null || r.originalEffect === "unknown") && !["completed", "not-executed"].includes(r.lateEffect ?? ""));
+      return { approvals, jiraEntries: counts?.entries ?? null, jiraEffects: unresolved ? null : counts?.effects ?? null };
+    },
     traceAuthority: async (execution, { authorities, available, lost }) => {
       const records = await executionRepository.toolInvocations.listInvocations({ ...execution, executionId: execution.id });
       if (authorities.some(proof => !records.some(record => record.invocationId === proof.invocationId))) return () => false;
@@ -638,6 +662,13 @@ async function buildState(
     simulationGeneration: currentGeneration
   });
   const executionWorker = createExecutionWorker(ids.next("execution-worker"));
+  const agentEvaluation = new AgentEvaluationService({ executions: executionService,
+    project: (raw, record) => projectEvaluationTask(raw, record.id, protectedResults.consumed(record)),
+    mode: options.executionHandlerFactory || options.executionHandler ? "simulated-graph" : "browser-replay",
+    repo: new InMemoryAgentEvaluations((event, apply) => identity.commitManagementEvent(event, null, null, apply,
+      { timestamp: () => options.clock.now().toISOString() })), judge: new ScriptedAgentJudge(),
+    dataset: AgentDatasetInputDto, submit: AgentEvalSubmitDto, reply: AgentJudgeReplyDto, generation: currentGeneration,
+    iam: authorisation, current: authorisationCurrent, ids, clock: options.clock, audit });
   const evaluation = new EvaluationService({ reader: identity.evaluation, transactions: identity, retrieval,
     workspaces: identity.workspaces, authorisation, clock: options.clock, ids, audit });
   const freshness = new KnowledgeFreshnessService({ knowledge, publications: identity.publication,
@@ -654,13 +685,13 @@ async function buildState(
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
   const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll(), () => reconciler.tick(), () => options.clock.now().getTime());
   return {
-    reconcileApprovals: () => reconciler.tick(),
+    agentEvaluation, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

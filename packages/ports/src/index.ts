@@ -5,6 +5,7 @@ import type {
 } from "@agentcontext/domain";
 
 export type * from "./approval";
+export type * from "./agent-evaluation";
 export type * from "./tool-policy";
 export type * from "./agent-composition";
 export type * from "./model-gateway";

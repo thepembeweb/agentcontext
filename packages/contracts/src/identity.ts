@@ -125,7 +125,7 @@ const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metada
   policyStage, policyReason: z.enum(toolPolicyReasons), policyEvaluatedAt: auditCount, operationKey: ToolInvocationIdDto, approvalId: auditId,
   effectId: z.string().regex(/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u), invocationId: ToolInvocationIdDto, attemptId: ToolAttemptIdDto,
   toolVersion: auditRevision, policyEpoch: auditCount, policyRevision: auditRevision, policyId: auditId, policyEffect: z.enum(toolPolicyEffects), toolId: auditId,
-  guardrailVersion: z.literal(1)
+  guardrailVersion: z.literal(1), evaluatorVersion: z.literal(1)
 }).partial().strict().refine(value => safeContent(value, 4096), "Invalid audit metadata")
   .transform(value => Object.fromEntries(Object.entries(value).filter((pair): pair is [string, string | number | boolean] => pair[1] !== undefined)));
 
