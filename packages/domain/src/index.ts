@@ -25,5 +25,6 @@ export * from "./aws-connector";
 export * from "./agent-composition";
 export * from "./agent-management";
 export * from "./guardrails";
+export * from "./graph-context";
 export * from "./model-gateway";
 export * from "./lambda-tools";

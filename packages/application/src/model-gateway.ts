@@ -1,4 +1,4 @@
-import { canonicalJson, eligibleToolPayload, guardrailLimits, inspectJson, safeContent } from "@agentcontext/domain";
+import { canonicalJson, modelOutputBlock, guardrailLimits, inspectJson, safeContent } from "@agentcontext/domain";
 import type {
   ModelAttemptMetadata, ModelCapabilities, ModelExposure, ModelFailureCode, ModelJson, ModelJsonObject, ModelLimits,
   ModelOutcome, ModelRequest, ModelResult, ModelToolCall, ModelToolDefinition, ModelUsage, ProviderModelAttempt,
@@ -41,6 +41,7 @@ const sameVersion = (left: VersionedReference, right: VersionedReference) =>
 
 interface PreparedCall {
   readonly providerRequest: ProviderModelRequest;
+  readonly trustedText: readonly string[];
   readonly toolSchemas: ReadonlyMap<string, ModelSchema>;
   readonly outputSchema: ModelSchema | null;
   readonly historyIds: ReadonlySet<string>;
@@ -59,6 +60,7 @@ export class DefaultModelGateway implements ModelGateway {
     if (trusted.length !== system.length || system.some((text, index) => text !== trusted[index])) {
       return { outcome: failure("invalid_request"), attempts: [], usageComplete: false };
     }
+    const trustedText = [...trusted];
     const request = structuredClone(parsed.data);
     const policy = this.deps.codecs.limits.safeParse(controls.policy);
     const remaining = this.deps.codecs.limits.safeParse(controls.remaining);
@@ -84,7 +86,7 @@ export class DefaultModelGateway implements ModelGateway {
     const expiresAt = Math.min(startedAt + duration, controls.executionDeadlineMs ?? Infinity);
     const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, expiresAt, controls.signal);
     try {
-      const prepared = await deadline.run(() => this.prepare(request, ceiling));
+      const prepared = await deadline.run(() => this.prepare(request, ceiling, trustedText));
       if ("kind" in prepared) return finish(prepared);
       for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
         deadline.check();
@@ -114,7 +116,7 @@ export class DefaultModelGateway implements ModelGateway {
     }
   }
 
-  private async prepare(request: ModelRequest, ceiling: number): Promise<PreparedCall | Failure> {
+  private async prepare(request: ModelRequest, ceiling: number, trustedText: readonly string[]): Promise<PreparedCall | Failure> {
     const { composition, messages } = request;
     const model = composition.modelConfiguration;
     const capability = this.deps.codecs.capabilities.safeParse(
@@ -148,7 +150,7 @@ export class DefaultModelGateway implements ModelGateway {
     const historyIds = new Set(messages.flatMap((message) => message.role === "assistant" && "toolCalls" in message
       ? message.toolCalls.map((call) => call.id) : []));
     return {
-      outputSchema, toolSchemas, historyIds,
+      outputSchema, toolSchemas, historyIds, trustedText,
       providerRequest: {
         identity: { modelCallId: request.modelCallId, executionId: request.executionId,
           organisationId: composition.organisationId, workspaceId: composition.workspaceId },
@@ -233,12 +235,8 @@ export class DefaultModelGateway implements ModelGateway {
   private normalise(outcome: ProviderModelAttempt["outcome"], prepared: PreparedCall): ModelOutcome {
     const { providerRequest, outputSchema } = prepared;
     if (outcome.kind === "failure") return failure(outcome.code);
-    if (outcome.kind === "tool-calls" && outcome.calls.some(call => !eligibleToolPayload(call.tool, call.arguments))) {
-      return failure("tool_payload_blocked");
-    }
-    const protectedText = providerRequest.messages.flatMap(message => message.role === "system" ? [message.text] : []);
-    const decision = inspectJson(outcome, guardrailLimits.providerBytes, { content: true, optionalFields: true, protectedText });
-    if (decision === "sensitive") return failure(outcome.kind === "tool-calls" ? "tool_payload_blocked" : "output_withheld");
+    const blocked = modelOutputBlock(outcome, prepared.trustedText);
+    if (blocked) return failure(blocked);
     if (outcome.kind === "text" && outputSchema) return failure("invalid_structured_output");
     if (outcome.kind === "structured") {
       const reference = providerRequest.model.outputSchema;
@@ -246,7 +244,7 @@ export class DefaultModelGateway implements ModelGateway {
       if (!reference || !parsed?.success) return failure("invalid_structured_output");
       const data = this.deps.codecs.json.safeParse(parsed.data);
       if (!data.success) return failure("invalid_structured_output");
-      if (!safeContent(data.data, guardrailLimits.providerBytes)) return failure("output_withheld");
+      if (!safeContent(data.data, guardrailLimits.providerBytes, prepared.trustedText)) return failure("output_withheld");
       return { kind: "structured", schema: reference, value: data.data };
     }
     if (outcome.kind !== "tool-calls") return outcome;

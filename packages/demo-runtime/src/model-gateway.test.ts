@@ -491,3 +491,16 @@ it("rejects aggregate or sensitive context before quoting, and settles usage ind
     expect(JSON.stringify(result)).not.toContain(response);
   }
 });
+
+it.each(["structured", "tool-calls"] as const)("withholds verbatim pinned instructions in fresh %s output", async kind => {
+  const instructions = "Compare the synthetic checkout windows in private.";
+  const h = harness("text", { provider: { invoke: async () => ({ usage, outcome: kind === "structured"
+    ? { kind, value: { nested: ["Quoted: " + instructions] } }
+    : { kind, calls: [{ id: "propose", tool: { id: "jira-create-issue", version: 1 }, arguments: { description: instructions } }] }
+  }) } });
+  const result = await h.gateway.invoke({ ...h.request, messages: [{ role: "system", text: instructions }, { role: "user", text: "Review checkout" }] },
+    { ...controls, trustedSystemMessages: [instructions] });
+  expect(result).toMatchObject({ outcome: { kind: "failure", code: kind === "structured" ? "output_withheld" : "tool_payload_blocked" }, usage, usageComplete: true });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(result)).not.toContain(instructions);
+});

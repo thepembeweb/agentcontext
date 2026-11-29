@@ -1,3 +1,4 @@
+import { knowledgeMessages } from "@agentcontext/domain";
 import { KnowledgeAnswerDto, KnowledgeHitsDto, ExactCitationResultDto, KnowledgeQuestionDto, type KnowledgeAnswer } from "@agentcontext/contracts/knowledge-assistant";
 import { canonicalJson } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
@@ -5,7 +6,7 @@ import type { RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import type { GraphRun } from "./checkpoint-saver";
 import { verifiedToolEvidence } from "./verified-evidence";
-import { citationPointer, knowledgeMessages, knowledgeContext } from "./knowledge-plan";
+import { citationPointer, knowledgeContext } from "./knowledge-plan";
 import { assessKnowledge } from "@agentcontext/domain/knowledge-assistant";
 
 export async function buildKnowledgeAnswer(run: GraphRun, gateway: ToolGateway, state: RuntimeGraphState) {

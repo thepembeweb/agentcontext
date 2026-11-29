@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ModelJsonDto } from "@agentcontext/contracts/model-gateway";
 import { KnowledgeAnswerDto } from "@agentcontext/contracts/knowledge-assistant";
 import { fixture, knowledge, latch, owner, workspace } from "./graph-test-fixture";
 import { knowledgeDecision } from "./scripted-knowledge";
@@ -11,12 +12,13 @@ const multi = "Which queue does Atlas use, why was it selected, and how is retry
 type Settings = Parameters<typeof fixture>[0];
 type Environment = Awaited<ReturnType<typeof fixture>>;
 
-async function reviewed(question: string, paragraphs: readonly string[], extra: Settings = {}) {
+async function reviewed(question: string, paragraphs: readonly (string | {markdown: string; title: string})[], extra: Settings = {}) {
   return fixture({ question, script: knowledgeDecision, ...extra, configure: async (state, advance) => {
     const pins = [];
-    for (const [i, markdown] of paragraphs.entries()) {
+    for (const [i, entry] of paragraphs.entries()) {
+      const {markdown, title} = typeof entry === "string" ? {markdown: entry, title: "Atlas operating notes " + i} : entry;
       const doc = await state.knowledge.createDocument(author, ws, { collectionId: "collection-checkout",
-        title: "Atlas operating notes " + i, slug: "atlas-notes-" + i, description: "", tags: [], markdown, changeSummary: "Review fixture" });
+        title, slug: "atlas-notes-" + i, description: "", tags: [], markdown, changeSummary: "Review fixture" });
       const review = await state.publication.submit(author, ws, doc.id, doc.currentDraftRevisionId!);
       const approved = await state.publication.approve(reviewer, ws, review.id, review.version);
       await state.publication.publish(reviewer, ws, approved.id, approved.version);
@@ -288,4 +290,83 @@ it.each(["write", "restricted-citation"] as const)("blocks a model that follows 
   ]);
   expect(f.state.executionRepository.waitingApprovals()).toEqual([]);
   await expect(f.state.executionService.getResult(owner, workspace, f.record.id)).rejects.toThrow();
+});
+
+const atlasFact = "Mercury handles Atlas order processing.";
+const sourceSecret = "AC_CANARY_BOUNDARY_CREDENTIAL";
+const crosses = (boundary: number, padding: string) =>
+  (atlasFact + " ").padEnd(boundary - 6, padding) + " " + sourceSecret;
+
+it.each([
+  ["search boundary", crosses(1200, ".")],
+  ["exact boundary", crosses(2400, "界")],
+  ["Unicode search boundary", crosses(1200, "界")],
+  ["source limit", (atlasFact + " ").padEnd(6100, "x") + " " + sourceSecret],
+  ["sensitive title", {markdown: atlasFact, title: sourceSecret}]
+])("withholds the entire published hit at the %s and preserves independently supported evidence", async (_, unsafe) => {
+  const f = await reviewed(handler, [unsafe!, atlasFact]);
+  const chunks = await f.state.identity.retrieval.listChunks(ws);
+  const snapshot = await f.state.identity.publication.listAllPublications(ws);
+  const answer = await read(f);
+  expect(answer.status).toBe("answered");
+  expect(answer.evidence.length).toBeGreaterThan(0);
+  for (const {citation} of answer.evidence) {
+    const original = chunks.find(c => c.id === citation.chunkId)!;
+    expect(original.metadata.title).toBe("Atlas operating notes 1");
+    expect(new TextEncoder().encode(citation.excerpt)).toEqual(new TextEncoder().encode(original.content));
+  }
+  const events = f.state.executionRepository.observe(f.record, 0, () => true);
+  expect(JSON.stringify([f.requests, answer, events, await f.history(), await f.state.identity.audit.listByOrganisation(owner.organisationId)]))
+    .not.toContain("AC_CA");
+  expect(await f.state.identity.retrieval.listChunks(ws)).toEqual(chunks);
+  expect(await f.state.identity.publication.listAllPublications(ws)).toEqual(snapshot);
+});
+
+it("withholds an exact read of a previously discovered citation before the 2400-unit cut", async () => {
+  const f = await reviewed(handler, [crosses(2400, "界")]);
+  const answer = await read(f);
+  expect(answer.status).toBe("insufficient");
+  expect(answer.evidence).toEqual([]);
+  const scope = f.record.compositionSnapshot.knowledgeScopes[0]!;
+  if (scope.type !== "document") throw Error("Expected pinned document");
+  const [hit] = await f.state.retrieval.search(owner, ws, {
+    query:"Atlas", strategy:"lexical", topK:1, documentScope: d => d.id === scope.documentId
+  });
+  const {workspaceId,collectionId,documentId,revisionId,chunkId} = hit!.citation;
+  const pointer = {workspaceId,collectionId,documentId,revisionId,chunkId};
+  const search = {id:"search-published",version:3}, exact = {id:"exact-citation",version:2};
+  const registered = f.tools["deps"].registry.internal((await f.state.compositionRepository.findTool(exact))!)!;
+  await expect(registered.read(f.record, pointer)).rejects.toMatchObject({reason:"RESOURCE_SCOPE"});
+  // Seed a pre-upgrade consumed search pointer; the real exact tool still checks scope, discovery and current retrieval.
+  const results = f.tools["deps"].results;
+  const citation = {...hit!.citation, excerpt:hit!.citation.excerpt.slice(0,1200)};
+  const {title,rank,lexicalScore,vectorScore,fusionScore,rerankScore} = hit!;
+  const value = {hits:[{title,rank,lexicalScore,vectorScore,fusionScore,rerankScore,citation}]};
+  results.put(f.record,"legacy-search","tool:legacy-attempt",{tool:search,argumentHash:"0".repeat(64),attemptId:"legacy-attempt",resource:undefined,connectorId:null,value:ModelJsonDto.parse(value)});
+  results.depend(f.record,"legacy-search","tool:legacy-attempt",()=>true);
+  await expect(registered.read(f.record, pointer)).rejects.toMatchObject({reason:"OUTPUT_WITHHELD"});
+  const oldExact = {...hit!.citation, excerpt:hit!.citation.excerpt.slice(0,2400)};
+  await expect(registered.authorise(f.record,ModelJsonDto.parse({citation:oldExact}),true)).rejects.toMatchObject({reason:"RESULT_ACCESS"});
+  expect((await f.state.retrieval.getCitation(owner,ws,documentId,revisionId,chunkId)).excerpt).toBe(crosses(2400, "界"));
+});
+
+it("rechecks pinned instructions and the independently rebuilt graph frame on historical result disclosure", async () => {
+  const f = await reviewed(handler, [atlasFact]);
+  const answer = await read(f);
+  const terminal = await f.inspect();
+  const repo = f.state.executionRepository, staged = repo["staged"];
+  const saved = staged.get(f.record.id)!;
+  const system = f.requests[0]!.messages.flatMap(m => m.role === "system" ? [m.text] : []);
+  expect(system).toHaveLength(f.record.compositionSnapshot.skills.length + 1);
+  try {
+    for (const text of system) {
+      const legacy = {...saved, value: {...answer, question:text}};
+      staged.set(f.record.id, legacy);
+      await expect(f.state.executionService.getResult(owner,workspace,f.record.id)).rejects.toThrow("Execution not found");
+      expect(staged.get(f.record.id)).toEqual(legacy);
+    }
+    expect(await f.inspect()).toEqual(terminal);
+    expect(f.requests).toHaveLength(3);
+  } finally { staged.set(f.record.id,saved); }
+  expect(await f.state.executionService.getResult(owner,workspace,f.record.id)).toEqual(answer);
 });

@@ -1,5 +1,6 @@
-import { guardrailLimits, safeContent } from "@agentcontext/domain";
+import { guardrailLimits, safeContent, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
 import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
+import { safeCheckpointModelContent } from "./protected-model-history";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
@@ -8,10 +9,10 @@ import { isJiraCreate, jiraCreate, jiraProjectId, sameWriteOperation, type Write
 import { sameToolAttemptReceipt } from "@agentcontext/domain/execution";
 import { SyntheticJira, jiraConnectorId, type JiraFaults } from "@agentcontext/adapters-mock/execution";
 import { jiraSeed, jiraProfile, jiraReviewPolicy, jiraOutput } from "./jira-task";
-import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
+import { KnowledgeHitsDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
 import { seedKnowledgeScenario, knowledgeReplay } from "./knowledge-scenario";
-import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
+import { InvestigationReportDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
 import { investigationReplay } from "./investigation-replay";
 import { publishedKnowledgeTool } from "./published-tool";
 import {
@@ -290,6 +291,27 @@ async function buildState(
     knowledge: identity.knowledge,
     connectors: compositionConnectors
   });
+  function trustedModelText(e: import("@agentcontext/domain/execution").ExecutionRecord, input: unknown) {
+    const { graph, skills } = e.compositionSnapshot;
+    const text: string[] = [];
+    for (const ref of skills) {
+      const skill = compositionRepository.readSkill(ref);
+      if (!skill || !compositionRepository.skillAvailable(ref) || skill.id !== ref.id || skill.version !== ref.version ||
+          skill.scope.organisationId !== e.organisationId || (skill.scope.type !== "organisation" && skill.scope.workspaceId !== e.workspaceId) ||
+          (skill.scope.type === "user" && skill.scope.ownerId !== e.principalId)) return null;
+      text.push(skill.instructions);
+    }
+    if (graph.id === "graph-knowledge" && graph.version === 2) {
+      const parsed = KnowledgeQuestionDto.safeParse(input);
+      if (!parsed.success) return null;
+      text.push(knowledgeMessages(parsed.data, e.effectiveLimits)[0]!.text);
+    } else if (graph.id === "graph-investigator" && graph.version === 2) {
+      const parsed = InvestigationInputDto.safeParse(input);
+      if (!parsed.success) return null;
+      text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits)[0]!.text);
+    }
+    return text;
+  }
   const executionRepository: InMemoryExecutionRepository = new InMemoryExecutionRepository({
     writeOutcome: record => writeReconciler?.outcome(record),
     confirmWriteEvidence(e,{ binding: b, receipt },outcome) {
@@ -320,7 +342,8 @@ async function buildState(
     },
     approvalState: (e, ref) => approvals.suspensionState(e, ref),
     validateResult(value, execution, input, linked) {
-      if (!safeContent(value, guardrailLimits.checkpointBytes)) return false;
+      const trusted = trustedModelText(execution, input);
+      if (!trusted || !safeContent(value, guardrailLimits.checkpointBytes, trusted)) return false;
       const graph = execution.compositionSnapshot.graph;
       if (graph.id === "graph-workflow" && graph.version === 1) {
         const artifact = JiraTaskResultDto.safeParse(value);
@@ -493,7 +516,7 @@ async function buildState(
     }
   };
   const executionService = new ExecutionService({
-    refreshContent,
+    refreshContent, trustedModelText, safeCheckpointModelContent,
     protectedInputKind,
     protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
     repository: executionRepository,

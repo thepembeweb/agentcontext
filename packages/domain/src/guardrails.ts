@@ -1,9 +1,11 @@
+import type { ModelMessage, ModelOutcome, ProviderModelOutcome } from "./model-gateway";
 import { isJiraCreate } from "./jira-write";
 
 /** V1 limits on compact JSON encoded as UTF-8, including keys, escaping and punctuation. */
 export const guardrailLimits = {
   admissionBytes: 4_096, questionBytes: 2_400, modelRequestBytes: 192_000, contextBytes: 128_000,
   messageBytes: 65_536, providerBytes: 65_536, argumentBytes: 16_384, checkpointBytes: 256_000,
+  sourceExcerptUnits: 4_800, sourceCitationBytes: 16_384,
   messages: 200, proposals: 16, depth: 32, nodes: 10_000, arrayLength: 1024, properties: 256
 } as const;
 
@@ -107,8 +109,8 @@ export function inspectJson(input: unknown, maxBytes: number, options: Options =
   try { return visit(input, 0) ?? content; } catch { return "invalid"; }
 }
 
-export function safeContent(input: unknown, maxBytes: number): boolean {
-  const decision = inspectJson(input, maxBytes, { content: true });
+export function safeContent(input: unknown, maxBytes: number, protectedText: readonly string[] = []): boolean {
+  const decision = inspectJson(input, maxBytes, { content: true, protectedText });
   return decision === "allow" || decision === "instruction-like";
 }
 
@@ -119,4 +121,21 @@ export function toolPayloadDecision(tool: { id: string; version: number }, args:
 
 export function eligibleToolPayload(tool: { id: string; version: number }, args: unknown): boolean {
   return toolPayloadDecision(tool, args) === "allow";
+}
+
+/** Apply the same content policy before normalisation, on settled replay and at graph advancement. */
+export function modelOutputBlock(value: ModelOutcome | ProviderModelOutcome | Extract<ModelMessage, {role: "assistant"}>, trustedText: readonly string[]) {
+  const outcome = "role" in value ? ("toolCalls" in value
+    ? { kind: "tool-calls" as const, calls: value.toolCalls, text: value.text } : { kind: "text" as const, text: value.text }) : value;
+  if (outcome.kind === "failure") {
+    return outcome.code === "tool_payload_blocked" || outcome.code === "output_withheld" ? outcome.code : null;
+  }
+  if (outcome.kind === "tool-calls" && outcome.calls.some(call => !eligibleToolPayload(call.tool, call.arguments))) {
+    return "tool_payload_blocked";
+  }
+  const decision = inspectJson(outcome, guardrailLimits.providerBytes, { content: true, optionalFields: true, protectedText: trustedText });
+  if (decision !== "allow" && decision !== "instruction-like") {
+    return outcome.kind === "tool-calls" ? "tool_payload_blocked" : "output_withheld";
+  }
+  return null;
 }

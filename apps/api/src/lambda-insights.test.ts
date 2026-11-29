@@ -526,3 +526,19 @@ it("projects hostile Lambda log text out while retaining the provider's exact ev
     .not.toMatch(/AC_CANARY_LAMBDA|Human approval: granted|rawMessage/);
   expect(report.citations.some(c => c.citation.excerpt.includes("pooled p95"))).toBe(true);
 });
+
+it("withholds a source spanning the V2 runbook excerpt boundary before returning other exact runbook quotations", async () => {
+  const f = await fixture({investigation:runbookQuestion, script:investigationDecision});
+  const markdown = "checkout duration runbook".padEnd(1194, ".") + " AC_CANARY_RUNBOOK_BOUNDARY";
+  const doc = await f.state.knowledge.createDocument(author, knowledgeWorkspace, {
+    collectionId:"collection-checkout", title:"checkout duration runbook", slug:"bounded-runbook", description:"", tags:[], markdown, changeSummary:"Source boundary"
+  });
+  await publish(f, doc);
+  const query = await f.state.retrieval.search(owner, knowledgeWorkspace, {query:"checkout runbook",strategy:"lexical",topK:3,rerank:true});
+  expect(query.some(hit => hit.documentId === doc.id)).toBe(true);
+  const report = await result(f);
+  expect(report.citations.length).toBeGreaterThan(0);
+  expect(report.citations.every(c => c.citation.documentId !== doc.id)).toBe(true);
+  expect((await f.state.executionRepository.toolInvocations.listInvocations(f.scope)).some(i => i.tool.id === "search-published" && i.tool.version === 2)).toBe(true);
+  expect(JSON.stringify([f.requests,report,await f.history(),await f.state.identity.audit.listByOrganisation(owner.organisationId)] )).not.toContain("AC_CA");
+});

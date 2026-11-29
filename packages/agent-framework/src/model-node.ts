@@ -1,5 +1,5 @@
 import type { ModelGateway } from "@agentcontext/ports";
-import { eligibleToolPayload, guardrailLimits, inspectJson, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
+import { modelOutputBlock, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { ModelRequestDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
@@ -10,6 +10,11 @@ async function requestFingerprint(request: ModelRequest): Promise<string> {
   const bounded = CheckpointJsonDto.safeParse(JSON.parse(JSON.stringify(request)));
   if (!bounded.success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   return sha256(canonicalJson(bounded.data));
+}
+
+export function requireSafeModelOutcome(outcome: Parameters<typeof modelOutputBlock>[0], trustedText: readonly string[]) {
+  const blocked = modelOutputBlock(outcome, trustedText);
+  if (blocked) throw new GraphExecutionError(blocked === "tool_payload_blocked" ? "TOOL_PAYLOAD_BLOCKED" : "OUTPUT_WITHHELD");
 }
 
 export async function runModelNode(run: GraphRun, model: ModelGateway, state: RuntimeGraphState,
@@ -64,6 +69,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       const serialised: unknown = JSON.parse(JSON.stringify(decoded.data));
       if (!CheckpointJsonDto.safeParse(serialised).success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       const persisted = ModelResultDto.parse(serialised);
+      const blocked = modelOutputBlock(persisted.outcome, trustedSystemMessages);
+      if (blocked) persisted.outcome = { kind: "failure", code: blocked };
       (await run.graphAccess()).completeModel(modelCallId, fingerprint, persisted);
       result = persisted;
     } catch (error) {
@@ -74,14 +81,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     await barrier?.("after-model-commit");
   }
   const outcome = ModelResultDto.parse(result).outcome;
-  if (outcome.kind === "failure" && outcome.code === "output_withheld") throw new GraphExecutionError("OUTPUT_WITHHELD");
-  if (outcome.kind === "failure" && outcome.code === "tool_payload_blocked") throw new GraphExecutionError("TOOL_PAYLOAD_BLOCKED");
-  if (outcome.kind === "tool-calls" && outcome.calls.some(call => !eligibleToolPayload(call.tool, call.arguments))) {
-    throw new GraphExecutionError("TOOL_PAYLOAD_BLOCKED");
-  }
-  if (inspectJson(outcome, guardrailLimits.checkpointBytes, { content: true, optionalFields: true }) === "sensitive") {
-    throw new GraphExecutionError("OUTPUT_WITHHELD");
-  }
+  requireSafeModelOutcome(outcome, trustedSystemMessages);
   const messages = [...state.messages];
   if (outcome.kind === "tool-calls") messages.push({ role: "assistant", toolCalls: outcome.calls,
     ...(outcome.text ? { text: outcome.text } : {}) });

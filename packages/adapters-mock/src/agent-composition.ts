@@ -137,7 +137,9 @@ export class InMemoryCompositionRepository implements CompositionRepository {
     const latest = [...this.skills.values()].filter(s => s.id === reference.id).sort((a,b) => b.version-a.version)[0];
     return exact?.status === "active" && latest?.status === "active";
   }
-  async findSkill(reference: VersionedReference) {
+  async findSkill(reference: VersionedReference) { return this.readSkill(reference); }
+
+  readSkill(reference: VersionedReference) {
     return read(this.skills.get(definitionKey(reference)));
   }
 

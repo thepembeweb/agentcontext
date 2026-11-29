@@ -70,6 +70,8 @@ interface ExecutionServiceDependencies {
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
   readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+  readonly trustedModelText: (execution: ExecutionRecord, input: unknown) => readonly string[] | null;
+  readonly safeCheckpointModelContent: (checkpoint: ExecutionCheckpoint, trustedText: readonly string[]) => boolean;
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
@@ -303,7 +305,9 @@ export class ExecutionService {
     if ((expected && this.deps.protectedInputKind?.(execution.compositionSnapshot) !== expected) || execution.principalId !== actor.principalId || execution.status !== "succeeded") throw new ExecutionNotFoundError();
     const current=await this.contentGuard(actor,execution);
     const value = this.deps.repository.protectedResult(execution,time=>session() && current(time));
-    if (!value || !safeContent(value, guardrailLimits.checkpointBytes)) throw new ExecutionNotFoundError();
+    const input = this.deps.repository.protectedQuestion(execution, time => session() && current(time));
+    const trusted = this.deps.trustedModelText(execution, input);
+    if (!value || !trusted || !safeContent(value, guardrailLimits.checkpointBytes, trusted)) throw new ExecutionNotFoundError();
     return {data:value,current};
   }
 
@@ -356,12 +360,12 @@ export class ExecutionService {
       ? await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute",
         resource: { type: "agent", id: execution.agentProfileId, workspaceId } }) : undefined;
     const skillAccess = await this.disclosureProof(access, actor, execution);
-    const now = this.deps.clock.now().getTime();
-    if (execution.simulationGeneration !== this.deps.simulationGeneration() || !access.decision.allowed ||
-        (execute && (!execute.decision.allowed || !this.deps.authorisationCurrent(execute, now))) ||
-        !this.skillAccessCurrent(execution, skillAccess, now) || !this.deps.protectedContentCurrent(execution, now)) {
-      throw new ExecutionNotFoundError();
-    }
+    const currentAccess = (time = this.deps.clock.now().getTime()) => execution.simulationGeneration === this.deps.simulationGeneration() &&
+      access.decision.allowed && (!execute || (execute.decision.allowed && this.deps.authorisationCurrent(execute, time))) &&
+      this.skillAccessCurrent(execution, skillAccess, time) && this.deps.protectedContentCurrent(execution, time);
+    if (!currentAccess()) throw new ExecutionNotFoundError();
+    const trusted = this.deps.trustedModelText(execution, this.deps.repository.protectedQuestion(execution, currentAccess));
+    if (!trusted || !checkpoints.every(cp => this.deps.safeCheckpointModelContent(cp, trusted)) || !currentAccess()) throw new ExecutionNotFoundError();
     return checkpoints;
   }
 

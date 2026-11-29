@@ -617,3 +617,60 @@ it("retains the original confirmed issue while withholding an unsafe provider re
   expect(JSON.stringify([await f.history(), await f.inspect(), await f.state.identity.audit.listByOrganisation(owner.organisationId)]))
     .not.toContain(secret);
 });
+
+it("refuses authoritative promotion of a withheld write under a current fence and across replacement", async () => {
+  const secret = "AC_CANARY_RETURNED_BY_JIRA";
+  const issued = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  const f = await start({jiraFaults:{afterMutation: async effect => ({...effect, diagnostic:secret})}});
+  const ref = await approve(f), repo = f.state.executionRepository, ledger = repo.toolInvocations;
+  const entered = latch(), release = latch();
+  const record = ledger.recordOutcome.bind(ledger);
+  vi.spyOn(ledger, "recordOutcome").mockImplementation(async (...args) => {
+    const saved = await record(...args);
+    const outcome = args[3];
+    if (saved === "recorded" && outcome.effect === "unknown" && outcome.code === "output-withheld") {
+      entered.open(); await release.wait;
+    }
+    return saved;
+  });
+  const work = f.process();
+  try {
+    await Promise.race([entered.wait, work.then(() => { throw Error("Missing persisted withholding"); })]);
+    const access = await f.runs.at(-1)!.graphAccess();
+    const context = {access, signal:f.runs.at(-1)!.signal, retainLate:f.runs.at(-1)!.toolLedger.retainLateEvidence};
+    const original = f.state.approvals.consumedWrite(f.record, ref.invocationId)!;
+    const invocation = (await ledger.findInvocation(f.scope, ref.invocationId))!;
+    const issue = f.state.jira!.createdIssues()[0]!.effect.issue;
+    const resultRef = "tool:" + original.receipt.attemptId;
+    const confirmation = {effect:"completed" as const, externalRef:issue.issueId, resultRef};
+    const budget = access.budget(), allowance = await ledger.invocationBudget(f.scope);
+    expect(invocation).toMatchObject({status:"outcome-unknown", argumentsHash:original.binding.argumentHash,
+      idempotencyKey:original.binding.operationKey, attempts:[{attemptId:original.receipt.attemptId, evidence:{effect:"unknown",code:"output-withheld"}}]});
+    expect(budget).toMatchObject({revision:2,tokens:{consumed:10},costUsdMicros:{consumed:9}});
+    expect(await f.tools.observeWrite(f.record, ref.invocationId)).toMatchObject({observation:{status:"confirmed",effect:{issue}}});
+    const promotion = vi.spyOn(repo["invocationState"], "reconcileWrite");
+    const publish = vi.fn();
+    expect(access.reconcileWrite!(original, invocation.revision, confirmation, () => true, publish)).toBe(false);
+    expect(promotion).toHaveBeenCalledTimes(1);
+    expect(publish).not.toHaveBeenCalled();
+    expect(await f.tools.reconcile(context, ref.invocationId, invocation.revision)).toBe(false);
+    expect(promotion).toHaveBeenCalledTimes(2);
+    await expect(f.tools.retrieve(context, ref.invocationId, resultRef)).rejects.toThrow();
+    f.expire(); await f.replace();
+    const terminal = await f.inspect();
+    expect(terminal).toMatchObject({status:"failed", terminalOutcome:{code:"OUTPUT_WITHHELD"}, budget});
+    expect(await f.tools.observeWrite(f.record, ref.invocationId)).toMatchObject({observation:{status:"confirmed", effect:{issue}}});
+    expect(await late(f, ref.invocationId)).toEqual({effect:"completed", externalRef:issue.issueId});
+    expect(await f.inspect()).toEqual(terminal);
+    expect(await ledger.findInvocation(f.scope, ref.invocationId)).toEqual(invocation);
+    expect(await ledger.invocationBudget(f.scope)).toEqual(allowance);
+    expect(f.state.approvals.consumedWrite(f.record, ref.invocationId)).toEqual(original);
+    expect(f.state.jira!.counters).toMatchObject({ entries:1, creations:1, replays:0 });
+    expect(issued).toHaveBeenCalledTimes(1);
+    await expect(f.state.executionService.getResult(owner, workspace, f.record.id, "jiraTask")).rejects.toThrow();
+    const audit = await f.state.identity.audit.listByOrganisation(owner.organisationId);
+    expect(audit.filter(event => event.action === "approval:consumed")).toHaveLength(1);
+    const events = repo.observe(f.record, 0, () => true);
+    expect(JSON.stringify([events, terminal, audit, await f.history()])).not.toContain(secret);
+  } finally { release.open(); await work; }
+});

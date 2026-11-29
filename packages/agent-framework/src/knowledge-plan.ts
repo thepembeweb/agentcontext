@@ -1,4 +1,4 @@
-import { canonicalJson, type KnowledgeCitation, type ModelMessage, type ModelToolCall, type RequestedExecutionLimits, type VersionedReference } from "@agentcontext/domain";
+import { canonicalJson, type KnowledgeCitation, type ModelMessage, type ModelToolCall, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { CitationPointerDto, ExactCitationResultDto, KnowledgeHitsDto, KnowledgeQuestionDto, KnowledgeSearchDto, type CitationPointer } from "@agentcontext/contracts/knowledge-assistant";
 import { assessKnowledge, topics, words, type ExcerptEvidence } from "@agentcontext/domain/knowledge-assistant";
@@ -7,10 +7,6 @@ const reject = (): never => { throw new GraphExecutionError("INVALID_GRAPH_STATE
 export function citationPointer(c: KnowledgeCitation): CitationPointer {
   const { workspaceId, collectionId, documentId, revisionId, chunkId } = c;
   return { workspaceId, collectionId, documentId, revisionId, chunkId };
-}
-export function knowledgeMessages(input: { question: string }, limits: RequestedExecutionLimits) {
-  return [{ role: "system" as const, text: JSON.stringify({ maxSteps: limits.maxSteps, maxTools: limits.maxToolInvocations }) },
-  { role: "user" as const, text: input.question }];
 }
 export function knowledgeContext(messages: readonly ModelMessage[]) {
   const user = messages.find(m => m.role === "user");
