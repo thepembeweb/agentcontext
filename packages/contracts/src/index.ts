@@ -3,6 +3,8 @@ import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./ag
 export * from "./agent-management";
 import { JiraTaskResultDto } from "./jira-write";
 import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
+import { TracePageDto, TraceCursorDto } from "./execution-trace";
+export * from "./execution-trace";
 export * from "./execution-experience";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
@@ -673,6 +675,9 @@ const cursorQuery = z.object({after: CursorDto.optional()}).strict();
 const runsContract = c.router({
   startAgentRun: {method:"POST",path:runsPath,pathParams:WorkspaceParams,body:RunStartDto,responses:{202:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Queue one protected single-turn execution"},
   listAgentRuns: {method:"GET",path:runsPath,pathParams:WorkspaceParams,query:cursorQuery,responses:{200:z.object({data:z.object({runs:z.array(RunSummaryDto).max(25),next:CursorDto.nullable()}).strict()}).strict(),...knowledgeErrors},summary:"Page through the initiating principal's execution history"},
+  readExecutionTrace: { method: "GET", path: runsPath + "/:executionId/trace", pathParams: runParams,
+    query: z.object({ after: TraceCursorDto.optional() }).strict(), responses: { 200: z.object({ data: TracePageDto }).strict(), ...knowledgeErrors },
+    summary: "Read a bounded page of currently authorised execution observations and accounting" },
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
   getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},
   getRunQuestion: {method:"GET",path:runsPath+"/:executionId/question",pathParams:runParams,responses:{200:z.object({data:RunInputDto}).strict(),...knowledgeErrors},summary:"Read the original protected execution input"},

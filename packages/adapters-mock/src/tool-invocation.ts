@@ -68,6 +68,8 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
   private readonly executions = new Map<string, Accounting>();
 
   constructor(private readonly deps: {
+    trace?: (scope: CheckpointScope, evidence: import("@agentcontext/domain/execution").TraceEvidence,
+      detail: import("@agentcontext/domain/execution").TraceDetail, at?: string) => void;
     activity?(id:string,type:"write-proposed"|"tool-admitted"|"tool-succeeded"|"tool-failed"|"tool-outcome-unknown",at:string,ordinal:number):void;
     writeOutcome?(record: ToolInvocationRecord): void;
     execution(scope: CheckpointScope): ExecutionRecord | null;
@@ -132,6 +134,9 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const created: ToolInvocationRecord = { ...record, status: "pending", revision: 1, attempts: [], createdAt: at, updatedAt: at };
     account.entries.set(intent.invocationId, { record: created, resultRef: null, late: new Map() });
     this.executions.set(execution.id, account);
+    this.deps.trace?.(authority.scope, "committed", { kind: "invocation", invocationId: created.invocationId, checkpointId: created.checkpointId,
+      ordinal: created.occurrence.ordinal, modelCallId: created.proposal?.modelCallId ?? null, tool: created.tool, effect: created.effect,
+      connectorId: created.connectorId, fence: created.intentFence.fencingToken }, at);
     if (this.supportedWrite(created)) this.deps.activity?.(execution.id,"write-proposed",at,intent.occurrence.ordinal);
     return { status: "created", record: structuredClone(created) };
   }
@@ -180,6 +185,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
       attempts: [...record.attempts, { ...receipt, admittedAt: at, completedAt: null, evidence: null }]
     };
     this.deps.activity?.(execution.id,"tool-admitted",at,ordinal);
+    this.traceAttempt(entry.record, receipt, "running", at);
     account.attempts += 1;
     if (ordinal > 1) account.retries += 1;
     return { status: "admitted", receipt: structuredClone(receipt), idempotencyKey: record.idempotencyKey, revision };
@@ -204,6 +210,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     entry.resultRef = outcome.effect === "completed" ? outcome.resultRef : null;
     entry.record = {...r, revision:revision+1, status:outcome.effect === "completed" ? "succeeded" : "failed", updatedAt:at,
       attempts:[...r.attempts.slice(0,-1),{...attempt,completedAt:at,evidence:operationalEvidence(outcome)}]};
+    this.traceAttempt(entry.record, receipt, entry.record.status, at);
     this.notifyWriteOutcome(entry.record);
     this.deps.activity?.(r.executionId,outcome.effect === "completed" ? "tool-succeeded" : "tool-failed",at,attempt.ordinal);
     return true;
@@ -236,6 +243,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     entry.resultRef = resultRef;
     this.notifyWriteOutcome(entry.record);
     this.deps.activity?.(record.executionId, outcome.effect === "completed" ? "tool-succeeded" : outcome.effect === "unknown" ? "tool-outcome-unknown" : "tool-failed", at, receipt.ordinal);
+    this.traceAttempt(entry.record, receipt, entry.record.status, at);
     return "recorded";
   }
 
@@ -249,6 +257,8 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const checked = this.deps.advance(authority);
     if ("status" in checked) return checked;
     if (record.status === "succeeded") {
+      const last = record.attempts.at(-1);
+      if (entry.resultRef && last) this.traceAttempt(record, last, "replayed", new Date(checked.time).toISOString());
       return entry.resultRef === null ? { status: "unavailable" } :
         { status: "replay", record: structuredClone(record), resultRef: entry.resultRef };
     }
@@ -323,6 +333,8 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     return () => {
       for (const { entry, record } of updates) {
         entry.record = record;
+        const last = record.attempts.at(-1);
+        if (last) this.traceAttempt(record, last, record.status, at);
         this.notifyWriteOutcome(record);
         this.deps.activity?.(executionId,"tool-outcome-unknown",record.updatedAt,record.attempts.length);
       }
@@ -335,6 +347,13 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
           (record.status === "pending" || record.status === "running" || record.status === "outcome-unknown")) return true;
     }
     return false;
+  }
+
+  private traceAttempt(record: ToolInvocationRecord, receipt: ToolAttemptReceipt, state: ToolInvocationRecord["status"] | "replayed", at: string) {
+    const attempt = record.attempts.find(a => a.attemptId === receipt.attemptId);
+    const durationMs = attempt?.completedAt ? Date.parse(attempt.completedAt) - Date.parse(attempt.admittedAt) : null;
+    this.deps.trace?.(record, state === "replayed" ? "historical-replay" : "committed", { kind: "attempt", state, durationMs, invocationId: record.invocationId,
+      attemptId: receipt.attemptId, ordinal: receipt.ordinal, fence: receipt.fence.fencingToken }, at);
   }
 
   private supportedWrite(intent: ToolInvocationIntent) {

@@ -93,7 +93,7 @@ export class DefaultModelGateway implements ModelGateway {
         const permitted = this.permitAttempt(prepared.providerRequest, provider, budget);
         if ("kind" in permitted) return finish(permitted);
         deadline.check();
-        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard);
+        const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard, controls.traceModel);
         attempts.push(result.metadata);
         deadline.check();
         const { outcome, retryAfterMs } = result;
@@ -174,9 +174,12 @@ export class DefaultModelGateway implements ModelGateway {
   private async dispatch(
     provider: ModelProviderAdapter, permitted: { request: ProviderModelRequest; exposure?: ModelExposure },
     prepared: PreparedCall, deadline: ModelDeadline, attempt: number, budget: RemainingModelBudget,
-    dispatchGuard?: ModelCallControls["dispatchGuard"]
+    dispatchGuard?: ModelCallControls["dispatchGuard"], trace?: ModelCallControls["traceModel"]
   ): Promise<{ outcome: ModelOutcome; metadata: ModelAttemptMetadata; retryAfterMs?: number | undefined }> {
     const startedAt = this.now();
+    let entered = false;
+    let responded = false;
+    const { modelCallId } = permitted.request.identity;
     let outcome: ModelOutcome;
     let usage: ModelUsage | undefined;
     let retryAfterMs: number | undefined;
@@ -186,8 +189,13 @@ export class DefaultModelGateway implements ModelGateway {
         const guard = dispatchGuard && await dispatchGuard();
         const executionRemainingMs = guard?.();
         const timeoutMs = deadline.check(executionRemainingMs ?? Infinity);
-        return provider.invoke(request, { attempt, timeoutMs, signal: deadline.signal });
+        try { return provider.invoke(request, { attempt, timeoutMs, signal: deadline.signal }); }
+        finally {
+          entered = true;
+          trace?.("provider-action", { kind: "model-entry", modelCallId, ordinal: attempt });
+        }
       });
+      responded = true;
       // Decode bounded usage independently. Rejected output must still settle observed spend.
       const field = raw && typeof raw === "object" ? Object.getOwnPropertyDescriptor(raw, "usage") : undefined;
       const rawUsage: unknown = field && "value" in field ? field.value : undefined;
@@ -201,17 +209,30 @@ export class DefaultModelGateway implements ModelGateway {
       else {
         outcome = this.normalise(parsed.data.outcome, prepared);
         const original = parsed.data.outcome;
+        if (original.kind === "tool-calls") {
+          for (const [ordinal, call] of original.calls.entries()) {
+            const pinned = prepared.providerRequest.tools.find(t => sameVersion(t.tool, call.tool));
+            trace?.("diagnostic", { kind: "proposal", modelCallId, ordinal, tool: pinned?.tool ?? null,
+              outcome: !pinned ? "unpinned" : outcome.kind === "tool-calls" ? "accepted" :
+                outcome.kind === "failure" && outcome.code === "tool_payload_blocked" ? "blocked" : "invalid" });
+          }
+        }
+        if (outcome.kind === "failure" && (outcome.code === "tool_payload_blocked" || outcome.code === "output_withheld")) {
+          trace?.("diagnostic", { kind: "guardrail", modelCallId, ruleVersion: 1, reason: outcome.code, replay: false });
+        }
         if (original.kind === "failure" && retryable(original.code)) retryAfterMs = original.retryAfterMs;
       }
     } catch (error) {
       outcome = failure(error instanceof ModelInterrupted ? error.code : "permanent_provider_failure");
     }
     const completedAt = this.now();
-    return { outcome, retryAfterMs, metadata: {
+    const metadata: ModelAttemptMetadata = {
       attempt, startedAt: new Date(startedAt).toISOString(), completedAt: new Date(completedAt).toISOString(),
       latencyMs: Math.max(0, completedAt - startedAt), finishReason: outcome.kind,
-      ...(outcome.kind === "failure" ? { errorCode: outcome.code } : {}), usage
-    } };
+      ...(outcome.kind === "failure" ? { errorCode: outcome.code } : {}), ...(usage && { usage })
+    };
+    if (entered) trace?.(responded ? "provider-response" : "diagnostic", { kind: "model-attempt", modelCallId, result: metadata }, metadata.completedAt);
+    return { outcome, retryAfterMs, metadata };
   }
 
   private reconcile(usage: ModelUsage | undefined, permitted: { request: ProviderModelRequest; exposure?: ModelExposure },

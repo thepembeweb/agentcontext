@@ -16,7 +16,8 @@ import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from 
 type Resolution = Pick<NonNullable<HumanApproval["resolution"]>, "decision" | "reason" | "expectedRevision">;
 interface Dependencies {
   repo: ApprovalRepository;
-  onCommitted?(row: HumanApproval, at: string): void;
+  onConsumptionReplay?(execution: ExecutionRecord, row: HumanApproval, receipt: ToolAttemptReceipt): void;
+  onCommitted?(row: HumanApproval, at: string, auditId: string): void;
   onWriteConsumed?(operation: ConsumedWriteOperation): void;
   subject: ApprovalSubjectReader;
   execution(access: ExecutionGraphAccess): ExecutionRecord;
@@ -280,7 +281,7 @@ export class HumanApprovals implements RuntimeApprovals {
         policyId: governing.id, policyRevision: governing.version, reasonCode: reasonCode.toUpperCase().replaceAll("-","_"),
         ...(row.consumption && { attemptId: row.consumption.receipt.attemptId }) } });
     return this.d.repo.commit(row, row.revision - 1, event, guard, (accepted, at) => {
-      const recordEvent = () => this.d.onCommitted?.(accepted, at);
+      const recordEvent = () => this.d.onCommitted?.(accepted, at, event.id);
       if (committed) return committed(accepted, recordEvent);
       recordEvent();
       return undefined;
@@ -420,6 +421,7 @@ export class HumanApprovals implements RuntimeApprovals {
       admission();
       const time = this.d.now();
       if (!prepared.current(time) || !reviewer(time)) throw conflict();
+      this.d.onConsumptionReplay?.(e, winner, receipt);
       return { kind: "historical" as const, witness: "not-repeated" as const, consumption: winner.consumption! };
     };
     if (sameReceipt(row)) return historical(row);

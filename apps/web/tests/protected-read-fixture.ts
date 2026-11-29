@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "question" | "result" | "approvalList" | "approvalDetail" | "resolution";
+type Operation = "trace" | "question" | "result" | "approvalList" | "approvalDetail" | "resolution";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { question: [], result: [], approvalList: [], approvalDetail: [], resolution: [] };
+  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], approvalList: [], approvalDetail: [], resolution: [] };
   const gates = new Map<string, Gate>();
-  const calls = { question: 0, result: 0, approvalList: 0, approvalDetail: 0, resolution: 0 };
+  const calls = { trace: 0, question: 0, result: 0, approvalList: 0, approvalDetail: 0, resolution: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -34,6 +34,10 @@ export function installProtectedReadBarriers() {
     if (outcome === "network") throw new TypeError("Connection interrupted");
     return value;
   }
+  const executionTrace = prototype.executionTrace;
+  prototype.executionTrace = function (...args) {
+    return wait("trace", args[3], () => executionTrace.apply(this, args));
+  };
   prototype.getRunQuestion = function (...args) {
     return wait("question", args[2], () => question.apply(this, args));
   };

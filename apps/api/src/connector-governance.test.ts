@@ -1,3 +1,4 @@
+import { trajectory } from "./trace-test-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { awsLambdaId, defaultConnectorRestrictions } from "@agentcontext/domain";
 import { fixture, latch, owner, workspace } from "./graph-test-fixture";
@@ -219,6 +220,10 @@ describe("personal connector governance through native execution", () => {
         }
       } finally { release.open(); await worker; }
       expect(f.adapter.dispatchCount).toBe(0);
+      const observed = trajectory(f.state, f.record).map(e => e.detail);
+      expect(observed).toContainEqual(expect.objectContaining({ kind: "connector", connectorId: id, decision: "allowed", delegationIds: [expect.any(String)] }));
+      if (fault === "revoke") expect(observed).toContainEqual(expect.objectContaining({ kind: "connector-mutation", action: "connector:delegation:revoke" }));
+      expect(observed.filter(d => d.kind === "gateway" && d.stage === "adapter-entered")).toEqual([]);
       expect((await f.inspect())?.status).toBe("failed");
       expect(await f.state.awsConnectors.discover(delegate, workspace)).toEqual([]);
     });

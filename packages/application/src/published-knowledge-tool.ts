@@ -61,14 +61,19 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         return (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical");
       }
     }),
-    async read(execution, args) {
+    async read(execution, args, withheld) {
+      const project = (...input: Parameters<typeof projectCitation>) => {
+        const result = projectCitation(...input);
+        if (!result) withheld?.();
+        return result;
+      };
       const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
       if (decode.kind === "exact") {
         const p = decode.pointer(args);
         if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
         const citation = await deps.retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
         if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
-        const excerpt = projectCitation(citation, 2400);
+        const excerpt = project(citation, 2400);
         if (!excerpt) throw new ToolGatewayError("OUTPUT_WITHHELD");
         return { citation: excerpt };
       }
@@ -77,14 +82,14 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
       const lists = await Promise.all(workspaces.map(workspaceId => deps.retrieval.search(actor, workspaceId, {
         ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
       })));
-      if (decode.kind === "lexical") return { citations: lists[0]!.flatMap(hit => projectCitation(hit.citation, 1200, hit.title) ?? []) };
+      if (decode.kind === "lexical") return { citations: lists[0]!.flatMap(hit => project(hit.citation, 1200, hit.title) ?? []) };
       // Interleave workspace-local ranks. Scores retain their original M2 meaning.
       const hits = [];
       for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
         const hit = list[i];
         if (hit && hits.length < parameters.topK) {
           const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
-          const citation = projectCitation(hit.citation, 1200, title);
+          const citation = project(hit.citation, 1200, title);
           if (!citation) continue;
           hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation });
         }

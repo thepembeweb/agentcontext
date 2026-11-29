@@ -13,6 +13,8 @@ export interface GraphPendingWrite {
 
 /** Worker-owned root namespace. Every method checks scope and authority synchronously at use. */
 export interface ExecutionGraphAccess {
+  checkpointRestored?(id: string): void;
+  traceModel?: import("./model-gateway").ModelTraceObserver;
   check(): void;
   plannedResumes(): number;
   suspension(): import("@agentcontext/domain").ApprovalSuspension | null;

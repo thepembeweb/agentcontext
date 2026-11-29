@@ -145,3 +145,5 @@ export interface ExecutionHandler {
     readonly graphAccess: () => Promise<ExecutionGraphAccess>;
   }): Promise<ExecutionHandlerResult>;
 }
+
+export type { ExecutionTraceRepository } from "./execution-trace";

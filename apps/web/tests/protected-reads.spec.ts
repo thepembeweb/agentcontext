@@ -4,8 +4,8 @@ import { selectAgent, sendQuestion, knowledgeQuestion } from "./execution-journe
 import { waitForAppReady } from "./readiness";
 import type {} from "./protected-read-fixture";
 
-const arm = (p: Page, op: "question" | "result", id: string) =>
-  p.evaluate(([op, id]) => window.protectedReads.arm(op as "question" | "result", id!), [op, id]);
+const arm = (p: Page, op: "trace" | "question" | "result", id: string) =>
+  p.evaluate(([op, id]) => window.protectedReads.arm(op as "trace" | "question" | "result", id!), [op, id]);
 const entered = (p: Page, id: string) =>
   expect.poll(() => p.evaluate((id) => window.protectedReads.state(id).entered, id)).toBe(true);
 const release = async (p: Page, id: string, outcome: "success" | "network" | "denied") => {
@@ -154,3 +154,16 @@ for (const switchTo of ["workspace", "identity", "reset"] as const) {
     ).toHaveCount(0);
   });
 }
+
+test("a delayed trace cannot restore observations after protected access is lost", async ({ page }) => {
+  await arm(page, "trace", "trace-read");
+  await page.getByText(/Execution trace \(/).click();
+  await entered(page, "trace-read");
+  await arm(page, "question", "revoked");
+  await focus(page);
+  await entered(page, "revoked");
+  await release(page, "revoked", "denied");
+  await expect(page.getByText("Access unavailable. Protected execution content has been cleared.")).toBeVisible();
+  await release(page, "trace-read", "success");
+  await expect(page.getByLabel("Correlated observations")).toHaveCount(0);
+});

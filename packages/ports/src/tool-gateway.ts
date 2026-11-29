@@ -54,6 +54,7 @@ export interface ExecutableTool {
   readonly project: (validated: unknown, request: ToolAdapterRequest) => unknown;
 }
 export interface CurrentToolConnectors extends CompositionConnectorDirectory {
+  shareRevision?(workspaceId: string, connectorId: string): number | null;
   revision(): number;
   syntheticConnection(connectorId: string): boolean;
 }
@@ -66,7 +67,7 @@ export interface ProtectedKnowledgeTool {
   readonly output: ModelSchema;
   approvalCitation?(args: ModelJsonObject): import("@agentcontext/domain").ApprovalCitation;
   approvalCitationGuard?(execution: ExecutionRecord, pointer: import("@agentcontext/domain").ApprovalCitation, reviewer: boolean): Promise<(time: number) => boolean>;
-  read(execution: ExecutionRecord, args: ModelJsonObject): Promise<unknown>;
+  read(execution: ExecutionRecord, args: ModelJsonObject, withheld?: () => void): Promise<unknown>;
   authorise(execution: ExecutionRecord, value?: ModelJson, historical?: boolean): Promise<(time: number) => boolean>;
 }
 export interface ProtectedToolResult {

@@ -1,6 +1,6 @@
 import { guardrailLimits, inspectJson, inspectText, safeContent } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
-import { cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
+import { executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
   AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, CompositionRepository, IdGenerator
 } from "@agentcontext/ports";
@@ -62,6 +62,8 @@ export class ExecutionCancellationRegistry {
 }
 
 interface ExecutionServiceDependencies {
+  readonly traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
+  readonly traceAuthority?: (e: ExecutionRecord) => Promise<(time: number) => boolean>;
   readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
   readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
@@ -97,10 +99,27 @@ export class ExecutionService {
     return true;
   }
 
+  async rejectedAdmission(actor: RequestActor, workspaceId: string, input: unknown, session: ExecutionWriteGuard) {
+    const decision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
+    if (decision !== "sensitive" && decision !== "limit") return;
+    if (!input || typeof input !== "object" || !("agentProfileId" in input) || typeof input.agentProfileId !== "string") return;
+    const profile = await this.deps.compositions.findProfile(workspaceId, input.agentProfileId);
+    if (!profile || profile.organisationId !== actor.organisationId) return;
+    const proof = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute",
+      resource: { workspaceId, type: "agent", id: profile.id } });
+    if (!proof.decision.allowed || !this.deps.authorisationCurrent(proof) || !session()) return;
+    await this.deps.audit.record({ organisationId: actor.organisationId, workspaceId, actorId: actor.principalId,
+      requestId: actor.requestId, action: "execution:create", outcome: "denied", resourceType: "agent", resourceId: profile.id,
+      metadata: { reasonCode: "INPUT_REJECTED" } });
+  }
+
   async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
     const admissionDecision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
-    if (admissionDecision !== "allow" && admissionDecision !== "instruction-like") throw new PlatformInvalidInputError("Invalid execution creation request");
+    if (admissionDecision !== "allow" && admissionDecision !== "instruction-like") {
+      await this.rejectedAdmission(actor, workspaceId, input, session ?? (() => true)).catch(() => {});
+      throw new PlatformInvalidInputError("Invalid execution creation request");
+    }
     const parsed = this.deps.codecs.create.safeParse(input);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
     const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
@@ -276,6 +295,37 @@ export class ExecutionService {
     return (time=this.deps.clock.now().getTime()) => read.decision.allowed && execute.decision.allowed &&
       this.deps.simulationGeneration()===execution.simulationGeneration && this.deps.authorisationCurrent(read,time) &&
       this.skillAccessCurrent(execution,skills,time) && this.deps.protectedContentCurrent(execution,time);
+  }
+
+  async tracePage(actor: RequestActor, ws: string, id: string, after: string | undefined, session: () => boolean) {
+    const owned = await this.owned(actor, ws, id);
+    const e = this.deps.repository.observe(owned, 0, session)?.record;
+    if (!e) throw new ExecutionNotFoundError();
+    const traceId = executionTraceId(e);
+    const sequence = after === undefined ? 0 : Number(after.slice(after.lastIndexOf("/") + 1));
+    if (after !== undefined && (!Number.isSafeInteger(sequence) || sequence < 1 || after !== traceId + "/" + sequence)) {
+      throw new PlatformInvalidInputError("Invalid execution trace cursor");
+    }
+    // Freeze the eligible window before capturing current proofs for its tool dependencies.
+    const window = this.deps.traces?.page(e, sequence);
+    if (!window) throw new ExecutionConflictError("Trace page unavailable");
+    const bindings = await this.deps.connectorGovernance.bindings(actor, ws, e.compositionSnapshot.connectorBindings);
+    const content = await this.contentGuard(actor, e);
+    let tools;
+    try { tools = await this.deps.traceAuthority?.(e); } catch { throw new ExecutionNotFoundError(); }
+    const current = () => {
+      const time = this.deps.clock.now().getTime();
+      return session() && content(time) && bindings() && tools?.(time) === true;
+    };
+    if (!current()) throw new ExecutionNotFoundError();
+    const { events, retainedCounts, floor, head, next, waitingMs } = window;
+    const pinned = e.compositionSnapshot;
+    return { current, data: { traceId, executionId: e.id, organisationId: e.organisationId, workspaceId: ws,
+      generation: e.simulationGeneration, principalId: e.principalId, correlationId: e.correlationId,
+      profile: { id: e.agentProfileId, version: pinned.agentProfileVersion }, profileVersionId: pinned.agentProfileVersionId,
+      graph: pinned.graph, providerId: pinned.modelConfiguration.providerId, modelId: pinned.modelConfiguration.modelId,
+      status: e.status, budget: e.budget, events, retainedCounts, head, floor, next, waitingMs,
+      completeness: !window.available ? "unavailable" : floor > 0 ? "truncated" : window.lost ? "partial" : e.terminalOutcome ? "retained" : "in-progress" } };
   }
 
   async question(actor:RequestActor,ws:string,id:string,session:()=>boolean) {

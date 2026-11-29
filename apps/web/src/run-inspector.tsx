@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@agentcontext/api-client";
-import type { RunPage, RunSummary } from "@agentcontext/contracts";
+import type { RunPage, RunSummary, TracePage } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
 import { RunResult, citations, citationKey } from "./run-result";
 type Result = Awaited<ReturnType<AgentContextApiClient["runResult"]>>;
@@ -34,6 +34,9 @@ export function RunInspector({
     [epoch, retry] = useState(0);
   const [cancelBusy, setCancelBusy] = useState(false),
     [notice, setNotice] = useState("");
+  const [observations, setObservations] = useState<TracePage | null>(null);
+  const expanded = useRef(false);
+  const readTrace = useRef<() => void>(() => {});
   const session = useRef<AbortController | null>(null);
   const inspect = useRef<(key: string) => Promise<void>>(async () => {});
   useEffect(() => {
@@ -41,6 +44,7 @@ export function RunInspector({
     session.current = controller;
     let disclosure = new AbortController();
     let refreshing: AbortSignal | undefined;
+    let traceSignal: AbortSignal | undefined;
     let inspecting: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>, refreshTimer: ReturnType<typeof setTimeout>;
     let failures = 0,
@@ -51,6 +55,7 @@ export function RunInspector({
       disclosure.abort();
       disclosure = new AbortController();
       setContent(emptyContent);
+      setObservations(null);
     };
     const unavailable = () => {
       clear();
@@ -78,6 +83,16 @@ export function RunInspector({
       latest.current = next;
       setTrace(next);
       setConnection(!page.more && finished(next.run.status) ? "Execution completed" : "Connected");
+    };
+    readTrace.current = () => {
+      if (!expanded.current || paused || !live()) return;
+      const signal = disclosure.signal;
+      if (traceSignal === signal) return;
+      traceSignal = signal;
+      void client.executionTrace(ws, first.id, undefined, signal).then(page => {
+        if (current(signal) && expanded.current && page.generation === first.simulationGeneration && page.executionId === first.id) setObservations(page);
+      }).catch(() => { if (current(signal)) setObservations(null); })
+        .finally(() => { if (traceSignal === signal) traceSignal = undefined; });
     };
     async function refresh() {
       const signal = disclosure.signal;
@@ -119,6 +134,7 @@ export function RunInspector({
       }
     };
     async function watchContent() {
+      readTrace.current();
       await refresh();
       if (live()) refreshTimer = setTimeout(() => void watchContent(), 3000);
     }
@@ -155,7 +171,7 @@ export function RunInspector({
       void connect();
     }
     const focus = () => {
-      if (!paused && live()) void refresh();
+      if (!paused && live()) { readTrace.current(); void refresh(); }
     };
     window.addEventListener("focus", focus);
     return () => {
@@ -241,7 +257,11 @@ export function RunInspector({
             Reconnect progress
           </button>
         )}
-        <details>
+        <details onToggle={event => {
+          expanded.current = event.currentTarget.open;
+          if (expanded.current) readTrace.current();
+          else setObservations(null);
+        }}>
           <summary>Execution trace ({trace.events.length})</summary>
           <p>
             {run.id} · {run.workerAttempts} worker attempts
@@ -254,6 +274,11 @@ export function RunInspector({
             {run.budget.tokens.reserved ?? "unavailable"} · Available {run.budget.tokens.available ?? "unavailable"} · Cost
             consumed {run.budget.costUsdMicros.consumed ?? "unavailable"} USD microdollars
           </p>
+          {observations ? <p aria-label="Correlated observations">
+            Retained observations · {observations.completeness} · {observations.retainedCounts.modelCalls} logical model calls ·{" "}
+            {observations.retainedCounts.modelEntries} model provider entries · {observations.retainedCounts.invocations} logical tool invocations ·{" "}
+            {observations.retainedCounts.providerEntries} external tool entries · Human waiting {observations.waitingMs === null ? "unavailable" : observations.waitingMs + " ms"}
+          </p> : <p>Correlated observations unavailable.</p>}
           {trace.truncated && <p>Only retained activity is shown.</p>}
           <ol>
             {trace.events.map((e) => (

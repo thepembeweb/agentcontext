@@ -1,4 +1,4 @@
-import { sameConnectorTarget, connectorValidity, credentialExpiry, credentialStatus, defaultConnectorRestrictions, matchesConnectorOwner,
+import { sameConnectorTarget, connectorAuthorityEvidence, connectorValidity, credentialExpiry, credentialStatus, defaultConnectorRestrictions, matchesConnectorOwner,
   projectConnectorGrant, type EffectiveConnectorGrant, type ConnectorGrant, type ConnectorUse, type ConnectorTarget } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, ConnectorGovernanceDirectory, IdGenerator,
   ConnectorGovernanceMutation, ManagementRepository, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
@@ -49,12 +49,15 @@ export class ConnectorGovernance {
     const grants = this.d.directory.grants(id).filter(g => g.workspaceId === ws && g.organisationId === actor.organisationId &&
       g.connectorId === id && g.provider === credential.provider && (credential.ownerId === null || g.ownerId === credential.ownerId));
     const retired = this.d.directory.revoked(id, credential.version);
-    const validity = (use: ConnectorUse, at = now()) => {
+    const evidence = (use: ConnectorUse, at = now()) => {
       if (use.purpose === "background" || retired || !current(at)) return null;
-      const limit = connectorValidity(credential, org.connectorPolicy, ws, actor.principalId, use, grants, at);
-      return limit === null ? null : Math.min(limit, validUntil);
+      return connectorAuthorityEvidence(credential, org.connectorPolicy, ws, actor.principalId, use, grants, at);
     };
-    return { credential, policy: org.connectorPolicy, retired, grants, current, validity, validUntil };
+    const validity = (use: ConnectorUse, at = now()) => {
+      const grant = evidence(use, at);
+      return grant === null ? null : Math.min(grant.deadline, validUntil);
+    };
+    return { credential, evidence, accessRevision: this.d.directory.revision(id), policy: org.connectorPolicy, retired, grants, current, validity, validUntil };
   }
 
   private async owner(actor: RequestActor, ws: string, id: string) {

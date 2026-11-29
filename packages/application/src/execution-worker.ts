@@ -116,6 +116,7 @@ export async function recordExecutionTransition(audit: AuditService, execution: 
 
 export class ExecutionWorker {
   constructor(private readonly deps: {
+    traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
     repository: ExecutionRepository & ExecutionLeaseRepository & CheckpointRepository & ExecutionGraphRepository & { toolInvocations: ToolInvocationRepository };
     workerId: string;
     leaseDurationMs: number;
@@ -169,6 +170,7 @@ export class ExecutionWorker {
     const { executionId, simulationGeneration } = decoded.data;
     const execution = await this.deps.repository.findById(executionId);
     if (!execution || execution.simulationGeneration !== simulationGeneration) return "ignored";
+    this.deps.traces?.record(execution, "diagnostic", { kind: "delivery", deliveryId: delivery.deliveryId, attempt: delivery.attempt, workerId: this.deps.workerId });
     if (execution.status !== "queued" && execution.status !== "running") return "ignored";
 
     let claimProof: AuthorisationWriteProof;

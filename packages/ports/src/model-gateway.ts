@@ -2,7 +2,10 @@ import type {
   ModelExposure, ModelLimits, ModelRequest, ModelResult, ProviderModelRequest, VersionedReference
 } from "@agentcontext/domain";
 
+export type ModelTraceObserver = (evidence: import("@agentcontext/domain/execution").TraceEvidence,
+  detail: Extract<import("@agentcontext/domain/execution").TraceDetail, { kind: "model-budget" | "model-entry" | "model-attempt" | "proposal" | "guardrail" }>, at?: string) => void;
 export interface ModelCallControls {
+  readonly traceModel?: ModelTraceObserver | undefined;
   /** Worker-owned system prefix reconstructed from authorised pins and the registered graph. */
   readonly trustedSystemMessages?: readonly string[];
   /** Trusted absolute ceiling from the running execution, independent of relative per-call limits. */

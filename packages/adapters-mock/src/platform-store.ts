@@ -1660,7 +1660,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
-  commitConnectorGovernance(event: AuditEvent, clock: Clock, apply: (at: number) => boolean) {
+  commitConnectorGovernance(event: AuditEvent, clock: Clock, apply: (at: number) => boolean, observed?: (event: AuditEvent) => void) {
     const entry = copyEvent(event);
     return this.state.write(() => {
       const workspace = entry.workspaceId && this.state.workspaces.get(entry.workspaceId);
@@ -1671,6 +1671,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (!apply(at.getTime())) return false;
       this.state.auditEvents.set(entry.id, entry);
       this.state.accessRevision++;
+      try { observed?.(copyEvent(entry)); } catch { /* Mutation and audit have already committed. */ }
       return true;
     });
   }

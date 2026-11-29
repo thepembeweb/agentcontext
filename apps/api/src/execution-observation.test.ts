@@ -135,6 +135,10 @@ describe("execution observation boundaries", () => {
       });
       const run = apiContract.startAgentRun.responses[202].parse(accepted.json()).data;
       expect(run.status).toBe("queued");
+      const traced = await app.inject({ method: "GET", url: base + "/" + run.id + "/trace", headers: user });
+      expect(traced.statusCode).toBe(200);
+      expect(apiContract.readExecutionTrace.responses[200].parse(traced.json()).data).toMatchObject({ executionId: run.id, generation: run.simulationGeneration });
+      expect((await app.inject({ method: "GET", url: base + "/" + run.id + "/trace?after=other", headers: user })).statusCode).toBe(400);
       await claimed.wait;
       const path = base + "/" + run.id + "/events";
       const get = (headers: Record<string, string>, signal?: AbortSignal) =>

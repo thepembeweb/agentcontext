@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
+import { ToolInvocationIdDto, ToolAttemptIdDto } from "./execution-recovery";
 import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
-  ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
+  safeContent, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
   Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
@@ -108,6 +110,25 @@ export const ResourceGrantDto = z.object({
   }
 });
 
+const auditId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u);
+const auditCount = z.number().int().safe().nonnegative(), auditRevision = auditCount.positive();
+const policyStage = z.enum(traceStages);
+const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metadata"], z.ZodTypeDef, unknown> = z.object({
+  role: z.enum(WorkspaceRoles), workspaceType: z.enum(WorkspaceTypes), permission: z.enum(Permissions), reasonCode: z.string().regex(/^[A-Z_]{1,64}$/u),
+  previousConnectorAccessMode: z.enum(ConnectorAccessModes), connectorAccessMode: z.enum(ConnectorAccessModes),
+  previousAllowIndependentConnectors: z.boolean(), allowIndependentConnectors: z.boolean(), previousRequireIndependentReview: z.boolean(), requireIndependentReview: z.boolean(),
+  previousPublicationPolicy: PublicationPolicyDto, publicationPolicy: PublicationPolicyDto, reviewPolicy: PublicationPolicyDto,
+  reviewerId: auditId, authorId: auditId, revisionId: auditId, selfApproval: z.boolean(), connectorShareStatus: z.enum(["active","revoked"]),
+  connectorShareRevision: auditRevision, connectorShareResourceCount: auditCount, connectorAccessRevision: auditRevision,
+  previousOrganisationRole: z.enum(OrganisationRoles), organisationRole: z.enum(OrganisationRoles), previousStatus: z.enum(UserStatuses), status: z.enum(UserStatuses),
+  datasetId: auditId, datasetVersion: auditRevision, executionStatus: z.enum(ExecutionStatuses), correlationId: auditId, approvalRevision: auditRevision, requesterId: auditId,
+  policyStage, policyReason: z.enum(toolPolicyReasons), policyEvaluatedAt: auditCount, operationKey: ToolInvocationIdDto, approvalId: auditId,
+  effectId: z.string().regex(/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u), invocationId: ToolInvocationIdDto, attemptId: ToolAttemptIdDto,
+  toolVersion: auditRevision, policyEpoch: auditCount, policyRevision: auditRevision, policyId: auditId, policyEffect: z.enum(toolPolicyEffects), toolId: auditId,
+  guardrailVersion: z.literal(1)
+}).partial().strict().refine(value => safeContent(value, 4096), "Invalid audit metadata")
+  .transform(value => Object.fromEntries(Object.entries(value).filter((pair): pair is [string, string | number | boolean] => pair[1] !== undefined)));
+
 export const AuditEventDto = z.object({
   id,
   organisationId: id,
@@ -119,7 +140,7 @@ export const AuditEventDto = z.object({
   outcome: z.enum(["success", "failure", "denied"]),
   requestId: id,
   timestamp,
-  metadata: z.record(z.union([z.string(), z.number().finite(), z.boolean(), z.null()]))
+  metadata: auditMetadata
 }).strict();
 
 export const LoginInput = z.object({

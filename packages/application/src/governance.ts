@@ -6,6 +6,7 @@ import type { AuditService } from "./audit";
 
 export class GovernanceService {
   constructor(private readonly deps: {
+    current(proof: import("@agentcontext/ports").AuthorisationWriteProof): boolean;
     authorisation: AuthorisationService; accounts: AccountRepository; workspaces: WorkspaceDirectory;
     memberships: MembershipRepository; grants: ResourceGrantRepository; audit: AuditEventRepository;
     organisations: OrganisationRepository; transactions: PlatformTransactions; auditService: AuditService;
@@ -86,6 +87,13 @@ export class GovernanceService {
       .find((item) => item.id === id && (!workspaceId || item.workspaceId === workspaceId));
     if (!event) throw new PlatformNotFoundError("Audit event not found");
     return event;
+  }
+
+  async auditDisclosure(actor: RequestActor, workspaceId?: string) {
+    const org = await this.deps.authorisation.evaluateWithValidity({ ...actor, action: "organisation:audit:read" });
+    const workspace = !org.decision.allowed && workspaceId ? await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "audit:read" }) : null;
+    const proof = workspace ?? org;
+    return () => proof.decision.allowed && this.deps.current(proof);
   }
 
   private async requireAuditScope(actor: RequestActor, workspaceId?: string): Promise<void> {

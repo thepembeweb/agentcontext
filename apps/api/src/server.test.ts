@@ -513,6 +513,13 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("getRunQuestion",404,{...other,executionId:run.id});
       await check("cancelAgentRun",404,{...other,executionId:run.id,body:"{}"});
       await check("getRunQuestion",404,{...own,id:"workspace-cloud"});
+      await check("readExecutionTrace",401,{executionId:run.id});
+      await check("readExecutionTrace",404,{...other,executionId:run.id});
+      await check("readExecutionTrace",404,{...own,id:"workspace-cloud"});
+      await check("readExecutionTrace",400,{...own,query:"?after=wrong"});
+      const trace = apiContract.readExecutionTrace.responses[200].parse(await check("readExecutionTrace",200,own)).data;
+      expect(trace).toMatchObject({ executionId:run.id, generation:run.simulationGeneration });
+      expect(JSON.stringify(trace)).not.toContain(question);
       await check("readRunEvents",400,{...own,query:"?after=wrong"});
       await check("readRunEvents",409,{...own,query:"?after="+run.simulationGeneration+".99999."+run.id});
       const fetchPage=async(after?:string)=>apiContract.readRunEvents.responses[200].parse(await check("readRunEvents",200,{...own,...(after && {query:"?after="+after})})).data;
@@ -590,7 +597,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "startAgentRun","listAgentRuns","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult",
+        "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult",
         "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",

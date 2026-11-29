@@ -1,3 +1,4 @@
+import { trajectory } from "./trace-test-fixture";
 import { describe, expect, it, vi } from "vitest";
 import { ExecutionCheckpointSaver } from "@agentcontext/agent-framework";
 import { InMemoryCompositionRepository, ScriptedModelAdapter } from "@agentcontext/adapters-mock";
@@ -61,6 +62,10 @@ describe("M3.6 compiled graph through the execution worker", () => {
     const work = env.process();
     try {
       await reached.wait; env.expire(); await env.replace();
+      const details = trajectory(env.state, env.record).map(e => e.detail);
+      expect(details.filter(d => d.kind === "model-entry")).toHaveLength(provider.mock.calls.length);
+      expect(details.filter(d => d.kind === "model-settlement")).toHaveLength(2);
+      if (point === "after-model-commit") expect(details).toContainEqual(expect.objectContaining({ kind: "model-replay", modelCallId: "turn-1" }));
       expect(provider.mock.calls.map(([, controls]) => controls.timeoutMs)).toEqual([140, 39]);
       expect(env.adapter.dispatchCount).toBe(1);
       expect(await env.inspect()).toMatchObject({ status: "succeeded", workerAttempts: 2, budget: { revision: 4 } });

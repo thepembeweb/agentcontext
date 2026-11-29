@@ -51,5 +51,6 @@ export async function resultJourney(page: Page, kind: "lambda" | "knowledge", mo
     .click();
   await expect(page.locator("details[open] ol")).toContainText("queued");
   await expect(page.locator("details[open] ol")).toContainText("succeeded");
+  await expect(page.getByLabel("Correlated observations")).toContainText("retained");
   if (mode === "simulated") await expect(page.locator("details[open] ol")).toContainText("tool-succeeded");
 }

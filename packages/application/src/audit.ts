@@ -1,8 +1,8 @@
 import {
-  toolPolicyEffects, toolPolicyReasons, type ToolPolicyDecision, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
+  safeContent, toolPolicyEffects, toolPolicyReasons, type ToolPolicyDecision, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type AuditEvent, type ConnectorAccessMode, type OrganisationRole, type Permission, type PublicationPolicy, type UserStatus, type WorkspaceRole, type WorkspaceType
 } from "@agentcontext/domain";
-import { ExecutionStatuses } from "@agentcontext/domain/execution";
+import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import type { ExecutionStatus } from "@agentcontext/domain/execution";
 import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/ports";
 
@@ -30,7 +30,7 @@ export type AuditAction =
   | "tool:write" | "tool:reconcile"
   | "tool:dispatch" | "tool:issue" | "tool:result" | "tool:retrieve";
 
-export const policyAuditStages = ["preparation", "issue", "publication", "consumption"] as const;
+export const policyAuditStages = traceStages;
 export type PolicyAuditStage = typeof policyAuditStages[number];
 
 export interface AuditInput {
@@ -66,7 +66,8 @@ export class AuditService {
   constructor(
     private readonly repository: AuditEventRepository,
     private readonly clock: Clock,
-    private readonly ids: IdGenerator
+    private readonly ids: IdGenerator,
+    private readonly observed?: (event: AuditEvent) => void
   ) {}
 
   createEvent(input: AuditInput): AuditEvent {
@@ -86,41 +87,41 @@ export class AuditService {
         if (!ConnectorAccessModes.some((mode) => mode === value)) throw new Error("Invalid audit connector access mode");
         metadata[key] = value;
       }
-      for (const key of ["previousRequireIndependentReview", "requireIndependentReview"] as const) {
-        const value = input.metadata?.[key];
-        if (value !== undefined) {
-          if (typeof value !== "boolean") throw new Error("Invalid audit publication restriction");
-          metadata[key] = value;
-        }
+    }
+    for (const key of ["previousRequireIndependentReview", "requireIndependentReview"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (typeof value !== "boolean") throw new Error("Invalid audit publication restriction");
+        metadata[key] = value;
       }
-      for (const key of ["previousPublicationPolicy", "publicationPolicy"] as const) {
-        const value = input.metadata?.[key];
-        if (value !== undefined) {
-          if (!PublicationPolicies.some((policy) => policy === value)) throw new Error("Invalid audit publication policy");
-          metadata[key] = value;
-        }
-        if (input.metadata?.reviewPolicy !== undefined) {
-          if (!PublicationPolicies.some((policy) => policy === input.metadata?.reviewPolicy)) throw new Error("Invalid review policy");
-          metadata.reviewPolicy = input.metadata.reviewPolicy;
-        }
-        for (const key of ["reviewerId", "authorId", "revisionId"] as const) {
-          const value = input.metadata?.[key];
-          if (value !== undefined) {
-            if (!value || value.length > 128) throw new Error("Invalid publication audit identifier");
-            metadata[key] = value;
-          }
-        }
-        if (input.metadata?.selfApproval !== undefined) {
-          if (typeof input.metadata.selfApproval !== "boolean") throw new Error("Invalid publication audit flag");
-          metadata.selfApproval = input.metadata.selfApproval;
-        }
+    }
+    for (const key of ["previousPublicationPolicy", "publicationPolicy"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!PublicationPolicies.some((policy) => policy === value)) throw new Error("Invalid audit publication policy");
+        metadata[key] = value;
       }
-      for (const key of ["previousAllowIndependentConnectors", "allowIndependentConnectors"] as const) {
-        const value = input.metadata?.[key];
-        if (value !== undefined) {
-          if (typeof value !== "boolean") throw new Error("Invalid audit connector policy");
-          metadata[key] = value;
-        }
+    }
+    if (input.metadata?.reviewPolicy !== undefined) {
+      if (!PublicationPolicies.some((policy) => policy === input.metadata?.reviewPolicy)) throw new Error("Invalid review policy");
+      metadata.reviewPolicy = input.metadata.reviewPolicy;
+    }
+    for (const key of ["reviewerId", "authorId", "revisionId"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!/^[a-zA-Z0-9_.:-]{1,128}$/u.test(value)) throw new Error("Invalid publication audit identifier");
+        metadata[key] = value;
+      }
+    }
+    if (input.metadata?.selfApproval !== undefined) {
+      if (typeof input.metadata.selfApproval !== "boolean") throw new Error("Invalid publication audit flag");
+      metadata.selfApproval = input.metadata.selfApproval;
+    }
+    for (const key of ["previousAllowIndependentConnectors", "allowIndependentConnectors"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (typeof value !== "boolean") throw new Error("Invalid audit connector policy");
+        metadata[key] = value;
       }
     }
     if (input.metadata?.permission !== undefined) {
@@ -134,14 +135,14 @@ export class AuditService {
     for (const key of ["connectorShareRevision", "connectorShareResourceCount", "connectorAccessRevision"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
-        if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid share metadata");
+        if (!Number.isSafeInteger(value) || value < (key === "connectorShareResourceCount" ? 0 : 1)) throw new Error("Invalid share metadata");
         metadata[key] = value;
       }
     }
     if (input.metadata?.reasonCode !== undefined) {
       if (!/^[A-Z_]{1,64}$/.test(input.metadata.reasonCode)) throw new Error("Invalid audit reason code");
       metadata.reasonCode = input.metadata.reasonCode;
-      if (["TOOL_PAYLOAD_BLOCKED", "OUTPUT_WITHHELD", "UNTRUSTED_INSTRUCTION_FLAGGED"].includes(input.metadata.reasonCode)) {
+      if (["INPUT_REJECTED", "TOOL_PAYLOAD_BLOCKED", "OUTPUT_WITHHELD", "UNTRUSTED_INSTRUCTION_FLAGGED"].includes(input.metadata.reasonCode)) {
         metadata.guardrailVersion = 1;
       }
     }
@@ -160,7 +161,7 @@ export class AuditService {
       }
     }
     if (input.metadata?.datasetId !== undefined) {
-      if (!input.metadata.datasetId || input.metadata.datasetId.length > 128) throw new Error("Invalid evaluation audit dataset");
+      if (!/^[a-zA-Z0-9_.:-]{1,128}$/u.test(input.metadata.datasetId)) throw new Error("Invalid evaluation audit dataset");
       metadata.datasetId = input.metadata.datasetId;
     }
     if (input.metadata?.datasetVersion !== undefined) {
@@ -213,7 +214,7 @@ export class AuditService {
       metadata.policyReason = input.metadata.policyReason;
     }
     if (input.metadata?.policyEvaluatedAt !== undefined) {
-      if (!Number.isSafeInteger(input.metadata.policyEvaluatedAt)) throw new Error("Invalid policy decision time");
+      if (!Number.isSafeInteger(input.metadata.policyEvaluatedAt) || input.metadata.policyEvaluatedAt < 0) throw new Error("Invalid policy decision time");
       metadata.policyEvaluatedAt = input.metadata.policyEvaluatedAt;
     }
     if (input.metadata?.policyEffect !== undefined) {
@@ -225,9 +226,10 @@ export class AuditService {
       metadata.toolVersion = input.metadata.toolVersion;
     }
     if (input.metadata?.correlationId !== undefined) {
-      if (!input.metadata.correlationId || input.metadata.correlationId.length > 128) throw new Error("Invalid execution correlation ID");
+      if (!/^[a-zA-Z0-9_.:-]{1,128}$/u.test(input.metadata.correlationId)) throw new Error("Invalid execution correlation ID");
       metadata.correlationId = input.metadata.correlationId;
     }
+    if (!safeContent(metadata, 4096)) throw new Error("Invalid audit metadata");
     return {
       id: this.ids.next("audit"),
       organisationId: input.organisationId,
@@ -244,6 +246,8 @@ export class AuditService {
   }
 
   async record(input: AuditInput): Promise<void> {
-    await this.repository.append(this.createEvent(input));
+    const event = this.createEvent(input);
+    await this.repository.append(event);
+    try { this.observed?.(event); } catch { /* A telemetry failure cannot undo an appended audit. */ }
   }
 }

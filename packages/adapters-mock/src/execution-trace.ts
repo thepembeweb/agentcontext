@@ -1,0 +1,91 @@
+import { safeContent } from "@agentcontext/domain";
+import { executionTraceId, traceLimits, type TraceDetail, type TraceEvent, type TraceScope, type TraceWindow,
+  type TraceEvidence } from "@agentcontext/domain/execution";
+import type { Clock } from "@agentcontext/ports";
+import type { ExecutionTraceRepository } from "@agentcontext/ports/execution";
+import { observedClock } from "./observed-clock";
+
+interface History { scope: TraceScope; head: number; events: TraceEvent[]; lost: boolean }
+const emptyCounts = () => ({ modelCalls: 0, modelEntries: 0, invocations: 0, providerEntries: 0 });
+
+export class InMemoryExecutionTraces implements ExecutionTraceRepository {
+  private readonly traces = new Map<string, History>();
+  private readonly clock: Clock;
+  constructor(clock: Clock, private readonly generation: () => number,
+    private readonly validate: (detail: TraceDetail) => boolean,
+    private readonly beforeAppend?: (detail: TraceDetail) => void) { this.clock = observedClock(clock); }
+
+  record(scope: TraceScope, evidence: TraceEvidence, detail: TraceDetail, occurredAt?: string) {
+    if (scope.simulationGeneration !== this.generation()) return;
+    const key = executionTraceId(scope);
+    let history = this.traces.get(key);
+    if (!history) {
+      if (this.traces.size >= traceLimits.executions) return;
+      history = { scope: { id: scope.id, organisationId: scope.organisationId, workspaceId: scope.workspaceId, simulationGeneration: scope.simulationGeneration }, head: 0, events: [], lost: false };
+      this.traces.set(key, history);
+    }
+    try {
+      this.beforeAppend?.(detail);
+      if (detail.kind === "audit-unavailable") history.lost = true;
+      const sequence = history.head + 1;
+      if (!Number.isSafeInteger(sequence) || !this.validate(detail) || !safeContent(detail, traceLimits.bytes)) {
+        history.lost = true;
+        return;
+      }
+      const observedAt = this.clock.now().toISOString();
+      if (occurredAt !== undefined && !Number.isFinite(Date.parse(occurredAt))) { history.lost = true; return; }
+      // Source revisions and receipts identify immutable facts. Repeated diagnostics are independent observations.
+      if (detail.kind === "model-entry" || detail.kind === "invocation" || detail.kind === "approval" || detail.kind === "audit" ||
+          detail.kind === "checkpoint" || detail.kind === "execution" || detail.kind === "model-settlement" || detail.kind === "model-reservation") {
+        const encoded = JSON.stringify(detail);
+        if (history.events.some(e => e.detail.kind === detail.kind && JSON.stringify(e.detail) === encoded)) return;
+      }
+      history.events.push({ sequence, evidence, detail: structuredClone(detail), occurredAt: occurredAt ?? observedAt, observedAt });
+      history.head = sequence;
+      if (history.events.length > traceLimits.events) history.events.shift();
+    } catch { history.lost = true; }
+  }
+
+  relatedConnectorMutation(event: import("@agentcontext/domain").AuditEvent) {
+    const { action, resourceId: connectorId, metadata } = event;
+    if (!connectorId || !(action === "connector:credential:revoke" || action === "connector:delegation:revoke" || action === "connector:consent:revoke")) return;
+    const grantId = typeof metadata.correlationId === "string" ? metadata.correlationId : null, revision = metadata.connectorAccessRevision;
+    if (typeof revision !== "number") return;
+    for (const { scope, events } of this.traces.values()) {
+      if (scope.organisationId !== event.organisationId || scope.workspaceId !== event.workspaceId) continue;
+      // Link only an authority record for this resource or exact delegation. No inference of execution causality.
+      if (events.some(({ detail: d }) => d.kind === "connector" && d.connectorId === connectorId && (grantId === null || d.delegationIds.includes(grantId)))) {
+        this.record(scope, "committed", { kind: "connector-mutation", action, connectorId, revision, grantId, auditId: event.id }, event.timestamp);
+      }
+    }
+  }
+
+  page(scope: TraceScope, after: number): TraceWindow | null {
+    const key = executionTraceId(scope), history = this.traces.get(key);
+    if (scope.simulationGeneration !== this.generation() || !Number.isSafeInteger(after) || after < 0 || after > (history?.head ?? 0)) return null;
+    const retainedCounts = emptyCounts();
+    if (!history) return { available: false, lost: true, floor: 0, head: 0, events: [], next: null, retainedCounts, waitingMs: null };
+    const { events, head, lost } = history, floor = (events[0]?.sequence ?? 1) - 1;
+    const page = events.filter(e => e.sequence > after).slice(0, traceLimits.page);
+    let waitingAt: number | null = null, elapsed = 0;
+    for (const { detail, occurredAt } of events) {
+      if (detail.kind === "model-reservation") retainedCounts.modelCalls++;
+      if (detail.kind === "model-entry") retainedCounts.modelEntries++;
+      if (detail.kind === "invocation") retainedCounts.invocations++;
+      if (detail.kind === "gateway" && detail.stage === "adapter-entered" ||
+          detail.kind === "write" && detail.operation === "write-entered") retainedCounts.providerEntries++;
+      if (detail.kind === "execution") {
+        const time = Date.parse(occurredAt);
+        if (detail.state === "waiting-human") waitingAt = time;
+        else if (waitingAt !== null && detail.state !== "cancellation-requested") {
+          elapsed += Math.max(0, time - waitingAt);
+          waitingAt = null;
+        }
+      }
+    }
+    const last = page.at(-1)?.sequence;
+    return { available: true, lost, floor, head, events: structuredClone(page), retainedCounts,
+      waitingMs: lost || floor || waitingAt !== null || !Number.isSafeInteger(elapsed) ? null : elapsed,
+      next: last !== undefined && last < head ? key + "/" + last : null };
+  }
+}

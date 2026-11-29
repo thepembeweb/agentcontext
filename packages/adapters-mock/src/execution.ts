@@ -18,6 +18,7 @@ import type {
   ExecutionRepository, ExecutionTransitionCommand, ExecutionWriteGuard, ToolInvocationAuthority, ToolInvocationRepository
 } from "@agentcontext/ports/execution";
 export * from "./synthetic-jira";
+export { InMemoryExecutionTraces } from "./execution-trace";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
 import { ExecutionJournal } from "./execution-journal";
 import { observedClock } from "./observed-clock";
@@ -106,6 +107,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   private readonly clock: Clock;
 
   constructor(private readonly deps: {
+    traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
     clock: Clock;
     ids: IdGenerator;
     generation: () => number;
@@ -125,6 +127,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     this.clock = observedClock(deps.clock);
     this.invocationState = new InMemoryToolInvocationRepository({
       execution: (scope) => this.inCheckpointScope(scope),
+      trace: (scope, evidence, detail, at) => this.deps.traces?.record({ ...scope, id: scope.executionId }, evidence, detail, at),
       activity: (id,type,at,ordinal) => this.journals.get(id)?.record(type,at,ordinal),
       checkpointHead: (scope, namespace) => this.checkpoints.get(scope.executionId)?.get(namespace)?.history.at(-1)?.id ?? null,
       advance: (authority) => this.toolAdvancement(authority),
@@ -163,6 +166,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       this.journals.set(execution.id,journal);
     }
     this.executions.set(execution.id, copy(execution));
+    this.deps.traces?.record(execution, "committed", { kind: "execution", state: "queued", revision: execution.revision, workerAttempt: 0 }, execution.createdAt);
     this.accounting.set(execution.id, { calls: new Map(), revision: 0 });
     if (idempotencyKey !== undefined) this.starts.set(this.startKey(execution,idempotencyKey), execution.id);
     return "created";
@@ -345,7 +349,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         return unresolved ? { status: "invocation_unresolved" } : null;
       };
       if (unchanged) return finalCheck() ?? { status: "unchanged", execution: this.view(current) };
-      const result = this.storeTransition(updated, finalCheck, claim);
+      const result = this.storeTransition(updated, finalCheck, claim, command.suspension);
       if (result.status === "updated" && command.status === "waiting-human" && command.suspension) this.waiting.set(current.id, copy(command.suspension));
       return result;
     } catch (error) {
@@ -385,6 +389,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       const revision = nextExecutionRevision(current, command.requestedAt);
       const updated = { ...current, cancellationRequestedAt: command.requestedAt, updatedAt: command.requestedAt, revision };
       this.executions.set(updated.id, copy(updated));
+      this.deps.traces?.record(updated, "committed", { kind: "execution", state: "cancellation-requested", revision: updated.revision, workerAttempt: updated.workerAttempts }, command.requestedAt);
       this.journals.get(updated.id)?.record("cancellation-requested",command.requestedAt);
       return { status: "updated", execution: this.view(updated) };
     }
@@ -420,6 +425,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (!authorise(commitTime)) return "stale_authorisation";
     calls.set(modelCallId, reservation);
     accounting.revision = revision + 1;
+    this.deps.traces?.record(execution, "committed", { kind: "model-reservation", modelCallId, revision: accounting.revision,
+      tokens: allowance.maxTotalTokens ?? null, costUsdMicros: allowance.maxCostUsdMicros ?? null }, new Date(commitTime).toISOString());
     this.journals.get(execution.id)?.record("model-reserved",new Date(commitTime).toISOString(),calls.size);
     return "reserved";
   }
@@ -442,7 +449,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
     calls.set(modelCallId, copy({ ...existing, settlement }));
     accounting.revision = revision + 1;
-    this.journals.get(execution.id)?.record("model-settled",new Date(this.now()).toISOString(),[...calls.keys()].indexOf(modelCallId)+1);
+    const settledAt = new Date(this.now()).toISOString();
+    this.deps.traces?.record(execution, "committed", { kind: "model-settlement", modelCallId, revision: accounting.revision,
+      failure: settlement.failure, attempts: settlement.attempts.length }, settledAt);
+    this.journals.get(execution.id)?.record("model-settled",settledAt,[...calls.keys()].indexOf(modelCallId)+1);
     return "reconciled";
   }
 
@@ -471,6 +481,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       acquiredAt: timestamp, renewedAt: timestamp, expiresAt: expiry
     };
     this.leases.set(current.id, { lastToken: fencingToken, current: lease, claimed: false });
+    this.deps.traces?.record(current, "committed", { kind: "lease", state: "acquired", workerId, leaseId: lease.leaseId, fence: fencingToken }, timestamp);
     return { status: "acquired", lease: copy(lease) };
   }
 
@@ -490,6 +501,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   async releaseLease(fence: ExecutionFence): Promise<boolean> {
     if (!this.owns(fence, fence, this.now())) return false;
     this.leases.set(fence.executionId, { lastToken: fence.fencingToken, current: null, claimed: false });
+    const row = this.executions.get(fence.executionId)!;
+    this.deps.traces?.record(row, "committed", { kind: "lease", state: "released", workerId: fence.workerId, leaseId: fence.leaseId, fence: fence.fencingToken });
     return true;
   }
 
@@ -508,21 +521,25 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const parsed = this.deps.checkpoint.safeParse(input);
     if (!parsed.success) return "invalid";
     const data = parsed.data;
+    const reject = (reason: "conflict" | "incompatible" | "stale_lease") => {
+      this.deps.traces?.record(execution, "diagnostic", { kind: "checkpoint-rejection", checkpointId: data.id, fence: fence.fencingToken, reason });
+      return reason;
+    };
     const graph = execution.compositionSnapshot.graph;
-    if (data.graph.id !== graph.id || data.graph.version !== graph.version) return "incompatible";
+    if (data.graph.id !== graph.id || data.graph.version !== graph.version) return reject("incompatible");
     const namespaces = this.checkpoints.get(execution.id) ?? new Map<string, CheckpointChain>();
     const chain: CheckpointChain = namespaces.get(data.namespace) ?? { history: [], byId: new Map() };
     const content = canonicalContent(data);
     const existing = chain.byId.get(data.id);
-    if (existing) return existing.content === content ? "unchanged" : "conflict";
-    if (data.parentId !== (chain.history.at(-1)?.id ?? null)) return "conflict";
+    if (existing) return existing.content === content ? "unchanged" : reject("conflict");
+    if (data.parentId !== (chain.history.at(-1)?.id ?? null)) return reject("conflict");
     const ledgerRejection = this.invocationState.validateCheckpoint(scope, data);
     if (ledgerRejection) return ledgerRejection;
     const sequence = nextFencingToken(chain.history.length);
     if (sequence === null) return "sequence_exhausted";
     const contentRecord = copy(data);
     const commitTime = this.now();
-    if (!this.owns(scope, fence, commitTime)) return "stale_lease";
+    if (!this.owns(scope, fence, commitTime)) return reject("stale_lease");
     if (this.deadlineElapsed(execution, commitTime)) return "unavailable";
     if (!authorise(commitTime)) return "stale_authorisation";
     const record: ExecutionCheckpoint = {
@@ -534,6 +551,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     chain.byId.set(data.id, { content, record });
     namespaces.set(data.namespace, chain);
     this.checkpoints.set(execution.id, namespaces);
+    this.deps.traces?.record(execution, "committed", { kind: "checkpoint", checkpointId: record.id, parentId: record.parentId, namespace: record.namespace,
+      ordinal: sequence, format: record.formatVersion, fence: fence.fencingToken }, record.createdAt);
     this.journals.get(execution.id)?.record("checkpoint",record.createdAt,sequence);
     return "persisted";
   }
@@ -583,6 +602,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         const staged = { fence: authority.fence.fencingToken, value: copy(value) };
         check();
         this.staged.set(execution.id, staged);
+        this.deps.traces?.record(execution, "committed", { kind: "result", stage: "staged", fence: staged.fence });
       },
       timeAllowance: () => {
         const { execution, time } = check();
@@ -643,11 +663,18 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         check();
         this.graphWrites.set(key(id), staged);
       },
+      checkpointRestored: id => {
+        const record = chain()?.byId.get(id)?.record;
+        if (record) this.deps.traces?.record({ ...scope, id: scope.executionId }, "historical-replay",
+          { kind: "checkpoint-read", checkpointId: record.id, ordinal: record.sequence, fence: authority.fence.fencingToken });
+      },
+      traceModel: (evidence, detail, at) => this.deps.traces?.record({ ...scope, id: scope.executionId }, evidence, detail, at),
       modelOutcome: (id, fingerprint) => {
         check();
         const stored = this.modelOutcomes.get(key(id));
         if (stored && stored.fingerprint !== fingerprint) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
         if (!stored && this.accounting.get(scope.executionId)?.calls.has(id)) throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
+        if (stored) this.deps.traces?.record({ ...scope, id: scope.executionId }, "historical-replay", { kind: "model-replay", modelCallId: id, fingerprint });
         return copy(stored?.result ?? null);
       },
       completeModel: (id, fingerprint, input) => {
@@ -684,6 +711,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         check();
         if (this.settle(scope, id, settlement) !== "reconciled") throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
         this.modelOutcomes.set(key(id), entry);
+        this.deps.traces?.record(execution, "committed", { kind: "model-result", modelCallId: id, fingerprint,
+          accountingRevision: this.accounting.get(execution.id)!.revision, usageComplete: result.usageComplete });
       }
     };
     this.graphScopes.set(access, () => this.view(check().execution));
@@ -691,7 +720,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   }
 
   private storeTransition(updated: ExecutionRecord, finalCheck?: () => ExecutionMutationResult | null,
-    claim?: LeaseState): ExecutionMutationResult {
+    claim?: LeaseState, suspension?: ApprovalSuspension): ExecutionMutationResult {
     const terminalise = updated.status === "failed" || updated.status === "cancelled"
       ? this.invocationState.prepareTerminalClassification(updated.id, updated.updatedAt) : undefined;
     const denied = finalCheck?.();
@@ -700,13 +729,22 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     terminalise?.();
     if (claim) this.leases.set(updated.id, { ...claim, claimed: true });
     this.executions.set(updated.id, updated);
+    const approval = suspension ?? this.waiting.get(updated.id);
     const wasWaiting = this.waiting.delete(updated.id);
     const resumed = claim && this.resuming.delete(updated.id);
-    this.journals.get(updated.id)?.record(resumed ? "resumed" : wasWaiting && updated.status === "queued" ? "resume-queued" :
-      claim && updated.workerAttempts > 1 ? "recovered" : updated.status, updated.updatedAt);
+    const state = resumed ? "resumed" : wasWaiting && updated.status === "queued" ? "resume-queued" :
+      claim && updated.workerAttempts > 1 ? "recovered" : updated.status;
+    const lease = this.leases.get(updated.id)?.current;
+    this.deps.traces?.record(updated, "committed", { kind: "execution", state, workerAttempt: updated.workerAttempts, revision: updated.revision,
+      ...(approval && { approvalId: approval.approvalId }), ...(lease && { fence: lease.fencingToken }), ...(updated.terminalOutcome?.status === "failed" && { failure: updated.terminalOutcome.code }) }, updated.updatedAt);
+    this.journals.get(updated.id)?.record(state, updated.updatedAt);
     if (updated.status !== "running" && updated.status !== "queued") {
       const lease = this.leases.get(updated.id);
-      if (lease) this.leases.set(updated.id, { lastToken: lease.lastToken, current: null, claimed: false });
+      if (lease) {
+        this.leases.set(updated.id, { lastToken: lease.lastToken, current: null, claimed: false });
+        if (lease.current) this.deps.traces?.record(updated, "committed", { kind: "lease", state: "released", workerId: lease.current.workerId,
+          leaseId: lease.current.leaseId, fence: lease.lastToken }, updated.updatedAt);
+      }
     }
     return { status: "updated", execution: this.view(updated) };
   }
@@ -757,7 +795,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     }
     if (!authorise?.()) return { status: "stale_authorisation" } as const;
     const time = this.now();
-    if (!this.owns(scope, fence, time) || !this.leases.get(scope.executionId)?.claimed) return { status: "stale_lease" } as const;
+    if (!this.owns(scope, fence, time) || !this.leases.get(scope.executionId)?.claimed) {
+      this.deps.traces?.record(execution, "diagnostic", { kind: "stale-worker", workerId: fence.workerId, fence: fence.fencingToken });
+      return { status: "stale_lease" } as const;
+    }
     if (this.deadlineElapsed(execution, time)) return { status: "unavailable" } as const;
     if (!authorise(time)) return { status: "stale_authorisation" } as const;
     return { execution, time };

@@ -205,6 +205,7 @@ for (const decision of ["approve", "deny", "cancel"] as const) test("native wait
     await history.click();
     await page.getByText(/Execution trace \(/).click();
     const trace = page.locator("details[open]");
+    await expect(trace.getByLabel("Correlated observations")).toContainText("in-progress");
     const identity = (await trace.locator("p").first().textContent())!.split(" · ")[0]!;
     const context = await browser.newContext(baseURL ? { baseURL } : {});
     try {
