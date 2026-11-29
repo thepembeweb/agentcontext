@@ -17,6 +17,11 @@ describe("credential use intersection", () => {
     { target: { ...target, providerResourceId: "other" } }])("denies a mismatched named grant %j", change => {
     expect(connectorValidity(credential, policy, "platform", "delegate", use, [{ ...grant, ...change }], 10)).toBeNull();
   });
+  it("fails closed for a missing personal owner or mismatched provider identity", () => {
+    expect(connectorValidity({ ...credential, ownerId: null }, policy, "platform", "creator", use, [], 10)).toBeNull();
+    expect(connectorValidity({ ...credential, authentication: "managed-role" }, policy, "platform", "creator", use, [], 10)).toBeNull();
+    expect(connectorValidity({ ...credential, provider: "jira" }, policy, "platform", "creator", use, [], 10)).toBeNull();
+  });
   it("applies current organisation restrictions to existing grants and creators", () => {
     for (const restrictions of [{ allowedProviders: [] }, { allowedAuthentication: [] }, { maxPersonalLifetimeMs: 10 }]) {
       const narrowed = { ...policy, restrictions: { ...defaultConnectorRestrictions, ...restrictions } };

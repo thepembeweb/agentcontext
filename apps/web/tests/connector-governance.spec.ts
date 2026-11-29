@@ -2,6 +2,13 @@ import { expect, test } from "@playwright/test";
 import { login, logout } from "./management-journeys";
 import { waitForAppReady } from "./readiness";
 
+declare global {
+  interface Window {
+    connectorDelay: { before: number; release(): void };
+    retireConnector(): Promise<void>;
+  }
+}
+
 test("creates and revokes a personal resource grant and clears details on identity change", async ({ page }, info) => {
   await page.goto("/");
   await waitForAppReady(page, info.project.name);
@@ -75,13 +82,13 @@ test("discards delayed governance and resource lists after retirement and worksp
       if (stale.ok) throw new Error("Obsolete grant was accepted");
     } });
   }, data.id);
-  await expect.poll(() => page.evaluate(() => (window as Window & { connectorDelay: { before: number } }).connectorDelay.before)).toBeGreaterThanOrEqual(2);
-  await page.evaluate(() => (window as Window & { retireConnector(): Promise<void> }).retireConnector());
+  await expect.poll(() => page.evaluate(() => window.connectorDelay.before)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => window.retireConnector());
   await expect(page.getByRole("option", { name: "repo-checkout · read" })).toHaveCount(0);
   const alternate = (await workspace.locator("option").evaluateAll(options =>
     options.map(o => (o as HTMLOptionElement).value).filter(v => v && v !== "workspace-checkout")))[0]!;
   await workspace.selectOption(alternate);
-  await page.evaluate(() => (window as Window & { connectorDelay: { release(): void } }).connectorDelay.release());
+  await page.evaluate(() => window.connectorDelay.release());
   await expect(page.getByRole("heading", { name: name + " (github, active)" })).toHaveCount(0);
   await expect(page.getByRole("option", { name: "repo-checkout · read" })).toHaveCount(0);
 });

@@ -35,6 +35,44 @@ describe("personal connector governance through native execution", () => {
     await f.process();
     expect(f.adapter.dispatchCount).toBe(1);
   });
+  it("keeps personal use creator-only for a second workspace owner and organisation administrator", async () => {
+    const f = await setup(false, owner.principalId), id = f.record.compositionSnapshot.connectorBindings[0]!.connectorId;
+    const member = (await f.state.identity.memberships.findByWorkspaceAndUser(workspace, delegate.principalId))!;
+    await f.state.workspaces.changeMemberRole(owner, workspace, member.id, "owner");
+    for (const actor of [delegate, admin]) {
+      expect(await f.state.awsConnectors.discover(actor, workspace).catch(() => [])).toEqual([]);
+      const ctx = await f.state.connectorGovernance.prepare(actor, workspace, id);
+      expect(ctx?.validity({ ...target, purpose: "interactive" }) ?? null).toBeNull();
+      await expect(f.state.connectorGovernance.create(actor, workspace, id, { expectedRevision: 0,
+        principalId: "user-jordan", authorisation: { kind: "delegation", purposes: ["interactive"] },
+        target, expiresAt: start + 25 }, () => true)).rejects.toThrow();
+    }
+    expect(f.adapter.dispatchCount).toBe(0);
+  });
+
+  it.each(["session", "policy", "generation"] as const)("fences delegated authority at commit after %s loss", async fault => {
+    const f = await setup(false, owner.principalId), id = f.record.compositionSnapshot.connectorBindings[0]!.connectorId;
+    const entered = latch(), release = latch();
+    const commit = f.state.identity.commitConnectorGovernance.bind(f.state.identity);
+    vi.spyOn(f.state.identity, "commitConnectorGovernance").mockImplementationOnce(async (...args) => {
+      entered.open(); await release.wait; return commit(...args);
+    });
+    let session = true;
+    const save = f.state.connectorGovernance.create(owner, workspace, id, { expectedRevision: 0,
+      principalId: delegate.principalId, authorisation: { kind: "delegation", purposes: ["interactive"] },
+      target, expiresAt: start + 50 }, () => session);
+    const denied = expect(save).rejects.toThrow();
+    await entered.wait;
+    try {
+      if (fault === "session") session = false;
+      if (fault === "policy") await f.state.governance.updateConnectorPolicy(admin, { allowIndependentConnectors: true,
+        expectedAllowIndependentConnectors: true, expectedRevision: 0, restrictions: { ...defaultConnectorRestrictions, allowedProviders: [] } });
+      if (fault === "generation") await f.runtime.load("new-organisation");
+    } finally { release.open(); }
+    await denied;
+    expect((await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "connector:delegation:create")).toHaveLength(0);
+  });
+
   it.each(["revoke", "expiry", "provider", "policy", "replacement", "owner removed", "owner disabled", "credential revoked"] as const)(
     "fences the prepared adapter when %s wins", async fault => {
       const f = await setup(true), id = f.record.compositionSnapshot.connectorBindings[0]!.connectorId;

@@ -193,6 +193,7 @@ describe("M3.3 execution creation and IAM", () => {
         item.id === profileId ? { ...item, status: "disabled" as const } : item)
     };
     const service = new ExecutionService({
+      connectorGovernance: state.connectorGovernance,
       protectedContentCurrent: () => false, trustedModelText: () => null, safeCheckpointModelContent: () => false,
       repository: state.executionRepository, queue: state.executionQueue, compositions: state.compositionRepository,
       validator: state.compositionValidator, agents: disabledReader, authorisation: state.authorisation, clock: time.clock,
@@ -204,6 +205,7 @@ describe("M3.3 execution creation and IAM", () => {
     await expect(service.create(actor(), workspaceId, { agentProfileId: profileId })).rejects.toBeInstanceOf(ExecutionProfileUnavailableError);
 
     const invalidCompositionService = new ExecutionService({
+      connectorGovernance: state.connectorGovernance,
       protectedContentCurrent: () => false, trustedModelText: () => null, safeCheckpointModelContent: () => false,
       repository: state.executionRepository, queue: state.executionQueue, compositions: state.compositionRepository,
       validator: { pin: async () => { throw new InvalidCompositionError([]); } },

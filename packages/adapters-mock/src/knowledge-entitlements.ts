@@ -17,7 +17,7 @@ export const simulatedResources = {
 export function personalSourceInventory(connector: Connector): ConnectorResource[] {
   const extra: Record<Connector["provider"], string[]> = {
     github: ["demo/repo", "demo/checkout"], jira: ["DEMO"],
-    confluence: ["architecture", "checkout", "new", "old", "origin", "page"].map(page => "https://example.test/" + page)
+    confluence: ["architecture", "checkout", "docs", "new", "old", "origin", "page"].map(page => "https://example.test/" + page)
   };
   const kind = connector.provider === "github" ? "repository" : connector.provider === "jira" ? "project" : "page";
   return [...simulatedResources[connector.provider], ...(connector.provider === "confluence" ?

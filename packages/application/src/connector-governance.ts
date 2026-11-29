@@ -137,9 +137,11 @@ export class ConnectorGovernance {
   /** Server-only. The caller authenticates the execution, pins the profile and supplies its current tool/policy/approval fence. */
   async background(actor: RequestActor, ws: string, id: string, profile: string, target: ConnectorTarget, operationCurrent: () => boolean) {
     const ctx = await this.prepare(actor, ws, id);
-    const agent = await this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: "agent:execute",
-      resource: { workspaceId: ws, type: "agent", id: profile } });
-    return () => !!ctx && agent.decision.allowed && this.d.current(agent, this.d.clock.now().getTime()) &&
+    const [profiles, agent] = await Promise.all([this.d.agents.listByWorkspace(ws),
+      this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: "agent:execute",
+        resource: { workspaceId: ws, type: "agent", id: profile } })]);
+    const active = profiles.some(row => row.id === profile && row.status === "active");
+    return () => active && !!ctx && agent.decision.allowed && this.d.current(agent, this.d.clock.now().getTime()) &&
       ctx.validity({ ...target, agentProfileId: profile, purpose: "background" }) !== null && operationCurrent();
   }
 }

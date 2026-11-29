@@ -72,6 +72,13 @@ export function permitsCredential(policy: OrganisationConnectorPolicy, provider:
   const rules = policy.restrictions ?? defaultConnectorRestrictions;
   return (!independent || policy.allowIndependentConnectors) && rules.allowedProviders.includes(provider) && rules.allowedAuthentication.includes(auth);
 }
+function credentialIdentityMatches(credential: CredentialAuthority) {
+  const independent = credential.ownership.type === "workspace";
+  const provider = credential.provider;
+  if (provider === "aws" && credential.authentication === "workspace-role") return independent && credential.ownerId === null;
+  const expected = provider === "aws" ? (independent ? "temporary-session" : "managed-role") : sourceAuthentication(provider, independent);
+  return credential.authentication === expected && (independent ? !!credential.ownerId : credential.ownerId === null);
+}
 export function sameConnectorTarget(a: ConnectorTarget, b: ConnectorTarget) {
   return a.providerResourceId === b.providerResourceId && a.capability === b.capability && a.region === b.region;
 }
@@ -83,7 +90,7 @@ export function connectorValidity(credential: CredentialAuthority, policy: Organ
   const local = credential.ownership.type === "workspace";
   const rules = policy.restrictions ?? defaultConnectorRestrictions;
   const end = Math.min(credential.expiresAt ?? Infinity, personal ? credential.issuedAt + rules.maxPersonalLifetimeMs : Infinity);
-  if ((credential.ownership.type === "workspace" && credential.ownership.workspaceId !== workspaceId) || !Number.isFinite(now) || !(now < end) || (!credential.active && !(credential.historicalRead && use.purpose === "derived-read")) ||
+  if (!credentialIdentityMatches(credential) || (credential.ownership.type === "workspace" && credential.ownership.workspaceId !== workspaceId) || !Number.isFinite(now) || !(now < end) || (!credential.active && !(credential.historicalRead && use.purpose === "derived-read")) ||
       !permitsCredential(policy, credential.provider, credential.authentication, local) ||
       (use.credentialVersion !== undefined && use.credentialVersion !== credential.version) ||
       (use.purpose === "background" && (!rules.allowBackground || !use.agentProfileId)) ||
