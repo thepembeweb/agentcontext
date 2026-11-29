@@ -36,6 +36,7 @@ interface Dependencies {
   iam: AuthorisationService;
   validator: CompositionValidator;
   knowledge: KnowledgeService;
+  governance: import("./connector-governance").ConnectorGovernance;
   aws: AwsConnectorService;
   jiraProjects?(ws: string, connector: string): Promise<readonly string[]>;
   workspaces: WorkspaceDirectory;
@@ -274,7 +275,9 @@ export class AgentManagementService {
       )
     );
     const connectors = composition.connectorBindings.length ? await this.d.aws.discover(a.actor, a.ws) : [];
-    let connectorReady = true;
+    const connectorCurrent = await this.d.governance.bindings(a.actor, a.ws, composition.connectorBindings);
+    let connectorReady = connectorCurrent();
+    if (connectorReady) a.documentGuards.push(connectorCurrent);
     for (const binding of composition.connectorBindings) {
       if (binding.requiredCapabilities.includes("jira:issue:create")) {
         const shared = await this.d.jiraProjects?.(a.ws,binding.connectorId) ?? [];

@@ -101,3 +101,5 @@ export class AgentService {
     }
   }
 }
+
+export { ConnectorGovernance } from "./connector-governance";

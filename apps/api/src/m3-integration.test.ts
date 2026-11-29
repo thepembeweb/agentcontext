@@ -112,6 +112,9 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
       provider: "github",
       configuration: { accountLabel: "" }
     });
+    await f.state.connectorGovernance.create(maya, ws, connector.id, { expectedRevision: 0, principalId: owner.principalId,
+      target: { providerResourceId: "repo-checkout", capability: "read", region: null }, expiresAt: Date.parse(connector.createdAt) + 60000,
+      authorisation: { kind: "delegation", purposes: ["derived-read"] } }, () => true);
     const source = await sources.createSource(maya, ws, {
       name: "Atlas Git",
       type: "git",
@@ -169,7 +172,7 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
     expect(doc.refinerySource).toEqual({ sourceId: source.id, sessionId: reviewed.session.id });
     const service = f.state.executionService;
     const observe = await service.observation(owner, workspace, original.record.id, undefined, () => true);
-    await f.state.resourceGrants.add(maya, ws, {
+    const denied = await f.state.resourceGrants.add(maya, ws, {
       resourceType: "knowledge-source",
       resourceId: source.id,
       subjectType: "user",
@@ -185,6 +188,21 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
     const history = await service.history(owner, workspace);
     expect(history.runs.find((r) => r.id === original.record.id)?.status).toBe("succeeded");
     expect(JSON.stringify(history)).not.toContain("Atlas replay order");
+    await f.state.resourceGrants.remove(maya, ws, denied.id);
+    const exact = () => f.state.retrieval.getCitation(owner, ws, doc.id, citation!.revisionId, citation!.chunkId);
+    expect(await exact()).toMatchObject({ documentId: doc.id });
+    const alternate = await sources.createConnector(maya, ws, { name: "Replacement repository", provider: "github", configuration: { accountLabel: "" } });
+    await f.state.connectorGovernance.create(maya, ws, alternate.id, { expectedRevision: 0, principalId: owner.principalId,
+      expiresAt: Date.parse(alternate.createdAt) + 60000, target: { providerResourceId: "repo-checkout", capability: "read", region: null },
+      authorisation: { kind: "delegation", purposes: ["derived-read"] } }, () => true);
+    await sources.updateSource(maya, ws, source.id, { ...source, connectorId: alternate.id, type: "git",
+      configuration: { repository: "repo-checkout", branch: "main", directory: "", filePaths: [], extensions: [] } });
+    expect(await exact()).toMatchObject({ documentId: doc.id });
+    const withdrawn = await f.state.identity.withdrawPersonalResource(connector.id, "repo-checkout", f.state.identity.currentAccessRevision());
+    expect(withdrawn).toBe(true);
+    await expect(exact()).rejects.toThrow();
+    expect((await f.state.retrieval.search(owner, ws, { query: "Atlas replay order", strategy: "lexical", topK: 20 }))
+      .some(hit => hit.documentId === doc.id)).toBe(false);
     expect((await f.state.executionRepository.findById(original.record.id))?.status).toBe("succeeded");
   });
 

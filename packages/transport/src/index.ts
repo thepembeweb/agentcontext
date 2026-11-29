@@ -23,6 +23,7 @@ import { workspaceOperations } from "./operations/workspaces";
 import { governanceOperations } from "./operations/governance";
 import { knowledgeOperations } from "./operations/knowledge";
 import { sourceOperations } from "./operations/sources";
+import { connectorGovernanceOperations } from "./operations/connector-governance";
 import { awsOperations } from "./operations/aws-connectors";
 import type { AwsConnectorService } from "@agentcontext/application";
 import { ingestionOperations } from "./operations/ingestion";
@@ -72,7 +73,7 @@ export interface TransportDependencies {
   sources: () => Promise<SourceService>;
   investigationContext: () => Promise<{ service: ExecutionService; approvals: Pick<import("@agentcontext/application").HumanApprovals, "list" | "detail" | "resolve">; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
-  awsContext: () => Promise<{ service: AwsConnectorService; authentication: AuthenticationService }>;
+  awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
   retrieval: () => Promise<RetrievalService>;
@@ -157,6 +158,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...evaluationOperations(deps.evaluation, deps.authentication),
       ...sourceOperations(deps.sources, deps.authentication),
       ...awsOperations(deps),
+      ...connectorGovernanceOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;

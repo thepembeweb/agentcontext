@@ -67,6 +67,7 @@ interface ExecutionServiceDependencies {
   readonly queue: ExecutionQueue;
   readonly compositions: CompositionRepository;
   readonly validator: Pick<CompositionValidator, "pin">;
+  readonly connectorGovernance: import("./connector-governance").ConnectorGovernance;
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
   readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
@@ -143,6 +144,8 @@ export class ExecutionService {
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
     }
+    const connectorCurrent = await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
+    if (!connectorCurrent()) throw new ExecutionProfileUnavailableError();
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
     if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
       throw new PlatformInvalidInputError("Protected input must match the selected graph");
@@ -177,7 +180,7 @@ export class ExecutionService {
     });
 
     const created = await this.deps.repository.create(execution, time => {
-      const permitted = (admit?.() ?? true) && this.deps.simulationGeneration() === simulationGeneration &&
+      const permitted = connectorCurrent() && (admit?.() ?? true) && this.deps.simulationGeneration() === simulationGeneration &&
       this.deps.compositions.profileRevision?.(agentProfileId) === profileRevision &&
       compositionSnapshot.skills.every(s => this.deps.compositions.skillAvailable?.(s) !== false) &&
       this.deps.compositions.selection?.(agentProfileId,actor.principalId).revision === selection?.revision &&

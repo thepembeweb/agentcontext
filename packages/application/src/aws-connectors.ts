@@ -1,4 +1,4 @@
-import { awsAccessProfile, awsRoleArn, awsScopeIncluded, awsVisibleResources, matchesConnectorOwner,
+import { permitsCredential, defaultConnectorRestrictions, awsAccessProfile, awsRoleArn, awsScopeIncluded, awsVisibleResources, matchesConnectorOwner,
   type AwsConfiguration, type AwsDiscovery, type AwsOperation, type AwsSettings, type AwsShare, type AwsShareChange } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, AwsConnectorRepository, AwsWriteFailure, ModelScheduler, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationDeniedError } from "./authorisation";
@@ -9,6 +9,7 @@ import type { ExecutionDecoder } from "./execution-service";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 interface Dependencies extends AwsVerificationDependencies {
+  governance: import("./connector-governance").ConnectorGovernance;
   repository: AwsConnectorRepository;
   iam: AuthorisationService;
   current(proof: AuthorisationWriteProof, commitTime: number): boolean;
@@ -74,6 +75,7 @@ export class AwsConnectorService {
     if (ws === null) await this.management(actor, null);
     else await this.deps.iam.requireResourceScope({ ...actor, workspaceId: ws, action: "connector:update" });
     const r = this.owned(actor.organisationId, ws, id);
+    if (r.authentication === "temporary-session" && r.createdBy !== actor.principalId) throw unavailable();
     let proof;
     try { proof = await this.management(actor, ws, r.id, allowBlocked); }
     catch (err) { if (err instanceof AuthorisationDeniedError) throw unavailable(); throw err; }
@@ -100,6 +102,11 @@ export class AwsConnectorService {
     const proof = await this.management(actor, ws);
     const settings = ws === null ? { ...parse(this.deps.managedInput, input), authentication: "managed-role" as const } : parse(this.deps.independentInput, input);
     const { authentication } = settings;
+    const org = await this.deps.organisations.findById(actor.organisationId);
+    if (!org || !permitsCredential(org.connectorPolicy, "aws", authentication, ws !== null) ||
+        (authentication === "temporary-session" && (org.connectorPolicy.restrictions ?? defaultConnectorRestrictions).maxPersonalLifetimeMs < 3600000)) {
+      throw conflict("ORGANISATION_POLICY");
+    }
     const id = this.deps.nextId(), now = this.deps.clock.now().toISOString();
     const record: AwsConfiguration = { ...settings, id, ownership: ws === null ? { type: "organisation", organisationId: actor.organisationId } :
       { type: "workspace", organisationId: actor.organisationId, workspaceId: ws }, authentication,
@@ -114,13 +121,20 @@ export class AwsConnectorService {
     const { proof } = await this.target(actor, ws, id, true);
     const org = await this.deps.organisations.findById(actor.organisationId);
     this.guard(proof);
-    return this.view(this.owned(actor.organisationId, ws, id), ws !== null && !org?.connectorPolicy.allowIndependentConnectors);
+    const record = this.owned(actor.organisationId, ws, id);
+    const blocked = !org || !permitsCredential(org.connectorPolicy, "aws", record.authentication, ws !== null);
+    const personal = record.authentication === "temporary-session" && ws !== null;
+    const ctx = personal ? await this.deps.governance.prepare(actor, ws, id) : null;
+    this.guard(proof);
+    if (personal && (!ctx || ctx.retired || !ctx.current())) throw unavailable();
+    return this.view(blocked ? { ...record, inventory: [], probes: [], shares: [] } : record, blocked);
   }
   async listManaged(actor: RequestActor) {
     const proof = await this.management(actor, null);
+    const org = await this.deps.organisations.findById(actor.organisationId);
     this.guard(proof);
     return this.deps.repository.list(actor.organisationId).filter(r => r.ownership.type === "organisation")
-      .map(r => this.summary(r));
+      .map(r => this.summary(r, !org || !permitsCredential(org.connectorPolicy, "aws", r.authentication, false)));
   }
   async listIndependent(actor: RequestActor, ws: string) {
     const proof = await this.management(actor, ws, undefined, true);
@@ -132,8 +146,8 @@ export class AwsConnectorService {
     this.guard(proof);
     for (const decision of decisions) this.guard(decision);
     if (this.deps.repository.revision() !== revision) throw conflict("STALE_ACCESS_REVISION");
-    return records.filter((_r, index) => decisions[index]?.decision.allowed)
-      .map(r => this.summary(r, !org?.connectorPolicy.allowIndependentConnectors));
+    return records.filter((r, index) => decisions[index]?.decision.allowed && (r.authentication !== "temporary-session" || r.createdBy === actor.principalId))
+      .map(r => this.summary(r, !org || !permitsCredential(org.connectorPolicy, "aws", r.authentication, true)));
   }
   async operate(actor: RequestActor, ws: string | null, id: string, input: unknown) {
     const command = parse(this.deps.operationInput, input);
@@ -144,6 +158,10 @@ export class AwsConnectorService {
       try {
         const { r, proof } = await deadline.run(() => this.target(actor, ws, id));
         if (r.accessRevision !== command.expectedRevision) throw conflict("STALE_ACCESS_REVISION");
+        const org = await this.deps.organisations.findById(actor.organisationId);
+        if (!org || !permitsCredential(org.connectorPolicy, "aws", r.authentication, ws !== null)) throw conflict("ORGANISATION_POLICY");
+        if (ws && r.authentication === "temporary-session" && (await this.deps.governance.prepare(actor, ws, id))?.retired !== false) throw unavailable();
+        this.guard(proof);
         return await this.verify(actor, r, proof, deadline);
       } catch (error) {
         if (error instanceof ModelInterrupted) throw conflict("VERIFICATION_TIMEOUT");
@@ -152,6 +170,10 @@ export class AwsConnectorService {
     }
     const { r, proof } = await this.target(actor, ws, id, command.operation === "disable");
     if (r.accessRevision !== command.expectedRevision) throw conflict("STALE_ACCESS_REVISION");
+    const org = await this.deps.organisations.findById(actor.organisationId);
+    const blocked = !org || !permitsCredential(org.connectorPolicy, "aws", r.authentication, ws !== null);
+    this.guard(proof);
+    if (blocked && command.operation !== "disable" && command.operation !== "disconnect") throw conflict("ORGANISATION_POLICY");
     const base = { ...r, updatedAt: this.deps.clock.now().toISOString(), accessRevision: r.accessRevision + 1 };
     if (command.operation === "reactivate" && r.status !== "disabled" || command.operation === "configure" && r.status === "disabled" ||
         command.operation === "disconnect" && r.status !== "connected" && r.status !== "verifying" || command.operation === "disable" && r.status === "disabled") {
@@ -160,8 +182,9 @@ export class AwsConnectorService {
     const next: AwsConfiguration = command.operation === "configure" ? { ...base, ...command.settings,
       status: "pending_setup", sessionExpiresAt: null, verificationReason: null, configurationRevision: r.configurationRevision + 1 } :
       { ...base, status: command.operation === "disable" ? "disabled" : command.operation === "disconnect" ? "disconnected" : "pending_setup" };
-    return this.view(this.save(actor, next, r.accessRevision, proof, command.operation === "disable" ? "connector:disable" : "connector:update",
-      command.operation.toUpperCase()));
+    const saved = this.save(actor, next, r.accessRevision, proof, command.operation === "disable" ? "connector:disable" : "connector:update",
+      command.operation.toUpperCase());
+    return this.view(blocked ? { ...saved, probes: [], inventory: [], shares: [] } : saved, blocked);
   }
   private async verify(actor: RequestActor, r: AwsConfiguration, proof: AuthorisationWriteProof, deadline: ModelDeadline) {
     if (r.status === "disabled" || r.status === "verifying") throw conflict("INVALID_TRANSITION");
@@ -258,7 +281,20 @@ export class AwsConnectorService {
       const access = await this.deps.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: "connector:read",
         resource: { id: r.id, workspaceId: ws, type: "connector" }, independentConnectorUse: r.ownership.type === "workspace" });
       proofs.push(access);
-      if (access.decision.allowed) eligible.push({ id: r.id, name: r.name, mode: workspace.connectorAccessMode, resources });
+      if (version !== this.deps.repository.revision()) throw conflict("STALE_ACCESS_REVISION");
+      if (!access.decision.allowed) continue;
+      const ctx = await this.deps.governance.prepare(actor, ws, r.id);
+      if (!ctx) continue;
+      const allowed = resources.flatMap(row => {
+        const capabilities = row.capabilities.filter(capability => {
+          const limit = ctx.validity({ ...row, capability, purpose: "interactive" });
+          if (limit === null) return false;
+          proofs.push({ ...access, validUntil: Number.isFinite(limit) ? limit : null });
+          return true;
+        });
+        return capabilities.length ? [{ ...row, capabilities }] : [];
+      });
+      if (allowed.length) eligible.push({ id: r.id, name: r.name, mode: workspace.connectorAccessMode, resources: allowed });
     }
     for (const proof of proofs) this.guard(proof);
     if (version !== this.deps.repository.revision()) throw conflict("STALE_ACCESS_REVISION");

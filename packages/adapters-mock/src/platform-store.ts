@@ -9,7 +9,8 @@ import type {
   AuthorisationWriteProof, AwsWriteFailure, Clock, DurableIdentityRepository, DurableIdentityState, IngestionDirectory, IngestionTransactions, KnowledgeReader, KnowledgeTransactions, ResourceGrantRepository, SourceDirectory, SourceSyncCommit, SourceTransactions, UserTransactions, WorkspaceDirectory, RefineryDirectory, RefineryTransactions, PublicationDirectory, PublicationTransactions, PublicationCommit, RetrievalDirectory,
   EvaluationDirectory, EvaluationTransactions
 } from "@agentcontext/ports";
-import { activeConnectorShare, matchesConnectorOwner } from "@agentcontext/domain";
+import { permitsCredential, defaultConnectorRestrictions, activeConnectorShare, matchesConnectorOwner } from "@agentcontext/domain";
+import { personalSourceInventory } from "./knowledge-entitlements";
 import { InMemoryIdentityStore } from "./identity-store";
 import { validateAccount } from "./accounts";
 
@@ -52,10 +53,13 @@ async function createChunks(document: KnowledgeDocument, revision: DocumentRevis
 }
 
 export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
+  private readonly personalInventory = new Map<string, ConnectorResource[]>();
+  private readonly credentialExpiry = new Map<string, number>();
   private indexingFailureAfter: number | null = null;
 
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState },
-    private readonly agentConnectorVisible?: (workspace: Workspace, id: string) => boolean) {
+    private readonly agentConnectorVisible?: (workspace: Workspace, id: string) => boolean,
+    private readonly observedTime?: () => number) {
     super();
     this.state.durable = durable ?? null;
   }
@@ -65,6 +69,10 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     this.indexingFailureAfter = successfulAttempts;
   }
   readonly access: AccessRevision = { current: async () => this.state.accessRevision };
+  permitsJiraObservation(orgId: string) {
+    const org = this.state.organisations.get(orgId);
+    return !!org && permitsCredential(org.connectorPolicy, "jira", "atlassian-integration", false);
+  }
   readonly organisations: OrganisationRepository = {
     findById: async (id) => {
       const item = this.state.organisations.get(id);
@@ -289,8 +297,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const item = [...this.state.connectorInstallations.values()].find((installation) => installation.connectorId === connectorId);
       return item ? structuredClone(item) : null;
     },
-    listConnectorResources: async (connectorId) => [...this.state.connectorResources.values()]
-      .filter((item) => item.connectorId === connectorId).map((item) => structuredClone(item)),
+    listConnectorResources: async (connectorId) => {
+      const c = this.state.connectors.get(connectorId);
+      return c?.ownership.type === "workspace" ? structuredClone(this.personalInventory.get(c.id) ?? []) : [...this.state.connectorResources.values()]
+        .filter(row => row.connectorId === connectorId).map(row => structuredClone(row));
+    },
     listConnectorShares: async (connectorId) => [...this.state.connectorShares.values()]
       .filter((item) => item.connectorId === connectorId).map((item) => structuredClone(item)),
     listSharedResources: async (workspaceId, connectorId) => {
@@ -669,6 +680,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       }
       this.validateAudit(event, workspace);
       if (!this.matchesKnowledgeProof(auth, clock)) return "stale_authorisation";
+      if (!before && "provider" in next) {
+        const rules = this.state.organisations.get(workspace.organisationId)!.connectorPolicy.restrictions ?? defaultConnectorRestrictions;
+        this.personalInventory.set(next.id, personalSourceInventory(next));
+        this.credentialExpiry.set(next.id, Date.parse(next.createdAt) + rules.maxPersonalLifetimeMs);
+      }
       records.set(next.id, next);
       this.state.auditEvents.set(event.id, event);
       if (before && "provider" in next) this.state.accessRevision += 1;
@@ -1219,12 +1235,13 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   async updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean,
-    audit: AuditEvent, revision: number): Promise<PlatformWriteResult> {
+    audit: AuditEvent, revision: number, change?: { restrictions: import("@agentcontext/domain").ConnectorRestrictions; expectedRevision: number },
+    current: () => boolean = () => true): Promise<PlatformWriteResult> {
     return this.state.write(async () => {
       if (!this.matchesRevision(revision)) return "stale_authorisation";
       const organisation = this.state.organisations.get(organisationId);
       if (!organisation) return "not_found";
-      if (organisation.connectorPolicy.allowIndependentConnectors !== previous) return "conflict";
+      if (!current() || (change && change.expectedRevision !== (organisation.connectorPolicy.revision ?? 0)) || organisation.connectorPolicy.allowIndependentConnectors !== previous) return "conflict";
       if (typeof next !== "boolean" || !audit.id || this.state.auditEvents.has(audit.id) ||
           audit.organisationId !== organisationId || audit.workspaceId !== null ||
           audit.action !== "organisation:connector-policy:update" || audit.resourceType !== "organisation" ||
@@ -1232,7 +1249,9 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
           audit.metadata.previousAllowIndependentConnectors !== previous || audit.metadata.allowIndependentConnectors !== next) {
         throw new Error("Invalid organisation connector policy update");
       }
-      const updated = { ...organisation, connectorPolicy: { allowIndependentConnectors: next }, updatedAt: audit.timestamp };
+      const updated = { ...organisation, connectorPolicy: { ...organisation.connectorPolicy, allowIndependentConnectors: next,
+        ...(change && { restrictions: structuredClone(change.restrictions) }),
+        ...((change || organisation.connectorPolicy.revision) && { revision: (organisation.connectorPolicy.revision ?? 0) + 1 }) }, updatedAt: audit.timestamp };
       const durable = this.state.durable;
       let event = copyEvent(audit);
       if (durable) {
@@ -1594,6 +1613,19 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return current() ? current : null;
   }
 
+  personalCredentialExpiry(id: string) { return this.credentialExpiry.get(id) ?? 0; }
+
+  /** Synthetic upstream observation, unavailable over both transports. */
+  async withdrawPersonalResource(connectorId: string, providerResourceId: string, expectedAccessRevision: number) {
+    return this.state.write(() => {
+      const rows = this.personalInventory.get(connectorId);
+      if (!rows || this.state.accessRevision !== expectedAccessRevision || !rows.some(r => r.providerResourceId === providerResourceId)) return false;
+      this.personalInventory.set(connectorId, rows.filter(r => r.providerResourceId !== providerResourceId));
+      this.state.accessRevision++;
+      return true;
+    });
+  }
+
   currentAccessRevision() { return this.state.accessRevision; }
 
   managementScopeCurrent(scope: import("@agentcontext/domain").KnowledgeScope, name: string) {
@@ -1628,6 +1660,21 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
+  commitConnectorGovernance(event: AuditEvent, clock: Clock, apply: (at: number) => boolean) {
+    const entry = copyEvent(event);
+    return this.state.write(() => {
+      const workspace = entry.workspaceId && this.state.workspaces.get(entry.workspaceId);
+      if (!workspace) return false;
+      this.validateAudit(entry, workspace);
+      const at = clock.now();
+      entry.timestamp = at.toISOString();
+      if (!apply(at.getTime())) return false;
+      this.state.auditEvents.set(entry.id, entry);
+      this.state.accessRevision++;
+      return true;
+    });
+  }
+
   commitAwsConnectorEvent(event: AuditEvent, apply: () => AwsWriteFailure | null): AwsWriteFailure | null {
     const entry = copyEvent(event);
     if (!entry.id || this.state.auditEvents.has(entry.id)) throw new Error("Duplicate connector audit event");
@@ -1638,7 +1685,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   private matchesKnowledgeProof(proof: AuthorisationWriteProof, clock: Clock): boolean {
-    const now = clock.now().getTime();
+    const sample = clock.now().getTime();
+    const now = proof.validUntil === null ? sample : Math.max(sample, this.observedTime?.() ?? sample);
     return this.matchesRevision(proof.revision) && Number.isFinite(now) &&
       Number.isFinite(proof.evaluatedAt) && now >= proof.evaluatedAt &&
       (proof.validUntil === null || (Number.isFinite(proof.validUntil) &&

@@ -34,7 +34,10 @@ function validOwnershipMetadata(metadata: Record<string, string | number | boole
   });
 }
 function validConnectorPolicyMetadata(metadata: Record<string, string | number | boolean | null>): boolean {
-  return Object.keys(metadata).length === 2 && typeof metadata.previousAllowIndependentConnectors === "boolean" &&
+  const revision = metadata.connectorAccessRevision;
+  return Object.keys(metadata).every(key => ["previousAllowIndependentConnectors", "allowIndependentConnectors", "connectorAccessRevision"].includes(key)) &&
+    (revision === undefined || (typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0)) &&
+    typeof metadata.previousAllowIndependentConnectors === "boolean" &&
     typeof metadata.allowIndependentConnectors === "boolean";
 }
 function validPublicationPolicyMetadata(metadata: Record<string, string | number | boolean | null>): boolean {

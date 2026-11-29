@@ -420,7 +420,8 @@ describe("M3.8 connector scope, sharing and discovery", () => {
     const r = await service.create(owner, ws, input);
     const connected = await service.operate(owner, ws, r.id, { operation: "verify", expectedRevision: 1 });
     expect(connected).toMatchObject({ status: "connected", authentication, setup: { externalId: null, stackName: null } });
-    expect((await service.discover(editor, ws)).map(c => c.id)).toEqual([r.id]);
+    expect((await service.discover(editor, ws)).map(c => c.id)).toEqual(authentication === "temporary-session" ? [] : [r.id]);
+    expect((await service.discover(owner, ws)).map(c => c.id)).toEqual([r.id]);
     expect(await service.discover(owner, cloud)).toEqual([]);
     await expect(service.inspect(owner, cloud, r.id)).rejects.toThrow();
     await state.governance.updateConnectorPolicy(admin, { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });

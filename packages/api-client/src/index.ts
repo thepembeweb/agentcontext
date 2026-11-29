@@ -119,8 +119,9 @@ export class AgentContextApiClient {
     return WorkspacePublicationPolicyResponse.parse(response.body).data;
   }
 
-  async updateOrganisationConnectorPolicy(allowIndependentConnectors: boolean, expectedAllowIndependentConnectors: boolean) {
-    const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors } });
+  async updateOrganisationConnectorPolicy(allowIndependentConnectors: boolean, expectedAllowIndependentConnectors: boolean,
+    change?: Pick<z.infer<typeof apiContract.updateOrganisationConnectorPolicy.body>, "expectedRevision" | "restrictions">) {
+    const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors, ...change } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return OrganisationConnectorPolicyResponse.parse(response.body).data;
   }
@@ -402,6 +403,26 @@ export class AgentContextApiClient {
   }
   async saveAwsWorkspaceShare(connectorId: string, body: z.infer<typeof apiContract.saveAwsWorkspaceShare.body>) {
     const response = await this.client.saveAwsWorkspaceShare({ params: { connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectConnectorGovernance(id: string, connectorId: string) {
+    const response = await this.client.inspectConnectorGovernance({ params: { id, connectorId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createConnectorGrant(id: string, connectorId: string, body: z.infer<typeof apiContract.createConnectorGrant.body>) {
+    const response = await this.client.createConnectorGrant({ params: { id, connectorId }, body });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async revokeConnectorGrant(id: string, connectorId: string, grantId: string, expectedRevision: number) {
+    const response = await this.client.revokeConnectorGrant({ params: { id, connectorId, grantId }, body: { expectedRevision } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async revokeConnectorCredential(id: string, connectorId: string, expectedRevision: number) {
+    const response = await this.client.revokeConnectorCredential({ params: { id, connectorId }, body: { expectedRevision } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

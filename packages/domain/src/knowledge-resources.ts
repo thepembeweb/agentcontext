@@ -56,6 +56,19 @@ export function managedSourceResource(selection: SourceSelection): { kind: Conne
   return null;
 }
 
+export function sourceProviderResource(input: SourceSelection, personal: boolean) {
+  if (personal && input.type === "confluence" && input.configuration.pageUrl &&
+      !input.configuration.pageId && !input.configuration.space) {
+    return input.configuration.includeChildren ? { kind: "page-tree", providerResourceId: "tree:" + input.configuration.pageUrl } as const :
+      { kind: "page", providerResourceId: input.configuration.pageUrl } as const;
+  }
+  if (personal && input.type === "jira" && !input.configuration.jql &&
+      input.configuration.project === "DEMO" && input.configuration.issue === "DEMO-1") {
+    return { kind: "project", providerResourceId: "DEMO" } as const;
+  }
+  return managedSourceResource(input);
+}
+
 export type KnowledgeSource = SourceSelection & {
   id: string;
   workspaceId: string;

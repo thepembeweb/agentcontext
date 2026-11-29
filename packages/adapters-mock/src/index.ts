@@ -108,3 +108,6 @@ export class SequentialIdGenerator implements IdGenerator {
     this.sequence = 0;
   }
 }
+
+export { InMemoryConnectorGovernance } from "./connector-governance";
+export { simulatedResources } from "./knowledge-entitlements";

@@ -52,6 +52,8 @@ import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, Tool
   ToolPolicyLifecycleDto, ToolPolicyRetireDto, ToolPolicyRetirementDto } from "./tool-policy";
 import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
 export * from "./aws-connector";
+export * from "./connector-governance";
+import { ConnectorGovernanceDto, CreateConnectorGrantInput, ConnectorRevisionInput } from "./connector-governance";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
 
 export { AgentArchetype, AgentStatus };
@@ -122,6 +124,19 @@ const c = initContract();
 const knowledgeErrors = {
   400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError
 };
+
+const governanceResponse = z.object({ data: ConnectorGovernanceDto }).strict();
+const connectorGovernanceContract = c.router({
+  inspectConnectorGovernance: { method: "GET", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance", pathParams: ConnectorParams,
+    responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Inspect personal credential access" },
+  createConnectorGrant: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/grants", pathParams: ConnectorParams, body: CreateConnectorGrantInput,
+    responses: { 201: governanceResponse, ...knowledgeErrors }, summary: "Delegate an exact scope or consent to background use" },
+  revokeConnectorGrant: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/grants/:grantId/revoke",
+    pathParams: ConnectorParams.extend({ grantId: z.string().min(1).max(128) }), body: ConnectorRevisionInput,
+    responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Revoke one personal credential grant" },
+  revokeConnectorCredential: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/revoke", pathParams: ConnectorParams, body: ConnectorRevisionInput,
+    responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Retire the current personal credential version" }
+});
 
 const publicationContract = c.router({
   searchKnowledge: {
@@ -805,7 +820,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...connectorGovernanceContract,
   ...runsContract,
   ...managementContract,
   ...awsContract,

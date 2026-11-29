@@ -1,5 +1,7 @@
+import { useCurrentConnectorRead } from "./current-connector-read";
+import { CredentialAccess, useCredentialDisclosure } from "./credential-access";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { awsAccessProfile, awsRegions } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
@@ -19,6 +21,7 @@ export default function AgentConnectors({
   workspaces: Workspace[];
   orgAdmin: boolean;
 }) {
+  const disclosure = useCredentialDisclosure();
   const qc = useQueryClient(),
     ws = workspace?.id ?? "";
   const [mode, setMode] = useState<"discovery" | "managed" | "independent">(orgAdmin ? "managed" : "discovery");
@@ -36,24 +39,11 @@ export default function AgentConnectors({
   const mayManage = (managed && orgAdmin) || (independent && !!canIndependent);
   const blocked = independent && !workspace?.access.independentConnectorsAllowed;
   const member = workspace?.type === "agent" && workspace.access.canAccessResources;
-  const list = useQuery({
-    queryKey: ["aws-management", mode, ws],
-    queryFn: () => (managed ? client.listManagedAwsConnectors() : client.listIndependentAwsConfigurations(ws)),
-    enabled: mayManage,
-    refetchInterval: 10000
-  });
-  const discovery = useQuery({
-    queryKey: ["binding-aws", ws],
-    queryFn: () => client.discoverAwsConnectors(ws),
-    enabled: !!member && mode === "discovery",
-    refetchInterval: 10000
-  });
-  const details = useQuery({
-    queryKey: ["aws-detail", mode, ws, selected],
-    queryFn: () => (managed ? client.inspectManagedAwsConnector(selected) : client.inspectIndependentAwsConnector(ws, selected)),
-    enabled: !!selected && mayManage,
-    refetchInterval: 10000
-  });
+  const list = useCurrentConnectorRead(["aws-management", mode, ws], mayManage,
+    () => managed ? client.listManagedAwsConnectors() : client.listIndependentAwsConfigurations(ws));
+  const discovery = useCurrentConnectorRead(["binding-aws", "current", ws], !!member && mode === "discovery", () => client.discoverAwsConnectors(ws));
+  const details = useCurrentConnectorRead(["aws-detail", mode, ws, selected], !!selected && mayManage,
+    () => managed ? client.inspectManagedAwsConnector(selected) : client.inspectIndependentAwsConnector(ws, selected));
   const refresh = async () => {
     await Promise.all(
       ["aws-management", "aws-detail", "binding-aws", "profile-detail"].map((k) => qc.invalidateQueries({ queryKey: [k] }))
@@ -216,6 +206,8 @@ export default function AgentConnectors({
               {list.data?.length === 0 && <p>No configurations.</p>}
             </div>
           )}
+          {independent && selected && !details.isError && details.data?.authentication === "temporary-session" &&
+            <CredentialAccess disclosure={disclosure} key={ws + selected} client={client} workspaceId={ws} connectorId={selected} />}
           {selected && !details.isError && details.data && (
             <ConnectorDetails
               key={selected}
@@ -381,15 +373,14 @@ function ShareEditor({
   const [ws, setWs] = useState(""),
     [revision, setRevision] = useState(0),
     [rows, setRows] = useState<Extract<Share, { status: "active" }>["resources"]>([]);
-  const [review, setReview] = useState(false),
-    [message, setMessage] = useState("");
+  const [review, setReview] = useState(false);
+  const visibleShares = config.shares.filter(share => !ws || share.workspaceId === ws);
   const change = (id: string) => {
     const s = config.shares.find((v) => v.workspaceId === id);
     setWs(id);
     setRevision(s?.revision ?? 0);
     setRows(s?.status === "active" ? s.resources : []);
     setReview(false);
-    setMessage("");
   };
   const save = useMutation({
     mutationFn: (status: "active" | "revoked") =>
@@ -403,7 +394,6 @@ function ShareEditor({
     onSuccess: (s) => {
       setRevision(s.revision);
       setReview(false);
-      setMessage("Share " + s.status + " · revision " + s.revision);
     }
   });
   return (
@@ -487,7 +477,9 @@ function ShareEditor({
         </>
       )}
       <ErrorMessage error={save.error} />
-      {message && <p role="status">{message}</p>}
+      {visibleShares.length > 0 && <div role="status">{visibleShares.map(share =>
+        <p key={share.id}>Share {share.status} · revision {share.revision} · {workspaces.find(w => w.id === share.workspaceId)?.name ?? share.workspaceId}</p>
+      )}</div>}
     </fieldset>
   );
 }

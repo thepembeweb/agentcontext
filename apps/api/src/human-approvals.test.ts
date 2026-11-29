@@ -243,7 +243,7 @@ it("accepts a replacement lease for the original pending intent and refuses the 
 it.each(["IAM grant", "Independent session"] as const)("rejects consumption at the exclusive expiry of a current %s", async fault => {
   const entered = latch(), release = latch();
   const f = await fixture({ first: "single-tool", ...(fault === "IAM grant" ? { restricted: true, grantDuration: 10 } :
-    { independent: true, sessionRemainingMs: 10, principal: requester.principalId }),
+    { independent: true, delegatePersonalSession: true, sessionRemainingMs: 10, principal: requester.principalId }),
     barrier: async point => { if (point === "after-intent") { entered.open(); await release.wait; } } });
   await f.state.toolPolicies.save(manager, ws, { ...demoToolPolicies.allowMetrics, effect: "approval-required" }, current);
   const work = f.process();
