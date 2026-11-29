@@ -76,7 +76,10 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     } catch (error) {
       if (error instanceof ToolGatewayError) {
         const result = await run.toolLedger.recordOutcome(receipt, admitted.revision, error.evidence);
-        if (result !== "recorded" && result !== "unchanged") await run.toolLedger.retainLateEvidence(receipt, error.evidence);
+        // The protected write gateway retains confirmed observations independently of worker advancement.
+        if (result !== "recorded" && result !== "unchanged" && recovery.record.effect === "read-only") {
+          await run.toolLedger.retainLateEvidence(receipt, error.evidence);
+        }
         if (result === "recorded" && error.evidence.effect === "unknown" && recovery.record.effect !== "read-only") {
           if (await gateway.reconcile?.(await toolContext(run),receipt.invocationId,admitted.revision + 1)) {
             revision = admitted.revision + 2;
@@ -91,7 +94,11 @@ async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolI
     await barrier?.("after-tool-effect");
     const stored = await run.toolLedger.recordOutcome(receipt, admitted.revision, outcome);
     if (stored !== "recorded" && stored !== "unchanged") {
-      await run.toolLedger.retainLateEvidence(receipt, outcome.effect === "completed" ? { effect: "completed" } : outcome);
+      const evidence = outcome.effect === "completed" ? { effect: "completed",
+        ...(recovery.record.effect !== "read-only" && { externalRef: outcome.externalRef }) } : outcome;
+      const retained = run.toolLedger.retainLateEvidence(receipt, evidence);
+      if (recovery.record.effect === "read-only") await retained;
+      else await retained.catch(() => {});
       return rejected(stored);
     }
     await barrier?.("after-tool-outcome");

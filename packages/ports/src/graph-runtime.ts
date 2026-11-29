@@ -1,4 +1,4 @@
-import type { ModelJson, ModelJsonObject, ModelResult, ToolDefinition, VersionedReference } from "@agentcontext/domain";
+import type { ConsumedWriteOperation, ModelJson, ModelJsonObject, ModelResult, ToolDefinition, VersionedReference } from "@agentcontext/domain";
 import type {
   ExecutionBudgetSnapshot, ExecutionCheckpoint, ToolAttemptOutcome, ToolAttemptReceipt, ToolInvocationInput
 } from "@agentcontext/domain/execution";
@@ -22,7 +22,7 @@ export interface ExecutionGraphAccess {
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
     resource: ToolInvocationInput["resource"], argumentsHash: string): { firstAdmissionMs: number; nowMs: number };
-  reconcileWrite?(binding: import("@agentcontext/domain").WriteOperationBinding, revision: number, evidence: ToolAttemptOutcome,
+  reconcileWrite?(operation: ConsumedWriteOperation, revision: number, evidence: ToolAttemptOutcome,
     current: (time: number) => boolean, publish: () => void): boolean;
   checkResult(invocationId: string, resultRef: string, result?: import("./tool-gateway").ProtectedToolResult): void;
   budget(): ExecutionBudgetSnapshot;

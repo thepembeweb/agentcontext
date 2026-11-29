@@ -3,7 +3,8 @@ import { validKnowledgeArtifact } from "./knowledge-artifact";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { JiraCreateInputDto, JiraTaskResultDto } from "@agentcontext/contracts/jira-write";
-import { isJiraCreate, jiraCreate, jiraProjectId } from "@agentcontext/domain";
+import { isJiraCreate, jiraCreate, jiraProjectId, sameWriteOperation, type WriteOperationBinding } from "@agentcontext/domain";
+import { sameToolAttemptReceipt } from "@agentcontext/domain/execution";
 import { SyntheticJira, jiraConnectorId, type JiraFaults } from "@agentcontext/adapters-mock/execution";
 import { jiraSeed, jiraProfile, jiraReviewPolicy, jiraOutput } from "./jira-task";
 import { KnowledgeHitsDto } from "@agentcontext/contracts/knowledge-assistant";
@@ -60,6 +61,7 @@ export class SystemClock implements Clock {
 
 import { ApprovalReconciler } from "@agentcontext/application/execution";
 import { ExecutionPump } from "./execution-pump";
+import { WriteReconciler } from "./write-reconciler";
 
 export interface DemoRuntimeOptions {
   clock: Clock;
@@ -288,12 +290,15 @@ async function buildState(
     connectors: compositionConnectors
   });
   const executionRepository: InMemoryExecutionRepository = new InMemoryExecutionRepository({
-    confirmWriteEvidence(e,b,outcome) {
+    writeOutcome: record => writeReconciler?.outcome(record),
+    confirmWriteEvidence(e,{ binding: b, receipt },outcome) {
       const original = approvals.consumedWrite(e,b.invocationId);
-      if (!jira || !original || JSON.stringify(original.binding)!==JSON.stringify(b)) return false;
+      if (!jira || !original || !sameWriteOperation(original.binding,b) || !sameToolAttemptReceipt(original.receipt,receipt)) return false;
       const actual = jira.reconcile(original.binding);
-      return actual.status === "confirmed" ? jira.confirms(b, actual.effect) && outcome.effect === "completed" && outcome.resultRef === "tool:" + b.attemptId && outcome.externalRef === actual.effect.issue.issueId :
-        actual.status === "absent" && jira.confirmsAbsence(b) && outcome.effect === "not-executed" && outcome.externalRef === b.operationKey;
+      return actual.status === "confirmed" ? sameWriteOperation(b,actual.effect.binding) && jira.confirms(b, actual.effect) &&
+        outcome.effect === "completed" && outcome.resultRef === "tool:" + b.attemptId && outcome.externalRef === actual.effect.issue.issueId :
+        actual.status === "absent" && sameWriteOperation(b,actual.binding) && jira.confirmsAbsence(b) &&
+        outcome.effect === "not-executed" && outcome.code === "rejected" && outcome.externalRef === b.operationKey;
     },
     registeredWrite: i => !!jira && isJiraCreate(i.tool) && i.connectorId === jiraConnectorId && i.resource?.id === jiraProjectId("CHECKOUT") &&
       !i.resource.region && !i.resource.members && toolGateway.supports(compositionRepository.readTool(i.tool)!),
@@ -394,14 +399,21 @@ async function buildState(
   };
   const policyRepository = new InMemoryToolPolicies((event, apply) => identity.commitManagementEvent(event, null, null, apply));
   const policies = new ToolPolicyEvaluation(policyRepository, options.clock, generationCurrent, ToolPermissionPolicyDto);
-  function writeEvent(b:import("@agentcontext/domain").WriteOperationBinding, type:import("@agentcontext/domain").WriteActivity,effectId?:string) {
+  function writeAudit(b: WriteOperationBinding, reasonCode: string, action: "tool:reconcile" | "tool:write", outcome: "success" | "failure", effectId?: string) {
     if (!generationCurrent() || b.generation !== simulationGeneration) return;
-    executionRepository.writeEvent(b.executionId,type);
     void audit.record({organisationId:b.organisationId,workspaceId:b.workspaceId,actorId:null,requestId:b.executionId,
-      resourceType:"tool",resourceId:b.tool.id,action:type.startsWith("write-reconciliation") ? "tool:reconcile" : "tool:write",
-      outcome:type==="write-reconciliation-unresolved" ? "failure":"success",metadata:{reasonCode:type.replaceAll("-","_").toUpperCase(),
+      resourceType:"tool",resourceId:b.tool.id,action,outcome,metadata:{reasonCode,
         correlationId:b.executionId,invocationId:b.invocationId,attemptId:b.attemptId,approvalId:b.approvalId,
         operationKey:b.operationKey, ...(effectId && {effectId}), toolVersion:b.tool.version}}).catch(()=>{});
+  }
+  const writeDiagnostic = (binding: WriteOperationBinding, reason: string) => writeAudit(binding, reason, "tool:reconcile", "failure");
+  function writeEvent(b: WriteOperationBinding, type: import("@agentcontext/domain").WriteActivity, effectId?: string) {
+    if (!generationCurrent() || b.generation !== simulationGeneration) return;
+    const reconciliation = type.startsWith("write-reconciliation");
+    try { executionRepository.writeEvent(b.executionId,type); }
+    catch { writeAudit(b, reconciliation ? "WRITE_RECONCILIATION_EVENT_FAILED" : "WRITE_EVENT_FAILED", reconciliation ? "tool:reconcile" : "tool:write", "failure"); }
+    writeAudit(b, type.replaceAll("-","_").toUpperCase(), reconciliation ? "tool:reconcile" : "tool:write",
+      type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
   const toolGateway = createToolGateway({ clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
@@ -409,12 +421,13 @@ async function buildState(
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
           (Object.keys(pointer) as (keyof typeof pointer)[]).every(k => citation[k] === pointer[k]))))],
     observeWrite: (e,r,v) => executionRepository.toolInvocations.retainLateEvidence({...e,executionId:e.id},r,v),
-    writeEvent,
+    writeEvent, writeDiagnostic,
     approvals: () => approvals, policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
     execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData(), jira);
   const approvals: HumanApprovals = new HumanApprovals({
     onCommitted: (row, at) => executionRepository.approvalEvent(row, at),
+    onWriteConsumed: operation => writeReconciler?.track(operation),
     repo: new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
       { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed })),
     subject: (scope, invocationId) => executionRepository.approvalSubject(scope, invocationId),
@@ -424,6 +437,17 @@ async function buildState(
     generation: currentGeneration, now: () => policies.now(options.clock.now().getTime()),
     binding: raw => ApprovalBindingDto.parse(raw), receipt: raw => ToolAttemptReceiptDto.parse(raw), resolution: raw => ResolveApprovalDto.parse(raw), ids, audit
   });
+  const writeReconciler: WriteReconciler | undefined = jira && new WriteReconciler(options.executionScheduler ?? systemExecutionScheduler,
+    generationCurrent, async (original, active) => {
+      const b = original.binding;
+      const e = await executionRepository.findById(b.executionId);
+      if (!e || !active()) return false;
+      const evidence = await executionRepository.toolInvocations.findLateEvidence({ ...e, executionId: e.id }, b.invocationId, b.attemptId);
+      if (evidence?.externalRef && (evidence.effect === "completed" || evidence.effect === "not-executed" &&
+          evidence.code === "rejected" && evidence.externalRef === b.operationKey)) return true;
+      const result = await toolGateway.observeWrite(e, b.invocationId, original, active);
+      return result !== null && result.observation.status !== "unknown";
+    }, writeDiagnostic);
   const jiraProjects = async (ws: string,id: string) => {
     const w = await identity.workspaces.findById(ws);
     if (!jira || id !== jiraConnectorId || w?.status !== "active" || w.type !== "agent" || w.connectorAccessMode !== "managed" ||
@@ -520,7 +544,9 @@ async function buildState(
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
   const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll(), () => reconciler.tick(), () => options.clock.now().getTime());
   return {
-    reconcileApprovals: () => reconciler.tick(), stopWorker:()=>pump.stop(), identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    reconcileApprovals: () => reconciler.tick(),
+    stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
+    identity, agents, agentService, management, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

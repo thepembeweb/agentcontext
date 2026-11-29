@@ -1,11 +1,11 @@
-import { isJiraCreate, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
+import { isJiraCreate, sameWriteOperation, type ConsumedWriteOperation, type WriteActivity, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
 import { ApprovalConsumptionCommittedError, canonicalJson, sha256, type ToolPolicyDecision, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
-import { GraphExecutionError, maxInventoryScope, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
+import { GraphExecutionError, maxInventoryScope, sameToolAttemptReceipt, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolOutcomeEvidence } from "@agentcontext/domain/execution";
 import { ToolGatewayError, type ToolRejection } from "@agentcontext/domain/tool-gateway";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, ModelScheduler,
   MembershipRepository, ToolPolicyAuthority, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { CurrentToolConnectors, ExecutionGraphAccess, ToolGateway, ToolGatewayContext, ToolResource,
-  ToolResultStore, ExecutableTool } from "@agentcontext/ports/execution";
+  ToolResultStore, ExecutableTool, ToolEvidenceResult } from "@agentcontext/ports/execution";
 import type { AuditService, PolicyAuditStage } from "./audit";
 import { ModelDeadline, ModelInterrupted } from "./model-deadline";
 import { ToolRegistry, sameToolVersion } from "./tool-registry";
@@ -13,6 +13,9 @@ import { toolResourceScope } from "./tool-resource";
 
 type Decoder<T> = { safeParse(input: unknown): { success: true; data: T } | { success: false } };
 type Dispatch = Parameters<ToolGateway["dispatch"]>[1];
+type WriteDiagnostic = "WRITE_BINDING_UNAVAILABLE" | "WRITE_BINDING_CONFLICT" | "WRITE_LOOKUP_FAILED" |
+  "WRITE_CONFIRMATION_FAILED" | "WRITE_EVIDENCE_UNAVAILABLE" | "WRITE_EVIDENCE_CONFLICT" |
+  "WRITE_RECONCILIATION_EVENT_FAILED" | "WRITE_PROMOTION_FAILED" | "WRITE_PROMOTION_REJECTED";
 
 function toolResourceKeyOrNull(resource: ToolResource | undefined) {
   return resource ? JSON.stringify([toolResourceKey(resource), resource.members?.map(toolResourceKey)]) : null;
@@ -24,8 +27,9 @@ function freezeJson(value: ModelJson): void {
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
-  readonly observeWrite?: (e: ExecutionRecord, receipt: ToolAttemptReceipt, evidence: import("@agentcontext/domain/execution").ToolOutcomeEvidence) => Promise<unknown>;
-  readonly writeEvent?: (binding: WriteOperationBinding, type: import("@agentcontext/domain").WriteActivity, effectId?: string) => void;
+  readonly observeWrite?: (e: ExecutionRecord, receipt: ToolAttemptReceipt, evidence: ToolOutcomeEvidence) => Promise<ToolEvidenceResult>;
+  readonly writeEvent?: (binding: WriteOperationBinding, type: WriteActivity, effectId?: string) => void;
+  readonly writeDiagnostic?: (binding: WriteOperationBinding, reason: WriteDiagnostic) => void;
   readonly approvals: () => import("@agentcontext/ports").RuntimeApprovals;
   readonly approvalPreview: (tool: VersionedReference, args: ModelJsonObject) => import("@agentcontext/domain").ApprovalPreview;
   readonly catalog: { readTool(tool: VersionedReference): ToolDefinition | null; toolAccessRevision(): number };
@@ -328,6 +332,7 @@ export class ProtectedToolGateway implements ToolGateway {
         return response;
       });
       responseAccepted = true;
+      if (write) void this.audit(e, "tool:result", "success", request.tool, "WRITE_RESPONSE_OBSERVED", receipt, "publication").catch(() => {});
       stage = "publication";
       decision = undefined;
       const bounded = this.deps.codecs.bounded.safeParse(raw);
@@ -335,7 +340,8 @@ export class ProtectedToolGateway implements ToolGateway {
       const decoded = (internal?.output ?? external!.entry.rawOutput).safeParse(bounded.data);
       if (!decoded.success) throw new ToolGatewayError("INVALID_OUTPUT");
       if (external?.adapter.kind === "write") {
-        if (!writeBinding || !external.adapter.confirms(writeBinding,decoded.data)) throw new ToolGatewayError("INVALID_OUTPUT");
+        if (!writeBinding || !external.adapter.confirms(writeBinding,decoded.data) ||
+            !sameWriteOperation(writeBinding, decoded.data.binding)) throw new ToolGatewayError("INVALID_OUTPUT");
         confirmedRef = decoded.data.issue.issueId;
       }
       const projected = internal ? decoded : external!.output.safeParse(external!.entry.project(decoded.data, adapterRequest!));
@@ -369,48 +375,114 @@ export class ProtectedToolGateway implements ToolGateway {
       // An interruption can win the deadline race even after the adapter has returned.
       // Keep observed completion separate from the interrupted attempt's publishable outcome.
       if (!write && interrupted && adapterReturned && !responseAccepted) await context.retainLate(receipt, { effect: "completed" });
-      if (writeBinding) await this.observeWrite(e,receipt.invocationId);
       const evidence: ToolAttemptOutcome = write && (issued || failure instanceof ApprovalConsumptionCommittedError) ?
-        { effect: "unknown", code: interrupted ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
+        { effect: "unknown", code: reason === "TOOL_CANCELLED" ? "cancelled" : reason === "TOOL_TIMEOUT" ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
+      if (writeBinding && evidence.effect === "unknown") {
+        const original = { binding: writeBinding, receipt };
+        if (confirmedRef) await this.retainWriteEvidence(e, original, { effect: "completed", externalRef: confirmedRef });
+        else await this.observeWrite(e, receipt.invocationId, original);
+      }
       const auditReason = err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) ? err.code : reason;
       await this.audit(e, issued ? "tool:result" : "tool:dispatch", issued ? "failure" : "denied",
         request.tool, auditReason, receipt, stage,
         reason === "TOOL_POLICY_DENIED" || reason === "TOOL_APPROVAL_REQUIRED" ? decision : undefined).catch(() => {});
       if (err instanceof GraphExecutionError && !(err instanceof ToolGatewayError) &&
           (err.code === "EXECUTION_TIMEOUT" || err.code === "EXECUTION_LEASE_LOST" || err.code === "AUTHORIZATION_REVOKED")) {
-        await context.retainLate(receipt, !write && adapterReturned ? { effect: "completed" } : evidence);
+        if (!write) await context.retainLate(receipt, adapterReturned ? { effect: "completed" } : evidence);
         throw err;
       }
       throw new ToolGatewayError(reason, evidence);
     } finally { deadline?.dispose(); }
   }
 
+  private diagnoseWrite(binding: WriteOperationBinding, reason: WriteDiagnostic) {
+    try { this.deps.writeDiagnostic?.(binding, reason); } catch { /* Diagnostic delivery is best effort. */ }
+  }
+
+  private recordWriteEvent(binding: WriteOperationBinding, type: WriteActivity, effectId?: string) {
+    try { this.deps.writeEvent?.(binding, type, effectId); }
+    catch { this.diagnoseWrite(binding, "WRITE_RECONCILIATION_EVENT_FAILED"); }
+  }
+
+  private async retainWriteEvidence(e: ExecutionRecord, { binding, receipt }: ConsumedWriteOperation, evidence: ToolOutcomeEvidence) {
+    try {
+      const retained = await this.deps.observeWrite?.(e, receipt, evidence);
+      if (retained === "retained" || retained === "unchanged") return retained;
+      this.diagnoseWrite(binding, retained === "conflict" ? "WRITE_EVIDENCE_CONFLICT" : "WRITE_EVIDENCE_UNAVAILABLE");
+    } catch { this.diagnoseWrite(binding, "WRITE_EVIDENCE_UNAVAILABLE"); }
+    return null;
+  }
+
   /** Operational lookup is scoped by persisted consumption, even after cancellation or revocation. */
-  async observeWrite(e: ExecutionRecord, invocationId: string) {
-    const original = this.deps.approvals().consumedWrite?.(e,invocationId);
+  async observeWrite(e: ExecutionRecord, invocationId: string, expected?: ConsumedWriteOperation, active = () => true):
+    Promise<(ConsumedWriteOperation & { observation: WriteObservation }) | null> {
+    if (!active()) return null;
+    let original: ConsumedWriteOperation | null | undefined;
+    try { original = this.deps.approvals().consumedWrite?.(e, invocationId); }
+    catch {
+      if (expected) this.diagnoseWrite(expected.binding, "WRITE_BINDING_UNAVAILABLE");
+      return null;
+    }
     if (!original) return null;
-    const {binding,receipt} = original;
-    const adapter = this.deps.registry.writeObserver(binding.tool);
+    const { binding: b, receipt } = original;
+    if (b.invocationId !== invocationId || b.executionId !== e.id || b.organisationId !== e.organisationId ||
+        b.workspaceId !== e.workspaceId || b.generation !== e.simulationGeneration || b.attemptId !== receipt.attemptId ||
+        receipt.invocationId !== invocationId || (expected && (!sameWriteOperation(expected.binding, b) ||
+          !sameToolAttemptReceipt(expected.receipt, receipt)))) {
+      this.diagnoseWrite(expected?.binding ?? b, "WRITE_BINDING_CONFLICT");
+      return null;
+    }
+    const unresolved = () => ({ binding: b, receipt, observation: { status: "unknown" as const } });
+    const adapter = this.deps.registry.writeObserver(b.tool);
     if (!adapter) return null;
-    this.deps.writeEvent?.(binding,"write-reconciliation-attempted");
-    let observation: WriteObservation;
-    try { observation = adapter.reconcile(binding); } catch { observation = { status:"unknown" }; }
-    if (observation.status === "confirmed" && !adapter.confirms(binding,observation.effect) ||
-        observation.status === "absent" && (!adapter.confirmsAbsence(binding) || JSON.stringify(observation.binding) !== JSON.stringify(binding))) observation = {status:"unknown"};
-    this.deps.writeEvent?.(binding,observation.status === "unknown" ? "write-reconciliation-unresolved" : observation.status === "absent" ? "write-reconciliation-absent" : "write-reconciliation-confirmed",
-      observation.status === "confirmed" ? observation.effect.issue.issueId : undefined);
-    if (observation.status !== "unknown") await this.deps.observeWrite?.(e,receipt,observation.status === "confirmed" ?
-      {effect:"completed",externalRef:observation.effect.issue.issueId} : {effect:"not-executed",code:"rejected",externalRef:binding.operationKey});
-    return {binding,observation};
+    this.recordWriteEvent(b, "write-reconciliation-attempted");
+    let observation: WriteObservation = { status: "unknown" };
+    try { observation = adapter.reconcile(b); }
+    catch { this.diagnoseWrite(b, "WRITE_LOOKUP_FAILED"); }
+    try {
+      if (observation.status === "confirmed") {
+        const parsed = this.deps.registry.entry(b.tool).rawOutput.safeParse(observation.effect);
+        if (!parsed.success || !adapter.confirms(b, parsed.data) || !sameWriteOperation(b, parsed.data.binding)) throw new Error("Invalid write confirmation");
+        observation = { status: "confirmed", effect: parsed.data };
+      } else if (observation.status === "absent" && (!sameWriteOperation(b, observation.binding) || !adapter.confirmsAbsence(b))) {
+        throw new Error("Invalid write refusal");
+      }
+    } catch {
+      this.diagnoseWrite(b, "WRITE_CONFIRMATION_FAILED");
+      observation = { status: "unknown" };
+    }
+    if (!active()) return null;
+    if (observation.status === "unknown") {
+      this.recordWriteEvent(b, "write-reconciliation-unresolved");
+      return unresolved();
+    }
+    const effectId = observation.status === "confirmed" ? observation.effect.issue.issueId : undefined;
+    const retained = await this.retainWriteEvidence(e, original, observation.status === "confirmed" ?
+      { effect: "completed", externalRef: effectId } : { effect: "not-executed", code: "rejected", externalRef: b.operationKey });
+    if (!retained) return unresolved();
+    if (retained === "retained" && active()) this.recordWriteEvent(b,
+      observation.status === "confirmed" ? "write-reconciliation-confirmed" : "write-reconciliation-absent", effectId);
+    return { ...original, observation };
   }
 
   async reconcile(context: ToolGatewayContext, invocationId: string, revision: number) {
     const {access} = context, e = this.deps.execution(access);
     const observed = await this.observeWrite(e,invocationId);
     if (!observed || observed.observation.status === "unknown") return false;
-    const {binding:b,observation} = observed, def = this.definition(b.tool), executable = this.deps.registry.resolve(def);
+    try { return await this.promoteWrite(access, e, observed, observed.observation, revision); }
+    catch (error) {
+      if (error instanceof GraphExecutionError && !(error instanceof ToolGatewayError)) throw error;
+      this.diagnoseWrite(observed.binding, "WRITE_PROMOTION_FAILED");
+      return false;
+    }
+  }
+
+  private async promoteWrite(access: ExecutionGraphAccess, e: ExecutionRecord, original: ConsumedWriteOperation,
+    observation: Exclude<WriteObservation, { status: "unknown" }>, revision: number) {
+    const { binding: b } = original, def = this.definition(b.tool), executable = this.deps.registry.resolve(def);
+    const { invocationId } = b;
     if (executable.adapter.kind !== "write") return false;
     const allowed = await this.authority(e,def,false,this.deps.catalog.toolAccessRevision());
     const resource = {id:b.projectId};
@@ -418,9 +490,13 @@ export class ProtectedToolGateway implements ToolGateway {
     const evidence = await this.deps.approvals().evidence(e,invocationId,b.attemptId,b.approvalId);
     const current = (at: number) => allowed.current(at) && evidence(at) && allowed.connectorId === b.connectorId;
     if (!current(this.now(access))) throw new ToolGatewayError("RESULT_ACCESS");
-    if (observation.status === "absent") return access.reconcileWrite?.(b,revision,
-      {effect:"not-executed",code:"rejected",externalRef:b.operationKey},current,()=>{}) ?? false;
-    if (!executable.entry.rawOutput.safeParse(observation.effect).success) return false;
+    const promote = (outcome: ToolAttemptOutcome, publish: () => void) => {
+      const promoted = access.reconcileWrite?.(original, revision, outcome, current, publish) ?? false;
+      if (!promoted) this.diagnoseWrite(b, "WRITE_PROMOTION_REJECTED");
+      return promoted;
+    };
+    if (observation.status === "absent") return promote(
+      {effect:"not-executed",code:"rejected",externalRef:b.operationKey},()=>{});
     const validated = executable.output.safeParse({issue:observation.effect.issue,reconciled:true});
     const value = validated.success && this.deps.codecs.bounded.safeParse(validated.data);
     if (!value || !value.success) return false;
@@ -432,10 +508,10 @@ export class ProtectedToolGateway implements ToolGateway {
           prior.connectorId !== b.connectorId || prior.attemptId !== b.attemptId || toolResourceKeyOrNull(prior.resource) !== toolResourceKeyOrNull(resource) ||
           !direct.success || (canonicalJson(prior.value) !== canonicalJson(direct.data) && canonicalJson(prior.value) !== canonicalJson(value.data))) return false;
     }
-    return access.reconcileWrite?.(b,revision,{effect:"completed",externalRef:observation.effect.issue.issueId,resultRef},current,() => {
+    return promote({effect:"completed",externalRef:observation.effect.issue.issueId,resultRef},() => {
       if (!prior) this.deps.results.put(e,invocationId,resultRef,{
         approvalId:b.approvalId,argumentHash:b.argumentHash,tool:b.tool,connectorId:b.connectorId,resource,attemptId:b.attemptId,value:value.data});
-    }) ?? false;
+    });
   }
 
   async retrieve(context: ToolGatewayContext, id: string, ref: string): Promise<ModelJson> {

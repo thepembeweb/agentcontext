@@ -68,6 +68,12 @@ export interface ToolAttemptReceipt {
   readonly fence: ExecutionFence;
 }
 
+export function sameToolAttemptReceipt(a: ToolAttemptReceipt, b: ToolAttemptReceipt): boolean {
+  return a.invocationId === b.invocationId && a.attemptId === b.attemptId && a.ordinal === b.ordinal &&
+    a.fence.executionId === b.fence.executionId && a.fence.simulationGeneration === b.fence.simulationGeneration &&
+    a.fence.leaseId === b.fence.leaseId && a.fence.workerId === b.fence.workerId && a.fence.fencingToken === b.fence.fencingToken;
+}
+
 export interface ToolAttemptRecord extends ToolAttemptReceipt {
   readonly admittedAt: string;
   readonly completedAt: string | null;

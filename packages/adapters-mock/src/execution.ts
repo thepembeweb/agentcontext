@@ -113,7 +113,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     interrupt?(value: ModelJson): ApprovalSuspension | null;
     validSuspendedProposal?(checkpoint: ExecutionCheckpoint, execution: ExecutionRecord, invocation: import("@agentcontext/domain/execution").ToolInvocationRecord): boolean;
     approvalState?(execution: ExecutionRecord, ref: ApprovalSuspension): { status: ApprovalStatus; expiresAt: string } | null;
-    confirmWriteEvidence?(e: ExecutionRecord,b: import("@agentcontext/domain").WriteOperationBinding, outcome: import("@agentcontext/domain/execution").ToolAttemptOutcome): boolean;
+    confirmWriteEvidence?(e: ExecutionRecord, operation: import("@agentcontext/domain").ConsumedWriteOperation,
+      outcome: import("@agentcontext/domain/execution").ToolAttemptOutcome): boolean;
+    writeOutcome?(record: import("@agentcontext/domain/execution").ToolInvocationRecord): void;
     registeredWrite?: (intent: import("@agentcontext/domain/execution").ToolInvocationIntent) => boolean;
     syntheticWriteEffects?: boolean;
     validateResult?: (value: ModelJson, execution: ExecutionRecord, input: ModelJson | undefined,
@@ -125,6 +127,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       activity: (id,type,at,ordinal) => this.journals.get(id)?.record(type,at,ordinal),
       checkpointHead: (scope, namespace) => this.checkpoints.get(scope.executionId)?.get(namespace)?.history.at(-1)?.id ?? null,
       advance: (authority) => this.toolAdvancement(authority),
+      ...(deps.writeOutcome && { writeOutcome: deps.writeOutcome }),
       ...(deps.registeredWrite && { registeredWrite: deps.registeredWrite }),
       ...(deps.syntheticWriteEffects === true ? { syntheticWriteEffects: true } : {})
     });
@@ -591,12 +594,13 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         if (start === null) throw new GraphExecutionError("INVALID_TOOL_RESPONSE");
         return { firstAdmissionMs: start, nowMs: time };
       },
-      reconcileWrite: (binding, revision, outcome, current, publish) => {
+      reconcileWrite: (operation, revision, outcome, current, publish) => {
+        const { binding } = operation;
         const {execution} = check();
         const ref = this.nativeInterrupt(execution);
         if (!ref || ref.invocationId !== binding.invocationId || ref.approvalId !== binding.approvalId ||
-            this.inspectSuspension(execution,ref)?.status !== "consumed" || !this.deps.confirmWriteEvidence?.(execution,binding,outcome)) return false;
-        return this.invocationState.reconcileWrite(authority,binding,revision,outcome,current,publish);
+            this.inspectSuspension(execution,ref)?.status !== "consumed" || !this.deps.confirmWriteEvidence?.(execution,operation,outcome)) return false;
+        return this.invocationState.reconcileWrite(authority,operation,revision,outcome,current,publish);
       },
       checkResult: (id, ref, result) => {
         check();
