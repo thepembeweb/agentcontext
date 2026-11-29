@@ -1,5 +1,5 @@
 import { useCurrentConnectorRead } from "./current-connector-read";
-import { CredentialAccess } from "./credential-access";
+import { CredentialAccess, useCredentialDisclosure, type CredentialDisclosure } from "./credential-access";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
@@ -16,6 +16,7 @@ class WorkspaceAccessLost extends Error {}
 export function SourceManagementPanel({ client, workspace, userId }: {
   client: AgentContextApiClient; workspace: Workspace | undefined; userId: string;
 }) {
+  const disclosure = useCredentialDisclosure();
   const queryClient = useQueryClient();
   const id = workspace?.id ?? "";
   const enabled = !!workspace && workspace.type === "knowledge" && workspace.access.canAccessResources;
@@ -77,7 +78,7 @@ export function SourceManagementPanel({ client, workspace, userId }: {
     <ErrorMessage error={error} />
     {(connectors.isLoading || sources.isLoading || collections.isLoading || notes.isLoading) && <p>Loading sources...</p>}
     {connectors.data && sources.data && collections.data && notes.data && currentWorkspace.data && <>
-      <ConnectorManagement client={client} workspaceId={id} userId={userId} connectors={connectors.data}
+      <ConnectorManagement disclosure={disclosure} client={client} workspaceId={id} userId={userId} connectors={connectors.data}
         sources={sources.data} canCreate={currentWorkspace.data.connectorAccessMode === "independent" &&
           currentWorkspace.data.access.independentConnectorsAllowed && permissions.includes("connector:update")} refresh={refresh} />
       {currentWorkspace.data.connectorAccessMode === "independent" && !currentWorkspace.data.access.independentConnectorsAllowed &&
@@ -88,13 +89,14 @@ export function SourceManagementPanel({ client, workspace, userId }: {
       <ul>{sources.data.map((source) => <li key={source.id}>
         <button className="quiet" onClick={() => setSelected(source.id)}>{source.name} ({source.type}, {source.syncStatus})</button>
       </li>)}</ul>
-      {active ? <SourceForm key={active.id} client={client} workspaceId={id} userId={userId} source={active}
-        connectors={connectors.data} collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />
-        : permissions.includes("knowledge:create") && <SourceForm key="new" client={client} workspaceId={id} userId={userId}
-          connectors={connectors.data} collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />}
+      {active && <SourceForm key={active.id} client={client} workspaceId={id} userId={userId} source={active}
+        connectors={connectors.data} collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />}
       {active && <button className="secondary" onClick={() => setSelected("")}>New source</button>}
       {active && <IngestionJobs client={client} workspaceId={id} userId={userId} sourceId={active.id} />}
     </>}
+    {!active && sources.data && collections.data && notes.data && permissions.includes("knowledge:create") &&
+      <SourceForm key="new" client={client} workspaceId={id} userId={userId} connectors={connectors.data}
+        collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />}
   </section>;
 }
 
@@ -130,7 +132,8 @@ function useResourceUpdate(client: AgentContextApiClient, workspaceId: string, u
     error: result.error, require };
 }
 
-function ConnectorManagement({ client, workspaceId, userId, connectors, sources, canCreate, refresh }: {
+function ConnectorManagement({ client, workspaceId, userId, connectors, sources, canCreate, refresh, disclosure }: {
+  disclosure: CredentialDisclosure;
   client: AgentContextApiClient; workspaceId: string; userId: string; connectors: Connector[]; sources: Source[];
   canCreate: boolean; refresh: () => Promise<void>;
 }) {
@@ -141,7 +144,7 @@ function ConnectorManagement({ client, workspaceId, userId, connectors, sources,
     onSuccess: async () => { setName(""); setAccountLabel(""); await refresh(); } });
   return <div><h3>Simulated connectors</h3>
     {connectors.length === 0 && <p>No connectors configured.</p>}
-    {connectors.map((connector) => <ConnectorCard key={connector.id} client={client} workspaceId={workspaceId} userId={userId}
+    {connectors.map((connector) => <ConnectorCard disclosure={disclosure} key={connector.id} client={client} workspaceId={workspaceId} userId={userId}
       connector={connector} sources={sources.filter((source) => source.connectorId === connector.id)} refresh={refresh} />)}
     {canCreate && <form className="card stack" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
       <h4>Create simulated connector</h4>
@@ -156,7 +159,8 @@ function ConnectorManagement({ client, workspaceId, userId, connectors, sources,
   </div>;
 }
 
-function ConnectorCard({ client, workspaceId, userId, connector, sources, refresh }: {
+function ConnectorCard({ client, workspaceId, userId, connector, sources, refresh, disclosure }: {
+  disclosure: CredentialDisclosure;
   client: AgentContextApiClient; workspaceId: string; userId: string; connector: Connector; sources: Source[]; refresh: () => Promise<void>;
 }) {
   const [name, setName] = useState(connector.name);
@@ -169,7 +173,7 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
   const test = useMutation({ mutationFn: () => client.testConnector(workspaceId, connector.id) });
   return <div className="card"><h4>{connector.name} ({connector.provider}, {connector.status})</h4>
     {connector.ownership.type === "workspace" && connector.createdBy === userId &&
-      <CredentialAccess key={userId + workspaceId + connector.id} client={client} workspaceId={workspaceId} connectorId={connector.id} />}
+      <CredentialAccess disclosure={disclosure} key={userId + workspaceId + connector.id} client={client} workspaceId={workspaceId} connectorId={connector.id} />}
     <p>Accessible associated sources: {sources.map((source) => source.name).join(", ") || "none"}</p>
     <button className="secondary" onClick={() => test.mutate()} disabled={test.isPending}>Test simulated connection</button>
     {test.data && <p role="status">{test.data.message}</p>}
@@ -186,7 +190,7 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
 }
 
 function SourceForm({ client, workspaceId, userId, source, connectors, collections, notes, refresh, onCreated }: {
-  client: AgentContextApiClient; workspaceId: string; userId: string; source?: Source; connectors: Connector[];
+  client: AgentContextApiClient; workspaceId: string; userId: string; source?: Source; connectors: Connector[] | undefined;
   collections: Awaited<ReturnType<AgentContextApiClient["listCollections"]>>;
   notes: Awaited<ReturnType<AgentContextApiClient["listQuickNotes"]>>;
   refresh: () => Promise<void>; onCreated: (id: string) => void;
@@ -216,7 +220,7 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const [extensions, setExtensions] = useState(source?.type === "git" ? source.configuration.extensions.join(", ") : "");
   const [previewSelection, setPreviewSelection] = useState("");
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
-  const selectedConnector = connectors.find((item) => item.id === connectorId);
+  const selectedConnector = connectors?.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
   const selectedManagedConfluenceResource = selectedConnector?.resources.find(
     (resource) => resource.providerResourceId === managedConfluenceResourceId
@@ -256,6 +260,10 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
     },
     onSuccess: refresh
   });
+  if (!connectors) return null;
+  if (connectorId && type !== "collection" && type !== "quick-notes" && !selectedConnector) {
+    return <button onClick={() => { setConnectorId(""); setPreviewSelection(""); }}>Choose an available connector</button>;
+  }
   const selection = input();
   const selectionKey = JSON.stringify(selection);
   const options = connectors.filter((item) => item.status === "active" &&

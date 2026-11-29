@@ -6,6 +6,7 @@ declare global {
   interface Window {
     connectorDelay: { before: number; release(): void };
     retireConnector(): Promise<void>;
+    resumeConnectorList(): void;
   }
 }
 
@@ -91,4 +92,35 @@ test("discards delayed governance and resource lists after retirement and worksp
   await page.evaluate(() => window.connectorDelay.release());
   await expect(page.getByRole("heading", { name: name + " (github, active)" })).toHaveCount(0);
   await expect(page.getByRole("option", { name: "repo-checkout · read" })).toHaveCount(0);
+});
+
+test("reopens current personal details after a slow inventory refresh", async ({ page }, info) => {
+  await page.goto("/");
+  await waitForAppReady(page, info.project.name);
+  await login(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Knowledge Sources", exact: true }).click();
+  const name = "Inventory refresh recovery";
+  await page.getByLabel("Connector name", { exact: true }).fill(name);
+  await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("github");
+  await page.getByRole("button", { name: "Create connector", exact: true }).click();
+  const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: name + " (github, active)", exact: true }) }).last();
+  await card.locator("summary").click();
+  const target = card.getByRole("option", { name: "repo-checkout · read" });
+  await expect(target).toBeAttached();
+  await page.getByLabel("Source name", { exact: true }).fill("Unsaved import");
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    const hold = new Promise<void>(resolve => { window.resumeConnectorList = resolve; });
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (new URL(response.url).pathname.endsWith("/connectors")) await hold;
+      return response;
+    };
+  });
+  await expect(card).toHaveCount(0);
+  await expect(target).toHaveCount(0);
+  await page.evaluate(() => window.resumeConnectorList());
+  await expect(target).toBeAttached({ timeout: 10000 });
+  await expect(page.getByLabel("Source name", { exact: true })).toHaveValue("Unsaved import");
 });

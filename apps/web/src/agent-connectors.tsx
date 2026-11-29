@@ -1,5 +1,5 @@
 import { useCurrentConnectorRead } from "./current-connector-read";
-import { CredentialAccess } from "./credential-access";
+import { CredentialAccess, useCredentialDisclosure } from "./credential-access";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
@@ -21,6 +21,7 @@ export default function AgentConnectors({
   workspaces: Workspace[];
   orgAdmin: boolean;
 }) {
+  const disclosure = useCredentialDisclosure();
   const qc = useQueryClient(),
     ws = workspace?.id ?? "";
   const [mode, setMode] = useState<"discovery" | "managed" | "independent">(orgAdmin ? "managed" : "discovery");
@@ -206,7 +207,7 @@ export default function AgentConnectors({
             </div>
           )}
           {independent && selected && !details.isError && details.data?.authentication === "temporary-session" &&
-            <CredentialAccess key={ws + selected} client={client} workspaceId={ws} connectorId={selected} />}
+            <CredentialAccess disclosure={disclosure} key={ws + selected} client={client} workspaceId={ws} connectorId={selected} />}
           {selected && !details.isError && details.data && (
             <ConnectorDetails
               key={selected}

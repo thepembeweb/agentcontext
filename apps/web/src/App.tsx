@@ -184,7 +184,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Graph Explorer" && <KnowledgeGraphPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Collections" && <CollectionsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
-        {active === "Knowledge Sources" && <SourceManagementPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Knowledge Sources" && <SourceManagementPanel key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}

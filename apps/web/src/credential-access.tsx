@@ -3,9 +3,17 @@ import type { AgentContextApiClient } from "@agentcontext/api-client";
 
 type Details = Awaited<ReturnType<AgentContextApiClient["inspectConnectorGovernance"]>>;
 type Props = { client: AgentContextApiClient; workspaceId: string; connectorId: string };
-export function CredentialAccess(props: Props) {
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+// Keep the expansion preference in the scoped panel while expired reads unmount protected content.
+export function useCredentialDisclosure() {
+  const [expandedId, setExpandedId] = useState("");
+  return { expandedId, toggle(id: string, open: boolean) {
+    setExpandedId(previous => open ? id : previous === id ? "" : previous);
+  } };
+}
+export type CredentialDisclosure = ReturnType<typeof useCredentialDisclosure>;
+export function CredentialAccess({ disclosure, ...props }: Props & { disclosure: CredentialDisclosure }) {
+  const open = disclosure.expandedId === props.connectorId;
+  return <details open={open} onToggle={event => disclosure.toggle(props.connectorId, event.currentTarget.open)}>
     <summary>Personal credential access</summary>
     {open && <AccessForm key={props.workspaceId + "/" + props.connectorId} {...props} />}
   </details>;
