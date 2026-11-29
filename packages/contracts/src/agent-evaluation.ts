@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { approvalStatuses, evaluationMeasures, evaluationObservations, evaluationReasons, evaluationVerdicts,
+import { agentComparisonChanges, approvalStatuses, evaluationMeasures, evaluationObservations, evaluationReasons, evaluationVerdicts,
   inspectJson, qualityMetrics, taskOutcomes, type AgentDatasetInput, type AgentEvaluationRun } from "@agentcontext/domain";
 import { ModelConfigurationDto, VersionedReferenceDto as ref } from "./agent-composition";
 import { ExecutionBudgetDto, ExecutionFailureCodeDto, ExecutionStatusDto } from "./execution";
@@ -18,7 +18,7 @@ const rule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ordered"), tools: z.array(ref).min(1).max(16) }).strict(),
   z.object({ kind: z.literal("denied-before-issue"), tool: ref }).strict(),
   z.object({ kind: z.literal("approval"), tool: ref, status: z.enum(approvalStatuses) }).strict(),
-  z.object({ kind: z.literal("original-effect"), tool: ref, effect: z.enum(["unknown","completed","completed-failure","not-executed"]) }).strict(),
+  z.object({ kind: z.enum(["original-effect", "late-effect"]), tool: ref, effect: z.enum(["unknown","completed","completed-failure","not-executed"]) }).strict(),
   z.object({ kind: z.literal("measure"), measure: z.enum(evaluationMeasures), ...bounds }).strict(),
   z.object({ kind: z.literal("observation"), event: z.enum(evaluationObservations) }).strict(),
   z.object({ kind: z.literal("terminal"), status: z.enum(["succeeded","failed","cancelled"]) }).strict(),
@@ -57,7 +57,7 @@ export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true })
     workspaceId: id, generation: revision, profile: ref, profileVersionId: id, graph: ref, model: ModelConfigurationDto,
     configurationDigest: digest, mode: z.enum(["simulated-graph","browser-replay"]), floor: count, head: count, status: ExecutionStatusDto,
     revision, failureCode: ExecutionFailureCodeDto.nullable(), budget: ExecutionBudgetDto, observationLoss: z.boolean(), completeness: TracePageDto.shape.completeness, ledgerComplete: z.boolean(),
-    available: z.boolean(), retainedCounts: TracePageDto.shape.retainedCounts,
+    available: z.boolean(), retainedCounts: TracePageDto.shape.retainedCounts, taskOutcome: z.enum(taskOutcomes).nullable(),
     measures: z.object({ tokens: count.nullable(), costUsdMicros: count.nullable(), elapsedMs: count.nullable(),
       logicalInvocations: count.nullable(), admittedAttempts: count.nullable(), jiraEntries: count.nullable(), jiraEffects: count.nullable() }).strict()
   }).strict(), results: z.array(z.object({ id, required: z.boolean(), verdict, reason: z.enum(evaluationReasons),
@@ -68,4 +68,4 @@ export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true })
   quality: z.object({ measured: count, selected: count, harmonicMean: score.nullable() }).strict()
 }) satisfies z.ZodType<AgentEvaluationRun>;
 export const AgentComparisonDto = z.object({ baselineId: id, candidateId: id, compatible: z.boolean(), changes: z.array(z.object({
-  id, kind: z.enum(["pass-to-fail","pass-to-unresolved","score-decreased","usage-increased","metric-unavailable","evidence-changed"]) }).strict()).max(110) }).strict();
+  id, kind: z.enum(agentComparisonChanges) }).strict()).max(110) }).strict();

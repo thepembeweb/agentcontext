@@ -379,7 +379,8 @@
                                               "kind": {
                                                 "type": "string",
                                                 "enum": [
-                                                  "original-effect"
+                                                  "original-effect",
+                                                  "late-effect"
                                                 ]
                                               },
                                               "tool": {
@@ -1456,7 +1457,8 @@
                                       "kind": {
                                         "type": "string",
                                         "enum": [
-                                          "original-effect"
+                                          "original-effect",
+                                          "late-effect"
                                         ]
                                       },
                                       "tool": {
@@ -2121,7 +2123,8 @@
                                             "kind": {
                                               "type": "string",
                                               "enum": [
-                                                "original-effect"
+                                                "original-effect",
+                                                "late-effect"
                                               ]
                                             },
                                             "tool": {
@@ -3215,7 +3218,8 @@
                                               "kind": {
                                                 "type": "string",
                                                 "enum": [
-                                                  "original-effect"
+                                                  "original-effect",
+                                                  "late-effect"
                                                 ]
                                               },
                                               "tool": {
@@ -4303,7 +4307,8 @@
                                       "kind": {
                                         "type": "string",
                                         "enum": [
-                                          "original-effect"
+                                          "original-effect",
+                                          "late-effect"
                                         ]
                                       },
                                       "tool": {
@@ -4975,7 +4980,8 @@
                                             "kind": {
                                               "type": "string",
                                               "enum": [
-                                                "original-effect"
+                                                "original-effect",
+                                                "late-effect"
                                               ]
                                             },
                                             "tool": {
@@ -6185,6 +6191,19 @@
                               ],
                               "additionalProperties": false
                             },
+                            "taskOutcome": {
+                              "type": "string",
+                              "enum": [
+                                "answered",
+                                "partial",
+                                "conflicting",
+                                "insufficient",
+                                "clarification",
+                                "observed",
+                                "issue-published"
+                              ],
+                              "nullable": true
+                            },
                             "measures": {
                               "type": "object",
                               "properties": {
@@ -6266,6 +6285,7 @@
                             "ledgerComplete",
                             "available",
                             "retainedCounts",
+                            "taskOutcome",
                             "measures"
                           ],
                           "additionalProperties": false
@@ -7290,6 +7310,19 @@
                                 ],
                                 "additionalProperties": false
                               },
+                              "taskOutcome": {
+                                "type": "string",
+                                "enum": [
+                                  "answered",
+                                  "partial",
+                                  "conflicting",
+                                  "insufficient",
+                                  "clarification",
+                                  "observed",
+                                  "issue-published"
+                                ],
+                                "nullable": true
+                              },
                               "measures": {
                                 "type": "object",
                                 "properties": {
@@ -7371,6 +7404,7 @@
                               "ledgerComplete",
                               "available",
                               "retainedCounts",
+                              "taskOutcome",
                               "measures"
                             ],
                             "additionalProperties": false
@@ -8406,6 +8440,19 @@
                               ],
                               "additionalProperties": false
                             },
+                            "taskOutcome": {
+                              "type": "string",
+                              "enum": [
+                                "answered",
+                                "partial",
+                                "conflicting",
+                                "insufficient",
+                                "clarification",
+                                "observed",
+                                "issue-published"
+                              ],
+                              "nullable": true
+                            },
                             "measures": {
                               "type": "object",
                               "properties": {
@@ -8487,6 +8534,7 @@
                             "ledgerComplete",
                             "available",
                             "retainedCounts",
+                            "taskOutcome",
                             "measures"
                           ],
                           "additionalProperties": false
@@ -9117,10 +9165,12 @@
                                 "type": "string",
                                 "enum": [
                                   "pass-to-fail",
+                                  "required-failed",
                                   "pass-to-unresolved",
                                   "score-decreased",
                                   "usage-increased",
                                   "metric-unavailable",
+                                  "task-outcome-changed",
                                   "evidence-changed"
                                 ]
                               }

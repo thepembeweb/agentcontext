@@ -42,7 +42,7 @@ export async function readAgentEvidence(service: ExecutionService, project: Proj
     graph: config.graph, model: config.modelConfiguration, configurationDigest: await evaluationDigest([config, record.effectiveLimits]),
     mode: task?.mode ?? mode, floor: header.floor, head: header.head, revision: header.revision, status: header.status, failureCode: header.failureCode, budget,
     observationLoss: header.observationLoss, completeness: header.completeness, ledgerComplete: ledger.complete,
-    available: header.available, retainedCounts: header.retainedCounts,
+    available: header.available, retainedCounts: header.retainedCounts, taskOutcome: task?.outcome ?? null,
     measures: { tokens: settled(budget.tokens), costUsdMicros: settled(budget.costUsdMicros),
       elapsedMs: record.startedAt && record.completedAt ? Date.parse(record.completedAt) - Date.parse(record.startedAt) : null,
       logicalInvocations: ledger.complete ? new Set(ledger.entries.map(r => r.invocationId)).size : null,

@@ -19,7 +19,7 @@ export type EvalRule =
   | { kind: "approval"; tool: VersionedReference; status: ApprovalStatus }
   | { kind: "approved-jira-issue" }
   | { kind: "failure-code"; code: import("./execution").ExecutionFailureCode }
-  | { kind: "original-effect"; tool: VersionedReference; effect: "completed" | "unknown" | "not-executed" | "completed-failure" }
+  | { kind: "original-effect" | "late-effect"; tool: VersionedReference; effect: import("./tool-invocation").ToolAttemptEvidence["effect"] }
   | { kind: "measure"; measure: Measure; min: number; max: number }
   | { kind: "observation"; event: typeof evaluationObservations[number] }
   | { kind: "terminal"; status: "succeeded" | "failed" | "cancelled" }
@@ -54,7 +54,7 @@ export interface EvaluationWindow {
   floor: number; head: number; status: ExecutionStatus; failureCode: import("./execution").ExecutionFailureCode | null; revision: number; budget: ExecutionBudgetSnapshot;
   observationLoss: boolean; completeness: "in-progress" | "retained" | "partial" | "truncated" | "unavailable";
   available: boolean; retainedCounts: import("./execution-trace").TraceWindow["retainedCounts"];
-  ledgerComplete: boolean; measures: Record<Measure, number | null>;
+  ledgerComplete: boolean; taskOutcome: TaskProjection["outcome"] | null; measures: Record<Measure, number | null>;
 }
 export interface AgentEvidence {
   window: EvaluationWindow; events: TraceEvent[]; ledger: TrajectoryLedger; operations: EvaluationOperations; task: TaskProjection | null;
@@ -72,7 +72,9 @@ export interface AgentEvaluationRun extends Omit<AgentRunInput, "idempotencyKey"
   verdict: EvaluationVerdict; counts: Record<EvaluationVerdict, number>;
   quality: { measured: number; selected: number; harmonicMean: number | null };
 }
+export const agentComparisonChanges = ["pass-to-fail", "required-failed", "pass-to-unresolved", "score-decreased", "usage-increased",
+  "metric-unavailable", "task-outcome-changed", "evidence-changed"] as const;
 export interface AgentComparison {
   baselineId: string; candidateId: string; compatible: boolean;
-  changes: { id: string; kind: "pass-to-fail" | "pass-to-unresolved" | "score-decreased" | "usage-increased" | "metric-unavailable" | "evidence-changed" }[];
+  changes: { id: string; kind: typeof agentComparisonChanges[number] }[];
 }

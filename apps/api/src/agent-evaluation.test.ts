@@ -34,7 +34,8 @@ it("detects a real early-stop regression against a reviewed case with the same i
   expect(evaluated.verdict).toBe("fail");
   const comparison = await g.engine.compare(owner, workspace, baseline.id, evaluated.id, current);
   expect(comparison.data).toMatchObject({ compatible: true, changes: expect.arrayContaining([
-    { id: "tools", kind: "pass-to-fail" }, { id: "answer", kind: "pass-to-fail" }, { id: "citation", kind: "pass-to-fail" }
+    { id: "tools", kind: "pass-to-fail" }, { id: "answer", kind: "pass-to-fail" }, { id: "citation", kind: "pass-to-fail" },
+    { id: "task", kind: "task-outcome-changed" }
   ]) });
   expect(await f.inspect()).toEqual(before);
   expect((await g.engine.history(owner, workspace, current)).data).toHaveLength(2);

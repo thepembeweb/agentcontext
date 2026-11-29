@@ -17,7 +17,7 @@ function sample(complete: boolean): AgentEvidence {
     window: { graph:tool, model:{ providerId:"offline", modelId:"test", maxOutputTokens:10 }, profile:tool, profileVersionId:"v1",
       workspaceId:"w", organisationId:"o", generation:1, executionId:"e", snapshotId:"s", head:0, floor:0, configurationDigest:"c",
       mode:"simulated-graph", status:"succeeded", failureCode:null, revision:1, budget:{ revision:1, usageOverflow:false, tokens:dimension, costUsdMicros:dimension },
-      available:true, retainedCounts:{ modelCalls:0, modelEntries:0, invocations:0,providerEntries:0 },
+      available:true, taskOutcome:"answered", retainedCounts:{ modelCalls:0, modelEntries:0, invocations:0,providerEntries:0 },
       observationLoss:true, completeness:"partial", ledgerComplete:complete, measures:{ tokens:10, costUsdMicros:null, elapsedMs:2,
         logicalInvocations:null, admittedAttempts:null, jiraEntries:null, jiraEffects:null } } };
 }
@@ -52,6 +52,14 @@ it("compares stable assertion identities and withholds comparisons for changed i
   expect(compareAgentRuns(a,b)).toMatchObject({ compatible:true, changes:[] });
   b.results[0]!.score = 0.5; b.results[1]!.verdict = "indeterminate"; b.window.measures.tokens = 20;
   expect(compareAgentRuns(a,b).changes).toEqual([{ id:"terminal",kind:"pass-to-unresolved" },{ id:"quality",kind:"score-decreased" },{ id:"tokens",kind:"usage-increased" }]);
+  b.window.taskOutcome = "conflicting";
+  a.results[0]!.verdict = "indeterminate";
+  b.results[1]!.verdict = "fail";
+  expect(compareAgentRuns(a,b).changes).toEqual(expect.arrayContaining([
+    { id:"task", kind:"task-outcome-changed" }, { id:"terminal", kind:"required-failed" }
+  ]));
+  a.window.taskOutcome = null;
+  expect(compareAgentRuns(a,b).changes).toContainEqual({ id:"task", kind:"evidence-changed" });
   for (const change of [{ caseId:"other" },{ caseDigest:"different" },{ evaluatorVersion:2 },{ judgeVersion:"v2" },{ window:{ ...a.window, configurationDigest:"other" } }]) {
     expect(compareAgentRuns(a,{ ...b,...change })).toMatchObject({ compatible:false,changes:[] });
   }

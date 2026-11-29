@@ -805,9 +805,10 @@ it("pins the original unknown outcome while a throwing recorder loses late Jira 
   const original = await f.inspect(), receipt = f.state.approvals.consumedWrite(f.record, ref.invocationId)!.receipt;
   const capture = () => f.state.executionService.captureTrajectory(owner, workspace, f.record.id, current);
   const g = await golden(f, [required("original", { kind: "original-effect", tool: jira, effect: "unknown" }),
+    required("late", { kind: "late-effect", tool: jira, effect: "completed" }),
     required("confirmed", { kind: "measure", measure: "jiraEffects", min: 1, max: 1 })]);
   const unresolved = (await g.submit()).data;
-  expect(unresolved.results.map(r => r.verdict)).toEqual(["pass", "indeterminate"]);
+  expect(unresolved.results.map(r => r.verdict)).toEqual(["pass", "indeterminate", "indeterminate"]);
   const earlier = await capture(), first = (await earlier.read())();
   expect(first.header).toMatchObject({ status: "failed", failureCode: "TOOL_OUTCOME_UNKNOWN",
     ledger: { entries: [{ attemptId: receipt.attemptId, originalEffect: "unknown", lateEffect: null }] } });
@@ -820,7 +821,8 @@ it("pins the original unknown outcome while a throwing recorder loses late Jira 
   await clock.elapse(f, 25);
   const subsequent = (await (await capture()).read())();
   const confirmed = (await g.submit("after-reconciliation")).data;
-  expect(confirmed.results.map(r => r.verdict)).toEqual(["pass", "pass"]);
+  expect(confirmed.results.map(r => r.verdict)).toEqual(["pass", "pass", "pass"]);
+  expect(confirmed.results.find(r => r.id === "late")?.evidence).toEqual([receipt.attemptId]);
   expect(confirmed.window.snapshotId).not.toBe(unresolved.window.snapshotId);
   expect(confirmed.window.status).toBe("failed");
   expect((await g.engine.get(owner, workspace, unresolved.id, current)).data).toEqual(unresolved);

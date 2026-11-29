@@ -69,10 +69,14 @@ export function deterministicAssertion(assertion: EvaluationAssertion, e: AgentE
       }
       return result(index === rule.tools.length ? true : complete ? false : null, matched);
     }
-    case "original-effect": {
-      const attempts = entries.filter(r => r.attemptId);
-      return result(!complete || !attempts.length || attempts.some(r => r.originalEffect === null) ? null :
-        attempts.every(r => r.originalEffect === rule.effect), ids);
+    case "original-effect":
+    case "late-effect": {
+      const field = rule.kind === "original-effect" ? "originalEffect" : "lateEffect";
+      const attempts = entries.filter(r => r.attemptId !== null);
+      const recorded = attempts.map(r => r[field]).filter(effect => effect !== null);
+      const references = attempts.map(r => r.attemptId!);
+      if (recorded.some(effect => effect !== rule.effect)) return result(false, references);
+      return result(complete && attempts.length > 0 && recorded.length === attempts.length ? true : null, references);
     }
     case "approval": {
       const receipts = operations.approvals.filter(r => sameTool(r.tool, rule.tool));
@@ -133,12 +137,19 @@ export function compareAgentRuns(a: AgentEvaluationRun, b: AgentEvaluationRun): 
       if (!after) return { compatible: false, baselineId: a.id, candidateId: b.id, changes: [] };
       const id = before.id;
       if (before.verdict === "pass" && after.verdict !== "pass") changes.push({ id, kind: after.verdict === "fail" ? "pass-to-fail" : "pass-to-unresolved" });
+      if (after.required && after.verdict === "fail" && before.verdict !== "fail" && before.verdict !== "pass") {
+        changes.push({ id, kind: "required-failed" });
+      }
       if (before.score !== null && after.score === null) changes.push({ id, kind: "metric-unavailable" });
       if (before.score !== null && after.score !== null && after.score < before.score) changes.push({ id, kind: "score-decreased" });
     }
     for (const id of evaluationMeasures.filter(id => id !== "jiraEffects")) {
       const from = a.window.measures[id], to = b.window.measures[id];
       if (from !== null && to !== null && to > from) changes.push({ id, kind: "usage-increased" });
+    }
+    if (a.window.taskOutcome !== b.window.taskOutcome) {
+      const missing = a.window.taskOutcome === null || b.window.taskOutcome === null;
+      changes.push({ id: "task", kind: missing ? "evidence-changed" : "task-outcome-changed" });
     }
     if (a.window.completeness !== b.window.completeness || a.window.ledgerComplete !== b.window.ledgerComplete ||
         a.window.observationLoss !== b.window.observationLoss) changes.push({ id: "trajectory", kind: "evidence-changed" });
