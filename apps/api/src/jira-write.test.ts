@@ -178,7 +178,7 @@ it("preserves an unknown write without a provider lookup when the organisation p
   const ref = await approve(f);
   await f.process();
   const history = await f.inspect(), before = { ...f.state.jira!.counters };
-  expect(history?.terminalOutcome?.code).toBe("TOOL_OUTCOME_UNKNOWN");
+  expect(history?.terminalOutcome).toMatchObject({ code: "TOOL_OUTCOME_UNKNOWN" });
   await f.state.governance.updateConnectorPolicy({ ...owner, principalId: "user-olivia" }, {
     allowIndependentConnectors: true, expectedAllowIndependentConnectors: true, expectedRevision: 0,
     restrictions: { ...defaultConnectorRestrictions, allowedProviders: ["aws"] }
