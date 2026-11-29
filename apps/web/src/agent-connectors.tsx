@@ -372,15 +372,14 @@ function ShareEditor({
   const [ws, setWs] = useState(""),
     [revision, setRevision] = useState(0),
     [rows, setRows] = useState<Extract<Share, { status: "active" }>["resources"]>([]);
-  const [review, setReview] = useState(false),
-    [message, setMessage] = useState("");
+  const [review, setReview] = useState(false);
+  const visibleShares = config.shares.filter(share => !ws || share.workspaceId === ws);
   const change = (id: string) => {
     const s = config.shares.find((v) => v.workspaceId === id);
     setWs(id);
     setRevision(s?.revision ?? 0);
     setRows(s?.status === "active" ? s.resources : []);
     setReview(false);
-    setMessage("");
   };
   const save = useMutation({
     mutationFn: (status: "active" | "revoked") =>
@@ -394,7 +393,6 @@ function ShareEditor({
     onSuccess: (s) => {
       setRevision(s.revision);
       setReview(false);
-      setMessage("Share " + s.status + " · revision " + s.revision);
     }
   });
   return (
@@ -478,7 +476,9 @@ function ShareEditor({
         </>
       )}
       <ErrorMessage error={save.error} />
-      {message && <p role="status">{message}</p>}
+      {visibleShares.length > 0 && <div role="status">{visibleShares.map(share =>
+        <p key={share.id}>Share {share.status} · revision {share.revision} · {workspaces.find(w => w.id === share.workspaceId)?.name ?? share.workspaceId}</p>
+      )}</div>}
     </fieldset>
   );
 }
