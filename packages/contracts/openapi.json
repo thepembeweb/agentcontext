@@ -41,8 +41,8 @@
                         "properties": {
                           "question": {
                             "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
+                            "maxLength": 1200,
+                            "minLength": 1
                           },
                           "resource": {
                             "oneOf": [
@@ -168,8 +168,8 @@
                         "properties": {
                           "question": {
                             "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1200
+                            "maxLength": 1200,
+                            "minLength": 1
                           }
                         },
                         "required": [
@@ -398,6 +398,8 @@
                             "MODEL_BUDGET_EXHAUSTED",
                             "MODEL_OUTCOME_UNAVAILABLE",
                             "MODEL_FAILURE",
+                            "OUTPUT_WITHHELD",
+                            "TOOL_PAYLOAD_BLOCKED",
                             "MODEL_REFUSAL",
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
@@ -1037,6 +1039,8 @@
                                   "MODEL_BUDGET_EXHAUSTED",
                                   "MODEL_OUTCOME_UNAVAILABLE",
                                   "MODEL_FAILURE",
+                                  "OUTPUT_WITHHELD",
+                                  "TOOL_PAYLOAD_BLOCKED",
                                   "MODEL_REFUSAL",
                                   "MODEL_INCOMPLETE",
                                   "TOOL_BUDGET_EXHAUSTED",
@@ -1701,6 +1705,8 @@
                                 "MODEL_BUDGET_EXHAUSTED",
                                 "MODEL_OUTCOME_UNAVAILABLE",
                                 "MODEL_FAILURE",
+                                "OUTPUT_WITHHELD",
+                                "TOOL_PAYLOAD_BLOCKED",
                                 "MODEL_REFUSAL",
                                 "MODEL_INCOMPLETE",
                                 "TOOL_BUDGET_EXHAUSTED",
@@ -2724,8 +2730,8 @@
                           "properties": {
                             "question": {
                               "type": "string",
-                              "minLength": 1,
-                              "maxLength": 1200
+                              "maxLength": 1200,
+                              "minLength": 1
                             },
                             "resource": {
                               "oneOf": [
@@ -2794,8 +2800,8 @@
                           "properties": {
                             "question": {
                               "type": "string",
-                              "minLength": 1,
-                              "maxLength": 1200
+                              "maxLength": 1200,
+                              "minLength": 1
                             }
                           },
                           "required": [
@@ -3430,6 +3436,8 @@
                             "MODEL_BUDGET_EXHAUSTED",
                             "MODEL_OUTCOME_UNAVAILABLE",
                             "MODEL_FAILURE",
+                            "OUTPUT_WITHHELD",
+                            "TOOL_PAYLOAD_BLOCKED",
                             "MODEL_REFUSAL",
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
@@ -88500,8 +88508,8 @@
                     "properties": {
                       "question": {
                         "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1200
+                        "maxLength": 1200,
+                        "minLength": 1
                       },
                       "resource": {
                         "oneOf": [
@@ -88622,6 +88630,8 @@
                             "MODEL_BUDGET_EXHAUSTED",
                             "MODEL_OUTCOME_UNAVAILABLE",
                             "MODEL_FAILURE",
+                            "OUTPUT_WITHHELD",
+                            "TOOL_PAYLOAD_BLOCKED",
                             "MODEL_REFUSAL",
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
@@ -89091,8 +89101,8 @@
                         },
                         "question": {
                           "type": "string",
-                          "minLength": 1,
-                          "maxLength": 1200
+                          "maxLength": 1200,
+                          "minLength": 1
                         },
                         "objective": {
                           "type": "string",
@@ -90165,8 +90175,8 @@
                     "properties": {
                       "question": {
                         "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1200
+                        "maxLength": 1200,
+                        "minLength": 1
                       }
                     },
                     "required": [
@@ -90231,6 +90241,8 @@
                             "MODEL_BUDGET_EXHAUSTED",
                             "MODEL_OUTCOME_UNAVAILABLE",
                             "MODEL_FAILURE",
+                            "OUTPUT_WITHHELD",
+                            "TOOL_PAYLOAD_BLOCKED",
                             "MODEL_REFUSAL",
                             "MODEL_INCOMPLETE",
                             "TOOL_BUDGET_EXHAUSTED",
@@ -90697,8 +90709,8 @@
                         },
                         "question": {
                           "type": "string",
-                          "minLength": 1,
-                          "maxLength": 1200
+                          "maxLength": 1200,
+                          "minLength": 1
                         },
                         "status": {
                           "type": "string",

@@ -1,3 +1,4 @@
+import { guardrailLimits, safeContent } from "@agentcontext/domain";
 import type { KnowledgeCitation, ModelJson, ModelJsonObject } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -33,7 +34,13 @@ type Operation =
   | { kind: "lexical"; query(args: ModelJsonObject): string }
   | { kind: "search"; parameters(args: ModelJsonObject): { query: string; strategy: "lexical" | "vector" | "hybrid"; topK: number; rerank: boolean } }
   | { kind: "exact"; pointer(args: ModelJsonObject): Pointer; discovered(execution: ExecutionRecord, pointer: Pointer): boolean };
-const bounded = (citation: KnowledgeCitation, length = 1200) => ({ ...citation, excerpt: citation.excerpt.slice(0, length) });
+// Retrieval represents longer chunks with a 5,000-unit preview. The smaller source ceiling rejects every such preview.
+function projectCitation(citation: KnowledgeCitation, length: 1200 | 2400, title?: string) {
+  if (citation.excerpt.length > guardrailLimits.sourceExcerptUnits ||
+      !safeContent(title === undefined ? citation : [title, citation], guardrailLimits.sourceCitationBytes)) return null;
+  const projected = { ...citation, excerpt: citation.excerpt.slice(0, length) };
+  return safeContent(title === undefined ? projected : [title, projected], guardrailLimits.messageBytes) ? projected : null;
+}
 
 export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencies,
   registration: Omit<ProtectedKnowledgeTool, "read" | "authorise">, decode: Operation & {
@@ -48,6 +55,7 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         if (!permits(pointer.workspaceId, pointer.documentId, pointer.collectionId) || (!reviewer && !decode.discovered(e, pointer))) throw new ToolGatewayError("RESOURCE_SCOPE");
         const citation = await deps.retrieval.getCitation(actor, pointer.workspaceId, pointer.documentId, pointer.revisionId, pointer.chunkId);
         if (citation.collectionId !== pointer.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
+        if (!projectCitation(citation, 2400)) throw new ToolGatewayError("OUTPUT_WITHHELD");
         const proof = await deps.knowledge.citationReadProof(actor, pointer.workspaceId, pointer.documentId);
         const source = deps.sourceGuard(citation);
         return (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical");
@@ -60,21 +68,25 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
         const citation = await deps.retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
         if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
-        return { citation: bounded(citation, 2400) };
+        const excerpt = projectCitation(citation, 2400);
+        if (!excerpt) throw new ToolGatewayError("OUTPUT_WITHHELD");
+        return { citation: excerpt };
       }
       const parameters = decode.kind === "search" ? decode.parameters(args) :
         { query: decode.query(args), strategy: "lexical" as const, topK: 3, rerank: true };
       const lists = await Promise.all(workspaces.map(workspaceId => deps.retrieval.search(actor, workspaceId, {
         ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
       })));
-      if (decode.kind === "lexical") return { citations: lists[0]!.map(hit => bounded(hit.citation)) };
+      if (decode.kind === "lexical") return { citations: lists[0]!.flatMap(hit => projectCitation(hit.citation, 1200, hit.title) ?? []) };
       // Interleave workspace-local ranks. Scores retain their original M2 meaning.
       const hits = [];
       for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
         const hit = list[i];
         if (hit && hits.length < parameters.topK) {
           const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
-          hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation: bounded(hit.citation) });
+          const citation = projectCitation(hit.citation, 1200, title);
+          if (!citation) continue;
+          hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation });
         }
       }
       return { hits };
@@ -89,7 +101,7 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
           const { workspaceId } = c;
           if (!permits(workspaceId, c.documentId, c.collectionId)) throw new ToolGatewayError("RESOURCE_SCOPE");
           const exact = await deps.retrieval.getCitation(actor, workspaceId, c.documentId, c.revisionId, c.chunkId);
-          if (JSON.stringify(bounded(exact, decode.kind === "exact" ? 2400 : 1200)) !== JSON.stringify(c)) throw new ToolGatewayError("RESULT_ACCESS");
+          if (JSON.stringify(projectCitation(exact, decode.kind === "exact" ? 2400 : 1200)) !== JSON.stringify(c)) throw new ToolGatewayError("RESULT_ACCESS");
           proofs.push(await deps.knowledge.citationReadProof(actor, workspaceId, c.documentId));
         }
         const retention = historical || decode.kind === "exact" ? "historical" : decode.kind === "search" ? "searchable" : "published";

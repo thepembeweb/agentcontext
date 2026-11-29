@@ -1,69 +1,50 @@
 import { z } from "zod";
-import { ModelFailureCodes, ModelUsageSources, ProviderFailureCodes } from "@agentcontext/domain";
-import type { ModelExposure, ModelJson, ModelJsonObject, ModelLimits, ModelRequest, ModelResult, ProviderModelAttempt } from "@agentcontext/domain";
+import { fitsUtf8, guardrailLimits, inspectJson, ModelFailureCodes, ModelUsageSources, ProviderFailureCodes } from "@agentcontext/domain";
+import type { ModelExposure, ModelJson, ModelJsonObject, ModelLimits, ModelResult, ProviderModelAttempt } from "@agentcontext/domain";
 import { CompositionSnapshotDto, ModelCapabilitiesDto, ToolDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/);
 export const ModelCallIdDto = id;
-const text = z.string().min(1).max(128_000);
+const text = z.string().min(1).max(guardrailLimits.messageBytes).refine(s => fitsUtf8(s, guardrailLimits.messageBytes));
 const uint = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.string().datetime();
 const failureCode = z.enum(ModelFailureCodes);
 
-function isJson(value: unknown): value is ModelJson {
-  let remaining = 10_000;
-  const visit = (item: unknown, depth: number): boolean => {
-    if (--remaining < 0 || depth > 32) return false;
-    if (item === null || typeof item === "boolean" || typeof item === "string") return true;
-    if (typeof item === "number") return Number.isFinite(item);
-    if (typeof item !== "object") return false;
-    const keys = Reflect.ownKeys(item);
-    if (keys.length > remaining) return false;
-    if (Array.isArray(item)) {
-      if (keys.length !== item.length + 1) return false;
-      for (let index = 0; index < item.length; index++) {
-        const property = Object.getOwnPropertyDescriptor(item, String(index));
-        if (!property || !("value" in property) || !visit(property.value, depth + 1)) return false;
-      }
-      return true;
-    }
-    const prototype: unknown = Object.getPrototypeOf(item);
-    if (prototype !== null && prototype !== Object.prototype) return false;
-    return keys.every((key) => {
-      if (typeof key !== "string" || key === "__proto__") return false;
-      const property = Object.getOwnPropertyDescriptor(item, key);
-      return !!property?.enumerable && "value" in property && visit(property.value, depth + 1);
-    });
-  };
-  return visit(value, 0);
-}
+const isJson = (value: unknown): value is ModelJson => inspectJson(value, guardrailLimits.checkpointBytes) === "allow";
+const envelope = (bytes: number) => z.unknown().refine(value =>
+  inspectJson(value, bytes, { optionalFields: true }) === "allow", "Invalid or excessive payload");
 
 export const ModelJsonDto = z.custom<ModelJson>(isJson, "Expected serialisable JSON");
 export const ModelJsonObjectDto = z.custom<ModelJsonObject>((value) =>
   value !== null && typeof value === "object" && !Array.isArray(value) && isJson(value),
 "Expected a serialisable JSON object");
 
+export const ToolArgumentsDto = z.custom<ModelJsonObject>(value =>
+  value !== null && typeof value === "object" && !Array.isArray(value) &&
+  inspectJson(value, guardrailLimits.argumentBytes, { credentialKeys: true }) === "allow", "Invalid tool arguments");
+
 const proposal = z.object({
-  id, tool: VersionedReferenceDto, arguments: ModelJsonObjectDto
+  id, tool: VersionedReferenceDto, arguments: ToolArgumentsDto
 }).strict();
 export const ModelToolCallDto = proposal.extend({ modelCallId: id }).strict();
 export const ModelMessageDto = z.union([
   z.object({ role: z.enum(["system", "user"]), text }).strict(),
   z.object({ role: z.literal("assistant"), text }).strict(),
-  z.object({ role: z.literal("assistant"), text: text.optional(), toolCalls: z.array(ModelToolCallDto).min(1).max(100) }).strict(),
+  z.object({ role: z.literal("assistant"), text: text.optional(), toolCalls: z.array(ModelToolCallDto).min(1).max(guardrailLimits.proposals) }).strict(),
   z.object({ role: z.literal("tool"), toolCallId: id, value: ModelJsonDto }).strict()
-]);
+]).refine(message => inspectJson(message, guardrailLimits.messageBytes, { optionalFields: true }) === "allow", "Message exceeds its limit");
 
 export const ModelLimitsDto = z.object({
   maxOutputTokens: uint.optional(), maxTotalTokens: uint.optional(), maxCostUsdMicros: uint.optional(),
   maxRetries: uint.optional(), timeoutMs: uint.optional()
 }).strict() satisfies z.ZodType<ModelLimits>;
 
-export const ModelRequestDto = z.object({
+const requestSchema = z.object({
   modelCallId: id,
   executionId: id,
   composition: CompositionSnapshotDto,
-  messages: z.array(ModelMessageDto).min(1).max(200),
+  messages: z.array(ModelMessageDto).min(1).max(guardrailLimits.messages).refine(messages =>
+    inspectJson(messages, guardrailLimits.contextBytes, { optionalFields: true }) === "allow"),
   tools: z.array(VersionedReferenceDto).max(100),
   limits: ModelLimitsDto.optional()
 }).strict().superRefine((request, ctx) => {
@@ -109,7 +90,9 @@ export const ModelRequestDto = z.object({
   if (pending.size) {
     ctx.addIssue({ code: "custom", path: ["messages"], message: "Tool-call history must supply all pending results" });
   }
-}) satisfies z.ZodType<ModelRequest>;
+});
+
+export const ModelRequestDto = envelope(guardrailLimits.modelRequestBytes).pipe(requestSchema);
 
 export const ModelExposureDto = z.object({
   maxInputTokens: uint, maxBaseCostUsdMicros: uint.optional(), maxOutputTokenCostUsdMicros: uint.optional()
@@ -131,12 +114,12 @@ const textOutcome = z.object({ kind: z.literal("text"), text }).strict();
 const refusal = z.object({ kind: z.literal("refusal") }).strict();
 const incomplete = z.object({ kind: z.literal("incomplete"), reason: z.enum(["length", "content-filter", "unknown"]) }).strict();
 const structured = z.object({ kind: z.literal("structured"), value: ModelJsonDto }).strict();
-const toolCalls = z.object({ kind: z.literal("tool-calls"), calls: z.array(proposal).min(1).max(100), text: text.optional() }).strict();
+const toolCalls = z.object({ kind: z.literal("tool-calls"), calls: z.array(proposal).min(1).max(guardrailLimits.proposals), text: text.optional() }).strict();
 const providerOutcome = z.discriminatedUnion("kind", [
   textOutcome, refusal, incomplete, structured, toolCalls,
   z.object({ kind: z.literal("failure"), code: z.enum(ProviderFailureCodes), retryAfterMs: uint.optional() }).strict()
 ]);
-export const ProviderModelAttemptDto = z.object({ outcome: providerOutcome, usage: ModelUsageDto.optional() }).strict() satisfies z.ZodType<ProviderModelAttempt>;
+export const ProviderModelAttemptDto = envelope(guardrailLimits.providerBytes).pipe(z.object({ outcome: providerOutcome, usage: ModelUsageDto.optional() }).strict() satisfies z.ZodType<ProviderModelAttempt>);
 
 const attemptMetadata = z.object({
   attempt: z.number().int().min(1).max(11),
@@ -153,7 +136,7 @@ export const ModelResultDto = z.object({
   outcome: z.discriminatedUnion("kind", [
     textOutcome, refusal, incomplete,
     structured.extend({ schema: VersionedReferenceDto }).strict(),
-    toolCalls.extend({ calls: z.array(ModelToolCallDto).min(1).max(100) }).strict(),
+    toolCalls.extend({ calls: z.array(ModelToolCallDto).min(1).max(guardrailLimits.proposals) }).strict(),
     z.object({ kind: z.literal("failure"), code: failureCode }).strict()
   ]),
   metadata: callMetadata.optional(),

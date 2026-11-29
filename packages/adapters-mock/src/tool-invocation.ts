@@ -192,7 +192,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const r = entry.record, attempt = r.attempts.at(-1);
     if (!this.supportedWrite(r) || r.status !== "outcome-unknown" || r.revision !== revision || !Number.isSafeInteger(revision + 1) ||
         !attempt || !sameReceipt(attempt, receipt) || attempt.attemptId !== b.attemptId || attempt.evidence?.effect !== "unknown" ||
-        r.tool.id !== b.tool.id || r.tool.version !== b.tool.version || r.idempotencyKey !== b.operationKey ||
+        attempt.evidence.code === "output-withheld" || r.tool.id !== b.tool.id || r.tool.version !== b.tool.version || r.idempotencyKey !== b.operationKey ||
         r.argumentsHash !== b.argumentHash || r.connectorId !== b.connectorId || r.resource?.id !== b.projectId ||
         r.simulationGeneration !== b.generation || r.executionId !== b.executionId || r.workspaceId !== b.workspaceId ||
         r.organisationId !== b.organisationId || r.checkpointId !== this.deps.checkpointHead(authority.scope,r.occurrence.namespace)) return false;

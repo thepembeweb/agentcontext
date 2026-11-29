@@ -1,3 +1,4 @@
+import { investigationMessages } from "@agentcontext/domain";
 import { canonicalJson, type ModelJson, type ModelMessage, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { InvestigationInputDto, InvestigationReportDto, PublishedSearchOutputDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
@@ -5,7 +6,7 @@ import { LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, Lambda
 import type { RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import type { ToolGateway } from "@agentcontext/ports/execution";
 import type { GraphRun } from "./checkpoint-saver";
-import { investigationContext, investigationMessages } from "./investigation-plan";
+import { investigationContext } from "./investigation-plan";
 import { verifiedToolEvidence } from "./verified-evidence";
 
 const invalid = (): never => { throw new GraphExecutionError("INVALID_GRAPH_STATE"); };

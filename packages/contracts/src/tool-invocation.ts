@@ -6,8 +6,8 @@ import {
   type ToolOutcomeEvidence
 } from "@agentcontext/domain/execution";
 import { VersionedReferenceDto } from "./agent-composition";
-import { CheckpointJsonDto, CheckpointNamespaceDto, ToolAttemptIdDto, ToolInvocationIdDto } from "./execution-recovery";
-import { ModelCallIdDto, ModelJsonObjectDto } from "./model-gateway";
+import { CheckpointNamespaceDto, ToolAttemptIdDto, ToolInvocationIdDto } from "./execution-recovery";
+import { ModelCallIdDto, ToolArgumentsDto } from "./model-gateway";
 
 const id = z.string().min(1).max(128);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -23,8 +23,7 @@ const inputFields = {
   proposal: z.object({ modelCallId: ModelCallIdDto, proposalId: ModelCallIdDto }).strict().optional(),
   resource: resourceTuple.extend({ members: members.optional() }).optional()
 };
-export const ToolArgumentsDto = ModelJsonObjectDto.refine((value) =>
-  CheckpointJsonDto.safeParse(value).success && JSON.stringify(value).length <= 65_536);
+export { ToolArgumentsDto } from "./model-gateway";
 export const ToolInvocationInputDto = z.object({
   ...inputFields,
   arguments: ToolArgumentsDto
@@ -37,7 +36,7 @@ const knownNoEffect = z.object({
 const knownFailure = z.object({
   effect: z.literal("completed-failure"), code: z.enum(["transient", "rejected"]), externalRef
 }).strict();
-const unknown = z.object({ effect: z.literal("unknown"), code: z.enum(["timeout", "cancelled", "unobserved"]), externalRef }).strict();
+const unknown = z.object({ effect: z.literal("unknown"), code: z.enum(["timeout", "cancelled", "unobserved", "output-withheld"]), externalRef }).strict();
 const completed = z.object({ effect: z.literal("completed"), externalRef }).strict();
 
 export const ToolOutcomeEvidenceDto = z.discriminatedUnion("effect", [completed, knownNoEffect, knownFailure, unknown]) satisfies z.ZodType<ToolOutcomeEvidence>;

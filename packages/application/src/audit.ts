@@ -140,6 +140,9 @@ export class AuditService {
     if (input.metadata?.reasonCode !== undefined) {
       if (!/^[A-Z_]{1,64}$/.test(input.metadata.reasonCode)) throw new Error("Invalid audit reason code");
       metadata.reasonCode = input.metadata.reasonCode;
+      if (["TOOL_PAYLOAD_BLOCKED", "OUTPUT_WITHHELD", "UNTRUSTED_INSTRUCTION_FLAGGED"].includes(input.metadata.reasonCode)) {
+        metadata.guardrailVersion = 1;
+      }
     }
     for (const key of ["previousOrganisationRole", "organisationRole"] as const) {
       const value = input.metadata?.[key];

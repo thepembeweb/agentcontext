@@ -1,4 +1,4 @@
-import { canonicalJson, sha256, type ToolDefinition } from "@agentcontext/domain";
+import { eligibleToolPayload, canonicalJson, sha256, type ToolDefinition } from "@agentcontext/domain";
 import {
   toolArgumentsHashAlgorithm, toolOperationKey, type ToolOccurrence, type ExecutionLease, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt,
   type ToolInvocationInput, type ToolInvocationIntent, type ToolOutcomeEvidence
@@ -58,6 +58,7 @@ export function executionToolLedger(deps: {
     const parsed = codecs.intentInput.safeParse(raw);
     if (!parsed.success) return "invalid";
     const input = parsed.data;
+    if (!eligibleToolPayload(input.tool, input.arguments)) return "invalid";
     const canonicalArguments = canonicalJson(input.arguments);
     const snapshot = execution.compositionSnapshot;
     const binding = snapshot.tools.find(({ tool }) => tool.id === input.tool.id && tool.version === input.tool.version);

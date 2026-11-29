@@ -1,29 +1,11 @@
 import {
-  type LambdaWindow, type ModelJson, type ModelMessage, type ModelToolCall, type RequestedExecutionLimits, type VersionedReference
+  type LambdaWindow, type ModelJson, type ModelMessage, type ModelToolCall, type VersionedReference
 } from "@agentcontext/domain";
-import { InvestigationInputDto, PublishedSearchInputDto, type InvestigationInput, type InvestigationReport } from "@agentcontext/contracts/investigation";
+import { InvestigationInputDto, PublishedSearchInputDto, type InvestigationInput } from "@agentcontext/contracts/investigation";
 import { LambdaConfigInputDto, LambdaListInputDto, LambdaListOutputDto, LambdaLogsInputDto, LambdaMetricsV2InputDto } from "@agentcontext/contracts/lambda-tools";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
-import { investigationWindows } from "./investigation-window";
+import { investigationObjective, investigationWindows } from "@agentcontext/domain";
 
-export function investigationMessages(input: InvestigationInput, observedAt: string, limits: RequestedExecutionLimits): { role: "system" | "user"; text: string }[] {
-  const { question, ...scope } = input;
-  const objective = interpret(question);
-  const observation = investigationWindows(input, observedAt, objective === "duration");
-  return [{ role: "system", text: JSON.stringify({ scope, observedAt, objective, observation,
-    maxTools: limits.maxToolInvocations, maxSteps: limits.maxSteps }) },
-  { role: "user", text: question }];
-}
-function interpret(question: string): InvestigationReport["objective"] {
-  if (/runbook|published|knowledge/i.test(question)) return "knowledge";
-  if (/last modifi(?:ed|cation)|(?:current|configured) reserved concurrency/i.test(question) && !/throttl/i.test(question)) return "configuration";
-  if (/throttl|concurren/i.test(question)) return "throttling";
-  if (/error|fail|application timeout/i.test(question)) return "errors";
-  if (/duration|slower|latency|initializ|cold start/i.test(question)) return "duration";
-  if (/config|memory|runtime/i.test(question)) return "configuration";
-  if (/telemetry|sufficien|additional evidence|overview/i.test(question)) return "telemetry";
-  return "unsupported";
-}
 const hasWord = (sentence: string, word: string) => sentence.toLowerCase().split(/[^a-z0-9_-]+/u).includes(word.toLowerCase());
 export function assessTarget(input: InvestigationInput, inventory: ReturnType<typeof LambdaListOutputDto.parse> | null) {
   const arns = input.question.match(/arn:[^\s,?!]+/gu) ?? [];
@@ -43,7 +25,7 @@ function initialContext(messages: readonly ModelMessage[]) {
     scope: Omit<InvestigationInput, "question">; observedAt: string; maxTools: number; maxSteps: number
   };
   const input = InvestigationInputDto.parse({ ...scope, question: question.text });
-  const objective = interpret(input.question);
+  const objective = investigationObjective(input.question);
   const window = investigationWindows(input, observedAt, objective === "duration");
   return { input, observedAt, maxTools, maxSteps, objective, ...window, ...assessTarget(input, null),
     evidenceIds: new Map<string, string>(), values: new Map<string, ModelJson>() };

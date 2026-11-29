@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@agentcontext/api-client";
 import type { RunPage, RunSummary } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
@@ -21,6 +22,7 @@ export function RunInspector({
   mode: "mock" | "simulated";
 }) {
   const first = useRef(initial).current;
+  const queries = useQueryClient();
   const initialTrace = { run: first, sequence: 0, events: [], truncated: false };
   const [trace, setTrace] = useState<RunTrace>(initialTrace),
     latest = useRef<RunTrace>(initialTrace);
@@ -56,6 +58,7 @@ export function RunInspector({
       latest.current = initialTrace;
       setTrace(latest.current);
       setConnection("Access unavailable");
+      void queries.invalidateQueries({ queryKey: ["profile-detail", ws, first.agentProfileId] });
     };
     const contentFailure = (error: unknown) => {
       if (denied(error)) {
@@ -163,7 +166,7 @@ export function RunInspector({
       clearTimeout(refreshTimer);
       window.removeEventListener("focus", focus);
     };
-  }, [client, ws, first, mode, paused, epoch]);
+  }, [client, ws, first, mode, paused, epoch, queries]);
   const restricted = connection === "Access unavailable";
   async function cancel() {
     const current = session.current;
@@ -211,6 +214,8 @@ export function RunInspector({
           <p role="alert">
             Execution failed · {run.failureCode}. {run.kind === "jiraTask" && run.failureCode === "TOOL_OUTCOME_UNKNOWN" ?
               "The synthetic Jira effect could not be confirmed. Review the original operation before proposing another Task." :
+              run.failureCode === "OUTPUT_WITHHELD" ? "Protected output was withheld." :
+              run.failureCode === "TOOL_PAYLOAD_BLOCKED" ? "The proposed tool operation was blocked before issue." :
               run.failureCode === "WRITE_CONFIRMED_ABSENT" ? "Simulated Jira confirmed that the original operation created no Task." :
               "Review current configuration and access before starting again."}
           </p>

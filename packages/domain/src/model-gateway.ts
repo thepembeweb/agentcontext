@@ -92,7 +92,7 @@ export type ModelUsageTotal = Omit<ModelUsage, "provenance"> & { readonly proven
 export const ProviderFailureCodes = ["rate_limited", "transient_provider_failure", "permanent_provider_failure", "provider_unavailable"] as const;
 export const ModelFailureCodes = [
   ...ProviderFailureCodes, "invalid_request", "unsupported_model_configuration", "invalid_provider_response",
-  "invalid_structured_output", "timeout", "cancelled", "budget_exhausted", "usage_unavailable", "usage_overflow"
+  "invalid_structured_output", "output_withheld", "tool_payload_blocked", "timeout", "cancelled", "budget_exhausted", "usage_unavailable", "usage_overflow"
 ] as const;
 export type ModelFailureCode = (typeof ModelFailureCodes)[number];
 

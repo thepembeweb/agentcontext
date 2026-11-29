@@ -1,4 +1,4 @@
-import { isJiraCreate, sameWriteOperation, type ConsumedWriteOperation, type WriteActivity, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
+import { toolPayloadDecision, guardrailLimits, inspectJson, safeContent, isJiraCreate, sameWriteOperation, type ConsumedWriteOperation, type WriteActivity, type WriteOperationBinding, type WriteObservation } from "@agentcontext/domain";
 import { ApprovalConsumptionCommittedError, canonicalJson, sha256, type ToolPolicyDecision, type ModelJson, type ModelJsonObject, type ToolDefinition, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError, maxInventoryScope, sameToolAttemptReceipt, toolResourceKey, type ExecutionRecord, type ToolAttemptOutcome, type ToolAttemptReceipt, type ToolOutcomeEvidence } from "@agentcontext/domain/execution";
 import { ToolGatewayError, type ToolRejection } from "@agentcontext/domain/tool-gateway";
@@ -19,6 +19,12 @@ type WriteDiagnostic = "WRITE_BINDING_UNAVAILABLE" | "WRITE_BINDING_CONFLICT" | 
 
 function toolResourceKeyOrNull(resource: ToolResource | undefined) {
   return resource ? JSON.stringify([toolResourceKey(resource), resource.members?.map(toolResourceKey)]) : null;
+}
+
+function checkPayload(tool: VersionedReference, args: ModelJsonObject) {
+  const decision = toolPayloadDecision(tool, args);
+  if (decision === "invalid" || decision === "limit") throw new ToolGatewayError("INVALID_ARGUMENTS");
+  if (decision !== "allow") throw new ToolGatewayError("TOOL_PAYLOAD_BLOCKED");
 }
 
 function freezeJson(value: ModelJson): void {
@@ -63,6 +69,7 @@ export class ProtectedToolGateway implements ToolGateway {
     if (!bounded || !bounded.success || canonicalJson(bounded.data) !== canonicalJson(args)) throw new ToolGatewayError("INVALID_ARGUMENTS");
   }
   async selectResource(context: ToolGatewayContext, tool: VersionedReference, args: ModelJsonObject): Promise<ToolResource | undefined> {
+    checkPayload(tool, args);
     const execution = this.deps.execution(context.access);
     if (this.deps.registry.isInternal(tool)) {
       const op = this.deps.registry.internal(this.definition(tool));
@@ -164,6 +171,7 @@ export class ProtectedToolGateway implements ToolGateway {
   }
   /** Trusted worker entry. Reconstruct the operation from canonical arguments and the registered selection. */
   private async verifyProposal(access: ExecutionGraphAccess, intent: import("@agentcontext/domain/execution").ToolInvocationRecord, input: ModelJsonObject) {
+    checkPayload(intent.tool, input);
     const parsed = this.deps.codecs.args.safeParse(input);
     if (!parsed.success) throw new ToolGatewayError("INVALID_ARGUMENTS");
     const args = structuredClone(parsed.data);
@@ -235,6 +243,7 @@ export class ProtectedToolGateway implements ToolGateway {
     let stage: PolicyAuditStage = "preparation";
     let decision: ToolPolicyDecision | undefined;
     try {
+      checkPayload(request.tool, request.arguments);
       const checked = this.deps.codecs.args.safeParse(request.arguments);
       if (!checked.success) throw new ToolGatewayError("INVALID_ARGUMENTS");
       const args = structuredClone(checked.data);
@@ -308,6 +317,7 @@ export class ProtectedToolGateway implements ToolGateway {
       const raw = await timer.run(async () => {
         let response: Promise<unknown> | undefined;
         const claimAndIssue = () => {
+          checkPayload(tool, args);
           const timeoutMs = verify("issue");
           if (!this.deps.results.claim(e, receipt)) throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
           issued = true;
@@ -335,8 +345,11 @@ export class ProtectedToolGateway implements ToolGateway {
       if (write) void this.audit(e, "tool:result", "success", request.tool, "WRITE_RESPONSE_OBSERVED", receipt, "publication").catch(() => {});
       stage = "publication";
       decision = undefined;
+      const rawDecision = inspectJson(raw, guardrailLimits.providerBytes, { content: write });
+      if (rawDecision === "sensitive") throw new ToolGatewayError("OUTPUT_WITHHELD");
+      if (rawDecision === "invalid" || rawDecision === "limit") throw new ToolGatewayError("INVALID_OUTPUT");
       const bounded = this.deps.codecs.bounded.safeParse(raw);
-      if (!bounded.success || JSON.stringify(raw).length > 65_536) throw new ToolGatewayError("INVALID_OUTPUT");
+      if (!bounded.success) throw new ToolGatewayError("INVALID_OUTPUT");
       const decoded = (internal?.output ?? external!.entry.rawOutput).safeParse(bounded.data);
       if (!decoded.success) throw new ToolGatewayError("INVALID_OUTPUT");
       if (external?.adapter.kind === "write") {
@@ -347,13 +360,15 @@ export class ProtectedToolGateway implements ToolGateway {
       const projected = internal ? decoded : external!.output.safeParse(external!.entry.project(decoded.data, adapterRequest!));
       const value = projected.success && this.deps.codecs.bounded.safeParse(projected.data);
       if (!value || !value.success) throw new ToolGatewayError("INVALID_OUTPUT");
+      const projection = inspectJson(value.data, guardrailLimits.providerBytes, { content: true });
+      if (projection !== "allow" && projection !== "instruction-like") throw new ToolGatewayError("OUTPUT_WITHHELD");
       const publication = await timer.run(() => this.authority(e, def, false, revision));
       if (resource) publication.resolve(resource);
       for (const member of resource?.members ?? []) publication.resolve(member);
       if (approvalId) evidenceCurrent = await this.deps.approvals().evidence(e, receipt.invocationId, receipt.attemptId, approvalId);
       verify("publication", publication);
       const contentCurrent = internal && await timer.run(() => internal.authorise(e, value.data, false));
-      await timer.run(() => this.audit(e, "tool:result", "success", tool, "VALIDATED", receipt, "publication", decision));
+      await timer.run(() => this.audit(e, "tool:result", "success", tool, projection === "instruction-like" ? "UNTRUSTED_INSTRUCTION_FLAGGED" : "VALIDATED", receipt, "publication", decision));
       if (contentCurrent && !contentCurrent(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
       verify("publication", publication);
       const ref = "tool:" + receipt.attemptId;
@@ -376,7 +391,7 @@ export class ProtectedToolGateway implements ToolGateway {
       // Keep observed completion separate from the interrupted attempt's publishable outcome.
       if (!write && interrupted && adapterReturned && !responseAccepted) await context.retainLate(receipt, { effect: "completed" });
       const evidence: ToolAttemptOutcome = write && (issued || failure instanceof ApprovalConsumptionCommittedError) ?
-        { effect: "unknown", code: reason === "TOOL_CANCELLED" ? "cancelled" : reason === "TOOL_TIMEOUT" ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
+        { effect: "unknown", code: reason === "OUTPUT_WITHHELD" ? "output-withheld" : reason === "TOOL_CANCELLED" ? "cancelled" : reason === "TOOL_TIMEOUT" ? "timeout" : "unobserved" } : responseAccepted ? { effect: "completed-failure", code: "rejected" } :
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
       if (writeBinding && evidence.effect === "unknown") {
@@ -499,7 +514,7 @@ export class ProtectedToolGateway implements ToolGateway {
       {effect:"not-executed",code:"rejected",externalRef:b.operationKey},()=>{});
     const validated = executable.output.safeParse({issue:observation.effect.issue,reconciled:true});
     const value = validated.success && this.deps.codecs.bounded.safeParse(validated.data);
-    if (!value || !value.success) return false;
+    if (!value || !value.success || !safeContent(value.data, guardrailLimits.providerBytes)) return false;
     const resultRef = "tool:" + b.attemptId;
     const prior = this.deps.results.get(e,invocationId,resultRef);
     if (prior) {
@@ -524,6 +539,7 @@ export class ProtectedToolGateway implements ToolGateway {
     let decision: ToolPolicyDecision | undefined;
     try {
       const refresh = async () => {
+        if (!safeContent(record.value, guardrailLimits.providerBytes)) throw new ToolGatewayError("OUTPUT_WITHHELD");
         const revision = this.deps.catalog.toolAccessRevision();
         const def = this.definition(record.tool);
         const internal = this.deps.registry.internal(def);

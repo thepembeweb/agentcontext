@@ -1,3 +1,4 @@
+import { guardrailLimits, inspectJson, inspectText, safeContent } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
 import { cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
@@ -69,6 +70,8 @@ interface ExecutionServiceDependencies {
   readonly agents: AgentReader;
   readonly authorisation: AuthorisationService;
   readonly authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
+  readonly trustedModelText: (execution: ExecutionRecord, input: unknown) => readonly string[] | null;
+  readonly safeCheckpointModelContent: (checkpoint: ExecutionCheckpoint, trustedText: readonly string[]) => boolean;
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
@@ -95,6 +98,8 @@ export class ExecutionService {
 
   async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
+    const admissionDecision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
+    if (admissionDecision !== "allow" && admissionDecision !== "instruction-like") throw new PlatformInvalidInputError("Invalid execution creation request");
     const parsed = this.deps.codecs.create.safeParse(input);
     if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
     const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
@@ -197,7 +202,8 @@ export class ExecutionService {
       resourceId: execution.id,
       outcome: "success",
       requestId: actor.requestId,
-      metadata: { executionStatus: "queued", correlationId: execution.correlationId }
+      metadata: { executionStatus: "queued", correlationId: execution.correlationId,
+        ...(admissionDecision === "instruction-like" && { reasonCode: "UNTRUSTED_INSTRUCTION_FLAGGED" }) }
     });
     await this.publish(execution);
     return execution;
@@ -272,7 +278,7 @@ export class ExecutionService {
   async question(actor:RequestActor,ws:string,id:string,session:()=>boolean) {
     const execution=await this.owned(actor,ws,id), current=await this.contentGuard(actor,execution);
     const value=this.deps.repository.protectedQuestion(execution,time=>session() && current(time));
-    if(!value) throw new ExecutionNotFoundError();
+    if(!value || !safeContent(value, guardrailLimits.admissionBytes)) throw new ExecutionNotFoundError();
     return value;
   }
 
@@ -299,7 +305,9 @@ export class ExecutionService {
     if ((expected && this.deps.protectedInputKind?.(execution.compositionSnapshot) !== expected) || execution.principalId !== actor.principalId || execution.status !== "succeeded") throw new ExecutionNotFoundError();
     const current=await this.contentGuard(actor,execution);
     const value = this.deps.repository.protectedResult(execution,time=>session() && current(time));
-    if (!value) throw new ExecutionNotFoundError();
+    const input = this.deps.repository.protectedQuestion(execution, time => session() && current(time));
+    const trusted = this.deps.trustedModelText(execution, input);
+    if (!value || !trusted || !safeContent(value, guardrailLimits.checkpointBytes, trusted)) throw new ExecutionNotFoundError();
     return {data:value,current};
   }
 
@@ -334,6 +342,7 @@ export class ExecutionService {
       const decoded = this.deps.codecs.checkpoint.safeParse(item);
       if (!decoded.success) throw new Error("Invalid execution checkpoint");
       const checkpoint = decoded.data;
+      if (!safeContent([checkpoint.state, checkpoint.pendingWrites], guardrailLimits.checkpointBytes)) throw new ExecutionNotFoundError();
       if (checkpoint.executionId !== executionId || checkpoint.threadId !== executionId || checkpoint.namespace !== parsed.data ||
           checkpoint.workspaceId !== workspaceId || checkpoint.organisationId !== execution.organisationId ||
           checkpoint.simulationGeneration !== execution.simulationGeneration) throw new ExecutionNotFoundError();
@@ -351,12 +360,12 @@ export class ExecutionService {
       ? await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "agent:execute",
         resource: { type: "agent", id: execution.agentProfileId, workspaceId } }) : undefined;
     const skillAccess = await this.disclosureProof(access, actor, execution);
-    const now = this.deps.clock.now().getTime();
-    if (execution.simulationGeneration !== this.deps.simulationGeneration() || !access.decision.allowed ||
-        (execute && (!execute.decision.allowed || !this.deps.authorisationCurrent(execute, now))) ||
-        !this.skillAccessCurrent(execution, skillAccess, now) || !this.deps.protectedContentCurrent(execution, now)) {
-      throw new ExecutionNotFoundError();
-    }
+    const currentAccess = (time = this.deps.clock.now().getTime()) => execution.simulationGeneration === this.deps.simulationGeneration() &&
+      access.decision.allowed && (!execute || (execute.decision.allowed && this.deps.authorisationCurrent(execute, time))) &&
+      this.skillAccessCurrent(execution, skillAccess, time) && this.deps.protectedContentCurrent(execution, time);
+    if (!currentAccess()) throw new ExecutionNotFoundError();
+    const trusted = this.deps.trustedModelText(execution, this.deps.repository.protectedQuestion(execution, currentAccess));
+    if (!trusted || !checkpoints.every(cp => this.deps.safeCheckpointModelContent(cp, trusted)) || !currentAccess()) throw new ExecutionNotFoundError();
     return checkpoints;
   }
 
@@ -460,6 +469,9 @@ export class ExecutionService {
     const parsed = this.deps.codecs.record.safeParse(value);
     if (!parsed.success) throw new Error("Invalid execution record");
     const record = parsed.data;
+    if (record.terminalOutcome?.status === "succeeded" && inspectText(record.terminalOutcome.summary) === "sensitive") {
+      return { ...record, terminalOutcome: { status: "succeeded", summary: "Execution summary withheld." } };
+    }
     // Legacy generic graphs could put model text in publicly readable lifecycle summaries.
     // Preserve the immutable record and expose only a status message on this metadata surface.
     if (record.terminalOutcome?.status === "succeeded" && record.compositionSnapshot.skills.length &&

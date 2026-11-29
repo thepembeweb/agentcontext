@@ -537,3 +537,110 @@ describe("M3.6 compiled graph through the execution worker", () => {
     } finally { release.open(); await work; }
   });
 });
+
+it("rejects the entire two-call proposal against a one-invocation allowance", async () => {
+  const f = await fixture({ first: "multiple-tools", limits: { maxToolInvocations: 1 } });
+  await f.process();
+  expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "TOOL_BUDGET_EXHAUSTED" }, budget: { tokens: { consumed: 10 } } });
+  expect(f.requests).toHaveLength(1);
+  expect(f.adapter.dispatchCount).toBe(0);
+  expect(await f.state.executionRepository.toolInvocations.listInvocations(f.scope)).toEqual([]);
+});
+
+it.each([{ maxTotalTokens: 1 }, { maxCostUsdMicros: 1 }])("stops at the exposure check before a provider or tool call for %j", async limits => {
+  const provider = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  try {
+    const f = await fixture({ limits });
+    await f.process();
+    expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "MODEL_BUDGET_EXHAUSTED" },
+      budget: { tokens: { consumed: 0 }, costUsdMicros: { consumed: 0 } } });
+    expect(provider).not.toHaveBeenCalled();
+    expect(f.adapter.dispatchCount).toBe(0);
+  } finally { provider.mockRestore(); }
+});
+
+it("settles a withheld model response once across worker replacement without retaining its text", async () => {
+  const provider = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  const entered = latch(), release = latch();
+  let pause = true;
+  try {
+    const f = await fixture({ script: () => ({ kind: "text", text: "AC_CANARY_GENERATED" }), barrier: async stage => {
+      if (pause && stage === "after-model-commit") { pause = false; entered.open(); await release.wait; }
+    } });
+    const running = f.process();
+    await Promise.race([entered.wait, running.then(() => { throw Error("Missing model commit"); })]);
+    f.expire();
+    await f.replace();
+    release.open();
+    await running;
+    expect(await f.inspect()).toMatchObject({ terminalOutcome: { code: "OUTPUT_WITHHELD" },
+      budget: { revision: 2, tokens: { consumed: 10 }, costUsdMicros: { consumed: 9 } } });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(f.adapter.dispatchCount).toBe(0);
+    expect(JSON.stringify([await f.inspect(), await f.history(), await f.state.identity.audit.listByOrganisation(owner.organisationId)]))
+      .not.toContain("AC_CANARY_GENERATED");
+  } finally { release.open(); provider.mockRestore(); }
+});
+
+it.each(["structured", "proposal"] as const)("withholds an older settled %s carrying a pinned instruction during native recovery", async kind => {
+  const entered = latch(), release = latch();
+  const f = await fixture({ first: "single-tool", barrier: async stage => {
+    if (stage === "after-model-commit") { entered.open(); await release.wait; }
+  } });
+  const provider = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
+  const work = f.process();
+  try {
+    await Promise.race([entered.wait, work.then(() => { throw Error("Missing settled model call"); })]);
+    const request = f.requests[0]!;
+    const skill = await f.state.compositionRepository.findSkill(f.record.compositionSnapshot.skills[0]!);
+    const instructions = skill!.instructions;
+    const key = JSON.stringify([f.record.id, f.record.simulationGeneration, request.modelCallId]);
+    const history = f.state.executionRepository["modelOutcomes"];
+    const original = history.get(key)!;
+    expect(original.fingerprint).toBe(await sha256(canonicalJson(CheckpointJsonDto.parse(JSON.parse(JSON.stringify(request))))));
+    const outcome = original.result.outcome;
+    if (outcome.kind !== "tool-calls") throw Error("Expected the original settled proposal");
+    // Load a pre-guardrail record into the durable fixture; retain its real identity, fingerprint, attempts and usage.
+    const legacy = { ...original, result: { ...original.result, outcome: kind === "proposal"
+      ? { ...outcome, text: instructions } : { kind: "structured" as const, schema: {id:"fixture", version:1}, value: {note: instructions} } } };
+    history.set(key, structuredClone(legacy));
+    const budget = (await f.inspect())!.budget;
+    f.expire(); await f.replace();
+    expect(await f.inspect()).toMatchObject({ workerAttempts: 2, terminalOutcome: {code:kind === "proposal" ? "TOOL_PAYLOAD_BLOCKED" : "OUTPUT_WITHHELD"}, budget });
+    expect(budget).toMatchObject({ revision:2, tokens:{consumed:10}, costUsdMicros:{consumed:9} });
+    expect(history.get(key)).toEqual(legacy);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(f.requests).toHaveLength(1);
+    expect(f.adapter.dispatchCount).toBe(0);
+    expect(await f.state.executionRepository.toolInvocations.listInvocations(f.scope)).toEqual([]);
+    expect(f.state.executionRepository.waitingApprovals()).toEqual([]);
+    expect(JSON.stringify([(await f.inspect())?.terminalOutcome, await f.state.identity.audit.listByOrganisation(owner.organisationId)]))
+      .not.toContain(instructions);
+  } finally { release.open(); await work; provider.mockRestore(); }
+});
+
+it("rejects a protected instruction in an older proposal checkpoint before the replacement can create an intent", async () => {
+  const reached = latch(), release = latch();
+  let once = true;
+  const f = await fixture({first:"single-tool", barrier:async point => {
+    if (once && point === "after-proposal-checkpoint") { once = false; reached.open(); await release.wait; }
+  }});
+  const work = f.process();
+  try {
+    await Promise.race([reached.wait, work.then(() => {throw Error("Missing native proposal checkpoint");})]);
+    const stored = f.state.executionRepository["checkpoints"].get(f.record.id)!.get("")!.history.at(-1)!;
+    const native = NativeGraphEnvelopeDto.parse(stored.state);
+    const state = RuntimeGraphStateDto.parse(native.checkpoint.channel_values.data);
+    const skill = await f.state.compositionRepository.findSkill(f.record.compositionSnapshot.skills[0]!);
+    if (state.outcome?.kind !== "tool-calls") throw Error("Expected committed native proposal");
+    const protectedProposal = {...state.outcome, text:skill!.instructions};
+    native.checkpoint.channel_values.data = CheckpointJsonDto.parse({...state,outcome:protectedProposal});
+    Object.assign(stored,{state:native});
+    await expect(f.state.executionService.listCheckpoints(owner,workspace,f.record.id)).rejects.toThrow("Execution not found");
+    f.expire(); await f.replace();
+    expect(await f.inspect()).toMatchObject({terminalOutcome:{code:"TOOL_PAYLOAD_BLOCKED"},budget:{revision:2,tokens:{consumed:10},costUsdMicros:{consumed:9}}});
+    expect(f.requests).toHaveLength(1);
+    expect(f.adapter.dispatchCount).toBe(0);
+    expect(await f.state.executionRepository.toolInvocations.listInvocations(f.scope)).toEqual([]);
+  } finally { release.open(); await work; }
+});

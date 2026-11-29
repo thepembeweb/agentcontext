@@ -1,9 +1,10 @@
+import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
 import { KnowledgeCitationDto, RetrievalInput, RetrievalResultDto } from "./knowledge-resources";
 import { VersionedReferenceDto } from "./agent-composition";
 import { ToolInvocationResultLinkDto } from "./execution-recovery";
 
-export const KnowledgeQuestionDto = z.object({ question: z.string().trim().min(1).max(1200) }).strict();
+export const KnowledgeQuestionDto = z.object({ question: GuardedQuestionDto }).strict();
 export const KnowledgeDecisionDto = z.object({ action: z.literal("answer") }).strict();
 export const KnowledgeSearchDto = z.object({
   query: z.string().trim().min(1).max(240), strategy: RetrievalInput.shape.strategy.removeDefault(),

@@ -1,5 +1,5 @@
 import type { ModelGateway } from "@agentcontext/ports";
-import { canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
+import { modelOutputBlock, canonicalJson, sha256, type ModelRequest, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { ModelRequestDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
@@ -12,8 +12,13 @@ async function requestFingerprint(request: ModelRequest): Promise<string> {
   return sha256(canonicalJson(bounded.data));
 }
 
+export function requireSafeModelOutcome(outcome: Parameters<typeof modelOutputBlock>[0], trustedText: readonly string[]) {
+  const blocked = modelOutputBlock(outcome, trustedText);
+  if (blocked) throw new GraphExecutionError(blocked === "tool_payload_blocked" ? "TOOL_PAYLOAD_BLOCKED" : "OUTPUT_WITHHELD");
+}
+
 export async function runModelNode(run: GraphRun, model: ModelGateway, state: RuntimeGraphState,
-  tools: readonly VersionedReference[], barrier?: GraphBarrier) {
+  tools: readonly VersionedReference[], trustedSystemMessages: readonly string[], barrier?: GraphBarrier) {
   const { execution } = run;
   const turn = state.turn + 1;
   const modelCallId = "turn-" + turn;
@@ -43,7 +48,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
     result = await model.invoke(request.data, {
-      policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
+      trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
       executionDeadlineMs: deadlineMs, signal: run.signal,
       dispatchGuard: async () => {
         try {
@@ -64,6 +69,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       const serialised: unknown = JSON.parse(JSON.stringify(decoded.data));
       if (!CheckpointJsonDto.safeParse(serialised).success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       const persisted = ModelResultDto.parse(serialised);
+      const blocked = modelOutputBlock(persisted.outcome, trustedSystemMessages);
+      if (blocked) persisted.outcome = { kind: "failure", code: blocked };
       (await run.graphAccess()).completeModel(modelCallId, fingerprint, persisted);
       result = persisted;
     } catch (error) {
@@ -74,6 +81,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     await barrier?.("after-model-commit");
   }
   const outcome = ModelResultDto.parse(result).outcome;
+  requireSafeModelOutcome(outcome, trustedSystemMessages);
   const messages = [...state.messages];
   if (outcome.kind === "tool-calls") messages.push({ role: "assistant", toolCalls: outcome.calls,
     ...(outcome.text ? { text: outcome.text } : {}) });

@@ -1,3 +1,4 @@
+import { eligibleToolPayload } from "@agentcontext/domain";
 import { isJiraCreate, jiraCreate, approvalDescriptions, ApprovalConsumptionCommittedError, defaultApprovalRule, effectiveApprovalStatus, WorkspaceRoles, type ApprovalBinding, type ApprovalCitation,
   type ApprovalWitnessState, type ConsumedWriteOperation, type HumanApproval, type ModelJsonObject } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -98,6 +99,7 @@ export class HumanApprovals implements RuntimeApprovals {
 
   private async operation(op: ApprovalSubject, operation: Pick<ApprovalBinding, "citation" | "preview">) {
     const { citation, preview } = operation;
+    if (preview.operation === "jira-create-issue@1" && !eligibleToolPayload(op.invocation.tool, preview.parameters)) throw conflict();
     const { execution: e, invocation: i } = op;
     if (!e.startedAt || e.cancellationRequestedAt || !["running","waiting-human"].includes(e.status) ||
         !["running","pending"].includes(i.status) || (i.effect !== "read-only" && !(isJiraCreate(i.tool) && i.effect === jiraCreate.effect))) throw conflict();
@@ -320,6 +322,8 @@ export class HumanApprovals implements RuntimeApprovals {
   }
   private async visible(actor: RequestActor, row: HumanApproval) {
     try {
+      const { preview, tool } = row.binding;
+      if (preview.operation === "jira-create-issue@1" && !eligibleToolPayload(tool, preview.parameters)) throw hidden();
       const op = this.subject(row);
       const authority = await this.requester(op, row.binding.citation);
       const isReviewer = actor.principalId !== row.binding.principalId;

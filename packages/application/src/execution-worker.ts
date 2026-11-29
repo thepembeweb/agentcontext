@@ -1,3 +1,4 @@
+import { fitsUtf8, guardrailLimits, inspectText } from "@agentcontext/domain";
 import type {
   ExecutionCheckpoint, ExecutionCheckpointInput, ExecutionFailureCode, ExecutionLease, ExecutionQueueMessage, ExecutionRecord,
   ExecutionTerminalOutcome, ModelCallAllowance
@@ -44,6 +45,8 @@ const failureMessages: Readonly<Record<ExecutionFailureCode, string>> = {
   GRAPH_RECOVERY_LIMIT: "The execution exhausted its graph recovery attempts.",
   MODEL_BUDGET_EXHAUSTED: "The execution model allowance is exhausted.",
   MODEL_OUTCOME_UNAVAILABLE: "The logical model outcome cannot be safely replayed.",
+  OUTPUT_WITHHELD: "Protected output was withheld.",
+  TOOL_PAYLOAD_BLOCKED: "The proposed tool operation was blocked.",
   MODEL_FAILURE: "The model could not complete the request.",
   MODEL_REFUSAL: "The model declined the request.",
   MODEL_INCOMPLETE: "The model returned an incomplete response.",
@@ -74,6 +77,7 @@ export function executionFailure<Code extends ExecutionFailureCode>(code: Code):
 }
 
 function sanitiseSummary(value: string | undefined): string {
+  if (value && (!fitsUtf8(value, guardrailLimits.providerBytes) || inspectText(value) === "sensitive")) return "Execution summary withheld.";
   const summary = [...(value ?? "Execution completed.")]
     .map((character) => {
       const codePoint = character.codePointAt(0);
@@ -105,7 +109,8 @@ export async function recordExecutionTransition(audit: AuditService, execution: 
     organisationId: execution.organisationId, workspaceId: execution.workspaceId, actorId: execution.principalId,
     action: "execution:transition", resourceType: "execution", resourceId: execution.id,
     outcome: execution.status === "failed" ? "failure" : "success", requestId: execution.correlationId,
-    metadata: { executionStatus: execution.status, correlationId: execution.correlationId }
+    metadata: { executionStatus: execution.status, correlationId: execution.correlationId,
+      ...(execution.terminalOutcome?.status === "failed" && { reasonCode: execution.terminalOutcome.code }) }
   });
 }
 

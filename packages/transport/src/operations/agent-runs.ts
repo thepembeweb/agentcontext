@@ -1,6 +1,6 @@
 import { apiContract } from "@agentcontext/contracts";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
-import { executionMutationActor, invalid, parseBody } from "../validation";
+import { executionMutationActor, invalid, parseBody, parseExecutionBody } from "../validation";
 
 type Dependencies = Pick<TransportDependencies, "investigationContext">;
 export async function prepareRunPage(request: TransportRequest, deps: Dependencies) {
@@ -25,7 +25,7 @@ export function runOperations(
       const context = await deps.investigationContext(),
         { actor: user, current } = await executionMutationActor(request, context.authentication);
       const params = apiContract.startAgentRun.pathParams.safeParse(request.params),
-        input = apiContract.startAgentRun.body.safeParse(parseBody(request.body));
+        input = apiContract.startAgentRun.body.safeParse(parseExecutionBody(request.body));
       if (!params.success || !input.success) return invalid();
       const admit = () => context.management.executionAdmission(user, params.data.id, input.data.agentProfileId);
       const record = await context.service.create(user, params.data.id, input.data, admit, current);
