@@ -6,6 +6,7 @@ export function governancePages(workspace: Workspace | undefined, orgOwner: bool
   const permissions = workspace?.access.permissions;
   const agent = workspace?.type === "agent" && workspace.status === "active" && workspace.access.canAccessResources;
   return {
+    "Trace Explorer": !!agent && !!permissions?.includes("agent:read"),
     "Tool Policies": !!agent && !!permissions?.includes("permission:manage"),
     "Approval Inbox": !!agent && !!permissions?.includes("workspace:read"),
     "Audit logs": orgOwner || !!permissions?.includes("audit:read")

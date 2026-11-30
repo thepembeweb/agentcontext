@@ -5,7 +5,7 @@ import { protectedPollMs, protectedReadAgeMs, useCurrentRead } from "./current-c
 import { Dialog, ErrorMessage } from "./ui";
 
 type Detail = Awaited<ReturnType<AgentContextApiClient["getHumanApproval"]>>;
-function Preview({ detail }: { detail: Detail }) {
+export function Preview({ detail }: { detail: Detail }) {
   const p = detail.preview, target = detail.target;
   const fields: [string, string | number][] = [];
   if (target.kind === "connector") {

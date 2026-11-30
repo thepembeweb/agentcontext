@@ -11,9 +11,19 @@ export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal
   const query = useQuery({ queryKey, enabled, gcTime: 0, retry: false, refetchInterval: protectedPollMs, refetchIntervalInBackground: true,
     queryFn: async ({ signal }) => {
       const deadline = performance.now() + protectedReadAgeMs;
-      const value = await read(signal);
-      if (signal.aborted || performance.now() >= deadline) throw new Error("Access must be refreshed.");
-      return { value, deadline };
+      const timeout = new AbortController();
+      const scoped = AbortSignal.any([signal, timeout.signal]);
+      const timer = window.setTimeout(() => timeout.abort(), protectedReadAgeMs);
+      try {
+        const expired = new Promise<never>((_, reject) => scoped.addEventListener("abort",
+          () => reject(new Error("Access must be refreshed.")), { once: true }));
+        const value = await Promise.race([read(scoped), expired]);
+        if (scoped.aborted || performance.now() >= deadline) throw new Error("Access must be refreshed.");
+        return { value, deadline };
+      } finally {
+        window.clearTimeout(timer);
+        timeout.abort();
+      }
     }
   });
   const [, tick] = useState(0);
