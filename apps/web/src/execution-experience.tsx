@@ -12,6 +12,7 @@ type Props = {
   ws: string;
   mode: "mock" | "simulated";
   history: boolean;
+  evaluate?: ((run:string)=>void) | undefined;
   explore: (run: string, after?: string) => void;
   profile?: string | undefined;
   manage: (id: string) => void;
@@ -182,7 +183,7 @@ function Composer({
     </form>
   );
 }
-export default function ExecutionExperience({ client, ws, mode, history, profile, manage, explore }: Props) {
+export default function ExecutionExperience({ client, ws, mode, history, profile, manage, explore, evaluate }: Props) {
   const [selected, select] = useState(profile ?? ""),
     [run, setRun] = useState<RunSummary | null>(null),
     [after, setAfter] = useState<string | undefined>();
@@ -313,6 +314,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
         </>
       )}
       {run && <button className="secondary" onClick={() => explore(run.id,after)}>Open execution in Trace Explorer</button>}
+      {run && evaluate && ["succeeded","failed","cancelled"].includes(run.status) && <button className="secondary" onClick={()=>evaluate(run.id)}>Open execution in Agent Evals</button>}
       {run && <RunInspector key={JSON.stringify([ws,run.simulationGeneration,run.id])} client={client} ws={ws} initial={run} mode={mode} />}
     </section>
   );

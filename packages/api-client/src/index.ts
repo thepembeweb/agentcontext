@@ -410,8 +410,8 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
-  async getProfileConfiguration(id: string, agentId: string) {
-    const response = await this.client.getProfileConfiguration({ params: { id, agentId } });
+  async getProfileConfiguration(id: string, agentId: string, signal?: AbortSignal) {
+    const response = await this.client.getProfileConfiguration({ params: { id, agentId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

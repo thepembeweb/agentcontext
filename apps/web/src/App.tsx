@@ -6,6 +6,7 @@ import { ErrorMessage } from "./ui";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 
+const AgentEvals = lazy(() => import("./agent-evals"));
 const TraceExplorer = lazy(() => import("./trace-explorer"));
 const ToolPolicies = lazy(() => import("./tool-policies"));
 const ApprovalInbox = lazy(() => import("./operation-review").then(m => ({ default: m.ApprovalInbox })));
@@ -48,12 +49,12 @@ const navigation = [
   { heading: "Platform", items: ["Overview"] },
   { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
   { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Executions", "Trace Explorer", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
-  { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Evaluations", "Audit logs", "Usage"] },
+  { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Agent Evals", "Audit logs", "Usage"] },
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Knowledge Evaluations", "Graph Explorer"]);
+  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -202,10 +203,11 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} catalog={()=>setActive("Agent Catalog")} />}
         {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active}/>}
-        {["My Agents","Executions"].includes(active) && (workspace?.type==="agent" && workspace.access.canAccessResources ? <ExecutionExperience key={workspace.id+active} client={client} ws={workspace.id} mode={runtimeMode} profile={launch?.ws===workspace.id?launch.id:undefined} history={active==="Executions"} explore={(run,after)=>{setRunLink({ws:workspace.id,id:run,after});setActive("Trace Explorer");}} manage={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}/>:<p>Select an accessible Agent Workspace.</p>)}
+        {["My Agents","Executions"].includes(active) && (workspace?.type==="agent" && workspace.access.canAccessResources ? <ExecutionExperience key={workspace.id+active} client={client} ws={workspace.id} mode={runtimeMode} profile={launch?.ws===workspace.id?launch.id:undefined} history={active==="Executions"} evaluate={pages["Agent Evals"] ? run=>{setRunLink({ws:workspace.id,id:run});setActive("Agent Evals");} : undefined} explore={(run,after)=>{setRunLink({ws:workspace.id,id:run,after});setActive("Trace Explorer");}} manage={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}/>:<p>Select an accessible Agent Workspace.</p>)}
         {active === "AWS connectors" && available(active) && <AgentConnectors key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} userId={currentUser.id} orgAdmin={currentUser.organisationRole==="organisation-owner"}/>}
         {active === "Governance" && <GovernanceOverview key={workspace?.id} client={client} user={currentUser} workspace={workspace} navigate={setActive} />}
         {!available(active) && <p>This page requires access in the selected workspace.</p>}
+        {active === "Agent Evals" && pages["Agent Evals"] && workspace && <AgentEvals key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink.id : undefined}/>}
         {active === "Trace Explorer" && pages["Trace Explorer"] && workspace && <TraceExplorer key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink : undefined}/>}
         {active === "Tool Policies" && pages["Tool Policies"] && workspace && <ToolPolicies key={workspace.id} client={client} ws={workspace.id}/>}
         {active === "Approval Inbox" && pages["Approval Inbox"] && workspace && <ApprovalInbox key={workspace.id} client={client} ws={workspace.id} audit={pages["Audit logs"]}/>}
