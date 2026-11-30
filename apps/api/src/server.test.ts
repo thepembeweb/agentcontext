@@ -638,6 +638,7 @@ for (const mode of ["mock", "simulated"] as const) {
 
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
+        "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
         "listWorkspaces", "createWorkspace", "getWorkspace", "updateWorkspace", "archiveWorkspace",

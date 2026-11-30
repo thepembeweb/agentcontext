@@ -198,6 +198,46 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return KnowledgeFreshnessResponse.parse(response.body).data;
   }
+  async listTriggers(id: string, signal?: AbortSignal) {
+    const response = await this.client.listTriggers({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getTriggerOptions(id: string, signal?: AbortSignal) {
+    const response = await this.client.getTriggerOptions({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createTrigger(id: string, body: z.infer<typeof apiContract.createTrigger.body>, signal?: AbortSignal) {
+    const response = await this.client.createTrigger({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getTrigger(id: string, triggerId: string, signal?: AbortSignal) {
+    const response = await this.client.getTrigger({ params: { id, triggerId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async versionTrigger(id: string, triggerId: string, body: z.infer<typeof apiContract.versionTrigger.body>, signal?: AbortSignal) {
+    const response = await this.client.versionTrigger({ params: { id, triggerId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async changeTriggerLifecycle(id: string, triggerId: string, body: z.infer<typeof apiContract.changeTriggerLifecycle.body>, signal?: AbortSignal) {
+    const response = await this.client.changeTriggerLifecycle({ params: { id, triggerId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listTriggerOccurrences(id: string, triggerId: string, signal?: AbortSignal) {
+    const response = await this.client.listTriggerOccurrences({ params: { id, triggerId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async simulateTriggerWebhook(id: string, triggerId: string, body: z.infer<typeof apiContract.simulateTriggerWebhook.body>, signal?: AbortSignal) {
+    const response = await this.client.simulateTriggerWebhook({ params: { id, triggerId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 202) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async listAgentDatasets(id: string, signal?: AbortSignal) {
     const response = await this.client.listAgentDatasets({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

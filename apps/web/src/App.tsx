@@ -6,6 +6,7 @@ import { ErrorMessage } from "./ui";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 
+const Triggers = lazy(() => import("./triggers"));
 const AgentEvals = lazy(() => import("./agent-evals"));
 const TraceExplorer = lazy(() => import("./trace-explorer"));
 const ToolPolicies = lazy(() => import("./tool-policies"));
@@ -54,7 +55,7 @@ const navigation = [
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer"]);
+  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -208,7 +209,10 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Governance" && <GovernanceOverview key={workspace?.id} client={client} user={currentUser} workspace={workspace} navigate={setActive} />}
         {!available(active) && <p>This page requires access in the selected workspace.</p>}
         {active === "Agent Evals" && pages["Agent Evals"] && workspace && <AgentEvals key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink.id : undefined} explore={id=>{setRunLink({ws:workspace.id,id});setActive("Trace Explorer");}}/>}
-        {active === "Trace Explorer" && pages["Trace Explorer"] && workspace && <TraceExplorer key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink : undefined}/>}
+        {active === "Triggers" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
+          <Triggers key={workspace.id} client={client} ws={workspace.id} openRun={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> :
+          <p>Select an accessible Agent Workspace.</p>)}
+        {active === "Trace Explorer" && pages["Trace Explorer"] && workspace && <TraceExplorer key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink : undefined}/>
         {active === "Tool Policies" && pages["Tool Policies"] && workspace && <ToolPolicies key={workspace.id} client={client} ws={workspace.id}/>}
         {active === "Approval Inbox" && pages["Approval Inbox"] && workspace && <ApprovalInbox key={workspace.id} client={client} ws={workspace.id} audit={pages["Audit logs"]}/>}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}

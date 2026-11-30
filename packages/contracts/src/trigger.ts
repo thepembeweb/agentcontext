@@ -24,4 +24,10 @@ export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerId
 export const OccurrenceDto = z.object({ id: TriggerIdDto, triggerId: TriggerIdDto, version: revision, dueAt: instant,
   status: z.enum(occurrenceStatuses), reason: z.enum(triggerReasons).nullable(), executionId: TriggerIdDto.nullable() }).strict();
 export const TriggerRevisionDto = z.object({ expectedRevision: revision, generation: revision }).strict();
-export const WebhookEventDto = z.object({ generation: revision, version: revision, eventId: TriggerIdDto }).strict();
+export const WebhookEventDto = z.object({ triggerId: TriggerIdDto, generation: revision, version: revision, eventId: TriggerIdDto }).strict();
+export const TriggerCreateDto = z.object({ generation: revision, input: TriggerInputDto }).strict();
+export const TriggerVersionInputDto = TriggerRevisionDto.extend({ input: TriggerInputDto });
+export const TriggerLifecycleDto = TriggerRevisionDto.extend({ action: z.enum(["pause", "resume", "cancel"]) });
+const option = TriggerInputDto.pick({ agentProfileId: true, agentProfileVersionId: true, selectionRevision: true, consentIds: true })
+  .extend({ resource: z.string().min(1).max(256), name: z.string().min(1).max(160) });
+export const TriggerOptionsDto = z.object({ generation: revision, choices: z.array(option).max(triggerLimits.definitions) }).strict();

@@ -38,7 +38,8 @@ export class TriggerService {
     if (input.schedule.kind === "once" && !due) throw new PlatformInvalidInputError("One-time triggers require a future instant");
     return due;
   }
-  async create(actor: RequestActor, ws: string, input: TriggerInput, caller: Caller) {
+  async create(actor: RequestActor, ws: string, input: TriggerInput, caller: Caller, generation = this.d.generation) {
+    if (generation !== this.d.generation) throw conflict();
     const pin = await this.d.auth.prepare(actor, ws, input, 1);
     const now = this.now().toISOString();
     const row: TriggerState = { definition: { id: this.d.ids.next("trigger") + "-g" + this.d.generation, workspaceId: ws,
@@ -67,7 +68,10 @@ export class TriggerService {
     }
     return { data: found.map(r => r.data), current: () => caller() && access() && found.every(r => r.current()) };
   }
-  options(actor: RequestActor, ws: string) { return this.d.auth.options(actor, ws); }
+  async options(actor: RequestActor, ws: string) {
+    const result = await this.d.auth.options(actor, ws);
+    return { data: { generation: this.d.generation, choices: result.data }, current: result.current };
+  }
   async history(actor: RequestActor, ws: string, id: string, caller: Caller) {
     const inspected = await this.inspect(actor, ws, id, caller);
     const rows = this.owned(actor, ws, id).occurrences;
@@ -138,7 +142,7 @@ export class TriggerService {
     if (t.generation !== event.generation || t.version !== event.version || row.versions.at(-1)!.input.schedule.kind !== "webhook") throw conflict();
     const access = await this.d.auth.access(actor, ws, row.versions.at(-1)!.input.agentProfileId);
     if (!caller() || !access()) throw triggerUnavailable();
-    if (this.dispatching.has(id)) throw conflict();
+    if (this.dispatching.has(id) || row.occurrences.some(o => o.status === "preparing" && o.key !== occurrenceKey(t, event.eventId))) throw conflict();
     this.dispatching.add(id);
     try {
       const o = await this.occurrence(row, event.eventId, this.now().toISOString(), () => caller() && access());

@@ -1,6 +1,8 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+export * from "./trigger";
+import { TriggerIdDto, TriggerDto, TriggerCreateDto, TriggerOptionsDto, TriggerVersionInputDto, TriggerLifecycleDto, OccurrenceDto, WebhookEventDto } from "./trigger";
 export * from "./agent-evaluation";
 import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
 import { JiraTaskResultDto } from "./jira-write";
@@ -140,6 +142,27 @@ const connectorGovernanceContract = c.router({
     responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Revoke one personal credential grant" },
   revokeConnectorCredential: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/revoke", pathParams: ConnectorParams, body: ConnectorRevisionInput,
     responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Retire the current personal credential version" }
+});
+
+const triggerParams = WorkspaceParams.extend({ triggerId: TriggerIdDto });
+const mutationReceipt = z.object({ changed: z.literal(true) }).strict();
+const triggerContract = c.router({
+  listTriggers: { method: "GET", path: "/api/v1/workspaces/:id/triggers", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: z.array(TriggerDto).max(128) }).strict(), ...knowledgeErrors }, summary: "List eligible triggers" },
+  getTriggerOptions: { method: "GET", path: "/api/v1/workspaces/:id/triggers/options", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: TriggerOptionsDto }).strict(), ...knowledgeErrors }, summary: "Select an eligible exact background binding" },
+  createTrigger: { method: "POST", path: "/api/v1/workspaces/:id/triggers", pathParams: WorkspaceParams, body: TriggerCreateDto,
+    responses: { 201: z.object({ data: TriggerDto }).strict(), ...knowledgeErrors }, summary: "Create a read-only trigger" },
+  getTrigger: { method: "GET", path: "/api/v1/workspaces/:id/triggers/:triggerId", pathParams: triggerParams,
+    responses: { 200: z.object({ data: TriggerDto }).strict(), ...knowledgeErrors }, summary: "Inspect a trigger" },
+  versionTrigger: { method: "POST", path: "/api/v1/workspaces/:id/triggers/:triggerId/versions", pathParams: triggerParams, body: TriggerVersionInputDto,
+    responses: { 200: z.object({ data: mutationReceipt }).strict(), ...knowledgeErrors }, summary: "Append an immutable configuration" },
+  changeTriggerLifecycle: { method: "POST", path: "/api/v1/workspaces/:id/triggers/:triggerId/lifecycle", pathParams: triggerParams, body: TriggerLifecycleDto,
+    responses: { 200: z.object({ data: mutationReceipt }).strict(), ...knowledgeErrors }, summary: "Pause, resume or cancel a trigger" },
+  listTriggerOccurrences: { method: "GET", path: "/api/v1/workspaces/:id/triggers/:triggerId/occurrences", pathParams: triggerParams,
+    responses: { 200: z.object({ data: z.array(OccurrenceDto).max(256) }).strict(), ...knowledgeErrors }, summary: "Inspect occurrence history" },
+  simulateTriggerWebhook: { method: "POST", path: "/api/v1/workspaces/:id/triggers/:triggerId/webhook", pathParams: triggerParams, body: WebhookEventDto,
+    responses: { 202: z.object({ data: z.object({ occurrenceId: TriggerIdDto }).strict() }).strict(), ...knowledgeErrors }, summary: "Submit an owner-authenticated simulated event" }
 });
 
 const agentEvaluationParams = WorkspaceParams.extend({ evaluationId: AgentEvalSubmitDto.shape.executionId });
@@ -853,7 +876,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...triggerContract,
   ...agentEvaluationContract,
   ...connectorGovernanceContract,
   ...runsContract,

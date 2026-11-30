@@ -598,7 +598,7 @@ async function buildState(
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
     if (e.trigger) {
       const v = backgroundVersion(e);
-      backgroundProofs.delete(e.id);
+      // An overlapping protected read can keep using its still-current proof during refresh.
       if (!v) throw new Error("Trigger authority unavailable");
       const checked = await triggerAuthority.prepare({ organisationId: e.organisationId, principalId: e.principalId, requestId: e.correlationId },
         e.workspaceId, v.input, v.version);
