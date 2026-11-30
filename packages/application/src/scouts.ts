@@ -70,7 +70,7 @@ export class ScoutService {
       version: s.version, cadence, due: nextLambdaReport(cadence, Date.parse(now)), lastPeriodId: null }));
     if (destination) (row.destinations ??= {})[s.version] = destination.version;
     row.versions.push({ ...policy, version: s.version, archetype: { id: archetype.id, version: archetype.version }, triggerVersion: t.version,
-      ...(source.input.monitoring && { scheduleAnchor: t.nextDue ?? now }),
+      ...(source.input.monitoring && { scheduleAnchor: t.nextDue ?? now, activatedAt: now }),
       agentProfileId: source.composition.agentProfileId, agentProfileVersionId: source.composition.agentProfileVersionId,
       target: { connectorId: target.connectorId, resourceId: target.providerResourceId, region: target.region! }, occurrenceOffset: trigger.occurrences.length });
     const current = () => this.d.current() && session() && pin() && (destination?.current() ?? true) && this.d.triggers.get(t.id)?.definition.revision === t.revision;
@@ -168,7 +168,7 @@ export class ScoutService {
   }
 
   /** Calendar receipts run inside the existing trigger tick. Only identifiers enter the audit transaction. */
-  async dueReports(triggerId: string, triggerVersion: number, at: number) {
+  async dueReports(triggerId: string, triggerVersion: number, at: number, owned: () => boolean) {
     const row = this.d.repo.get(scoutId(triggerId)), v = row?.versions.at(-1);
     if (!this.d.nativeEvidenceAvailable || !row?.reportSchedule || v?.triggerVersion !== triggerVersion) return Infinity;
     const schedules = row.reportSchedule;
@@ -186,7 +186,7 @@ export class ScoutService {
         events.push(scoutAudit(this.d.audit, row.definition, "scout:report", triggerId, schedule.lastPeriodId));
       }
       const expected = row.definition.revision++;
-      const saved = await this.d.repo.commit(row, expected, events, () => current() && this.d.current() &&
+      const saved = await this.d.repo.commit(row, expected, events, () => owned() && current() && this.d.current() &&
         this.d.triggers.get(triggerId)?.definition.revision === trigger.definition.revision);
       if (saved !== "committed") return at + 1000;
     }
@@ -255,36 +255,66 @@ export class ScoutService {
       }
     }
     const handoffs = [];
+    const followGuards = new Map<string, () => boolean>();
     for (const ep of episodes.filter(ep => row.versions[ep.version - 1]?.agentProfileId === "agent-lambda-scout")) {
       const h = row.handoffs?.find(h => h.episodeId === ep.id), destination = row.destinations?.[ep.version];
       let executionId = null, executionStatus = null;
-      let state: "admitted" | "reserved" | "blocked" | "unavailable" = h?.state ?? "unavailable";
+      let state: "admitted" | "reserved" | "blocked" | "unavailable" = destination ? h?.state ?? "unavailable" : "unavailable";
       if (h && destination && state !== "blocked") {
         try {
           const authority = await this.authority(actor, ws, destination);
           if (!authority()) throw scoutUnavailable();
-          guards.push(authority);
           if (state === "admitted") {
-            const execution = await this.d.results.get(actor, ws, h.id);
-            executionId = execution.id; executionStatus = execution.status;
-          }
+            const opening = readings.find(r => r.observation.id === ep.openingObservationId)?.observation;
+            if (!opening || opening.version !== ep.version || h.version !== ep.version || h.sourceExecutionId !== opening.executionId ||
+                h.id !== "insights-" + opening.id) throw scoutUnavailable();
+            const observe = await this.d.results.observation(actor, ws, h.id, undefined, () => session() && authority(), e =>
+              e.id === h.id && e.correlationId === opening.occurrenceId && e.organisationId === actor.organisationId && e.workspaceId === ws &&
+              e.principalId === actor.principalId && e.simulationGeneration === t.generation &&
+              e.trigger?.triggerId === triggerId && e.trigger.occurrenceId === opening.occurrenceId &&
+              e.trigger.version === row.versions[ep.version - 1]!.triggerVersion &&
+              e.agentProfileId === destination.input.agentProfileId && JSON.stringify(e.compositionSnapshot) === JSON.stringify(destination.composition));
+            const { run } = observe();
+            executionId = run.id; executionStatus = run.status;
+            followGuards.set(ep.id, () => { try { return observe().run.status === run.status; } catch { return false; } });
+          } else followGuards.set(ep.id, authority);
         } catch { state = "unavailable"; }
       }
       handoffs.push({ episodeId: ep.id, state, executionId, executionStatus });
     }
-    const current = () => guards.every(check => check()) && this.d.repo.get(row.definition.id)?.definition.revision === row.definition.revision &&
+    const sourceCurrent = () => guards.every(check => check()) && this.d.repo.get(row.definition.id)?.definition.revision === row.definition.revision &&
       this.d.triggers.get(triggerId)?.definition.revision === t.revision;
-    if (!current()) throw scoutUnavailable();
+    if (!sourceCurrent()) throw scoutUnavailable();
     const latestMeasurement = active.map(r => r.observation).filter(o => o.complete)
       .sort((a, b) => b.window.end.localeCompare(a.window.end))[0] ?? null;
     const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" :
       !this.d.nativeEvidenceAvailable && eligible(t.status) ? "native-evidence-unavailable" : t.status;
     const source = trigger.versions.find(tv => tv.version === v.triggerVersion)!;
     const reports = source.input.monitoring ? lambdaReports({ scout: row.definition, version: v, schedule: source.input.schedule,
-      anchor: Date.parse(v.scheduleAnchor ?? t.createdAt), now: this.d.clock.now().getTime(), readings: active,
+      history: trigger.scheduleHistory, now: this.d.clock.now().getTime(), readings: active,
       episodes: episodes.filter(ep => ep.version === v.version), occurrences: trigger.occurrences.slice(v.occurrenceOffset), follow: handoffs }).map(report => ({ ...report, scheduled: row.reportSchedule?.some(s => s.lastPeriodId === report.id) ?? false })) : undefined;
-    return { data: { definition: row.definition, versions, readings, episodes, intents, handoffs, reports, status, latestAttempt, latestMeasurement,
+    const unavailable = () => new Set([...followGuards].filter(([, check]) => !check()).map(([id]) => id));
+    const data = { definition: row.definition, versions, readings, episodes, intents, handoffs, reports, status, latestAttempt, latestMeasurement,
       latestAssessment: latest?.assessment ?? null, investigationIntents: episodes.map(ep => investigationIntent(row.definition, ep,
-        readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };
+        readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) };
+    const withheld = unavailable();
+    redactScoutHandoffs(data, withheld);
+    for (const id of withheld) followGuards.delete(id);
+    return { data, current: () => sourceCurrent() && !unavailable().size, sourceCurrent, unavailable };
   }
+}
+
+/** Only removes independently protected destination fields from the inspection and its period projections. */
+export function redactScoutHandoffs(data: {
+  handoffs?: { episodeId: string; state: string; executionId: string | null; executionStatus: string | null }[] | undefined;
+  reports?: { investigations: string[] }[] | undefined;
+}, withheld: ReadonlySet<string>) {
+  if (!withheld.size) return;
+  const ids = new Set<string>();
+  for (const h of data.handoffs ?? []) {
+    if (!withheld.has(h.episodeId)) continue;
+    if (h.executionId) ids.add(h.executionId);
+    h.state = "unavailable"; h.executionId = null; h.executionStatus = null;
+  }
+  for (const report of data.reports ?? []) report.investigations = report.investigations.filter(id => !ids.has(id));
 }

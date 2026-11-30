@@ -14,7 +14,7 @@ type Caller = () => boolean;
 type Mutation = "pause" | "resume" | "cancel" | "version";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
   queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
-  dueReports(triggerId: string, version: number, now: number): Promise<number>;
+  dueReports(triggerId: string, version: number, now: number, owned: Caller): Promise<number>;
   scoutVersion(triggerId: string, triggerVersion?: number): { scoutId: string; scoutVersion: number } | undefined;
   observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
@@ -22,11 +22,19 @@ const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ or
 const runId = (o: TriggerOccurrence) => "execution-" + o.id;
 const retryDelayMs = 1000;
 export class TriggerService {
-  private readonly dispatching = new Set<string>();
+  private readonly owners = new Map<string, { maintenance: boolean }>();
   private readonly retryAt = new Map<string, number>();
   private lastBatchEnd: string | undefined;
   constructor(private readonly d: Dependencies) {}
   private now() { return this.d.clock.now(); }
+  private acquire(id: string, maintenance = false, supersedeMaintenance = false) {
+    const held = this.owners.get(id);
+    if (held && !(supersedeMaintenance && held.maintenance)) return null;
+    const owner = { maintenance };
+    this.owners.set(id, owner);
+    return { owner, current: () => this.owners.get(id) === owner && this.d.current(),
+      release: () => { if (this.owners.get(id) === owner) this.owners.delete(id); } };
+  }
   private owned(actor: RequestActor, ws: string, id: string) {
     const row = this.d.repo.get(id), t = row?.definition;
     if (!row || !t || t.workspaceId !== ws || t.organisationId !== actor.organisationId || t.ownerId !== actor.principalId ||
@@ -36,6 +44,16 @@ export class TriggerService {
   private async save(row: TriggerState, action: AuditInput["action"], requestId: string, current: Caller, correlationId?: string) {
     const t = row.definition, expected = t.revision++;
     t.updatedAt = this.now().toISOString();
+    const lifecycle = action === "trigger:version" || action === "trigger:resume" || action === "trigger:create";
+    if (action !== "trigger:due" && (row.scheduleHistory || (lifecycle && row.versions.at(-1)?.input.monitoring))) {
+      const history = row.scheduleHistory ??= { phases: [], knownFrom: t.updatedAt };
+      const phase = history.phases.at(-1);
+      if (phase && phase.closedAt === null && (lifecycle || t.status !== "active")) phase.closedAt = t.updatedAt;
+      if (lifecycle && t.status === "active" && t.nextDue && row.versions.at(-1)?.input.monitoring) {
+        if (history.phases.length >= triggerLimits.occurrences) history.knownFrom = history.phases.shift()!.closedAt!;
+        history.phases.push({ version: t.version, firstDue: t.nextDue, closedAt: null });
+      }
+    }
     const event = this.d.audit.createEvent({ organisationId: t.organisationId, requestId, workspaceId: t.workspaceId, actorId: t.ownerId,
       action, resourceType: "trigger", resourceId: t.id, outcome: action === "trigger:blocked" ? "denied" : "success",
       metadata: { revisionId: String(t.version), ...(correlationId && { correlationId }), ...(t.reason && { reasonCode: t.reason }) } });
@@ -124,10 +142,10 @@ export class TriggerService {
     return { data, current: () => guards.every(g => g()) };
   }
   async change(actor: RequestActor, ws: string, id: string, command: Mutation, expected: number, generation: number, caller: Caller, input?: TriggerInput) {
-    if (this.dispatching.has(id)) throw conflict();
-    this.dispatching.add(id);
+    const lock = this.acquire(id, false, true);
+    if (!lock) throw conflict();
     try { await this.changeLocked(actor, ws, id, command, expected, generation, caller, input); }
-    finally { this.dispatching.delete(id); }
+    finally { lock.release(); }
   }
   private async changeLocked(actor: RequestActor, ws: string, id: string, command: Mutation, expected: number, generation: number, caller: Caller, input?: TriggerInput) {
     const row = this.owned(actor, ws, id), t = row.definition, previous = row.versions.at(-1)!;
@@ -188,8 +206,9 @@ export class TriggerService {
     if (t.generation !== event.generation || t.version !== event.version || row.versions.at(-1)!.input.schedule.kind !== "webhook") throw conflict();
     const access = await this.d.auth.access(actor, ws, row.versions.at(-1)!.input.agentProfileId);
     if (!caller() || !access()) throw triggerUnavailable();
-    if (this.dispatching.has(id) || row.occurrences.some(o => o.status === "preparing" && o.key !== occurrenceKey(t, event.eventId))) throw conflict();
-    this.dispatching.add(id);
+    if (row.occurrences.some(o => o.status === "preparing" && o.key !== occurrenceKey(t, event.eventId))) throw conflict();
+    const lock = this.acquire(id);
+    if (!lock) throw conflict();
     try {
       const o = await this.occurrence(row, event.eventId, this.now().toISOString(), () => caller() && access());
       if (o.status === "preparing") {
@@ -201,7 +220,7 @@ export class TriggerService {
       const pin = await this.d.auth.prepare(actor, ws, row.versions.at(-1)!.input, t.version);
       return { data: { occurrenceId: o.id }, current: () => caller() && access() && pin.current() };
     } finally {
-      this.dispatching.delete(id);
+      lock.release();
       if (this.d.repo.get(id)?.occurrences.some(o => o.status === "preparing")) this.d.wake();
     }
   }
@@ -214,25 +233,33 @@ export class TriggerService {
       const { id } = candidates[(start + offset) % candidates.length]!;
       if (!this.d.current()) break;
       const retry = this.retryAt.get(id) ?? 0;
-      if (retry > now || this.dispatching.has(id)) {
+      const lock = retry > now ? null : this.acquire(id, true);
+      if (!lock) {
         next = Math.min(next, retry > now ? retry : now + retryDelayMs);
         continue;
       }
       try {
-        const row = this.d.repo.get(id);
-        if (row?.versions.at(-1)?.input.monitoring && ["active", "completed"].includes(row.definition.status)) {
-          const reportDue = await this.d.dueReports(id, row.definition.version, now).catch(() => now + 60000);
+        const before = this.d.repo.get(id);
+        if (!before) continue;
+        if (before.versions.at(-1)?.input.monitoring && ["active", "completed"].includes(before.definition.status)) {
+          const reportDue = await this.d.dueReports(id, before.definition.version, now, lock.current).catch(() => now + 60000);
           next = Math.min(next, reportDue);
         }
-        if (!row || row.definition.status !== "active") continue;
+        const row = this.d.repo.get(id);
+        if (!lock.current() || !row || row.definition.revision !== before.definition.revision ||
+            row.definition.version !== before.definition.version || row.definition.generation !== this.d.generation) {
+          next = Math.min(next, now + retryDelayMs);
+          continue;
+        }
+        if (row.definition.status !== "active") continue;
+        lock.owner.maintenance = false;
         const t = row.definition;
         const pending = row.occurrences.find(o => o.status === "preparing");
         const due = pending ? now : t.nextDue ? Date.parse(t.nextDue) : Infinity;
         if (due > now || count >= triggerLimits.perTick) { next = Math.min(next, due); continue; }
         count++;
         if (count === triggerLimits.perTick) this.lastBatchEnd = id;
-        this.dispatching.add(t.id);
-        const o = pending ?? await this.occurrence(row, t.nextDue!, t.nextDue!, this.d.current);
+        const o = pending ?? await this.occurrence(row, t.nextDue!, t.nextDue!, lock.current);
         await this.dispatch(row, o);
         this.retryAt.delete(t.id);
         if (row.definition.nextDue) next = Math.min(next, Date.parse(row.definition.nextDue));
@@ -240,7 +267,7 @@ export class TriggerService {
         const retry = this.now().getTime() + retryDelayMs;
         this.retryAt.set(id, retry);
         next = Math.min(next, retry);
-      } finally { this.dispatching.delete(id); }
+      } finally { lock.release(); }
     }
     return Number.isFinite(next) ? Math.max(0, Math.min(2_147_000_000, next - this.now().getTime())) : null;
   }

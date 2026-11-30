@@ -751,7 +751,7 @@ async function buildState(
   });
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
   const triggers: TriggerService = new TriggerService({ repo: triggerRepository,
-    dueReports: (id, version, now) => scouts.dueReports(id, version, now),
+    dueReports: (id, version, now, owned) => scouts.dueReports(id, version, now, owned),
     scoutVersion: (id, triggerVersion) => {
       const row = scoutRepository.get("scout-" + id), v = row?.versions.at(-1);
       return row && v && (triggerVersion === undefined || v.triggerVersion === triggerVersion) ? { scoutId: row.definition.id, scoutVersion: v.version } : undefined;

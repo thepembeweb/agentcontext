@@ -476,14 +476,16 @@ export class ExecutionService {
   }
 
   /** Capture proofs asynchronously. The transport invokes read synchronously at its send boundary. */
-  async observation(actor:RequestActor,ws:string,id:string,after:string|undefined,session:()=>boolean) {
+  async observation(actor:RequestActor,ws:string,id:string,after:string|undefined,session:()=>boolean,
+    matches?: (record: ExecutionRecord) => boolean) {
     const execution=await this.owned(actor,ws,id);
+    if (execution.id !== id || (matches && !matches(execution))) throw new ExecutionNotFoundError();
     const sequence=after===undefined ? 0 : cursorSequence(after,id,execution.simulationGeneration);
     if(sequence===null) throw new PlatformInvalidInputError("Invalid execution cursor");
     const current=await this.contentGuard(actor,execution);
     return () => {
       const observation=this.deps.repository.observe(execution,sequence,time=>session() && current(time));
-      if(!observation) throw new ExecutionNotFoundError();
+      if(!observation || observation.record.id !== id || (matches && !matches(observation.record))) throw new ExecutionNotFoundError();
       if(!observation.page) throw new ExecutionConflictError("Execution cursor unavailable. Reload the execution.");
       return {run:this.summary(observation.record),...observation.page};
     };

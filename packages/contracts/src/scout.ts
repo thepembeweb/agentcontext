@@ -21,7 +21,7 @@ const refs = z.array(z.string().min(1).max(160)).max(scoutLimits.references);
 const scope = { organisationId: id, workspaceId: id, generation: positive, principalId: id };
 const definition = z.object({ ...scope, id, ownerId: id, triggerId: id, version: positive, revision: positive, createdAt: utc, updatedAt: utc }).strict();
 const version = policy.extend({ version: positive, archetype: VersionedReferenceDto, triggerVersion: positive,
-  agentProfileId: id, agentProfileVersionId: id, target, scheduleAnchor: utc.optional(), occurrenceOffset: zero });
+  agentProfileId: id, agentProfileVersionId: id, target, scheduleAnchor: utc.optional(), activatedAt: utc.optional(), occurrenceOffset: zero });
 const observation = z.object({ id: hash, scoutId: id, version: positive, occurrenceId: id, executionId: id,
   target, window, dueAt: utc, completedAt: utc, acceptedAt: utc, observedAt: utc.nullable(),
   metric: id, unit: id, value: z.number().finite().nullable(), samples: zero.max(scoutLimits.samples), complete: z.boolean(), refs }).strict();
@@ -40,7 +40,8 @@ export const LambdaReportDto = z.object({ id: z.string().max(256), cadence: z.en
   scheduled: z.boolean(), target, metric: id, unit: id, eligible: zero, completeObservations: zero, incompleteObservations: zero, indeterminate: zero,
   coveredMinutes: z.number().finite().nonnegative(), periodMinutes: positive, minimum: z.number().finite().nullable(),
   maximum: z.number().finite().nullable(), total: z.number().finite().nullable(), opened: zero, recovered: zero, ongoing: zero,
-  expected: zero, missing: zero, skipped: zero, complete: z.boolean(), investigations: z.array(id).max(scoutLimits.observations) }).strict();
+  expected: zero, actualOccurrences: zero, retainedObservations: zero, scheduleHistoryComplete: z.boolean(),
+  missing: zero, skipped: zero, complete: z.boolean(), investigations: z.array(id).max(scoutLimits.observations) }).strict();
 export const ScoutInspectionDto = z.object({ definition, versions: z.array(version).min(1).max(scoutLimits.versions),
   status: z.enum([...triggerStatuses, "configuration-changed", "history-full", "native-evidence-unavailable"]), latestAssessment: assessment.nullable(),
   latestAttempt: z.object({ observationId: hash, triggerId: id, triggerVersion: positive, version: positive, occurrenceId: id, executionId: id,

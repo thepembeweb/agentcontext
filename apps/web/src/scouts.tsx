@@ -119,8 +119,9 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
     })}</article>
     <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id}><summary>
       {r.cadence === "daily" ? "Daily" : "Weekly"} · {r.interval.start.slice(0,10)} · {r.complete ? "Complete" : "Partial"}</summary>
-      <p>{r.scheduled ? "Scheduled report · " : ""}{r.interval.start} – {r.interval.end} · UTC · {r.target.resourceId}</p><p>{r.metric} · {r.unit} · {r.eligible} {r.eligible === 1 ? "observation" : "observations"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>
-      <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · {r.expected} intervals due · {r.missing} missing · {r.skipped} skipped</p>
+      <p>{r.scheduled ? "Schedule receipt recorded · " : ""}{r.interval.start} – {r.interval.end} · UTC · {r.target.resourceId}</p>
+      <p>{r.metric} · {r.unit} · {r.eligible} distinct {r.eligible === 1 ? "window" : "windows"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>
+      <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · Scheduled opportunities {r.scheduleHistoryComplete ? "" : "at least "}{r.expected} · Occurrences {r.actualOccurrences} · Retained observations {r.retainedObservations} · Missing {r.missing} · Skipped {r.skipped}</p>
       <p>Measured min {r.minimum ?? "unavailable"} · max {r.maximum ?? "unavailable"} · period total {r.total ?? "unavailable"}</p>
       <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p></details>)}</article>
     {permitted && page.data?.run.id === run && <RunInspector key={run} client={props.client} ws={props.ws} mode={props.mode} initial={page.data.run}/>}

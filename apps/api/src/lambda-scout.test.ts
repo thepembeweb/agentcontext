@@ -2,11 +2,12 @@ import { expect, it, vi } from "vitest";
 import { lambdaScoutProfile, lambdaSignal, type LambdaScoutSignal, type ModelJson, type TriggerSchedule } from "@agentcontext/domain";
 import { InMemoryToolResults } from "@agentcontext/adapters-mock/execution";
 import { current, setupTrigger } from "./trigger-test-fixture";
-import { workspace } from "./graph-test-fixture";
+import { latch, workspace } from "./graph-test-fixture";
 
 async function monitoring(signal: LambdaScoutSignal = "Errors", threshold = 2, handoff = false, resource = "checkout",
-  schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, lookbackMinutes = 15, periodSeconds: 60 | 300 | 900 = 60) {
-  const f = await setupTrigger({ kind: "webhook" });
+  schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, lookbackMinutes = 15, periodSeconds: 60 | 300 | 900 = 60,
+  fixture?: Awaited<ReturnType<typeof setupTrigger>>) {
+  const f = fixture ?? await setupTrigger({ kind: "webhook" });
   const grant = f.access.targets.find(t => t.capability === "cloudwatch:metrics" && t.providerResourceId.endsWith(":" + resource))!;
   const { data: consent } = await f.s.connectorGovernance.create(f.issuer, workspace, f.connectorId, {
     expectedRevision: f.access.revision, principalId: f.principal.principalId, target: grant, expiresAt: Date.UTC(2026, 0, 15),
@@ -16,18 +17,109 @@ async function monitoring(signal: LambdaScoutSignal = "Errors", threshold = 2, h
     consentIds: [consent.grants.at(-1)!.id], schedule,
     monitoring: { signal, periodSeconds, lookbackMinutes } };
   const { data: trigger } = await f.s.triggers.create(f.principal, workspace, input, current);
-  await f.s.scouts.configure(f.principal, workspace, trigger.id, { generation: trigger.generation, triggerVersion: 1, expectedVersion: 0,
+  const configure = (id: string, triggerVersion: number, expectedVersion: number) => f.s.scouts.configure(f.principal, workspace, id,
+    { generation: trigger.generation, triggerVersion, expectedVersion,
     ...(handoff && { destination: { agentProfileId: f.input.agentProfileId, agentProfileVersionId: f.v.id, consentIds: f.input.consentIds, selectionRevision: 0 } }),
     policy: { metric: signal, unit: lambdaSignal(signal).unit, lookbackMinutes, minSamples: 1, baseline: null,
       rule: { id: "limit", kind: "threshold", comparator: "gt", threshold } } }, current);
+  await configure(trigger.id, 1, 0);
   const tick = async (ms = 900000) => {
     f.advance(ms);
     await f.s.triggers.tick();
     await f.s.executionWorker.processNext();
     return (await f.s.scouts.inspect(f.principal, workspace, trigger.id, current, "current")).data;
   };
-  return { ...f, tick, trigger, consent, monitorInput: input };
+  return { ...f, tick, configure, trigger, consent, monitorInput: input };
 }
+
+it.each(["pause", "cancel", "version", "contending owner", "reset"] as const)(
+  "invalidates held report maintenance across %s and admits only fresh monitoring", async mutation => {
+    const f = await monitoring();
+    const { s, trigger, principal } = f;
+    const metrics = vi.spyOn(f.provider, "metrics"), logs = vi.spyOn(f.provider, "logs");
+    const admission = vi.spyOn(s.executionService, "admitTrigger");
+    const entered = latch(), release = latch();
+    const commit = s.identity.commitMonitoringEvents.bind(s.identity);
+    vi.spyOn(s.identity, "commitMonitoringEvents").mockImplementationOnce(async (events, apply) => {
+      expect(events[0]?.action).toBe("scout:report");
+      entered.open(); await release.wait;
+      return commit(events, apply);
+    });
+    f.advance(86400000);
+    const held = s.triggers.tick();
+    await entered.wait;
+    const change = (command: "pause" | "resume" | "cancel" | "version", revision: number) =>
+      s.triggers.change(principal, workspace, trigger.id, command, revision, trigger.generation, current, f.monitorInput);
+    if (mutation === "reset") await f.runtime.reset();
+    else if (mutation === "contending owner") {
+      await s.triggers.tick();
+      expect(admission).not.toHaveBeenCalled();
+      const changing = latch(), finish = latch();
+      const save = s.identity.commitTrigger.bind(s.identity);
+      vi.spyOn(s.identity, "commitTrigger").mockImplementationOnce(async (event, apply) => {
+        changing.open(); await finish.wait; return save(event, apply);
+      });
+      const pause = change("pause", trigger.revision);
+      await changing.wait;
+      release.open(); await held;
+      await expect(change("cancel", trigger.revision)).rejects.toThrow("Trigger changed");
+      await s.triggers.tick();
+      finish.open(); await pause;
+    } else await change(mutation, trigger.revision);
+    release.open(); await held;
+    await s.executionWorker.processNext();
+    expect(admission).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(await f.rows()).toHaveLength(0);
+    expect(metrics).not.toHaveBeenCalled();
+    expect(logs).not.toHaveBeenCalled();
+    expect(f.configuration).not.toHaveBeenCalled();
+    expect((await s.identity.audit.listByOrganisation(principal.organisationId)).filter(e => e.action === "scout:report")).toEqual([]);
+    if (mutation === "reset") {
+      const fixture = await setupTrigger({kind:"webhook"}, false, undefined, f.platform);
+      const fresh = await monitoring("Errors", 2, false, "checkout", f.monitorInput.schedule, 15, 60, fixture);
+      expect(fresh.trigger.generation).toBeGreaterThan(trigger.generation);
+      expect((await fresh.tick()).latestMeasurement?.complete).toBe(true);
+    } else {
+      let id = trigger.id;
+      if (mutation === "cancel") {
+        id = (await s.triggers.create(principal, workspace, f.monitorInput, current)).data.id;
+        await f.configure(id, 1, 0);
+      } else if (mutation === "version") await f.configure(id, 2, 1);
+      else await change("resume", trigger.revision + 1);
+      f.advance(900000); await s.triggers.tick(); await s.executionWorker.processNext();
+      expect((await s.scouts.inspect(principal, workspace, id, current)).data.latestMeasurement?.complete).toBe(true);
+    }
+    expect(metrics).toHaveBeenCalledTimes(1);
+  });
+
+it("counts only active phases after configuration and revises the same period on late terminal delivery", async () => {
+  const f = await monitoring();
+  await f.tick();
+  f.advance(6 * 60000);
+  const change = async (command: "pause" | "resume") => {
+    const t = (await f.s.triggers.inspect(f.principal, workspace, f.trigger.id, current)).data;
+    await f.s.triggers.change(f.principal, workspace, t.id, command, t.revision, t.generation, current);
+  };
+  await change("pause");
+  f.advance(60 * 60000);
+  await change("resume"); // 01:21, next due at 01:36.
+  const held = vi.spyOn(f.s.scouts, "terminal").mockResolvedValueOnce(undefined);
+  const pending = await f.tick();
+  const prior = pending.reports![0]!;
+  expect(prior).toMatchObject({expected:2, actualOccurrences:2, retainedObservations:1, missing:1, coveredMinutes:15});
+  held.mockRestore();
+  const later = await f.tick();
+  const late = (await f.rows()).find(r => r.trigger?.occurrenceId !== pending.latestAttempt!.occurrenceId &&
+    r.id !== later.latestAttempt!.executionId)!;
+  await f.s.scouts.terminal(late);
+  const revised = (await f.s.scouts.inspect(f.principal, workspace, f.trigger.id, current)).data;
+  expect(revised.readings.at(-1)).toMatchObject({disposition:"historical", observation:{dueAt:"2026-01-01T01:36:00.000Z"}});
+  expect(revised.reports![0]).toMatchObject({id:prior.id, expected:3, actualOccurrences:3, missing:0, coveredMinutes:45, total:null});
+  await f.configure(f.trigger.id, 1, 1);
+  const replacement = await f.tick();
+  expect(replacement.reports![0]).toMatchObject({expected:1, actualOccurrences:1, eligible:1, missing:0, coveredMinutes:15});
+});
 
 it("uses a native read-only graph for the original occurrence even on late dispatch", async () => {
   const f = await monitoring();
@@ -81,6 +173,49 @@ it("keeps the episode when independently reviewed Insights authority is revoked"
   expect(f.configuration).not.toHaveBeenCalled();
 });
 
+it("requires the exact protected destination record for each reference while preserving its original Scout history", async () => {
+  const f = await monitoring("Errors", -1, true);
+  await f.tick(); await f.s.executionWorker.processNext();
+  const inspect = () => f.s.scouts.inspect(f.principal, workspace, f.trigger.id, current, "current");
+  const before = await inspect(), handoff = before.data.handoffs[0]!;
+  expect(handoff).toMatchObject({state:"admitted", executionStatus:"succeeded"});
+  const followId = handoff.executionId!;
+  expect(before.data.reports!.flatMap(r => r.investigations)).toEqual([followId, followId]);
+  const observe = f.s.executionRepository.observe.bind(f.s.executionRepository);
+  const boundary = vi.spyOn(f.s.executionRepository, "observe");
+  for (const field of ["withdrawn","id","principal","organisation","workspace","generation","composition","origin"] as const) {
+    boundary.mockImplementation((scope, after, guard) => {
+      const page = observe(scope, after, guard);
+      if (!page || scope.id !== followId) return page;
+      if (field === "withdrawn") return null;
+      const e = {...page.record};
+      switch (field) {
+        case "id": e.id = before.data.latestAttempt!.executionId; break;
+        case "principal": e.principalId = "another-principal"; break;
+        case "organisation": e.organisationId = "another-org"; break;
+        case "workspace": e.workspaceId = "another-workspace"; break;
+        case "generation": e.simulationGeneration++; break;
+        case "composition": e.compositionSnapshot = {...e.compositionSnapshot, agentProfileVersionId:"substitute"}; break;
+        case "origin": e.trigger = {...e.trigger!, occurrenceId:"another-opening"}; break;
+      }
+      return {...page, record:e};
+    });
+    expect(before.current()).toBe(false);
+    const fresh = await inspect();
+    expect(fresh.current()).toBe(true);
+    expect(fresh.data.handoffs).toMatchObject([{state:"unavailable",executionId:null,executionStatus:null}]);
+    expect(fresh.data.readings).toEqual(before.data.readings);
+    expect(fresh.data.episodes).toEqual(before.data.episodes);
+    expect(fresh.data.reports!.flatMap(r => r.investigations)).toEqual([]);
+    expect(JSON.stringify(fresh.data)).not.toContain(followId);
+  }
+  boundary.mockRestore();
+  const recovered = await inspect();
+  expect(recovered.data.handoffs).toEqual(before.data.handoffs);
+  expect(recovered.data.reports).toEqual(before.data.reports);
+  expect((await f.rows()).find(e => e.id === followId)?.terminalOutcome?.status).toBe("succeeded");
+});
+
 it("recovers interrupted investigation queue publication with its original reserved identity", async () => {
   const f = await monitoring("Errors", -1, true);
   f.advance(900000);
@@ -118,15 +253,27 @@ it("summarises retained measurements without inventing missing or overlapping to
 });
 
 it("coalesces calendar rollovers and commits one daily and weekly report receipt per closed period", async () => {
-  const f = await monitoring();
-  await f.tick();
+  const at = "2026-01-05T00:00:00.000Z"; // Monday midnight ends both periods.
+  const f = await monitoring("Errors", -1, false, "checkout", {kind:"once", at});
   const result = await f.tick(4 * 86400000);
-  await f.s.triggers.tick();
+  await Promise.all([f.s.triggers.tick(), f.s.triggers.tick()]);
   const scheduled = result.reports!.filter(r => r.scheduled);
   expect(scheduled.map(r => r.cadence)).toEqual(["daily", "weekly"]);
-  expect(scheduled.every(r => !r.complete && r.total === null)).toBe(true);
+  for (const r of scheduled) expect(r).toMatchObject({interval:{end:at},complete:false,total:null,
+    expected:1,actualOccurrences:1,eligible:1,coveredMinutes:15,opened:0});
+  for (const r of result.reports!.filter(r => !r.scheduled)) expect(r).toMatchObject({interval:{start:at},eligible:0,opened:1});
   const audits = await f.s.identity.audit.listByOrganisation(f.principal.organisationId);
   expect(audits.filter(a => a.action === "scout:report").map(a => a.metadata.correlationId).sort()).toEqual(scheduled.map(r => r.id).sort());
+});
+
+it("counts a skipped occurrence separately from a coalesced opportunity and a dispatched run awaiting evidence", async () => {
+  const f = await monitoring();
+  f.advance(15 * 60000); await f.s.triggers.tick();
+  f.advance(30 * 60000); await f.s.triggers.tick();
+  const inspect = async () => (await f.s.scouts.inspect(f.principal, workspace, f.trigger.id, current)).data.reports![0];
+  expect(await inspect()).toMatchObject({expected:3,actualOccurrences:2,retainedObservations:0,missing:3,skipped:1,coveredMinutes:0,total:null});
+  await f.s.executionWorker.processNext();
+  expect(await inspect()).toMatchObject({expected:3,actualOccurrences:2,retainedObservations:1,missing:2,skipped:1,coveredMinutes:15,total:null});
 });
 
 it.each(["Throttles", "Errors", "Invocations", "Duration", "ErrorRate"] as const)(

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthenticationService, ConnectorGovernance } from "@agentcontext/application";
 import { InMemoryToolPolicies } from "@agentcontext/adapters-mock";
+import { InMemoryExecutionRepository } from "@agentcontext/adapters-mock/execution";
 import { setupServer } from "msw/node";
 import { apiContract, ApiError } from "@agentcontext/contracts";
 import { createContractHandler, createMockHandlers } from "@agentcontext/mock-handlers";
@@ -669,6 +670,59 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("configureScout", 409, { ...route, body: JSON.stringify(scout) });
       return { login, issuer, access, expiresAt, generation, input, invalidInput, created, route, scout };
     }
+
+    if (mode === "simulated") it.each(["execution observation", "destination consent"] as const)(
+      "redacts an Insights reference after %s loss at serialization", async loss => {
+      timestamp = "2026-01-01T00:14:59.900Z";
+      const { issuer, access, expiresAt, generation, input, route } = await configureWebhookScout();
+      const profile = "agent-lambda-scout";
+      const binding = {agentProfileId:profile, agentProfileVersionId:profile + "-v2", selectionRevision:0};
+      const target = access.targets.find(t => t.providerResourceId.endsWith(":checkout") && t.capability === "cloudwatch:metrics")!;
+      const consent = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, {...issuer,
+        body:JSON.stringify({expectedRevision:access.revision, principalId:"user-daniel", target, expiresAt:expiresAt + 60000,
+          authorisation:{kind:"background-consent", ...binding, delegationId:null}})})).data;
+      const at = "2026-01-01T00:15:00.000Z";
+      const created = apiContract.createTrigger.responses[201].parse(await check("createTrigger", 201, {...route,
+        body:JSON.stringify({generation, input:{...binding, consentIds:[consent.grants.at(-1)!.id], schedule:{kind:"once",at},
+          monitoring:{signal:"Errors",periodSeconds:60,lookbackMinutes:15}}})})).data;
+      const scoped = {...route, triggerId:created.id, query:"?scope=current"};
+      const { agentProfileId, agentProfileVersionId, consentIds, selectionRevision } = input;
+      await check("configureScout", 201, {...route, triggerId:created.id, body:JSON.stringify({generation, triggerVersion:1, expectedVersion:0,
+        destination:{agentProfileId,agentProfileVersionId,consentIds,selectionRevision},
+        policy:{metric:"Errors",unit:"Count",lookbackMinutes:15,minSamples:1,baseline:null,
+          rule:{id:"limit",kind:"threshold",comparator:"gt",threshold:-1}}})});
+      timestamp = at;
+      const schema = apiContract.inspectScout.responses[200];
+      const inspect = async () => schema.parse(await check("inspectScout", 200, scoped)).data;
+      await vi.waitFor(async () => expect((await inspect()).handoffs?.[0]?.executionStatus).toBe("succeeded"), {timeout:5000});
+      const before = await inspect(), id = before.handoffs![0]!.executionId!;
+      expect(before.reports!.filter(r => r.investigations.includes(id)).map(r => r.cadence)).toEqual(["daily","weekly"]);
+      let available = true;
+      const observe = InMemoryExecutionRepository.prototype.observe;
+      const proof = vi.spyOn(InMemoryExecutionRepository.prototype, "observe").mockImplementation(function (
+        this: InMemoryExecutionRepository, scope, after, guard) {
+        return scope.id === id && !available ? null : observe.call(this, scope, after, guard);
+      });
+      const parse = schema.parse.bind(schema);
+      const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
+        const validated = parse(...args);
+        expect(validated.data.handoffs?.[0]?.executionId).toBe(id);
+        if (loss === "destination consent") timestamp = new Date(expiresAt).toISOString();
+        else available = false;
+        return validated;
+      });
+      try {
+        const final = await inspect();
+        expect(final.readings).toEqual(before.readings);
+        expect(final.handoffs).toMatchObject([{state:"unavailable",executionId:null,executionStatus:null}]);
+        expect(JSON.stringify(final)).not.toContain(id);
+        expect(JSON.stringify(await inspect())).not.toContain(id);
+        if (loss === "execution observation") {
+          available = true;
+          expect((await inspect()).handoffs).toEqual(before.handoffs);
+        }
+      } finally { boundary.mockRestore(); proof.mockRestore(); }
+    });
 
     it.each(["getTrigger", "inspectScout"] as const)("authenticates simulated webhooks and withholds %s at final disclosure", async operation => {
       const { login, expiresAt, generation, input, invalidInput, created, route } = await configureWebhookScout();

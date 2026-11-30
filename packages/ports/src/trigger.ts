@@ -1,8 +1,9 @@
-import type { AuditEvent, TriggerDefinition, TriggerOccurrence, TriggerVersion } from "@agentcontext/domain";
+import type { AuditEvent, TriggerDefinition, TriggerOccurrence, TriggerSchedulePhase, TriggerVersion } from "@agentcontext/domain";
 export interface TriggerState {
   definition: TriggerDefinition;
   versions: TriggerVersion[];
   occurrences: TriggerOccurrence[];
+  scheduleHistory?: { phases: TriggerSchedulePhase[]; knownFrom: string };
 }
 export interface TriggerRepository {
   all(): TriggerDefinition[];

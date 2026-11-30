@@ -807,6 +807,10 @@
                                 "type": "string",
                                 "format": "date-time"
                               },
+                              "activatedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
                               "occurrenceOffset": {
                                 "type": "integer",
                                 "minimum": -9007199254740991,
@@ -1614,6 +1618,19 @@
                                 "minimum": -9007199254740991,
                                 "maximum": 9007199254740991
                               },
+                              "actualOccurrences": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "retainedObservations": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "scheduleHistoryComplete": {
+                                "type": "boolean"
+                              },
                               "missing": {
                                 "type": "integer",
                                 "minimum": -9007199254740991,
@@ -1657,6 +1674,9 @@
                               "recovered",
                               "ongoing",
                               "expected",
+                              "actualOccurrences",
+                              "retainedObservations",
+                              "scheduleHistoryComplete",
                               "missing",
                               "skipped",
                               "complete",

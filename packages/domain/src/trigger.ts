@@ -57,6 +57,12 @@ export interface TriggerOccurrence {
   reason: TriggerDefinition["reason"];
   executionId: string | null;
 }
+/** An active monitoring schedule, committed with the lifecycle change that sets its first due instant. */
+export interface TriggerSchedulePhase {
+  version: number;
+  firstDue: string;
+  closedAt: string | null;
+}
 export function occurrenceKey(t: TriggerDefinition, identity: string) {
   return JSON.stringify([t.organisationId, t.workspaceId, t.generation, t.id, t.version, identity]);
 }

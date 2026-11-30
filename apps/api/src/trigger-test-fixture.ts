@@ -6,10 +6,8 @@ import { investigator, owner, workspace } from "./graph-test-fixture";
 import { simulatedGraphHandler } from "./simulated-graph";
 
 export const current = () => true;
-export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
-  question = "What is the configuration of checkout?") {
-  const time = Date.UTC(2026, 0, 1);
-  const clock = new VirtualClock(new Date(time));
+async function triggerPlatform() {
+  const clock = new VirtualClock(new Date(Date.UTC(2026, 0, 1)));
   const hasher = { hash: async (s: string) => s, verify: async (s: string, h: string) => s === h };
   const provider = new SyntheticLambdaData();
   const barrier = vi.fn(async (_stage: string) => {});
@@ -17,6 +15,13 @@ export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval
   const runtime = await createDemoRuntime({ clock, hasher, syntheticLambdaData: provider, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
     executionHandlerFactory: (catalog, tools, approvals) => simulatedGraphHandler(clock, catalog, tools, undefined, approvals, barrier) });
   await runtime.load("lambda-investigation");
+  return { runtime, clock, provider, barrier, configuration };
+}
+export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
+  question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>) {
+  const platform = existing ?? await triggerPlatform();
+  const { runtime, clock, provider, barrier, configuration } = platform;
+  const time = clock.now().getTime();
   const s = runtime.state;
   await s.stopWorker(); // Manual deterministic driving of the same queue and native worker.
   const issuer = personal ? owner : { ...owner, principalId: "user-olivia" };
@@ -57,5 +62,5 @@ export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval
   const rows = () => s.executionRepository.listByWorkspace(workspace);
   const history = async () => (await s.triggers.history(principal, workspace, created.id, current)).data;
   const revoke = () => s.connectorGovernance.revoke(issuer, workspace, connectorId, access.grants[0]!.id, access.revision, current);
-  return { runtime, s, provider, barrier, created, input, enqueue, rows, history, revoke, configuration, issuer, principal, connectorId, access, v, advance: (ms: number) => clock.advance(ms) };
+  return { platform, runtime, s, provider, barrier, created, input, enqueue, rows, history, revoke, configuration, issuer, principal, connectorId, access, v, advance: (ms: number) => clock.advance(ms) };
 }

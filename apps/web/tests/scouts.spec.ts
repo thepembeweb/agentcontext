@@ -47,7 +47,8 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
       await expect(page.getByText("Review replacement monitoring rule",{exact:true})).toHaveCount(0);
       await expect(page.getByText(/Lambda Insights · admitted succeeded/)).toBeVisible({timeout:30000});
       await page.locator("details").filter({has:page.locator("summary",{hasText:/Daily ·/})}).first().locator("summary").click();
-      await expect(page.locator("details[open]").getByText(/1 observation · 1 complete/)).toBeVisible();
+      await expect(page.locator("details[open]").getByText(/1 distinct window · 1 complete/)).toBeVisible();
+      await expect(page.locator("details[open]").getByText(/Scheduled opportunities 1 · Occurrences 1 · Retained observations 1/)).toBeVisible();
     }
     const screenshot = process.env.AGENTCONTEXT_SCOUT_EVIDENCE === "1"
       ? "../../docs/screenshots/m5.03-" + info.project.name + "-scout.png" : info.outputPath("lambda-scout.png");
