@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution";
+type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [] };
+  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [] };
   const gates = new Map<string, Gate>();
-  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0 };
+  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -34,6 +34,10 @@ export function installProtectedReadBarriers() {
     if (outcome === "network") throw new TypeError("Connection interrupted");
     return value;
   }
+  const compare = prototype.compareAgentEvaluations;
+  prototype.compareAgentEvaluations = function (...args) {
+    return wait("comparison", args[3], () => compare.apply(this,args));
+  };
   const evaluation = prototype.getAgentEvaluation;
   prototype.getAgentEvaluation = function (...args) {
     return wait("evaluation", args[2], () => evaluation.apply(this, args));

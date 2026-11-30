@@ -12,7 +12,30 @@ await createBootstrap({
 });
 try { await writeFile(`${path}.owned`, shutdownToken, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
 catch (error) { await unlink(path); throw error; }
-const app = buildServer(undefined, { identityPath: path });
+// Exercise a lost provider reply through the existing native fault seam in this isolated test server.
+let loseNextReply = false, awaitingTerminal = false;
+const app = buildServer(undefined, { identityPath: path,
+  beforeTraceAppend(detail) {
+    if (detail.kind === "execution" && detail.state === "failed" && detail.failure === "TOOL_OUTCOME_UNKNOWN") awaitingTerminal = false;
+  }, jiraFaults: {
+  async afterMutation(effect) {
+    if (!loseNextReply) return effect;
+    loseNextReply = false;
+    awaitingTerminal = true;
+    throw new Error("Synthetic Jira reply lost");
+  },
+  lookupUnavailable() {
+    return awaitingTerminal;
+  }
+} });
+app.post("/__e2e/jira-reply/:mode", async (request, reply) => {
+  if (request.headers["x-e2e-shutdown-token"] !== shutdownToken) return reply.code(403).send();
+  const { mode } = request.params as { mode: string };
+  if (mode !== "lose-next" && mode !== "restore") return reply.code(400).send();
+  loseNextReply = mode === "lose-next";
+  awaitingTerminal = false;
+  return reply.code(204).send();
+});
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
