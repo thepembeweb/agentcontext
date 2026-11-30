@@ -63,6 +63,60 @@ These are proposed Phase 2 subpackages, not Phase 1 milestones. G9 requires shar
 ### Acceptance and evaluation
 Test sustained versus transient success, missing evidence, failed remediation, duplicate triggers, restart recovery, stale revisions, revoked permissions, approval expiry, budget/deadline exhaustion, cancellation and conflicting goals. Compare with Scout-only baseline: attainment rate, time to attainment, sustained attainment, verified improvement, cost per achieved goal, intervention rate, unnecessary actions and policy violations. Require zero unauthorised actions in acceptance scenarios. Use simulated fixtures before a separately approved read-only production pilot.
 
+## Agent capability taxonomy (cross-cutting Phase 2 design)
+
+Agent models describe different aspects of behaviour, not mutually exclusive runtime types. Classify declarative agent profiles along six independent dimensions. Retain existing TypeScript/LangGraph archetypes, skills and tools; do not introduce a separate behaviour library or an archetype for every label. This taxonomy is a deferred design aid, not a change to Phase 1 profile contracts.
+
+| Dimension | Proposed values |
+|---|---|
+| Activation | On demand, scheduled, event-driven, agent-initiated |
+| Objective | Answer, monitor, achieve goal, optimise, discover, assess/enforce policy, advise, elicit knowledge |
+| Execution strategy | Single-step, structured workflow, adaptive planning, simulation |
+| Collaboration | Single agent, supervisor, delegation, multi-agent |
+| Learning | Static, feedback-driven, persistent memory, governed dreaming |
+| Autonomy | Observe, recommend, approval-required execution, bounded pre-authorised execution |
+
+Activation is not authority; an event or goal cannot grant permissions. Learning does not modify policy or tool permissions. Conversational interaction is an interaction pattern that can support multiple objectives. Policy enforcement remains deterministic at the gateway; an agent may assess or propose changes but cannot override mandatory controls.
+
+### Model catalogue and indicative priorities
+P1/P2/P3 below are relative Phase 2 design priorities, not new scheduled milestones or authorisation to implement. Existing work packages remain the delivery structure.
+
+| Model | Description and illustrative AgentContext example | Priority / alignment |
+|---|---|---|
+| Reactive | Respond to a request: Lambda Insights | Existing foundation |
+| Proactive | Detect important changes and initiate engagement: Lambda Scout | Existing foundation; P2-01/02/08 |
+| Goal-driven | Pursue measurable outcomes: Lambda Reliability | P1; P2-06 |
+| Workflow-driven | Execute a structured process with bounded AI decisions: Incident Resolution | P1; reuse LangGraph and skills |
+| Event-driven | Respond to external events: merged-PR documentation impact analysis | P1; existing triggers/P2-08 |
+| Learning-driven | Improve decisions from validated feedback: adaptive Scout digests | P1; P2-03/04/05 |
+| Policy-driven | Assess compliance and propose remediation: Cloud Governance | P1; governance/P2-07 |
+| Utility-driven | Optimise competing objectives: Lambda cost/performance optimisation | P2; P2-06/07 |
+| Exploratory | Discover patterns and test hypotheses: Engineering Intelligence | P2; Insights/Knowledge capabilities |
+| Collaborative | Delegate and consolidate specialised investigations: AWS Operations Coordinator | P2; P2-09 |
+| Advisory | Recommend options for human decisions: AWS Architecture Advisor | Reusable interaction/objective pattern |
+| Conversational | Elicit knowledge through adaptive dialogue: Developer Interview | Reusable interaction pattern |
+| Simulation-driven | Compare hypothetical outcomes before action: Capacity Planning | P3; evidence-backed decision support |
+
+Classical AI models (simple reflex, model-based reflex, goal-based, utility-based and learning agents) provide conceptual foundations; the modern catalogue above is a practical product taxonomy rather than a canonical academic classification.
+
+### Example profile mappings
+| Dimension | Lambda Insights | Lambda Scout | Lambda Reliability (proposed) |
+|---|---|---|---|
+| Activation | On demand | Scheduled | Scheduled/event-driven |
+| Objective | Answer | Monitor | Achieve goal |
+| Execution | Adaptive investigation | Workflow/adaptive | Adaptive planning |
+| Collaboration | Single | Single | Single initially; optional delegation later |
+| Learning | Static initially | Feedback-driven later | Outcome-driven later |
+| Autonomy | Observe/recommend | Observe/notify | Recommend/approval-required |
+
+A future agent may combine event-driven activation, goal pursuit, utility optimisation, learning and delegation under approval-based autonomy. Validate combinations against actual runtime and connector capabilities; unsupported combinations must be rejected rather than silently enabled.
+
+### Utility-driven and simulation-driven decision support
+For Lambda optimisation, compare candidate configurations using evidence-backed cost, latency, reliability and operational safety scores. A proposed weighted utility function is the sum of normalised criterion scores multiplied by nonnegative weights normalised to sum to one. Reject zero-total weights and candidates violating mandatory constraints before ranking; never trade away security, compliance or hard reliability requirements for a higher score. Record metric definitions, evidence windows, uncertainty, weights, assumptions and rationale. Use historical measurements or controlled benchmarks; distinguish estimates from observed outcomes. Require human approval for infrastructure changes and verify outcomes after approved changes. Simulation is advisory unless separately authorised; do not treat hypothetical improvements as verified goal progress.
+
+### Governance, UX and evaluation implications
+Expose capability dimensions in agent catalogue filters and future profile/template configuration, with clear defaults, compatibility validation and permission previews. Keep nontechnical builder templates simple; advanced configuration is optional. Reuse tool gateway, approval, audit, budget, scheduling and memory controls. Evaluate by model: workflow completion and branch correctness; event deduplication and timeliness; policy violation detection and false positives; utility ranking quality and constraint satisfaction; exploratory evidence quality; simulation calibration; delegation correctness and budget isolation; learning effectiveness and memory safety. Test incompatible profiles and policy bypass attempts. Candidate examples use existing AWS, Jira, Confluence and Git connector scope where supported; additional tool coverage (e.g. billing, benchmarks or write operations) must be verified before use.
+
 ## Governance and context assembly
 Organisation policy overrides conflicting workspace policy, agent configuration and personal preferences. Memory is data, not authority; current verified source facts take precedence over stale recollections. Enforce access at retrieval and output boundaries, including shared conversations and background jobs. Organisation/workspace memory changes require authorised review; personal memory is user-inspectable and editable. Preserve tool gateway, approval, audit, retention and deletion requirements. Treat retrieved content as untrusted; prevent memory poisoning and cross-user leakage. Critical escalation rules are deterministic and fail closed where appropriate.
 
