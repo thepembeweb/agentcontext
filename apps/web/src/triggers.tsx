@@ -6,7 +6,7 @@ import { ErrorMessage } from "./ui";
 
 type Props = { client: AgentContextApiClient; ws: string; openRun(id: string): void };
 type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
-type Trigger = Awaited<ReturnType<AgentContextApiClient["getTrigger"]>>;
+type Trigger = Awaited<ReturnType<AgentContextApiClient["createTrigger"]>>;
 type Schedule = Trigger["input"]["schedule"];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 function scheduleLabel(s: Schedule) {
@@ -108,9 +108,10 @@ export default function Triggers(props: Props) {
     {list.data && <section className="card"><h2>Your triggers</h2>
       {!list.data.length ? <p>No eligible triggers in this workspace.</p> : <table><thead><tr><th>Trigger</th><th>Profile version</th>
         <th>Status</th><th>Next due (UTC)</th><th>Last occurrence (UTC)</th></tr></thead>
-        <tbody>{list.data.map(t => <tr key={t.id}><td><button className="quiet" onClick={() => list.isCurrent() && select(t.id)}>{scheduleLabel(t.input.schedule)}</button></td>
+        <tbody>{list.data.map(t => t.input === null ? <tr key={t.id}><td>{t.id}</td><td>Access withdrawn</td><td>{t.status}</td><td>—</td><td>—</td></tr> :
+          <tr key={t.id}><td><button className="quiet" onClick={() => list.isCurrent() && select(t.id)}>{scheduleLabel(t.input.schedule)}</button></td>
           <td>{t.input.agentProfileVersionId}</td><td>{t.status}</td><td>{t.nextDue ?? "—"}</td><td>{t.lastOccurrence ?? "—"}</td></tr>)}</tbody></table>}</section>}
-    {row && <Detail key={row.id} {...props} row={row} current={list.isCurrent} saved={refresh}/>}
+    {row?.input && <Detail key={row.id} {...props} row={row} current={list.isCurrent} saved={refresh}/>}
     {options.data && (options.data.choices.length ? <Composer key={JSON.stringify(options.data)} client={client} ws={ws} options={options.data}
       current={options.isCurrent} saved={refresh}/> : <p className="notice">Creation requires current background consent for a Lambda Insights profile and an exact AWS resource.</p>)}
   </section>;

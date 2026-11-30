@@ -34,7 +34,7 @@ test("creates a consent-scoped webhook, deduplicates events and opens protected 
     await navigate(page, "Triggers");
     await page.getByLabel("Background binding").selectOption({ index: 1 });
     await page.getByLabel("Investigation question").fill("What is the configuration of checkout?");
-    await page.getByLabel("Schedule", { exact: true }).selectOption("webhook");
+    await page.getByRole("combobox", { name: "Schedule", exact: true }).selectOption("webhook");
     const created = page.waitForResponse(r => r.url().endsWith("/triggers") && r.request().method() === "POST");
     await page.getByRole("button", { name: "Create trigger", exact: true }).click();
     const t = apiContract.createTrigger.responses[201].parse(await (await created).json()).data;

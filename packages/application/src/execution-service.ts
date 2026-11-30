@@ -121,7 +121,21 @@ export class ExecutionService {
       metadata: { reasonCode: "INPUT_REJECTED" } });
   }
 
-  async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
+  create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>, session?: ExecutionWriteGuard) {
+    return this.admit(actor, workspaceId, input, admission, session);
+  }
+
+  /** Internal scheduler entry. Identity and input come exclusively from the committed trigger configuration. */
+  admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
+    o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean) {
+    if (t.generation !== this.deps.simulationGeneration() || t.id !== o.triggerId || t.version !== v.version ||
+        o.version !== v.version || t.ownerId !== t.principalId || !current()) throw new ExecutionProfileUnavailableError();
+    return this.admit({ organisationId: t.organisationId, principalId: t.principalId, requestId: o.id }, t.workspaceId,
+      { agentProfileId: v.input.agentProfileId, investigation: v.input.investigation }, undefined, undefined,
+      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current });
+  }
+
+  private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
       executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
     const admissionDecision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });

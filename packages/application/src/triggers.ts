@@ -11,7 +11,8 @@ const conflict = () => new PlatformConflictError("Trigger changed or capacity re
 type Caller = () => boolean;
 type Mutation = "pause" | "resume" | "cancel" | "version";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
-  queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean; wake(): void };
+  queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
+  observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
 const runId = (o: TriggerOccurrence) => "execution-" + o.id;
@@ -28,10 +29,11 @@ export class TriggerService {
   private async save(row: TriggerState, action: AuditInput["action"], requestId: string, current: Caller, correlationId?: string) {
     const t = row.definition, expected = t.revision++;
     t.updatedAt = this.now().toISOString();
-    const event = this.d.audit.createEvent({ ...actorOf(t, requestId), workspaceId: t.workspaceId, actorId: t.ownerId,
+    const event = this.d.audit.createEvent({ organisationId: t.organisationId, requestId, workspaceId: t.workspaceId, actorId: t.ownerId,
       action, resourceType: "trigger", resourceId: t.id, outcome: action === "trigger:blocked" ? "denied" : "success",
       metadata: { revisionId: String(t.version), ...(correlationId && { correlationId }), ...(t.reason && { reasonCode: t.reason }) } });
     if (!await this.d.repo.commit(row, expected, event, () => this.d.current() && current())) throw conflict();
+    return event;
   }
   private firstDue(input: TriggerInput) {
     const due = nextTriggerDue(input.schedule, this.now().getTime());
@@ -53,8 +55,14 @@ export class TriggerService {
   async inspect(actor: RequestActor, ws: string, id: string, caller: Caller) {
     const row = this.owned(actor, ws, id);
     const v = row.versions.at(-1)!;
-    const pin = await this.d.auth.prepare(actor, ws, v.input, v.version);
-    const current = () => caller() && pin.current() && this.d.repo.get(id)?.definition.revision === row.definition.revision;
+    const access = await this.d.auth.access(actor, ws, v.input.agentProfileId);
+    if (!access() || !caller()) throw triggerUnavailable();
+    const pin = await this.d.auth.prepare(actor, ws, v.input, v.version).catch(() => null);
+    const current = () => caller() && access() && (pin?.current() ?? true) && this.d.repo.get(id)?.definition.revision === row.definition.revision;
+    if (!pin) {
+      const { id, revision, version, generation, status, reason } = row.definition;
+      return { data: { id, revision, version, generation, status, reason, input: null }, current };
+    }
     if (!current()) throw triggerUnavailable();
     return { data: projected(row), current };
   }
@@ -74,10 +82,20 @@ export class TriggerService {
   }
   async history(actor: RequestActor, ws: string, id: string, caller: Caller) {
     const inspected = await this.inspect(actor, ws, id, caller);
-    const rows = this.owned(actor, ws, id).occurrences;
+    if (!inspected.data.input) throw triggerUnavailable();
+    const state = this.owned(actor, ws, id);
+    const rows = state.occurrences;
     const guards = [inspected.current];
+    const visible = new Set([state.definition.version]);
+    for (const v of state.versions.slice(0, -1)) {
+      try {
+        const pin = await this.d.auth.prepare(actor, ws, v.input, v.version);
+        visible.add(v.version); guards.push(pin.current);
+      } catch { continue; }
+    }
     const data = [];
     for (const { key: _key, ...o } of rows) {
+      if (!visible.has(o.version)) continue;
       if (o.executionId) {
         try {
           const read = await this.d.service.observation(actor, ws, o.executionId, undefined, caller);
@@ -105,8 +123,12 @@ export class TriggerService {
       command === "version" ? t.version + 1 : t.version) : undefined;
     for (const o of row.occurrences.filter(o => o.status === "preparing")) {
       const admitted = await this.d.executions.findById(runId(o));
-      if (admitted) { o.status = "dispatched"; o.executionId = admitted.id; }
-      else { o.status = "skipped"; o.reason = "CONFIGURATION_CHANGED"; }
+      if (admitted) {
+        // Complete the interrupted outbox and its audit before comparing a new lifecycle revision.
+        await this.dispatch(row, o);
+        throw conflict();
+      }
+      o.status = "skipped"; o.reason = "CONFIGURATION_CHANGED";
     }
     if (command === "version" && pin) { row.versions.push(pin.version); t.version++; }
     if (command === "pause" || command === "cancel") t.status = command === "pause" ? "paused" : "cancelled";
@@ -147,15 +169,20 @@ export class TriggerService {
     try {
       const o = await this.occurrence(row, event.eventId, this.now().toISOString(), () => caller() && access());
       if (o.status === "preparing") await this.dispatch(row, o);
-      return { data: { occurrenceId: o.id }, current: () => caller() && access() };
-    } finally { this.dispatching.delete(id); }
+      const pin = await this.d.auth.prepare(actor, ws, row.versions.at(-1)!.input, t.version);
+      return { data: { occurrenceId: o.id }, current: () => caller() && access() && pin.current() };
+    } finally {
+      this.dispatching.delete(id);
+      if (this.d.repo.get(id)?.occurrences.some(o => o.status === "preparing")) this.d.wake();
+    }
   }
   async tick(): Promise<number | null> {
     const now = this.now().getTime();
     let count = 0, next = Infinity;
-    for (const t of this.d.repo.all()) {
+    for (const candidate of this.d.repo.all()) {
+      const row = this.d.repo.get(candidate.id)!;
+      const t = row.definition;
       if (!this.d.current() || t.status !== "active") continue;
-      const row = this.d.repo.get(t.id)!;
       const pending = row.occurrences.find(o => o.status === "preparing");
       const due = pending ? now : t.nextDue ? Date.parse(t.nextDue) : Infinity;
       if (due > now || this.dispatching.has(t.id) || count >= triggerLimits.perTick) { next = Math.min(next, due); continue; }
@@ -186,9 +213,7 @@ export class TriggerService {
       const previous = latest?.executionId && await this.d.executions.findById(latest.executionId);
       if (previous && !previous.terminalOutcome) { o.status = "skipped"; o.reason = "ACTIVE_EXECUTION"; }
       else {
-        execution = await this.d.service.create(actor, t.workspaceId, { agentProfileId: v.input.agentProfileId, investigation: v.input.investigation },
-          undefined, undefined, { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, version: v, executionId: id,
-            current: () => prepared() && pin.current() });
+        execution = await this.d.service.admitTrigger(t, v, o, id, () => prepared() && pin.current());
       }
     } else if (execution.status === "queued") {
       // Replay the identity-only delivery. The worker independently checks authority and its lease.
@@ -197,8 +222,11 @@ export class TriggerService {
     if (execution) { o.status = "dispatched"; o.executionId = execution.id; }
     if (v.input.schedule.kind === "once") t.status = "completed";
     t.nextDue = nextTriggerDue(v.input.schedule, this.now().getTime(), Date.parse(o.dueAt));
-    await this.save(row, execution ? "trigger:dispatch" : "trigger:skip", o.id, this.d.current, execution?.id ?? o.id);
-    if (execution) this.d.wake();
+    const event = await this.save(row, execution ? "trigger:dispatch" : "trigger:skip", o.id, this.d.current, execution?.id ?? o.id);
+    if (execution) {
+      this.d.observeDispatch(execution, event.id);
+      this.d.wake();
+    }
   }
 }
 

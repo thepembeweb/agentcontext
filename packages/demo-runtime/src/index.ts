@@ -66,6 +66,7 @@ export * from "./approval-fixtures";
 export * from "./tool-policy-fixtures";
 export * from "./browser-security";
 export * from "./fixtures";
+export { VirtualClock } from "./virtual-clock";
 
 export class SystemClock implements Clock {
   now(): Date { return new Date(); }
@@ -707,7 +708,9 @@ async function buildState(
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
   const triggers: TriggerService = new TriggerService({ repo: triggerRepository, auth: triggerAuthority, executions: executionRepository,
     service: executionService, queue: executionQueue, clock: awsRepository.clock, ids, audit, generation: simulationGeneration,
-    current: generationCurrent, wake: () => pump.wake() });
+    current: generationCurrent, wake: () => pump.wake(), observeDispatch: (e, auditId) => {
+      if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
+    } });
   const pump = new ExecutionPump(() => executionQueue.pendingCount(), () => executionWorker.processNext(), () => cancellations.interruptAll(), async () => {
     const due = [await triggers.tick(), await reconciler.tick()].filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;

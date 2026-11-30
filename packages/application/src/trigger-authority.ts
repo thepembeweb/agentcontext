@@ -1,6 +1,6 @@
 import { sameConnectorTarget, triggerLimits, type TriggerConsent, type TriggerInput, type TriggerVersion } from "@agentcontext/domain";
 import type { AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, ManagementRepository, MembershipRepository, ToolPolicyAuthority } from "@agentcontext/ports";
-import type { CompositionValidator } from "./agent-composition";
+import { InvalidCompositionError, type CompositionValidator } from "./agent-composition";
 import type { ConnectorGovernance } from "./connector-governance";
 import { withSkillReadProof } from "./execution-skill-access";
 import { PlatformNotFoundError, type RequestActor } from "./workspaces";
@@ -23,7 +23,8 @@ export class TriggerAuthority {
   constructor(private readonly d: Dependencies) {}
   async access(actor: RequestActor, workspaceId: string, profileId?: string) {
     const resource = profileId ? { type: "agent" as const, id: profileId, workspaceId } : undefined;
-    const proofs = await Promise.all((["agent:read", "agent:execute"] as const).map(action =>
+    const actions = profileId ? ["agent:read", "agent:execute"] as const : ["workspace:read"] as const;
+    const proofs = await Promise.all(actions.map(action =>
       this.d.iam.evaluateWithValidity({ ...actor, workspaceId, action, ...(resource && { resource }) })));
     return () => this.d.generationCurrent() && proofs.every(p => p.decision.allowed && this.d.current(p, this.d.clock.now().getTime()));
   }
@@ -32,7 +33,10 @@ export class TriggerAuthority {
     const access = await this.access(actor, ws, input.agentProfileId);
     if (!access()) throw triggerUnavailable();
     const selection = this.d.repo.selection(input.agentProfileId, actor.principalId);
-    const snapshot = await this.d.validator.pin(input.agentProfileId, ws, actor, input.agentProfileVersionId, selection.skill ?? undefined);
+    const snapshot = await this.d.validator.pin(input.agentProfileId, ws, actor, input.agentProfileVersionId, selection.skill ?? undefined).catch(error => {
+      if (error instanceof InvalidCompositionError) throw triggerUnavailable();
+      throw error;
+    });
     if (snapshot.graph.id !== "graph-investigator" || snapshot.graph.version !== 2 || selection.revision !== input.selectionRevision ||
         snapshot.connectorBindings.length !== 1 || !input.consentIds.length) throw triggerUnavailable();
     const membership = await this.d.memberships.findByWorkspaceAndUser(ws, actor.principalId);
@@ -98,9 +102,15 @@ export class TriggerAuthority {
       const ctx = await this.d.governance.prepare(actor, ws, binding.connectorId);
       if (!ctx) continue;
       const selectionRevision = this.d.repo.selection(agent.id, actor.principalId).revision;
-      const eligible = ctx.grants.filter(g => g.authorisation.kind === "background-consent" &&
+      const candidates = ctx.grants.filter(g => g.authorisation.kind === "background-consent" &&
         g.principalId === actor.principalId && g.authorisation.agentProfileVersionId === v.id &&
         g.authorisation.selectionRevision === selectionRevision && g.revokedAt === null && g.expiresAt > this.d.clock.now().getTime());
+      const eligible: typeof candidates = [];
+      for (const g of candidates) {
+        const guard = await this.d.governance.background(actor, ws, binding.connectorId, { agentProfileId: agent.id,
+          agentProfileVersionId: v.id, selectionRevision, credentialVersion: g.credentialVersion, consentId: g.id }, g.target, access);
+        if (guard()) eligible.push(g);
+      }
       for (const resource of binding.resourceIds) {
         const rows = binding.requiredCapabilities.map(cap => eligible.find(g => g.target.providerResourceId === resource && g.target.capability === cap));
         if (!rows.length || rows.some(g => !g)) continue;

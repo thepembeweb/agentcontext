@@ -1,4 +1,5 @@
 import { apiContract } from "@agentcontext/contracts";
+import { fitsUtf8 } from "@agentcontext/domain";
 import type { Handler, TransportRequest, TransportDependencies } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
 
@@ -9,7 +10,7 @@ export function triggerOperations(deps: Pick<TransportDependencies, "investigati
     const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
     return { triggers, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
   }
-  function reply<T>(status: number, result: { data: T; current(): boolean }, sessionCurrent: () => boolean) {
+  function reply(status: number, result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) {
     return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
   }
   return {
@@ -78,7 +79,7 @@ export function triggerOperations(deps: Pick<TransportDependencies, "investigati
       const { triggers, actor, current } = await context(request, true);
       const route = apiContract.simulateTriggerWebhook;
       const params = route.pathParams.safeParse(request.params);
-      if ((request.body?.length ?? 0) > 1024) return invalid();
+      if (!fitsUtf8(request.body ?? "", 1024)) return invalid();
       const body = route.body.safeParse(parseBody(request.body));
       if (!params.success || !body.success) return invalid();
       const { id, triggerId } = params.data;

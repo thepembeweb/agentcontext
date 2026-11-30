@@ -212,7 +212,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Triggers" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <Triggers key={workspace.id} client={client} ws={workspace.id} openRun={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> :
           <p>Select an accessible Agent Workspace.</p>)}
-        {active === "Trace Explorer" && pages["Trace Explorer"] && workspace && <TraceExplorer key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink : undefined}/>
+        {active === "Trace Explorer" && pages["Trace Explorer"] && workspace && <TraceExplorer key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink : undefined}/>}
         {active === "Tool Policies" && pages["Tool Policies"] && workspace && <ToolPolicies key={workspace.id} client={client} ws={workspace.id}/>}
         {active === "Approval Inbox" && pages["Approval Inbox"] && workspace && <ApprovalInbox key={workspace.id} client={client} ws={workspace.id} audit={pages["Audit logs"]}/>}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}

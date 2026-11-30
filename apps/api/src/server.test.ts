@@ -11,6 +11,7 @@ import { buildServer } from "./server";
 type Operation = keyof typeof apiContract;
 interface RequestOptions {
   approvalId?: string;
+  triggerId?: string;
   id?: string;
   policyId?: string;
   agentId?: string;
@@ -120,7 +121,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -142,7 +143,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -634,6 +635,41 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("revokeConnectorCredential", 200, { ...route, body: JSON.stringify({ expectedRevision: 2 }) });
       expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
         body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
+    });
+
+    it("authenticates simulated webhooks and withholds trigger configuration at the final disclosure boundary", async () => {
+      const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
+      await check("simulateTriggerWebhook", 401, { body: "{}" });
+      await check("loadDemoScenario", 204, { ...await login("olivia"), id: "lambda-investigation", body: "{}" });
+      const owner = await login("daniel");
+      await check("addMember", 201, { ...owner, body: JSON.stringify({ email: "olivia@example.test", role: "editor" }) });
+      const issuer = { ...await login("olivia"), connectorId: "connector-northstar-aws" };
+      let access = apiContract.inspectConnectorGovernance.responses[200].parse(await check("inspectConnectorGovernance", 200, issuer)).data;
+      const expiresAt = Date.parse(timestamp) + 60_000;
+      const profile = "agent-lambda-investigator";
+      for (const target of access.targets.filter(t => t.providerResourceId.endsWith(":checkout"))) {
+        access = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, { ...issuer, body: JSON.stringify({
+          expectedRevision: access.revision, target, principalId: "user-daniel", expiresAt,
+          authorisation: { kind: "background-consent", agentProfileId: profile, agentProfileVersionId: profile + "-v2", selectionRevision: 0, delegationId: null }
+        }) })).data;
+      }
+      const { generation, choices } = apiContract.getTriggerOptions.responses[200].parse(await check("getTriggerOptions", 200, owner)).data;
+      const { agentProfileId, agentProfileVersionId, selectionRevision, consentIds } = choices[0]!;
+      const input = { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, investigation: { question: "Inspect checkout configuration" },
+        schedule: { kind: "webhook" } };
+      const created = apiContract.createTrigger.responses[201].parse(await check("createTrigger", 201, { ...owner, body: JSON.stringify({ generation, input }) })).data;
+      const route = { ...owner, triggerId: created.id };
+      await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
+      await check("versionTrigger", 409, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
+      await check("getTrigger", 404, { ...await login("alex"), triggerId: created.id });
+      await check("listTriggerOccurrences", 200, route);
+      const schema = apiContract.getTrigger.responses[200], parse = schema.parse.bind(schema);
+      const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
+        const result = parse(...args); timestamp = new Date(expiresAt).toISOString(); return result;
+      });
+      try { await check("getTrigger", 404, route); expect(boundary).toHaveBeenCalledOnce(); }
+      finally { boundary.mockRestore(); }
+      expect(await check("getTrigger", 200, route)).toMatchObject({ data: { input: null } });
     });
 
     it("covers every contract operation and verifies health mode", async () => {

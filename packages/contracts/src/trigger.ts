@@ -21,6 +21,8 @@ export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerId
   generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
   reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),
   input: TriggerInputDto }).strict();
+export const TriggerInspectionDto = z.union([TriggerDto, TriggerDto.pick({ id: true, revision: true, version: true, generation: true, status: true, reason: true })
+  .extend({ input: z.null() })]);
 export const OccurrenceDto = z.object({ id: TriggerIdDto, triggerId: TriggerIdDto, version: revision, dueAt: instant,
   status: z.enum(occurrenceStatuses), reason: z.enum(triggerReasons).nullable(), executionId: TriggerIdDto.nullable() }).strict();
 export const TriggerRevisionDto = z.object({ expectedRevision: revision, generation: revision }).strict();

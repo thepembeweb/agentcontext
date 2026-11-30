@@ -48,6 +48,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     binding: b, current: await dirs.governance.background({ principalId: execution.principalId, organisationId: execution.organisationId,
       requestId: execution.correlationId }, workspace.id, connector.id, { ...background!.input, ...b }, b, () => ctx.current())
   })));
+  const consentIds = new Set<string>();
   const delegationByUse = new Map<string, string | null>();
   const observed = new Map<string, () => boolean>();
   const resolve = (resource: ToolResourceIdentity): VerifiedToolResource => {
@@ -62,6 +63,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
         const check = backgroundChecks.find(({ binding: b }) => b.providerResourceId === resource.id &&
           b.region === (resource.region ?? null) && b.capability === capability);
         if (!check?.current()) return false;
+        consentIds.add(check.binding.consentId);
         delegationByUse.set(JSON.stringify([resource.id, resource.region, capability]), check.binding.delegationId);
         return true;
       }
@@ -88,5 +90,5 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   };
   const shareRevision = dirs.connectors.shareRevision?.(workspace.id, connector.id) ?? null;
   return { connectorId: connector.id, traceAuthority: () => ({ shareRevision, purpose: execution.trigger ? "background" as const : "interactive" as const, delegationIds: [...new Set([...delegationByUse.values()].filter((id): id is string => id !== null))], connectorId: connector.id, provider: ctx.credential.provider,
-    credentialVersion: ctx.credential.version, accessRevision: ctx.accessRevision }), current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
+    ...(background && { consentIds: [...consentIds] }), credentialVersion: ctx.credential.version, accessRevision: ctx.accessRevision }), current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
 }

@@ -13,6 +13,9 @@ export class InMemoryTriggers implements TriggerRepository {
       if ((previous?.definition.revision ?? 0) !== expected || row.definition.revision !== expected + 1 ||
           (!previous && this.rows.size >= triggerLimits.definitions) || row.versions.length > triggerLimits.versions ||
           row.occurrences.length > triggerLimits.occurrences || !current()) return false;
+      if (row.versions.length !== row.definition.version || row.versions.at(-1)?.version !== row.definition.version ||
+          (previous && (row.versions.length < previous.versions.length || row.versions.length > previous.versions.length + 1 ||
+            previous.versions.some((v, i) => JSON.stringify(v) !== JSON.stringify(row.versions[i]))))) return false;
       this.rows.set(id, row);
       return true;
     });

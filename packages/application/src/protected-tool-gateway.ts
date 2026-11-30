@@ -190,7 +190,7 @@ export class ProtectedToolGateway implements ToolGateway {
       if (!historical.length) return true;
       const proof = "traceAuthority" in allowed && allowed.traceAuthority?.();
       return !!proof && historical.every(old => old.connectorId === proof.connectorId && old.credentialVersion === proof.credentialVersion &&
-        old.delegationIds.every(id => proof.delegationIds.includes(id)));
+        old.delegationIds.every(id => proof.delegationIds.includes(id)) && (old.consentIds ?? []).every(id => proof.consentIds?.includes(id)));
     };
   }
 

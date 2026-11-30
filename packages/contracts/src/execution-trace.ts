@@ -8,6 +8,7 @@ import { ModelAttemptMetadataDto, ModelCallIdDto as id } from "./model-gateway";
 const uint = z.number().int().nonnegative().safe(), positive = uint.positive(), at = z.string().datetime();
 const modelCallId = id, stage = z.enum(traceStages);
 export const TraceDetailDto = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("trigger-dispatch"), triggerId: id, occurrenceId: id, version: positive, auditId: id }).strict(),
   z.object({ kind: z.literal("execution"), state: z.enum([...ExecutionStatuses,"resumed","resume-queued","recovered","cancellation-requested"]),
     revision: positive, approvalId: id.optional(), workerAttempt: uint, fence: positive.optional(), failure: ExecutionFailureCodeDto.optional() }).strict(),
   z.object({ kind: z.literal("stale-worker"), workerId: id, fence: positive }).strict(),
@@ -37,7 +38,7 @@ export const TraceDetailDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("attempt"), invocationId, attemptId, ordinal: positive, fence: positive, durationMs: uint.nullable(), state: z.enum([...ToolInvocationStatuses,"replayed"]) }).strict(),
   z.object({ kind: z.literal("gateway"), invocationId, attemptId, stage: z.enum(gatewayStages) }).strict(),
   z.object({ kind: z.literal("connector"), invocationId, attemptId, connectorId: id, credentialVersion: positive, accessRevision: uint,
-    stage, shareRevision: positive.nullable(), purpose: z.enum(["interactive", "background"]), delegationIds: z.array(id).max(16), provider: z.enum(governanceProviders), decision: z.enum(["allowed","denied"]) }).strict(),
+    stage, shareRevision: positive.nullable(), purpose: z.enum(["interactive", "background"]), consentIds: z.array(id).max(32).optional(), delegationIds: z.array(id).max(16), provider: z.enum(governanceProviders), decision: z.enum(["allowed","denied"]) }).strict(),
   z.object({ kind: z.literal("policy"), invocationId, attemptId: attemptId.nullable(), stage, epoch: uint, effect: z.enum(toolPolicyEffects),
     reason: z.enum(toolPolicyReasons), governing: ref.nullable(), evaluatedAt: uint, validUntil: uint.nullable() }).strict(),
   z.object({ kind: z.literal("audit"), auditId: id, invocationId, attemptId, stage, reason: z.string().regex(/^[A-Z_]{1,64}$/u) }).strict(),
