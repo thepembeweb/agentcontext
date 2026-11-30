@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createDemoRuntime, VirtualClock } from "@agentcontext/demo-runtime";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
+import { TriggerInputDto } from "@agentcontext/contracts";
+import { PlatformInvalidInputError } from "@agentcontext/application";
 import { awsAccessProfile, defaultConnectorRestrictions, type TriggerSchedule } from "@agentcontext/domain";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { trajectory } from "./trace-test-fixture";
@@ -92,17 +94,118 @@ it("recovers queue publication with the reserved occurrence identity and coalesc
   const f = await setup();
   f.advance(8 * 3_600_000);
   f.enqueue.mockRejectedValueOnce(new Error("queue offline"));
-  await expect(f.s.triggers.tick()).rejects.toThrow();
+  expect(await f.s.triggers.tick()).toBe(1000);
   expect(await f.rows()).toHaveLength(1);
+  const [reserved] = await f.history();
   await f.s.triggers.tick();
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  expect(f.s.executionQueue.pendingCount()).toBe(0);
+  f.advance(1000); await f.s.triggers.tick();
+  expect(f.enqueue).toHaveBeenCalledTimes(2);
+  expect(await f.history()).toMatchObject([{ id: reserved!.id, status: "dispatched", executionId: "execution-" + reserved!.id }]);
   expect(await f.rows()).toHaveLength(1);
   f.advance(900_000);
   await f.s.triggers.tick();
   expect((await f.history()).map(o => o.status)).toEqual(["dispatched", "skipped"]);
+  await f.s.executionWorker.processNext();
+  expect(f.configuration).toHaveBeenCalledTimes(1);
   f.advance(-3_600_000);
   await f.s.triggers.tick();
   expect(await f.rows()).toHaveLength(1);
 });
+it("rejects a DTO-valid question exceeding the encoded admission budget before creating or versioning", async () => {
+  const f = await setup();
+  const invalid = TriggerInputDto.parse({ ...f.input, investigation: { question: "\u0001".repeat(800) } });
+  const { s, created } = f;
+  await expect(s.triggers.create(owner, workspace, invalid, current)).rejects.toThrow("Invalid execution creation request");
+  await expect(s.triggers.change(owner, workspace, created.id, "version", created.revision, created.generation, current, invalid))
+    .rejects.toThrow("Invalid execution creation request");
+  expect((await s.triggers.list(owner, workspace, current)).data).toEqual([created]);
+  expect(await f.rows()).toHaveLength(0);
+  expect(f.enqueue).toHaveBeenCalledTimes(0);
+  expect(f.configuration).toHaveBeenCalledTimes(0);
+});
+
+it("blocks a legacy invalid configuration once and dispatches the next due trigger in the same tick", async () => {
+  const f = await setup();
+  const { s, created } = f;
+  // Model an immutable version accepted before configuration-time validation existed.
+  vi.spyOn(s.executionService, "validateTriggerInput").mockImplementationOnce(() => {});
+  await s.triggers.change(owner, workspace, created.id, "version", created.revision, created.generation, current,
+    { ...f.input, investigation: { question: "\u0001".repeat(800) } });
+  const eligible = (await s.triggers.create(owner, workspace, f.input, current)).data;
+  const admit = vi.spyOn(s.executionService, "admitTrigger");
+  f.advance(900_000); await s.triggers.tick(); await s.triggers.tick();
+  f.advance(1000); await s.triggers.tick();
+  expect(admit).toHaveBeenCalledTimes(2);
+  expect(await f.history()).toMatchObject([{ status: "blocked", reason: "ADMISSION_INPUT_REJECTED", executionId: null }]);
+  expect((await s.triggers.inspect(owner, workspace, created.id, current)).data)
+    .toMatchObject({ status: "blocked", reason: "ADMISSION_INPUT_REJECTED", nextDue: null });
+  const audit = await s.identity.audit.listByOrganisation(owner.organisationId);
+  expect(audit.filter(e => e.action === "trigger:blocked")).toMatchObject([{ metadata: { reasonCode: "ADMISSION_INPUT_REJECTED" } }]);
+  expect(await f.rows()).toMatchObject([{ trigger: { triggerId: eligible.id } }]);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  await s.executionWorker.processNext();
+  expect(f.configuration).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an already committed admission even when acknowledgement reports a permanent rejection", async () => {
+  const f = await setup();
+  const create = f.s.executionRepository.create.bind(f.s.executionRepository);
+  const admissions = vi.spyOn(f.s.executionRepository, "create").mockImplementationOnce(async (...args) => {
+    await create(...args);
+    throw new PlatformInvalidInputError("Lost acknowledgement");
+  });
+  f.advance(900_000);
+  expect(await f.s.triggers.tick()).toBe(1000);
+  const [reserved] = await f.history();
+  expect(reserved?.status).toBe("preparing");
+  expect(await f.rows()).toMatchObject([{ id: "execution-" + reserved!.id }]);
+  expect(f.enqueue).toHaveBeenCalledTimes(0);
+  f.advance(1000); await f.s.triggers.tick();
+  expect(admissions).toHaveBeenCalledTimes(1);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  await f.s.executionWorker.processNext();
+  expect(f.configuration).toHaveBeenCalledTimes(1);
+  expect(await f.history()).toMatchObject([{ id: reserved!.id, executionId: "execution-" + reserved!.id, status: "dispatched" }]);
+});
+
+it("defers an interrupted authority read and admits the reserved occurrence after the cooldown", async () => {
+  const f = await setup();
+  const other = (await f.s.triggers.create(owner, workspace, f.input, current)).data;
+  vi.spyOn(f.s.compositionValidator, "pin").mockRejectedValueOnce(new Error("Profile store offline"));
+  f.advance(900_000);
+  expect(await f.s.triggers.tick()).toBe(1000);
+  const [reserved] = await f.history();
+  expect(reserved).toMatchObject({ status: "preparing", executionId: null });
+  expect(await f.rows()).toMatchObject([{ trigger: { triggerId: other.id } }]);
+  f.advance(999);
+  expect(await f.s.triggers.tick()).toBe(1);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  f.advance(1); await f.s.triggers.tick(); await f.s.triggers.tick();
+  expect(await f.history()).toMatchObject([{ id: reserved!.id, status: "dispatched", executionId: "execution-" + reserved!.id }]);
+  expect(await f.rows()).toHaveLength(2);
+  expect(f.enqueue).toHaveBeenCalledTimes(2);
+  await f.s.executionWorker.processNext(); await f.s.executionWorker.processNext();
+  expect(f.configuration).toHaveBeenCalledTimes(2);
+});
+
+it("fails closed when exact consent is withdrawn at the execution repository commit", async () => {
+  const f = await setup();
+  const create = f.s.executionRepository.create.bind(f.s.executionRepository);
+  const admission = vi.spyOn(f.s.executionRepository, "create").mockImplementationOnce(async (...args) => {
+    await f.revoke();
+    return create(...args);
+  });
+  f.advance(900_000); await f.s.triggers.tick(); await f.s.triggers.tick();
+  expect(admission).toHaveBeenCalledTimes(1);
+  expect((await f.s.triggers.inspect(owner, workspace, f.created.id, current)).data)
+    .toMatchObject({ input: null, status: "blocked", reason: "AUTHORITY_UNAVAILABLE" });
+  expect(await f.rows()).toHaveLength(0);
+  expect(f.enqueue).toHaveBeenCalledTimes(0);
+  expect(f.configuration).toHaveBeenCalledTimes(0);
+});
+
 it("blocks withdrawn consent before admission and queue publication", async () => {
   const f = await setup();
   await f.revoke(); f.advance(900_000);
@@ -174,7 +277,7 @@ it("fences a failed preparation with an immutable update, pause, resume and canc
   const inspect = async () => (await s.triggers.inspect(owner, workspace, created.id, current)).data;
   f.advance(900_000);
   vi.spyOn(s.executionRepository, "create").mockRejectedValueOnce(new Error("admission interrupted"));
-  await expect(s.triggers.tick()).rejects.toThrow();
+  expect(await s.triggers.tick()).toBe(1000);
   expect(await f.rows()).toHaveLength(0);
   await expect(s.triggers.change(owner, workspace, created.id, "pause", created.revision, created.generation, current)).rejects.toThrow();
   await s.triggers.change(owner, workspace, created.id, "version", (await inspect()).revision, created.generation, current,
@@ -197,6 +300,36 @@ it("completes a one-time occurrence once and refuses resumption", async () => {
   expect(completed.status).toBe("completed"); expect(f.enqueue).toHaveBeenCalledTimes(1);
   await expect(f.s.triggers.change(owner, workspace, completed.id, "resume", completed.revision, completed.generation, current)).rejects.toThrow();
 });
+it.each(["paused", "blocked"])("requires a new future version to resume a past-due %s one-time trigger", async status => {
+  const f = await setup({ kind: "once", at: "2026-01-01T00:01:00.000Z" });
+  const { s, created } = f;
+  const inspect = async () => (await s.triggers.inspect(owner, workspace, created.id, current)).data;
+  if (status === "paused") await s.triggers.change(owner, workspace, created.id, "pause", created.revision, created.generation, current);
+  else await s.governance.updateConnectorPolicy(f.issuer, { allowIndependentConnectors: true, expectedAllowIndependentConnectors: true,
+    expectedRevision: 0, restrictions: { ...defaultConnectorRestrictions, allowBackground: false } });
+  f.advance(60_001); await s.triggers.tick();
+  if (status === "blocked") await s.governance.updateConnectorPolicy(f.issuer, { allowIndependentConnectors: true, expectedAllowIndependentConnectors: true,
+    expectedRevision: 1, restrictions: defaultConnectorRestrictions });
+  const obsolete = await inspect(), history = await f.history();
+  expect(obsolete.status).toBe(status);
+  expect(history).toHaveLength(status === "paused" ? 0 : 1);
+  await expect(s.triggers.change(owner, workspace, created.id, "resume", obsolete.revision, created.generation, current))
+    .rejects.toThrow("One-time schedule has passed");
+  await expect(s.triggers.change(owner, workspace, created.id, "version", obsolete.revision, created.generation, current, f.input))
+    .rejects.toThrow("future instant");
+  const at = "2026-01-01T00:03:00.000Z";
+  await s.triggers.change(owner, workspace, created.id, "version", obsolete.revision, created.generation, current, { ...f.input, schedule: { kind: "once", at } });
+  const reviewed = await inspect();
+  expect(reviewed).toMatchObject({ version: 2, status, nextDue: null });
+  await s.triggers.change(owner, workspace, created.id, "resume", reviewed.revision, created.generation, current);
+  f.advance(119_998); await s.triggers.tick();
+  expect(await f.rows()).toHaveLength(0); expect(f.enqueue).toHaveBeenCalledTimes(0);
+  f.advance(1); await s.triggers.tick(); await s.triggers.tick();
+  expect(await f.rows()).toHaveLength(1); expect(f.enqueue).toHaveBeenCalledTimes(1);
+  await s.executionWorker.processNext(); expect(f.configuration).toHaveBeenCalledTimes(1);
+  expect(await f.history()).toEqual([...history, expect.objectContaining({ dueAt: at, version: 2, status: "dispatched" })]);
+  expect((await inspect()).status).toBe("completed");
+});
 it("replays an interrupted dispatch audit without a second logical execution or provider read", async () => {
   const f = await setup();
   const commit = f.s.identity.commitTrigger.bind(f.s.identity);
@@ -206,7 +339,8 @@ it("replays an interrupted dispatch audit without a second logical execution or 
     return commit(event, apply);
   });
   f.advance(900_000);
-  await expect(f.s.triggers.tick()).rejects.toThrow();
+  expect(await f.s.triggers.tick()).toBe(1000);
+  f.advance(1000);
   await f.s.triggers.tick();
   expect(f.enqueue).toHaveBeenCalledTimes(2);
   expect(await f.rows()).toHaveLength(1);
@@ -222,6 +356,22 @@ it("limits each tick to sixteen occurrences", async () => {
   expect(await f.s.triggers.tick()).toBe(0);
   expect(await f.rows()).toHaveLength(16);
   await f.s.triggers.tick(); expect(await f.rows()).toHaveLength(17);
+});
+it("gives the next due trigger a turn even when a full failed batch is already eligible for retry", async () => {
+  const f = await setup();
+  const until = "2026-01-01T00:15:00.000Z";
+  for (let i = 0; i < 15; i++) await f.s.triggers.create(owner, workspace, f.input, current);
+  const last = (await f.s.triggers.create(owner, workspace, { ...f.input, schedule: { kind: "once", at: until } }, current)).data;
+  const commit = f.s.identity.commitTrigger.bind(f.s.identity);
+  vi.spyOn(f.s.identity, "commitTrigger").mockImplementation((event, apply) => {
+    if (event.action === "trigger:due" && event.resourceId !== last.id) throw new Error("Trigger store offline");
+    return commit(event, apply);
+  });
+  f.advance(900_000); expect(await f.s.triggers.tick()).toBe(0);
+  f.advance(1000); await f.s.triggers.tick();
+  expect(await f.rows()).toMatchObject([{ trigger: { triggerId: last.id } }]);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  await f.s.executionWorker.processNext(); expect(f.configuration).toHaveBeenCalledTimes(1);
 });
 it("rejects interactive-only grants, missing consent, and a revoked grant even if a replacement exists", async () => {
   const f = await setup(undefined, true);

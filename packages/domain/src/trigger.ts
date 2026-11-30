@@ -3,7 +3,7 @@ import type { ConnectorTarget } from "./connector-governance";
 
 export const triggerStatuses = ["active", "paused", "blocked", "completed", "cancelled"] as const;
 export const occurrenceStatuses = ["preparing", "dispatched", "skipped", "blocked"] as const;
-export const triggerReasons = ["AUTHORITY_UNAVAILABLE", "ACTIVE_EXECUTION", "CONFIGURATION_CHANGED", "HISTORY_FULL"] as const;
+export const triggerReasons = ["AUTHORITY_UNAVAILABLE", "ADMISSION_INPUT_REJECTED", "ACTIVE_EXECUTION", "CONFIGURATION_CHANGED", "HISTORY_FULL"] as const;
 export const triggerLimits = { definitions: 128, versions: 32, occurrences: 256, perTick: 16, bindings: 32 } as const;
 export type TriggerSchedule =
   | { kind: "webhook" }

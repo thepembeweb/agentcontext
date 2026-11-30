@@ -71,6 +71,22 @@ it("resumes two governed ordinals in order with zero fault allowance and no dupl
   expect(ledger.map(i => [i.occurrence.ordinal, i.attempts.length, i.status])).toEqual([[0, 1, "succeeded"], [1, 1, "succeeded"]]);
 });
 
+it("reconciles an approval and runs its original execution while trigger scans keep failing", async () => {
+  const f = await batch({ first: "single-tool" });
+  try {
+    await f.process();
+    await f.state.approvals.resolve(owner, workspace, waiting(f).approvalId, accept, current);
+    const enqueue = vi.spyOn(f.state.executionQueue, "enqueue");
+    const scan = vi.spyOn(f.state.triggers, "tick").mockRejectedValue(new Error("Trigger store unavailable"));
+    await f.state.investigationContext().processQueued();
+    expect(scan).toHaveBeenCalled();
+    expect(await f.state.executionRepository.listByWorkspace(workspace)).toHaveLength(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(await f.inspect()).toMatchObject({ id: f.record.id, status: "succeeded", workerAttempts: 2 });
+    expect(f.adapter.dispatchCount).toBe(1);
+  } finally { await f.state.stopWorker(); }
+});
+
 it("reconciles an early decision and lost queue publication exactly once", async () => {
   const entered = latch(), release = latch();
   const f = await batch({ first: "single-tool", barrier: async stage => {

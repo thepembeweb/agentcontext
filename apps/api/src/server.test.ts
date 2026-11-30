@@ -657,8 +657,11 @@ for (const mode of ["mock", "simulated"] as const) {
       const { agentProfileId, agentProfileVersionId, selectionRevision, consentIds } = choices[0]!;
       const input = { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, investigation: { question: "Inspect checkout configuration" },
         schedule: { kind: "webhook" } };
+      const invalidInput = { ...input, investigation: { question: "\u0001".repeat(800) } };
+      await check("createTrigger", 400, { ...owner, body: JSON.stringify({ generation, input: invalidInput }) });
       const created = apiContract.createTrigger.responses[201].parse(await check("createTrigger", 201, { ...owner, body: JSON.stringify({ generation, input }) })).data;
       const route = { ...owner, triggerId: created.id };
+      await check("versionTrigger", 400, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input: invalidInput }) });
       await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("versionTrigger", 409, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("getTrigger", 404, { ...await login("alex"), triggerId: created.id });

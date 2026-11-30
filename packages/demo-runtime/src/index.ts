@@ -712,7 +712,8 @@ async function buildState(
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
     } });
   const pump = new ExecutionPump(() => executionQueue.pendingCount(), () => executionWorker.processNext(), () => cancellations.interruptAll(), async () => {
-    const due = [await triggers.tick(), await reconciler.tick()].filter((ms): ms is number => ms !== null);
+    // Even a failed trigger listing must leave approval maintenance and queued work runnable.
+    const due = [await triggers.tick().catch(() => 1000), await reconciler.tick()].filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {

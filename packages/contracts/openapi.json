@@ -84,6 +84,7 @@
                                 "type": "string",
                                 "enum": [
                                   "AUTHORITY_UNAVAILABLE",
+                                  "ADMISSION_INPUT_REJECTED",
                                   "ACTIVE_EXECUTION",
                                   "CONFIGURATION_CHANGED",
                                   "HISTORY_FULL"
@@ -313,6 +314,7 @@
                                 "type": "string",
                                 "enum": [
                                   "AUTHORITY_UNAVAILABLE",
+                                  "ADMISSION_INPUT_REJECTED",
                                   "ACTIVE_EXECUTION",
                                   "CONFIGURATION_CHANGED",
                                   "HISTORY_FULL"
@@ -950,6 +952,7 @@
                           "type": "string",
                           "enum": [
                             "AUTHORITY_UNAVAILABLE",
+                            "ADMISSION_INPUT_REJECTED",
                             "ACTIVE_EXECUTION",
                             "CONFIGURATION_CHANGED",
                             "HISTORY_FULL"
@@ -2048,6 +2051,7 @@
                               "type": "string",
                               "enum": [
                                 "AUTHORITY_UNAVAILABLE",
+                                "ADMISSION_INPUT_REJECTED",
                                 "ACTIVE_EXECUTION",
                                 "CONFIGURATION_CHANGED",
                                 "HISTORY_FULL"
@@ -2277,6 +2281,7 @@
                               "type": "string",
                               "enum": [
                                 "AUTHORITY_UNAVAILABLE",
+                                "ADMISSION_INPUT_REJECTED",
                                 "ACTIVE_EXECUTION",
                                 "CONFIGURATION_CHANGED",
                                 "HISTORY_FULL"
@@ -3773,6 +3778,7 @@
                             "type": "string",
                             "enum": [
                               "AUTHORITY_UNAVAILABLE",
+                              "ADMISSION_INPUT_REJECTED",
                               "ACTIVE_EXECUTION",
                               "CONFIGURATION_CHANGED",
                               "HISTORY_FULL"
