@@ -1,0 +1,27 @@
+import { z } from "zod";
+import { triggerLimits, triggerStatuses, triggerReasons, occurrenceStatuses } from "@agentcontext/domain";
+import { InvestigationInputDto } from "./investigation";
+export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
+const revision = z.number().int().positive().safe();
+const instant = z.string().datetime();
+const zone = z.string().min(1).max(80).refine(value => {
+  try { new Intl.DateTimeFormat("en", { timeZone: value }); return !/^[+-]/u.test(value); } catch { return false; }
+});
+export const TriggerScheduleDto = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("webhook") }).strict(),
+  z.object({ kind: z.literal("once"), at: instant }).strict(),
+  z.object({ kind: z.literal("interval"), minutes: z.union([z.literal(15), z.literal(60)]) }).strict(),
+  z.object({ kind: z.literal("calendar"), timeZone: zone, localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u),
+    weekday: z.number().int().min(0).max(6).optional() }).strict()
+]);
+export const TriggerInputDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
+  selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)
+    .refine(ids => new Set(ids).size === ids.length), schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) }).strict();
+export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
+  generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
+  reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),
+  input: TriggerInputDto }).strict();
+export const OccurrenceDto = z.object({ id: TriggerIdDto, triggerId: TriggerIdDto, version: revision, dueAt: instant,
+  status: z.enum(occurrenceStatuses), reason: z.enum(triggerReasons).nullable(), executionId: TriggerIdDto.nullable() }).strict();
+export const TriggerRevisionDto = z.object({ expectedRevision: revision, generation: revision }).strict();
+export const WebhookEventDto = z.object({ generation: revision, version: revision, eventId: TriggerIdDto }).strict();

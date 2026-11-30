@@ -4,6 +4,7 @@ import type {
   EvaluationDataset, EvaluationRun
 } from "@agentcontext/domain";
 
+export type * from "./trigger";
 export type * from "./approval";
 export type * from "./agent-evaluation";
 export type * from "./tool-policy";
