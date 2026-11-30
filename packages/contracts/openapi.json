@@ -2168,6 +2168,41 @@
                                       }
                                     ]
                                   },
+                                  "monitoring": {
+                                    "type": "object",
+                                    "properties": {
+                                      "signal": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Duration",
+                                          "Errors",
+                                          "Throttles",
+                                          "Invocations",
+                                          "ErrorRate"
+                                        ]
+                                      },
+                                      "lookbackMinutes": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 120
+                                      },
+                                      "periodSeconds": {
+                                        "type": "number",
+                                        "enum": [
+                                          60,
+                                          300,
+                                          900
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "signal",
+                                      "lookbackMinutes",
+                                      "periodSeconds"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "investigation": {
                                     "type": "object",
                                     "properties": {
@@ -2188,8 +2223,7 @@
                                   "agentProfileVersionId",
                                   "selectionRevision",
                                   "consentIds",
-                                  "schedule",
-                                  "investigation"
+                                  "schedule"
                                 ],
                                 "additionalProperties": false
                               }
@@ -2792,6 +2826,41 @@
                           }
                         ]
                       },
+                      "monitoring": {
+                        "type": "object",
+                        "properties": {
+                          "signal": {
+                            "type": "string",
+                            "enum": [
+                              "Duration",
+                              "Errors",
+                              "Throttles",
+                              "Invocations",
+                              "ErrorRate"
+                            ]
+                          },
+                          "lookbackMinutes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": 0,
+                            "maximum": 120
+                          },
+                          "periodSeconds": {
+                            "type": "number",
+                            "enum": [
+                              60,
+                              300,
+                              900
+                            ]
+                          }
+                        },
+                        "required": [
+                          "signal",
+                          "lookbackMinutes",
+                          "periodSeconds"
+                        ],
+                        "additionalProperties": false
+                      },
                       "investigation": {
                         "type": "object",
                         "properties": {
@@ -2812,8 +2881,7 @@
                       "agentProfileVersionId",
                       "selectionRevision",
                       "consentIds",
-                      "schedule",
-                      "investigation"
+                      "schedule"
                     ],
                     "additionalProperties": false
                   }
@@ -3036,6 +3104,41 @@
                                 }
                               ]
                             },
+                            "monitoring": {
+                              "type": "object",
+                              "properties": {
+                                "signal": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Duration",
+                                    "Errors",
+                                    "Throttles",
+                                    "Invocations",
+                                    "ErrorRate"
+                                  ]
+                                },
+                                "lookbackMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 120
+                                },
+                                "periodSeconds": {
+                                  "type": "number",
+                                  "enum": [
+                                    60,
+                                    300,
+                                    900
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "signal",
+                                "lookbackMinutes",
+                                "periodSeconds"
+                              ],
+                              "additionalProperties": false
+                            },
                             "investigation": {
                               "type": "object",
                               "properties": {
@@ -3056,8 +3159,7 @@
                             "agentProfileVersionId",
                             "selectionRevision",
                             "consentIds",
-                            "schedule",
-                            "investigation"
+                            "schedule"
                           ],
                           "additionalProperties": false
                         }
@@ -4135,6 +4237,41 @@
                                     }
                                   ]
                                 },
+                                "monitoring": {
+                                  "type": "object",
+                                  "properties": {
+                                    "signal": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Duration",
+                                        "Errors",
+                                        "Throttles",
+                                        "Invocations",
+                                        "ErrorRate"
+                                      ]
+                                    },
+                                    "lookbackMinutes": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": 0,
+                                      "maximum": 120
+                                    },
+                                    "periodSeconds": {
+                                      "type": "number",
+                                      "enum": [
+                                        60,
+                                        300,
+                                        900
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "signal",
+                                    "lookbackMinutes",
+                                    "periodSeconds"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "investigation": {
                                   "type": "object",
                                   "properties": {
@@ -4155,8 +4292,7 @@
                                 "agentProfileVersionId",
                                 "selectionRevision",
                                 "consentIds",
-                                "schedule",
-                                "investigation"
+                                "schedule"
                               ],
                               "additionalProperties": false
                             }
@@ -4774,6 +4910,41 @@
                           }
                         ]
                       },
+                      "monitoring": {
+                        "type": "object",
+                        "properties": {
+                          "signal": {
+                            "type": "string",
+                            "enum": [
+                              "Duration",
+                              "Errors",
+                              "Throttles",
+                              "Invocations",
+                              "ErrorRate"
+                            ]
+                          },
+                          "lookbackMinutes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": 0,
+                            "maximum": 120
+                          },
+                          "periodSeconds": {
+                            "type": "number",
+                            "enum": [
+                              60,
+                              300,
+                              900
+                            ]
+                          }
+                        },
+                        "required": [
+                          "signal",
+                          "lookbackMinutes",
+                          "periodSeconds"
+                        ],
+                        "additionalProperties": false
+                      },
                       "investigation": {
                         "type": "object",
                         "properties": {
@@ -4794,8 +4965,7 @@
                       "agentProfileVersionId",
                       "selectionRevision",
                       "consentIds",
-                      "schedule",
-                      "investigation"
+                      "schedule"
                     ],
                     "additionalProperties": false
                   }
@@ -20547,7 +20717,8 @@
                           "enum": [
                             "investigation",
                             "knowledgeQuestion",
-                            "jiraTask"
+                            "jiraTask",
+                            "monitoring"
                           ]
                         },
                         "failureCode": {
@@ -21188,7 +21359,8 @@
                                 "enum": [
                                   "investigation",
                                   "knowledgeQuestion",
-                                  "jiraTask"
+                                  "jiraTask",
+                                  "monitoring"
                                 ]
                               },
                               "failureCode": {
@@ -24317,7 +24489,8 @@
                               "enum": [
                                 "investigation",
                                 "knowledgeQuestion",
-                                "jiraTask"
+                                "jiraTask",
+                                "monitoring"
                               ]
                             },
                             "failureCode": {
@@ -25457,6 +25630,117 @@
                             "question"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "signal": {
+                              "type": "string",
+                              "enum": [
+                                "Duration",
+                                "Errors",
+                                "Throttles",
+                                "Invocations",
+                                "ErrorRate"
+                              ]
+                            },
+                            "lookbackMinutes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": 0,
+                              "maximum": 120
+                            },
+                            "periodSeconds": {
+                              "type": "number",
+                              "enum": [
+                                60,
+                                300,
+                                900
+                              ]
+                            },
+                            "scoutId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "scoutVersion": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "triggerId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "triggerVersion": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "occurrenceId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "window": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "end": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "end"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "target": {
+                              "type": "object",
+                              "properties": {
+                                "connectorId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "resourceId": {
+                                  "type": "string",
+                                  "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                },
+                                "region": {
+                                  "type": "string",
+                                  "enum": [
+                                    "eu-west-1",
+                                    "us-east-1",
+                                    "us-west-2"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "connectorId",
+                                "resourceId",
+                                "region"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "signal",
+                            "lookbackMinutes",
+                            "periodSeconds",
+                            "scoutId",
+                            "scoutVersion",
+                            "triggerId",
+                            "triggerVersion",
+                            "occurrenceId",
+                            "window",
+                            "target"
+                          ],
+                          "additionalProperties": false
                         }
                       ]
                     }
@@ -26048,7 +26332,8 @@
                           "enum": [
                             "investigation",
                             "knowledgeQuestion",
-                            "jiraTask"
+                            "jiraTask",
+                            "monitoring"
                           ]
                         },
                         "failureCode": {

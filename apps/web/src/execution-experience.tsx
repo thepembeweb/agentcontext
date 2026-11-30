@@ -249,7 +249,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
                 {rows.data.runs.map((r) => (
                   <li key={r.id}>
                     <button className="quiet" onClick={() => setRun(r)}>
-                      {r.kind === "jiraTask" ? "Checkout follow-up" : r.kind === "investigation" ? "Lambda Insights" : "Knowledge Assistant"} · v{r.profileVersion} ·{" "}
+                      {r.kind === "monitoring" ? "Lambda Scout" : r.kind === "jiraTask" ? "Checkout follow-up" : r.kind === "investigation" ? "Lambda Insights" : "Knowledge Assistant"} · v{r.profileVersion} ·{" "}
                       {r.status} · {r.createdAt}
                     </button>
                   </li>

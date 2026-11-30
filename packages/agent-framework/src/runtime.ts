@@ -1,4 +1,6 @@
-import { knowledgeMessages, investigationMessages } from "@agentcontext/domain";
+import { LambdaMonitoringInputDto, LambdaMonitoringResultDto } from "@agentcontext/contracts/lambda-scout";
+import { LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
+import { lambdaScoutTool, lambdaSignal, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
 import { JiraTaskRequestDto, JiraTaskAckDto, JiraToolResultDto } from "@agentcontext/contracts/jira-write";
 import { isJiraCreate, jiraTaskAckSchema } from "@agentcontext/domain";
 import { KnowledgeDecisionDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
@@ -17,7 +19,7 @@ import type { CompositionDefinitions, ModelGateway, RuntimeApprovals } from "@ag
 import type { ExecutionHandler, ToolGateway } from "@agentcontext/ports/execution";
 import { ExecutionCheckpointSaver, type GraphBarrier, type GraphRun } from "./checkpoint-saver";
 import { requireSafeModelOutcome, runModelNode } from "./model-node";
-import { runToolNode, toolContext } from "./tool-node";
+import { executeLedgerTool, runToolNode, toolContext } from "./tool-node";
 
 const State = Annotation.Root({ data: Annotation<RuntimeGraphState>() });
 const same = (left: VersionedReference, right: VersionedReference) => left.id === right.id && left.version === right.version;
@@ -66,7 +68,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   } else if (graph.kind === "investigation") {
     const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits));
-  } else messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
+  } else if (graph.kind !== "monitoring") messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const tools: VersionedReference[] = [];
   for (const { tool } of snapshot.tools) {
@@ -96,6 +98,28 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     (await run.graphAccess()).check();
     return { ...parsed.data, steps: parsed.data.steps + 1 };
   };
+  if (kind === "monitoring") {
+    return new StateGraph(State).addNode("observe", async (state, config) => {
+      const parent = rootCheckpointId(config.configurable?.checkpoint_map);
+      const current = await enter(state, config.configurable?.checkpoint_map);
+      const context = await toolContext(run);
+      const input = LambdaMonitoringInputDto.parse(context.access.protectedInput());
+      const origin = run.execution.trigger;
+      if (typeof parent !== "string" || origin?.triggerId !== input.triggerId || origin.version !== input.triggerVersion ||
+          origin.occurrenceId !== input.occurrenceId || tools.length !== 1 || !same(tools[0]!, lambdaScoutTool)) {
+        throw new GraphExecutionError("INVALID_GRAPH_STATE");
+      }
+      const { metric, statistic } = lambdaSignal(input.signal);
+      const args = LambdaMetricsV2InputDto.parse({ resourceId: input.target.resourceId, region: input.target.region,
+        metric, statistic, periodSeconds: input.periodSeconds, window: input.window });
+      const resource = await deps.tools.selectResource(context, lambdaScoutTool, args);
+      if (!resource || resource.id !== args.resourceId || resource.region !== args.region) throw new GraphExecutionError("AUTHORIZATION_REVOKED");
+      const observed = await executeLedgerTool(run, deps.tools, { checkpointId: parent,
+        occurrence: { namespace: "", nodeId: "observe", occurrence: "metric", ordinal: 0 }, arguments: args, tool: lambdaScoutTool, resource }, deps.barrier);
+      LambdaMetricsV2OutputDto.parse(observed.value);
+      return { data: { ...current, finished: true, edge: { parentId: parent, links: [observed.link] } } };
+    }).addEdge(START, "observe").addEdge("observe", END).compile({ checkpointer: saver });
+  }
   return new StateGraph(State)
     .addNode("initialise", async (state, config) => ({ data: await enter(state, config.configurable?.checkpoint_map) }))
     .addNode("model", async (state, config) => {
@@ -149,11 +173,11 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
     .addEdge("tools", "model").addEdge("finalise", END).compile({ checkpointer: saver });
 }
 
-type ProtectedKind = "investigation" | "knowledge" | "jira" | undefined;
+type ProtectedKind = "monitoring" | "investigation" | "knowledge" | "jira" | undefined;
 const registration = (archetype: string, required: CompositionCapability[], version = 1, kind?: ProtectedKind) => ({
   id: "graph-" + archetype, version, kind, archetype, format: 1 as const, required, compile
 });
-const registry = [registration("workflow",["external-write"],1,"jira"),registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
+const registry = [registration("scout", ["monitoring", "structured-output"], 2, "monitoring"), registration("workflow",["external-write"],1,"jira"),registration("knowledge", ["knowledge"]), registration("investigator", ["external-read", "structured-output"]),
   registration(showcaseGraphs.investigation.archetype, ["external-read","structured-output","knowledge"],showcaseGraphs.investigation.version,"investigation"), registration(showcaseGraphs.knowledge.archetype,["knowledge","structured-output"],showcaseGraphs.knowledge.version,"knowledge")];
 
 export class LangGraphExecutionHandler implements ExecutionHandler {
@@ -219,6 +243,16 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
           !same(state.data.graph, run.execution.compositionSnapshot.graph)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
       validateHistory(state.data);
       const outcome = state.data.outcome;
+      if (graph.kind === "monitoring") {
+        const access = await run.graphAccess(), link = state.data.edge?.links[0];
+        if (!link || !access.checkpoints().some(cp => cp.invocationResults?.some(r => r.invocationId === link.invocationId &&
+            r.attemptId === link.attemptId))) throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        await this.deps.barrier?.("before-artifact");
+        (await run.graphAccess()).stageResult(LambdaMonitoringResultDto.parse({ kind: "lambda-monitoring", executionId: run.execution.id,
+          input: access.protectedInput(), evidence: { ...link, resultRef: "tool:" + link.attemptId } }));
+        await this.deps.barrier?.("before-terminal");
+        return { status: "succeeded", summary: "Protected Lambda measurement available." };
+      }
       if (graph.kind === "jira") {
         const results = state.data.messages.filter(m=>m.role === "tool");
         if (outcome?.kind !== "structured" || !JiraTaskAckDto.safeParse(outcome.value).success || results.length !== 1 ||

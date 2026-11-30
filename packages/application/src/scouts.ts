@@ -14,7 +14,7 @@ interface Dependencies {
   repo: ScoutRepository; triggers: TriggerRepository; auth: TriggerAuthority; catalog: CompositionDefinitions;
   executions: ExecutionRepository; results: ExecutionService; clock: Clock; audit: AuditService; generation: number; nativeEvidenceAvailable: boolean;
   current(): boolean;
-  policy(input: unknown): ScoutPolicy | null;
+  policy(input: unknown, source: TriggerVersion): ScoutPolicy | null;
   project(result: unknown, e: ExecutionRecord, v: ScoutVersion, window: ScoutWindow): ScoutEvidence | null;
   trace(e: ExecutionRecord, scoutId: string, observationId: string): void;
 }
@@ -44,10 +44,10 @@ export class ScoutService {
     const trigger = this.owned(actor, ws, triggerId), t = trigger.definition, source = trigger.versions.at(-1)!;
     if (!session()) throw scoutUnavailable();
     if (t.generation !== input.generation || t.version !== input.triggerVersion || !["active", "paused"].includes(t.status)) throw conflict();
-    const policy = this.d.policy(input.policy);
+    const policy = this.d.policy(input.policy, source);
     if (!policy) throw new PlatformInvalidInputError("Unsupported Scout monitoring policy");
     const pin = await this.authority(actor, ws, source);
-    const archetype = await this.d.catalog.findArchetype({ id: "scout", version: 1 });
+    const archetype = await this.d.catalog.findArchetype(source.input.monitoring ? source.composition.archetype : { id: "scout", version: 1 });
     if (archetype?.category !== "scout" || archetype.status !== "active" || !archetype.requiredCapabilities.includes("monitoring")) throw scoutUnavailable();
     const now = this.d.clock.now().toISOString(), id = scoutId(t.id);
     const row = this.d.repo.get(id) ?? { definition: { id, triggerId, organisationId: t.organisationId, workspaceId: ws,

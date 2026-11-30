@@ -1,3 +1,5 @@
+import { LambdaMonitoringResultDto } from "@agentcontext/contracts/lambda-scout";
+import { lambdaSignal } from "@agentcontext/domain";
 import type { ScoutEvidence, ScoutVersion, ScoutWindow } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { ProtectedToolResult } from "@agentcontext/ports/execution";
@@ -32,4 +34,30 @@ export function scoutFixtureEvidence(raw: unknown, execution: ExecutionRecord, v
     }
   }
   return matched.length === 1 ? matched[0]! : null;
+}
+
+type Consumed = { invocationId: string; ref: string; result: ProtectedToolResult };
+export function lambdaScoutEvidence(raw: unknown, e: ExecutionRecord, entries: Consumed[]) {
+  const artifact = LambdaMonitoringResultDto.safeParse(raw);
+  if (!artifact.success || entries.length !== 1) return null;
+  const { input, evidence, executionId } = artifact.data;
+  const { result, ref, invocationId } = entries[0]!;
+  if (executionId !== e.id || input.scoutId !== "scout-" + input.triggerId || e.trigger?.triggerId !== input.triggerId ||
+      e.trigger.occurrenceId !== input.occurrenceId || e.trigger.version !== input.triggerVersion ||
+      ref !== evidence.resultRef || ref !== "tool:" + evidence.attemptId || result.attemptId !== evidence.attemptId ||
+      invocationId !== evidence.invocationId || result.connectorId !== input.target.connectorId ||
+      result.resource?.id !== input.target.resourceId || result.resource.region !== input.target.region ||
+      result.tool.id !== "lambda-metrics" || result.tool.version !== 2) return null;
+  const parsed = LambdaMetricsV2OutputDto.safeParse(result.value);
+  if (!parsed.success) return null;
+  const m = parsed.data, signal = lambdaSignal(input.signal);
+  if (m.tool.id !== result.tool.id || m.tool.version !== result.tool.version || m.resource.resourceId !== input.target.resourceId ||
+      m.resource.region !== input.target.region || m.metric !== signal.metric || m.statistic !== signal.statistic ||
+      m.periodSeconds !== input.periodSeconds || m.window.start !== input.window.start || m.window.end !== input.window.end ||
+      m.observedAt !== e.createdAt || Date.parse(m.observedAt) < Date.parse(m.window.end)) return null;
+  const value = input.signal === "ErrorRate" ? m.summary.errorRate : m.summary.value;
+  const observation: ScoutEvidence = { target: input.target, window: m.window, observedAt: m.observedAt,
+    metric: input.signal, unit: signal.unit, value, samples: m.datapoints.filter(p => p.observedMinutes > 0).length,
+    complete: m.summary.complete && value !== null, refs: [ref] };
+  return { input, observation };
 }

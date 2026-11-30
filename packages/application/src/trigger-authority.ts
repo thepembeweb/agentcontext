@@ -1,4 +1,4 @@
-import { sameConnectorTarget, triggerLimits, type TriggerConsent, type TriggerInput, type TriggerVersion } from "@agentcontext/domain";
+import { lambdaScoutGraph, lambdaScoutProfile, lambdaScoutTool, validLambdaMonitoring, sameConnectorTarget, triggerLimits, type TriggerConsent, type TriggerInput, type TriggerVersion } from "@agentcontext/domain";
 import type { AgentReader, AuthorisationService, AuthorisationWriteProof, Clock, ManagementRepository, MembershipRepository, ToolPolicyAuthority } from "@agentcontext/ports";
 import { InvalidCompositionError, type CompositionValidator } from "./agent-composition";
 import type { ConnectorGovernance } from "./connector-governance";
@@ -37,7 +37,12 @@ export class TriggerAuthority {
       if (error instanceof InvalidCompositionError) throw triggerUnavailable();
       throw error;
     });
-    if (snapshot.graph.id !== "graph-investigator" || snapshot.graph.version !== 2 || selection.revision !== input.selectionRevision ||
+    const scout = snapshot.graph.id === lambdaScoutGraph.id && snapshot.graph.version === lambdaScoutGraph.version &&
+      snapshot.archetype.id === "scout" && snapshot.agentProfileId === lambdaScoutProfile &&
+      snapshot.tools.length === 1 && snapshot.tools[0]?.tool.id === lambdaScoutTool.id && snapshot.tools[0].tool.version === lambdaScoutTool.version;
+    const supported = scout ? !!input.monitoring && !input.investigation && validLambdaMonitoring(input.monitoring) && input.schedule.kind !== "webhook" :
+      snapshot.graph.id === "graph-investigator" && snapshot.graph.version === 2 && !!input.investigation && !input.monitoring;
+    if (!supported || selection.revision !== input.selectionRevision ||
         snapshot.connectorBindings.length !== 1 || !input.consentIds.length) throw triggerUnavailable();
     const membership = await this.d.memberships.findByWorkspaceAndUser(ws, actor.principalId);
     if (membership?.status !== "active") throw triggerUnavailable();
@@ -116,7 +121,9 @@ export class TriggerAuthority {
         if (!rows.length || rows.some(g => !g)) continue;
         const choice = { agentProfileId: agent.id, agentProfileVersionId: v.id, selectionRevision, consentIds: rows.map(g => g!.id) };
         try {
-          const pin = await this.prepare(actor, ws, { ...choice, investigation: { question: "Inspect configuration" }, schedule: { kind: "webhook" } }, 1);
+          const pin = await this.prepare(actor, ws, { ...choice, ...(agent.id === lambdaScoutProfile ?
+            { monitoring: { signal: "Errors" as const, lookbackMinutes: 15, periodSeconds: 60 as const }, schedule: { kind: "interval" as const, minutes: 15 as const } } :
+            { investigation: { question: "Inspect configuration" }, schedule: { kind: "webhook" as const } }) }, 1);
           choices.push({ ...choice, resource, name: agent.name });
           guards.push(pin.current);
         } catch { continue; }

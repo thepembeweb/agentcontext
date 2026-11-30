@@ -90,7 +90,7 @@ function Detail({ client, ws, row, current, saved, openRun, options, optionsCurr
     if (current()) void cmd.submit(s => client.changeTriggerLifecycle(ws, row.id, { ...expected, action }, s));
   }
   return <article className="card stack">
-    <h2>{row.input?.investigation.question ?? row.id}</h2>
+    <h2>{row.input?.investigation?.question ?? row.id}</h2>
     <p>{row.input?.agentProfileVersionId ?? "Access withdrawn"} · Configuration {row.version} · {row.status}</p>
     {row.input && <p>{scheduleLabel(row.input.schedule)}</p>}
     <div className="actions">{row.status === "active" && <button disabled={cmd.busy} onClick={() => change("pause")}>Pause</button>}

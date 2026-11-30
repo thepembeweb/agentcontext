@@ -1,4 +1,4 @@
-import { guardrailLimits, inspectJson, inspectText, safeContent, type TriggerInput } from "@agentcontext/domain";
+import { scoutWindow, type LambdaMonitoringInput, guardrailLimits, inspectJson, inspectText, safeContent, type TriggerInput } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
 import { traceLimits, executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
@@ -44,7 +44,7 @@ export class ExecutionDispatchError extends Error {
 }
 
 function triggerExecutionInput(input: TriggerInput) {
-  return { agentProfileId: input.agentProfileId, investigation: input.investigation };
+  return { agentProfileId: input.agentProfileId, ...(input.investigation && { investigation: input.investigation }) };
 }
 
 export class ExecutionCancellationRegistry {
@@ -76,7 +76,7 @@ interface ExecutionServiceDependencies {
   readonly evaluationOperations?: (e: ExecutionRecord, ledger: import("@agentcontext/domain/execution").TrajectoryLedger) => import("@agentcontext/domain").EvaluationOperations;
   readonly trajectoryLedger?: (e: ExecutionRecord) => import("@agentcontext/domain/execution").TrajectoryLedger | null;
   readonly traceAuthority?: (e: ExecutionRecord, window: Pick<import("@agentcontext/domain/execution").TraceWindow, "authorities" | "available" | "lost">) => Promise<(time: number) => boolean>;
-  readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | undefined;
+  readonly protectedInputKind?: (snapshot: ExecutionRecord["compositionSnapshot"]) => "investigation" | "knowledgeQuestion" | "jiraTask" | "monitoring" | undefined;
   readonly repository: ExecutionRepository & CheckpointRepository;
   readonly queue: ExecutionQueue;
   readonly compositions: CompositionRepository;
@@ -144,17 +144,22 @@ export class ExecutionService {
 
   /** Internal scheduler entry. Identity and input come exclusively from the committed trigger configuration. */
   admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
-    o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean) {
+    o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean,
+    scout?: { scoutId: string; scoutVersion: number }) {
     if (t.generation !== this.deps.simulationGeneration() || t.id !== o.triggerId || t.version !== v.version ||
         o.version !== v.version || t.ownerId !== t.principalId || !current()) throw new ExecutionProfileUnavailableError();
+    const binding = v.bindings[0];
+    const monitoring = scout && v.input.monitoring && binding?.region ? { ...scout, ...v.input.monitoring, triggerId: t.id,
+      triggerVersion: v.version, occurrenceId: o.id, window: scoutWindow(o.dueAt, v.input.monitoring.lookbackMinutes),
+      target: { connectorId: binding.connectorId, region: binding.region, resourceId: binding.providerResourceId } } : undefined;
     return this.admit({ organisationId: t.organisationId, principalId: t.principalId, requestId: o.id }, t.workspaceId,
       triggerExecutionInput(v.input), undefined, undefined,
-      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current });
+      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring });
   }
 
   private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
-      executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
+      monitoring?: LambdaMonitoringInput | undefined; executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
     let parsed;
     try { parsed = this.admissionInput(input); }
     catch (error) {
@@ -169,7 +174,7 @@ export class ExecutionService {
     }
     const resource = { id: agentProfileId, workspaceId, type: "agent" as const };
     const initialProof = await this.requireExecution(actor, workspaceId, resource);
-    const protectedInput = investigation ?? knowledgeQuestion ?? jiraTask;
+    const protectedInput = background?.monitoring ?? investigation ?? knowledgeQuestion ?? jiraTask;
     const inputJson = protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput));
     if(idempotencyKey && admission) {
       const prior=this.deps.repository.findStart({...actor,workspaceId,simulationGeneration},idempotencyKey,inputJson,time=>this.validSession(session,time));
@@ -203,12 +208,12 @@ export class ExecutionService {
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
     }
-    if (background && (jiraTask || !investigation || idempotencyKey || !background.current() ||
+    if (background && (jiraTask || (!investigation && !background.monitoring) || idempotencyKey || !background.current() ||
         JSON.stringify(compositionSnapshot) !== JSON.stringify(background.version.composition))) throw new ExecutionProfileUnavailableError();
     const connectorCurrent = background?.current ?? await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
     if (!connectorCurrent()) throw new ExecutionProfileUnavailableError();
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
-    if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
+    if ((kind === "monitoring") !== !!background?.monitoring || (kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
       throw new PlatformInvalidInputError("Protected input must match the selected graph");
     }
     const finalProof = await withSkillReadProof(await this.requireExecution(actor, workspaceId, resource),

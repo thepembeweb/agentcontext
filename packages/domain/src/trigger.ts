@@ -15,7 +15,8 @@ export interface TriggerInput {
   agentProfileVersionId: string;
   selectionRevision: number;
   consentIds: string[];
-  investigation: { question: string };
+  investigation?: { question: string } | undefined;
+  monitoring?: import('./lambda-scout').LambdaMonitoring | undefined;
   schedule: TriggerSchedule;
 }
 export interface TriggerConsent extends ConnectorTarget {

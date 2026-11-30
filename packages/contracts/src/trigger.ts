@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { triggerLimits, triggerStatuses, triggerReasons, occurrenceStatuses } from "@agentcontext/domain";
+import { LambdaMonitoringDto } from "./lambda-scout";
 import { InvestigationInputDto } from "./investigation";
 export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const revision = z.number().int().positive().safe();
@@ -16,7 +17,7 @@ export const TriggerScheduleDto = z.discriminatedUnion("kind", [
 ]);
 export const TriggerInputDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
   selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)
-    .refine(ids => new Set(ids).size === ids.length), schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) }).strict();
+    .refine(ids => new Set(ids).size === ids.length), schedule: TriggerScheduleDto, monitoring: LambdaMonitoringDto.optional(), investigation: InvestigationInputDto.pick({ question: true }).optional() }).strict();
 export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
   reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),

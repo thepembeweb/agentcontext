@@ -14,6 +14,7 @@ type Caller = () => boolean;
 type Mutation = "pause" | "resume" | "cancel" | "version";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
   queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
+  scoutVersion(triggerId: string, triggerVersion: number): { scoutId: string; scoutVersion: number } | undefined;
   observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
@@ -41,7 +42,10 @@ export class TriggerService {
     return event;
   }
   private firstDue(input: TriggerInput) {
-    const due = nextTriggerDue(input.schedule, this.now().getTime());
+    const now = this.now().getTime(), period = (input.monitoring?.periodSeconds ?? 60) * 1000;
+    const anchor = input.monitoring && input.schedule.kind === "interval" ? Math.floor(now / period) * period : now;
+    const due = nextTriggerDue(input.schedule, now, anchor);
+    if (input.monitoring && due && Date.parse(due) % period !== 0) throw new PlatformInvalidInputError("Monitoring due time must align with the metric period");
     if (input.schedule.kind === "once" && !due) throw new PlatformInvalidInputError("One-time triggers require a future instant");
     return due;
   }
@@ -245,7 +249,12 @@ export class TriggerService {
         const latest = [...row.occurrences].reverse().find(other => other.executionId);
         const previous = latest?.executionId && await this.d.executions.findById(latest.executionId);
         if (previous && !previous.terminalOutcome) { o.status = "skipped"; o.reason = "ACTIVE_EXECUTION"; }
-        else execution = await this.d.service.admitTrigger(t, v, o, id, () => prepared() && pin.current());
+        else {
+          const scout = v.input.monitoring ? this.d.scoutVersion(t.id, v.version) : undefined;
+          if (v.input.monitoring && !scout) throw triggerUnavailable();
+          execution = await this.d.service.admitTrigger(t, v, o, id, () => prepared() && pin.current() &&
+            (!scout || this.d.scoutVersion(t.id, v.version)?.scoutVersion === scout.scoutVersion), scout);
+        }
       } catch (error) {
         // Admission can commit before an audit or queue acknowledgement fails.
         if (await this.d.executions.findById(id)) throw error;
