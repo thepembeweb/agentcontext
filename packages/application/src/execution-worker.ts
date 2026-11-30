@@ -161,7 +161,7 @@ export class ExecutionWorker {
           const message = this.deps.codecs.message.safeParse(delivery.message);
           if (message.success && message.data.simulationGeneration === this.deps.simulationGeneration()) {
             const record = await this.deps.repository.findById(message.data.executionId);
-            if (record?.trigger && record.status === "succeeded") await this.deps.terminalConsumer(record);
+            if (record?.trigger && record.terminalOutcome?.status === record.status) await this.deps.terminalConsumer(record);
           }
         }
         await this.deps.queue.acknowledge(delivery.deliveryId);

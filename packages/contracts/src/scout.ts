@@ -36,6 +36,9 @@ export const ScoutConfigureDto = z.object({ generation: positive, triggerVersion
 export const ScoutConfiguredDto = z.object({ id, version: positive }).strict();
 export const ScoutInspectionDto = z.object({ definition, versions: z.array(version).min(1).max(scoutLimits.versions),
   status: z.enum([...triggerStatuses, "configuration-changed", "history-full", "native-evidence-unavailable"]), latestAssessment: assessment.nullable(),
+  latestAttempt: z.object({ observationId: hash, triggerId: id, triggerVersion: positive, version: positive, occurrenceId: id, executionId: id,
+    window, completedAt: utc, status: z.enum(["succeeded", "failed", "cancelled"]) }).strict().nullable(),
+  latestMeasurement: observation.nullable(),
   readings: z.array(z.object({ observation, assessment, disposition: z.enum(["current", "historical"]) }).strict()).max(scoutLimits.observations),
   episodes: z.array(episode).max(scoutLimits.observations), intents: z.array(intent).max(scoutLimits.observations),
   investigationIntents: z.array(investigation).max(scoutLimits.observations) }).strict();

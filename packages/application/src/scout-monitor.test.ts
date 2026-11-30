@@ -24,10 +24,10 @@ async function fixture() {
     metric: "temperature", unit: "C", lookbackMinutes: 15, minSamples: 1, baseline: null, rule: { id: "warm", kind: "threshold", comparator: "gt", threshold: 4 } };
   await repo.commit({ definition: s, versions: [v], readings: [], episodes: [], intents: [] }, 0, [], () => true);
   const monitor = new ScoutMonitor(repo, clock, audit);
-  const read = (n: number, value: number | null, due = n, current = () => true) => {
+  const read = (n: number, value: number | null | "failed", due = n, current = () => true) => {
     const dueAt = new Date(epoch + due * 60_000).toISOString(), window = scoutWindow(dueAt, 15);
     return monitor.accept(s, v, { occurrenceId: "occ-" + n, executionId: "run-" + n, dueAt, completedAt: dueAt },
-      value === null ? null : { window, target: v.target, metric: v.metric, unit: v.unit, observedAt: dueAt, samples: 1, complete: true, value,
+      value === null || value === "failed" ? value : { window, target: v.target, metric: v.metric, unit: v.unit, observedAt: dueAt, samples: 1, complete: true, value,
         refs: ["ref-" + n] }, current);
   };
   return { read, state: () => repo.get(s.id)!, log, before: (fn: () => void) => { before = fn; }, after: (fn: () => void) => { after = fn; } };
@@ -54,6 +54,18 @@ it("persists the six unique readings and the two opening intents across a comple
   expect(row.intents.map(i => i.episodeId)).toEqual(row.episodes.map(e => e.id));
   expect(new Set(row.intents.map(i => i.id)).size).toBe(2);
   expect(f.log.filter(e => e.action === "scout:intent")).toHaveLength(2);
+});
+
+it("requires a fresh valid normal observation to recover an episode after failure", async () => {
+  const f = await fixture();
+  await f.read(1, 5);
+  await f.read(3, "failed");
+  await f.read(2, 0);
+  expect(f.state().episodes).toMatchObject([{ state: "open", recoveryObservationId: null }]);
+  const recovered = await f.read(4, 0);
+  expect(f.state().episodes).toMatchObject([{ state: "recovered", recoveryObservationId: recovered.observation.id, anomalousCount: 1 }]);
+  expect(f.state().intents).toHaveLength(1);
+  expect(f.log.filter(e => e.action === "scout:recover")).toHaveLength(1);
 });
 
 it("retains late and equal-end assessments without revising a newer episode", async () => {

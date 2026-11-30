@@ -528,7 +528,7 @@
     },
     "/api/v1/workspaces/{id}/triggers/{triggerId}/scout": {
       "get": {
-        "summary": "Inspect authorised Scout history and pending intents",
+        "summary": "Inspect authorised Scout history or its current version",
         "tags": [],
         "parameters": [
           {
@@ -547,6 +547,16 @@
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "current"
+              ]
             }
           }
         ],
@@ -828,7 +838,9 @@
                                 "INVALID_EVIDENCE",
                                 "MISSING_BASELINE",
                                 "ZERO_BASELINE",
-                                "INVALID_COMPARISON"
+                                "INVALID_COMPARISON",
+                                "EXECUTION_FAILED",
+                                "EXECUTION_CANCELLED"
                               ]
                             }
                           },
@@ -837,6 +849,218 @@
                             "ruleId",
                             "verdict",
                             "reason"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
+                        "latestAttempt": {
+                          "type": "object",
+                          "properties": {
+                            "observationId": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "triggerId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "triggerVersion": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "version": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "occurrenceId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "executionId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "window": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "end": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "end"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "completedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "succeeded",
+                                "failed",
+                                "cancelled"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "observationId",
+                            "triggerId",
+                            "triggerVersion",
+                            "version",
+                            "occurrenceId",
+                            "executionId",
+                            "window",
+                            "completedAt",
+                            "status"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
+                        "latestMeasurement": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "scoutId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "version": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "occurrenceId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "executionId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "target": {
+                              "type": "object",
+                              "properties": {
+                                "connectorId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "resourceId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                },
+                                "region": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                }
+                              },
+                              "required": [
+                                "connectorId",
+                                "resourceId",
+                                "region"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "window": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "end": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "end"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "dueAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "completedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "acceptedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "observedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "metric": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "unit": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "value": {
+                              "type": "number",
+                              "nullable": true
+                            },
+                            "samples": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 120
+                            },
+                            "complete": {
+                              "type": "boolean"
+                            },
+                            "refs": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 160
+                              },
+                              "maxItems": 8
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "scoutId",
+                            "version",
+                            "occurrenceId",
+                            "executionId",
+                            "target",
+                            "window",
+                            "dueAt",
+                            "completedAt",
+                            "acceptedAt",
+                            "observedAt",
+                            "metric",
+                            "unit",
+                            "value",
+                            "samples",
+                            "complete",
+                            "refs"
                           ],
                           "additionalProperties": false,
                           "nullable": true
@@ -1011,7 +1235,9 @@
                                       "INVALID_EVIDENCE",
                                       "MISSING_BASELINE",
                                       "ZERO_BASELINE",
-                                      "INVALID_COMPARISON"
+                                      "INVALID_COMPARISON",
+                                      "EXECUTION_FAILED",
+                                      "EXECUTION_CANCELLED"
                                     ]
                                   }
                                 },
@@ -1340,6 +1566,8 @@
                         "versions",
                         "status",
                         "latestAssessment",
+                        "latestAttempt",
+                        "latestMeasurement",
                         "readings",
                         "episodes",
                         "intents",

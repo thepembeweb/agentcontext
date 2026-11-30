@@ -5,7 +5,7 @@ export const scoutLimits = { definitions: 64, versions: 16, observations: 128, l
 export const scoutComparators = ["gt", "gte", "lt", "lte"] as const;
 export const scoutRuleKinds = ["threshold", "absolute-deviation", "percentage-deviation"] as const;
 export const scoutReasons = ["RULE_MATCH", "RULE_CLEAR", "MISSING_EVIDENCE", "INCOMPLETE_EVIDENCE", "INCOMPATIBLE_EVIDENCE",
-  "INVALID_EVIDENCE", "MISSING_BASELINE", "ZERO_BASELINE", "INVALID_COMPARISON"] as const;
+  "INVALID_EVIDENCE", "MISSING_BASELINE", "ZERO_BASELINE", "INVALID_COMPARISON", "EXECUTION_FAILED", "EXECUTION_CANCELLED"] as const;
 
 export interface ScoutPolicy {
   metric: string;
@@ -40,6 +40,7 @@ export interface ScoutObservation {
   target: ScoutTarget; window: ScoutWindow; dueAt: string; completedAt: string; acceptedAt: string;
   metric: string; unit: string; observedAt: string | null; value: number | null; samples: number; complete: boolean; refs: string[];
 }
+export type ScoutAttemptEvidence = ScoutEvidence | null | "failed" | "cancelled";
 export interface ScoutAssessment {
   observationId: string; ruleId: string; verdict: "normal" | "anomalous" | "indeterminate"; reason: typeof scoutReasons[number];
 }
@@ -79,11 +80,13 @@ export function scoutObservationId(s: ScoutDefinition, v: ScoutVersion, occurren
 }
 
 export function assessScout(v: ScoutVersion, origin: Pick<ScoutObservation, "id" | "scoutId" | "occurrenceId" | "executionId" |
-    "window" | "dueAt" | "completedAt" | "acceptedAt">, evidence: ScoutEvidence | null): ScoutReading {
+    "window" | "dueAt" | "completedAt" | "acceptedAt">, evidence: ScoutAttemptEvidence): ScoutReading {
   const observation: ScoutObservation = { ...origin, version: v.version, target: v.target, metric: v.metric, unit: v.unit,
     value: null, samples: 0, complete: false, observedAt: null, refs: [] };
   const result = (reason: ScoutAssessment["reason"], verdict: ScoutAssessment["verdict"] = "indeterminate"): ScoutReading =>
     ({ observation, assessment: { observationId: origin.id, ruleId: v.rule.id, reason, verdict } });
+  if (evidence === "failed") return result("EXECUTION_FAILED");
+  if (evidence === "cancelled") return result("EXECUTION_CANCELLED");
   if (!evidence) return result("MISSING_EVIDENCE");
   const e = evidence, t = e.target;
   if (e.metric !== v.metric || e.unit !== v.unit || t.resourceId !== v.target.resourceId || t.region !== v.target.region ||

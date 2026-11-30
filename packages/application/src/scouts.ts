@@ -76,13 +76,13 @@ export class ScoutService {
         t.workspaceId !== s.workspaceId || t.ownerId !== s.ownerId || t.principalId !== s.principalId ||
         occurrence?.version !== source.version || occurrence.status !== "dispatched" || occurrence.executionId !== executionId) throw scoutUnavailable();
     const e = await this.d.executions.findById(executionId);
-    if (!e?.completedAt || e.status !== "succeeded" || e.terminalOutcome?.status !== "succeeded" ||
+    if (!e?.completedAt || !e.terminalOutcome || e.status !== e.terminalOutcome.status ||
         e.simulationGeneration !== t.generation || e.organisationId !== t.organisationId || e.workspaceId !== t.workspaceId ||
         e.principalId !== t.principalId || e.trigger?.triggerId !== t.id || e.trigger.version !== source.version ||
         e.trigger.occurrenceId !== occurrenceId || e.id !== "execution-" + occurrenceId || e.correlationId !== occurrenceId ||
         e.agentProfileId !== v.agentProfileId || e.compositionSnapshot.agentProfileVersionId !== v.agentProfileVersionId ||
         JSON.stringify(e.compositionSnapshot) !== JSON.stringify(source.composition)) throw scoutUnavailable();
-    return { e, source, origin: { occurrenceId, executionId, dueAt: occurrence.dueAt, completedAt: e.completedAt } };
+    return { e, source, status: e.terminalOutcome.status, origin: { occurrenceId, executionId, dueAt: occurrence.dueAt, completedAt: e.completedAt } };
   }
 
   /** Trusted completion delivery accepts identifiers only and returns no protected measurements. */
@@ -94,14 +94,14 @@ export class ScoutService {
       return this.d.current() && t?.version === v.triggerVersion && eligible(t.status);
     };
     if (!triggerCurrent()) throw scoutUnavailable();
-    const { e, source, origin } = await this.original(s, v, occurrenceId, executionId);
+    const { e, source, origin, status } = await this.original(s, v, occurrenceId, executionId);
     const actor = { organisationId: s.organisationId, principalId: s.principalId, requestId: occurrenceId };
     try {
       const pin = await this.authority(actor, s.workspaceId, source);
-      const result = await this.readEvidence(actor, e, triggerCurrent);
+      const result = await this.protectedAttempt(actor, e, triggerCurrent);
       const current = () => pin() && result.current();
       if (!current()) throw scoutUnavailable();
-      const evidence = this.d.project(result.data, e, v, scoutWindow(origin.dueAt, v.lookbackMinutes));
+      const evidence = status === "succeeded" ? this.d.project(result.data, e, v, scoutWindow(origin.dueAt, v.lookbackMinutes)) : status;
       const reading = await this.monitor.accept(s, v, origin, evidence, current);
       this.d.trace(e, s.id, reading.observation.id);
     } catch (error) {
@@ -112,7 +112,8 @@ export class ScoutService {
     }
   }
 
-  private async readEvidence(actor: RequestActor, e: ExecutionRecord, caller: () => boolean) {
+  private async protectedAttempt(actor: RequestActor, e: ExecutionRecord, caller: () => boolean) {
+    if (e.status !== "succeeded") return { data: null, current: await this.d.results.unsuccessfulStatusGuard(actor, e, caller) };
     const { data, current } = await this.d.results.resultDisclosure(actor, e.workspaceId, e.id, undefined, caller);
     // The result store and its original evidence dependencies must still authorise this exact terminal record.
     return { data, current: () => this.d.executions.protectedResult(e, time => caller() && current(time)) !== null };
@@ -120,7 +121,7 @@ export class ScoutService {
 
   async terminal(e: ExecutionRecord) {
     const o = e.trigger;
-    if (!this.d.nativeEvidenceAvailable || !o || e.status !== "succeeded" || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
+    if (!this.d.nativeEvidenceAvailable || !o || e.terminalOutcome?.status !== e.status || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
     const v = this.d.repo.get(scoutId(o.triggerId))?.versions.at(-1);
     if (!v || v.triggerVersion !== o.version) return;
     const trigger = this.d.triggers.get(o.triggerId);
@@ -132,31 +133,42 @@ export class ScoutService {
     catch (error) { if (!denied(error) && !(error instanceof PlatformConflictError)) throw error; }
   }
 
-  async inspect(actor: RequestActor, ws: string, triggerId: string, session: () => boolean) {
+  async inspect(actor: RequestActor, ws: string, triggerId: string, session: () => boolean, scope?: "current") {
     const trigger = this.owned(actor, ws, triggerId), t = trigger.definition;
     const row = this.d.repo.get(scoutId(triggerId));
     if (!row || !session()) throw scoutUnavailable();
+    const v = row.versions.at(-1)!;
+    const versions = scope === "current" ? [v] : row.versions;
+    const readings = scope === "current" ? row.readings.filter(r => r.observation.version === v.version) : row.readings;
+    const episodes = scope === "current" ? row.episodes.filter(ep => ep.version === v.version) : row.episodes;
+    const episodeIds = new Set(episodes.map(ep => ep.id));
+    const intents = row.intents.filter(i => episodeIds.has(i.episodeId));
     const guards = [session, this.d.current];
-    for (const version of row.versions) {
+    for (const version of versions) {
       const source = trigger.versions.find(p => p.version === version.triggerVersion);
       if (!source) throw scoutUnavailable();
       guards.push(await this.authority(actor, ws, source));
     }
-    for (const { observation: o } of row.readings) {
-      const v = row.versions[o.version - 1]!;
-      const { e } = await this.original(row.definition, v, o.occurrenceId, o.executionId);
-      const protectedResult = await this.readEvidence(actor, e, session);
-      guards.push(protectedResult.current);
+    const active = readings.filter(r => r.observation.version === v.version);
+    const latest = active.filter(r => r.disposition === "current").at(-1);
+    let latestAttempt = null;
+    for (const { observation: o } of readings) {
+      const { e, status } = await this.original(row.definition, row.versions[o.version - 1]!, o.occurrenceId, o.executionId);
+      guards.push((await this.protectedAttempt(actor, e, session)).current);
+      if (o.id === latest?.observation.id) {
+        latestAttempt = { observationId: o.id, triggerId, triggerVersion: v.triggerVersion, version: v.version,
+          occurrenceId: o.occurrenceId, executionId: o.executionId, window: o.window, completedAt: o.completedAt, status };
+      }
     }
     const current = () => guards.every(check => check()) && this.d.repo.get(row.definition.id)?.definition.revision === row.definition.revision &&
       this.d.triggers.get(triggerId)?.definition.revision === t.revision;
     if (!current()) throw scoutUnavailable();
-    const v = row.versions.at(-1)!;
-    const activeReadings = row.readings.filter(r => r.observation.version === v.version && r.disposition === "current");
+    const latestMeasurement = active.map(r => r.observation).filter(o => o.complete)
+      .sort((a, b) => b.window.end.localeCompare(a.window.end))[0] ?? null;
     const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" :
       !this.d.nativeEvidenceAvailable && eligible(t.status) ? "native-evidence-unavailable" : t.status;
-    return { data: { ...row, status, latestAssessment: activeReadings.at(-1)?.assessment ?? null,
-      investigationIntents: row.episodes.map(ep => investigationIntent(row.definition, ep,
-        row.readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };
+    return { data: { definition: row.definition, versions, readings, episodes, intents, status, latestAttempt, latestMeasurement,
+      latestAssessment: latest?.assessment ?? null, investigationIntents: episodes.map(ep => investigationIntent(row.definition, ep,
+        readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };
   }
 }

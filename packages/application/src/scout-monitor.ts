@@ -1,4 +1,4 @@
-import { assessScout, scoutLimits, scoutObservationId, scoutWindow, type ScoutDefinition, type ScoutEvidence,
+import { assessScout, scoutLimits, scoutObservationId, scoutWindow, type ScoutDefinition, type ScoutAttemptEvidence,
   type ScoutEpisode, type ScoutInvestigationIntent, type ScoutObservation, type ScoutVersion } from "@agentcontext/domain";
 import type { Clock, ScoutRepository, ScoutState } from "@agentcontext/ports";
 import type { AuditInput, AuditService } from "./audit";
@@ -20,7 +20,7 @@ export function scoutAudit(audit: AuditService, s: ScoutDefinition, action: Scou
 export class ScoutMonitor {
   constructor(private readonly repo: ScoutRepository, private readonly clock: Clock, private readonly audit: AuditService) {}
 
-  async accept(s: ScoutDefinition, v: ScoutVersion, origin: ScoutOrigin, evidence: ScoutEvidence | null, current: () => boolean) {
+  async accept(s: ScoutDefinition, v: ScoutVersion, origin: ScoutOrigin, evidence: ScoutAttemptEvidence, current: () => boolean) {
     const window = scoutWindow(origin.dueAt, v.lookbackMinutes);
     const id = await scoutObservationId(s, v, origin.occurrenceId, origin.executionId, window);
     for (;;) {

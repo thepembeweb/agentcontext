@@ -23,8 +23,9 @@ export function triggerOperations(deps: Pick<TransportDependencies, "investigati
     inspectScout: async request => {
       const { scouts, actor, current } = await context(request, false);
       const params = apiContract.inspectScout.pathParams.safeParse(request.params);
-      if (!params.success) return invalid();
-      return reply(200, await scouts.inspect(actor, params.data.id, params.data.triggerId, current), current);
+      const query = apiContract.inspectScout.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
+      return reply(200, await scouts.inspect(actor, params.data.id, params.data.triggerId, current, query.data.scope), current);
     },
     listTriggers: async request => {
       const { triggers, actor, current } = await context(request, false);

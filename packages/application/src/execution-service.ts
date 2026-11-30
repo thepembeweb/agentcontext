@@ -446,6 +446,18 @@ export class ExecutionService {
     return value;
   }
 
+  /** A failed or cancelled run can disclose its terminal status under the same proofs as its summary. */
+  async unsuccessfulStatusGuard(actor: RequestActor, execution: ExecutionRecord, session: () => boolean) {
+    const owned = await this.owned(actor, execution.workspaceId, execution.id);
+    const current = await this.contentGuard(actor, owned);
+    return () => {
+      const record = this.deps.repository.observe(owned, 0, time => session() && current(time))?.record;
+      return !!record && (record.status === "failed" || record.status === "cancelled") &&
+        record.status === execution.status && record.terminalOutcome?.status === record.status &&
+        record.completedAt === execution.completedAt;
+    };
+  }
+
   /** Capture proofs asynchronously. The transport invokes read synchronously at its send boundary. */
   async observation(actor:RequestActor,ws:string,id:string,after:string|undefined,session:()=>boolean) {
     const execution=await this.owned(actor,ws,id);
