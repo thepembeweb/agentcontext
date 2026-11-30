@@ -101,7 +101,7 @@ export function RunInspector({
           consume(page);
         }
         const value =
-          latest.current.run.status === "succeeded" && first.kind !== "monitoring" ? await client.runResult(ws, first.id, first.kind, signal) : null;
+          latest.current.run.status === "succeeded" ? await client.runResult(ws, first.id, first.kind, signal) : null;
         if (current(signal)) {
           setContent((prev) => ({ question: "signal" in input ? `${input.signal} · ${input.target.resourceId} · ${input.window.start} – ${input.window.end}` : input.question, result: value, selected: prev.selected }));
           setNotice((message) => (message === "Protected content could not be refreshed." ? "" : message));

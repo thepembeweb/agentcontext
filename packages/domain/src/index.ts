@@ -34,3 +34,4 @@ export * from "./model-gateway";
 export * from "./lambda-tools";
 
 export * from "./lambda-scout";
+export * from "./scout-reports";

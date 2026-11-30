@@ -45,6 +45,9 @@ export class ScoutMonitor {
           row.episodes.push({ id: episodeId, scoutId: s.id, version: v.version, ruleId: v.rule.id, target: v.target,
             state: "open", openingObservationId: id, firstDetectedAt: now, lastAnomalousObservationId: id, anomalousCount: 1,
             recoveryObservationId: null, closedAt: null, openingIntentId: intentId });
+          if (row.destinations?.[v.version]) {
+            (row.handoffs ??= []).push({ id: "insights-" + id, episodeId, version: v.version, sourceExecutionId: origin.executionId, state: "reserved" });
+          }
           row.intents.push({ id: intentId, episodeId, scoutId: s.id, observationId: id, refs: reading.observation.refs,
             recipientId: s.ownerId, generation: s.generation, transition: "opened", status: "pending", createdAt: now });
           events.push(scoutAudit(this.audit, s, "scout:open", origin.occurrenceId, episodeId),

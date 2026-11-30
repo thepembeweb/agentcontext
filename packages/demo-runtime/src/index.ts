@@ -518,7 +518,18 @@ async function buildState(
       type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
   const triggerRepository = new InMemoryTriggers((event, apply) => identity.commitTrigger(event, apply));
-  const backgroundVersion = (e: import("@agentcontext/domain/execution").ExecutionRecord) => triggerVersionForExecution(triggerRepository, e);
+  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
+  const backgroundVersion = (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
+    const origin = e.trigger;
+    if (!origin || e.id === "execution-" + origin.occurrenceId) return triggerVersionForExecution(triggerRepository, e);
+    const row = scoutRepository.get("scout-" + origin.triggerId);
+    const h = row?.handoffs?.find(h => h.id === e.id && h.sourceExecutionId === "execution-" + origin.occurrenceId && h.state !== "blocked");
+    const destination = h && row?.destinations?.[h.version];
+    if (!row || !destination || row.definition.principalId !== e.principalId || row.definition.organisationId !== e.organisationId ||
+        row.definition.workspaceId !== e.workspaceId || row.definition.generation !== e.simulationGeneration ||
+        JSON.stringify(e.compositionSnapshot) !== JSON.stringify(destination.composition)) return undefined;
+    return destination;
+  };
   const triggerAuthority = new TriggerAuthority({ agents, iam: authorisation, current: authorisationCurrent,
     repo: compositionRepository, validator: compositionValidator, governance: connectorGovernance, policies,
     memberships: identity.memberships, clock: awsRepository.clock, generation: simulationGeneration, generationCurrent });
@@ -616,7 +627,8 @@ async function buildState(
       const checked = await triggerAuthority.prepare({ organisationId: e.organisationId, principalId: e.principalId, requestId: e.correlationId },
         e.workspaceId, v.input, v.version);
       if (JSON.stringify(v) !== JSON.stringify(checked.version)) throw new Error("Trigger configuration changed");
-      backgroundProofs.set(e.id, checked.current);
+      const source = e.id === "execution-" + e.trigger.occurrenceId ? generationCurrent : await scouts.handoffSourceGuard(e);
+      backgroundProofs.set(e.id, () => checked.current() && source());
     }
     if (protectedInputKind(e.compositionSnapshot)) {
       await protectedResults.refresh(e,options.clock.now().getTime());
@@ -676,8 +688,8 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
-  const scouts = new ScoutService({ repo: scoutRepository,
+  const scouts: ScoutService = new ScoutService({ repo: scoutRepository,
+    republish: e => executionQueue.enqueue({ executionId: e.id, simulationGeneration: e.simulationGeneration }),
     triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
     results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,
     nativeEvidenceAvailable: !!(options.executionHandlerFactory || options.executionHandler),

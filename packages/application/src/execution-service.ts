@@ -157,6 +157,18 @@ export class ExecutionService {
       { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring });
   }
 
+  admitScoutInvestigation(intent: import("@agentcontext/domain").ScoutInvestigationIntent, destination: import("@agentcontext/domain").TriggerVersion,
+    origin: NonNullable<ExecutionRecord["trigger"]>, id: string, metric: string, current: () => boolean) {
+    if (intent.generation !== this.deps.simulationGeneration() || destination.input.agentProfileId !== "agent-lambda-investigator" ||
+        destination.composition.graph.id !== "graph-investigator" || destination.composition.graph.version !== 2 ||
+        !destination.bindings.every(b => b.connectorId === intent.target.connectorId && b.providerResourceId === intent.target.resourceId &&
+          b.region === intent.target.region) || !current()) throw new ExecutionProfileUnavailableError();
+    return this.admit({ organisationId: intent.organisationId, principalId: intent.principalId, requestId: id }, intent.workspaceId,
+      { agentProfileId: destination.input.agentProfileId, investigation: { question: "Investigate the " + metric + " anomaly for this Lambda function.",
+        resource: intent.target.resourceId, region: intent.target.region, incident: intent.window } },
+      undefined, undefined, { origin, executionId: id, version: destination, current });
+  }
+
   private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
       monitoring?: LambdaMonitoringInput | undefined; executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
@@ -477,11 +489,11 @@ export class ExecutionService {
     };
   }
 
-  async getResult(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask", session:()=>boolean=()=>true) {
+  async getResult(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask" | "monitoring", session:()=>boolean=()=>true) {
     return (await this.resultDisclosure(actor,workspaceId,executionId,expected,session)).data;
   }
 
-  async resultDisclosure(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask", session:()=>boolean=()=>true) {
+  async resultDisclosure(actor: RequestActor, workspaceId: string, executionId: string, expected?: "investigation" | "knowledgeQuestion" | "jiraTask" | "monitoring", session:()=>boolean=()=>true) {
     const execution = await this.get(actor, workspaceId, executionId);
     if ((expected && this.deps.protectedInputKind?.(execution.compositionSnapshot) !== expected) || execution.principalId !== actor.principalId || execution.status !== "succeeded") throw new ExecutionNotFoundError();
     const current=await this.contentGuard(actor,execution);

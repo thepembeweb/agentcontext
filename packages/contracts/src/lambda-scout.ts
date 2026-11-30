@@ -16,3 +16,5 @@ export const LambdaMonitoringInputDto = config.extend({ scoutId: id, scoutVersio
     Date.parse(m.window.start) % (m.periodSeconds * 1000) === 0);
 export const LambdaMonitoringResultDto = z.object({ kind: z.literal("lambda-monitoring"), executionId: id,
   input: LambdaMonitoringInputDto, evidence: ToolInvocationResultLinkDto.extend({ resultRef: z.string().min(1).max(160) }).strict() }).strict();
+
+export type LambdaMonitoringResult = z.infer<typeof LambdaMonitoringResultDto>;

@@ -1,11 +1,11 @@
-import { scoutLimits, type ScoutDefinition, type ScoutPolicy, type ScoutVersion, type ScoutWindow, scoutWindow,
+import { lambdaReports, scoutLimits, type ScoutDefinition, type ScoutPolicy, type ScoutVersion, type ScoutWindow, scoutWindow,
   type ScoutEvidence, type TriggerVersion } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { Clock, CompositionDefinitions, ScoutRepository, ScoutState, TriggerRepository } from "@agentcontext/ports";
 import type { ExecutionRepository } from "@agentcontext/ports/execution";
 import { AuthorisationDeniedError } from "./authorisation";
 import type { AuditService } from "./audit";
-import { ExecutionNotFoundError, type ExecutionService } from "./execution-service";
+import { ExecutionConflictError, ExecutionProfileUnavailableError, ExecutionNotFoundError, type ExecutionService } from "./execution-service";
 import { investigationIntent, scoutAudit, scoutAuditInput, ScoutMonitor, scoutUnavailable } from "./scout-monitor";
 import type { TriggerAuthority } from "./trigger-authority";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
@@ -13,6 +13,7 @@ import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError
 interface Dependencies {
   repo: ScoutRepository; triggers: TriggerRepository; auth: TriggerAuthority; catalog: CompositionDefinitions;
   executions: ExecutionRepository; results: ExecutionService; clock: Clock; audit: AuditService; generation: number; nativeEvidenceAvailable: boolean;
+  republish(e: ExecutionRecord): Promise<void>;
   current(): boolean;
   policy(input: unknown, source: TriggerVersion): ScoutPolicy | null;
   project(result: unknown, e: ExecutionRecord, v: ScoutVersion, window: ScoutWindow): ScoutEvidence | null;
@@ -40,28 +41,36 @@ export class ScoutService {
   }
 
   async configure(actor: RequestActor, ws: string, triggerId: string, input: { generation: number; triggerVersion: number;
-    expectedVersion: number; policy: ScoutPolicy }, session: () => boolean) {
+    expectedVersion: number; destination?: Pick<TriggerVersion["input"], "agentProfileId" | "agentProfileVersionId" | "selectionRevision" | "consentIds"> | undefined; policy: ScoutPolicy }, session: () => boolean) {
     const trigger = this.owned(actor, ws, triggerId), t = trigger.definition, source = trigger.versions.at(-1)!;
     if (!session()) throw scoutUnavailable();
     if (t.generation !== input.generation || t.version !== input.triggerVersion || !["active", "paused"].includes(t.status)) throw conflict();
     const policy = this.d.policy(input.policy, source);
     if (!policy) throw new PlatformInvalidInputError("Unsupported Scout monitoring policy");
     const pin = await this.authority(actor, ws, source);
+    const target = source.bindings[0]!;
+    const destination = input.destination && await this.d.auth.prepare(actor, ws, { ...input.destination,
+      schedule: { kind: "webhook" }, investigation: { question: "Investigate the monitored Lambda anomaly." } }, input.expectedVersion + 1);
+    if (destination && (!source.input.monitoring || destination.version.composition.agentProfileId !== "agent-lambda-investigator" ||
+        destination.version.composition.graph.id !== "graph-investigator" || destination.version.composition.graph.version !== 2 ||
+        destination.version.bindings.some(b => b.connectorId !== target.connectorId || b.providerResourceId !== target.providerResourceId ||
+          b.region !== target.region))) throw scoutUnavailable();
     const archetype = await this.d.catalog.findArchetype(source.input.monitoring ? source.composition.archetype : { id: "scout", version: 1 });
     if (archetype?.category !== "scout" || archetype.status !== "active" || !archetype.requiredCapabilities.includes("monitoring")) throw scoutUnavailable();
     const now = this.d.clock.now().toISOString(), id = scoutId(t.id);
-    const row = this.d.repo.get(id) ?? { definition: { id, triggerId, organisationId: t.organisationId, workspaceId: ws,
+    const row: ScoutState = this.d.repo.get(id) ?? { definition: { id, triggerId, organisationId: t.organisationId, workspaceId: ws,
       generation: t.generation, ownerId: t.ownerId, principalId: t.principalId, createdAt: now, updatedAt: now, version: 0, revision: 0 },
       versions: [], readings: [], episodes: [], intents: [] } satisfies ScoutState;
     const s = row.definition;
     if (input.expectedVersion !== s.version) throw conflict();
     const expected = s.revision++;
     s.version++; s.updatedAt = now;
-    const target = source.bindings[0]!;
+    if (destination) (row.destinations ??= {})[s.version] = destination.version;
     row.versions.push({ ...policy, version: s.version, archetype: { id: archetype.id, version: archetype.version }, triggerVersion: t.version,
+      ...(source.input.monitoring && { scheduleAnchor: t.nextDue ?? t.lastOccurrence ?? now }),
       agentProfileId: source.composition.agentProfileId, agentProfileVersionId: source.composition.agentProfileVersionId,
       target: { connectorId: target.connectorId, resourceId: target.providerResourceId, region: target.region! }, occurrenceOffset: trigger.occurrences.length });
-    const current = () => this.d.current() && session() && pin() && this.d.triggers.get(t.id)?.definition.revision === t.revision;
+    const current = () => this.d.current() && session() && pin() && (destination?.current() ?? true) && this.d.triggers.get(t.id)?.definition.revision === t.revision;
     const saved = await this.d.repo.commit(row, expected, [scoutAudit(this.d.audit, s, "scout:configure", actor.requestId, t.id)], current);
     if (saved === "unavailable") throw scoutUnavailable();
     if (saved !== "committed") throw conflict();
@@ -104,12 +113,57 @@ export class ScoutService {
       const evidence = status === "succeeded" ? this.d.project(result.data, e, v, scoutWindow(origin.dueAt, v.lookbackMinutes)) : status;
       const reading = await this.monitor.accept(s, v, origin, evidence, current);
       this.d.trace(e, s.id, reading.observation.id);
+      const committed = this.d.repo.get(s.id)!;
+      const episode = committed.episodes.find(ep => ep.openingObservationId === reading.observation.id);
+      if (episode && committed.destinations?.[v.version]) {
+        await this.dispatchInvestigation(investigationIntent(s, episode, reading.observation), e, v, current);
+      }
     } catch (error) {
       if (denied(error) && this.d.current()) {
         await this.d.audit.record(scoutAuditInput(s, "scout:deny", occurrenceId, executionId)).catch(() => {});
       }
       throw error;
     }
+  }
+
+  private async dispatchInvestigation(intent: ReturnType<typeof investigationIntent>, source: ExecutionRecord, version: ScoutVersion, current: () => boolean) {
+    const actor = { organisationId: intent.organisationId, principalId: intent.principalId, requestId: intent.episodeId };
+    for (;;) {
+      const row = this.d.repo.get(intent.scoutId), reservation = row?.handoffs?.find(h => h.episodeId === intent.episodeId);
+      const destination = row?.destinations?.[intent.version];
+      if (!row || !reservation || !destination || reservation.state !== "reserved" || row.definition.version !== intent.version) return;
+      const valid = () => current() && this.d.repo.get(intent.scoutId)?.definition.version === intent.version;
+      const id = reservation.id;
+      let admitted = await this.d.executions.findById(id);
+      try {
+        const proof = await this.authority(actor, intent.workspaceId, destination);
+        if (!valid() || !proof()) throw scoutUnavailable();
+        if (!admitted) admitted = await this.d.results.admitScoutInvestigation(intent, destination, source.trigger!, id, version.metric, () => valid() && proof());
+        else if (admitted.status === "queued") await this.d.republish(admitted);
+        reservation.state = "admitted";
+      } catch (err) {
+        if (err instanceof ExecutionConflictError && await this.d.executions.findById(id)) continue;
+        if (!denied(err) && !(err instanceof ExecutionProfileUnavailableError)) throw err;
+        reservation.state = await this.d.executions.findById(id) ? "admitted" : "blocked";
+      }
+      const expected = row.definition.revision++;
+      const saved = await this.d.repo.commit(row, expected, [scoutAudit(this.d.audit, row.definition, "scout:handoff", intent.episodeId, id)], valid);
+      if (saved === "committed") return;
+      if (saved !== "stale") throw scoutUnavailable();
+    }
+  }
+
+  async handoffSourceGuard(e: ExecutionRecord) {
+    const origin = e.trigger;
+    if (!origin) throw scoutUnavailable();
+    const row = this.d.repo.get(scoutId(origin.triggerId)), h = row?.handoffs?.find(r => r.id === e.id);
+    const v = h && row?.versions.find(version => version.version === h.version);
+    if (!row || !h || !v || h.state === "blocked") throw scoutUnavailable();
+    const { e: original, source } = await this.original(row.definition, v, origin.occurrenceId, h.sourceExecutionId);
+    const actor = { organisationId: e.organisationId, principalId: e.principalId, requestId: e.correlationId };
+    const proof = await this.authority(actor, e.workspaceId, source);
+    const protectedOpening = await this.protectedAttempt(actor, original, this.d.current);
+    return () => proof() && protectedOpening.current();
   }
 
   private async protectedAttempt(actor: RequestActor, e: ExecutionRecord, caller: () => boolean) {
@@ -121,7 +175,7 @@ export class ScoutService {
 
   async terminal(e: ExecutionRecord) {
     const o = e.trigger;
-    if (!this.d.nativeEvidenceAvailable || !o || e.terminalOutcome?.status !== e.status || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
+    if (!this.d.nativeEvidenceAvailable || !o || e.id !== "execution-" + o.occurrenceId || e.terminalOutcome?.status !== e.status || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
     const v = this.d.repo.get(scoutId(o.triggerId))?.versions.at(-1);
     if (!v || v.triggerVersion !== o.version) return;
     const trigger = this.d.triggers.get(o.triggerId);
@@ -160,6 +214,24 @@ export class ScoutService {
           occurrenceId: o.occurrenceId, executionId: o.executionId, window: o.window, completedAt: o.completedAt, status };
       }
     }
+    const handoffs = [];
+    for (const ep of episodes.filter(ep => row.versions[ep.version - 1]?.agentProfileId === "agent-lambda-scout")) {
+      const h = row.handoffs?.find(h => h.episodeId === ep.id), destination = row.destinations?.[ep.version];
+      let executionId = null, executionStatus = null;
+      let state: "admitted" | "reserved" | "blocked" | "unavailable" = h?.state ?? "unavailable";
+      if (h && destination && state !== "blocked") {
+        try {
+          const authority = await this.authority(actor, ws, destination);
+          if (!authority()) throw scoutUnavailable();
+          guards.push(authority);
+          if (state === "admitted") {
+            const execution = await this.d.results.get(actor, ws, h.id);
+            executionId = execution.id; executionStatus = execution.status;
+          }
+        } catch { state = "unavailable"; }
+      }
+      handoffs.push({ episodeId: ep.id, state, executionId, executionStatus });
+    }
     const current = () => guards.every(check => check()) && this.d.repo.get(row.definition.id)?.definition.revision === row.definition.revision &&
       this.d.triggers.get(triggerId)?.definition.revision === t.revision;
     if (!current()) throw scoutUnavailable();
@@ -167,7 +239,11 @@ export class ScoutService {
       .sort((a, b) => b.window.end.localeCompare(a.window.end))[0] ?? null;
     const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" :
       !this.d.nativeEvidenceAvailable && eligible(t.status) ? "native-evidence-unavailable" : t.status;
-    return { data: { definition: row.definition, versions, readings, episodes, intents, status, latestAttempt, latestMeasurement,
+    const source = trigger.versions.find(tv => tv.version === v.triggerVersion)!;
+    const reports = source.input.monitoring ? lambdaReports({ scout: row.definition, version: v, schedule: source.input.schedule,
+      anchor: Date.parse(v.scheduleAnchor ?? t.createdAt), now: this.d.clock.now().getTime(), readings: active,
+      episodes: episodes.filter(ep => ep.version === v.version), occurrences: trigger.occurrences.slice(v.occurrenceOffset), follow: handoffs }) : undefined;
+    return { data: { definition: row.definition, versions, readings, episodes, intents, handoffs, reports, status, latestAttempt, latestMeasurement,
       latestAssessment: latest?.assessment ?? null, investigationIntents: episodes.map(ep => investigationIntent(row.definition, ep,
         readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };
   }
