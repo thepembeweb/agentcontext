@@ -69,6 +69,19 @@ it("discovers exact Jira policy scopes without an existing rule and withdraws th
   expect((await service.listJiraScopes(owner, workspace, current)).data).toEqual([]);
 });
 
+it("a scoped deny from the discovered Jira project reaches neither approval nor provider", async () => {
+  const f = await start();
+  const [scope] = (await f.state.toolPolicies.listJiraScopes(owner, workspace, current)).data;
+  expect(scope).toBeDefined();
+  await f.state.toolPolicies.save(owner, workspace, { name: "Block checkout writes", subject: { kind: "members" },
+    tool: { kind: "exact", id: "jira-create-issue", version: 1 }, scope, agentProfileId: null, effect: "deny", status: "active", expiresAt: null }, current);
+  await f.process();
+  expect((await f.inspect())?.status).toBe("failed");
+  expect(f.state.executionRepository.waitingApprovals()).toHaveLength(0);
+  expect(f.state.jira!.counters.entries).toBe(0);
+  expect(f.state.jira!.createdIssues()).toHaveLength(0);
+});
+
 it("measures waiting between the committed suspension and planned resume", async () => {
   const f = await start(), ref = await waitForReview(f);
   expect((await trace(f)).waitingMs).toBeNull();

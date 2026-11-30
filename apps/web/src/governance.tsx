@@ -192,8 +192,8 @@ export function OverviewPanel({ client, workspaces, workspace, user, navigate }:
       </section>
     </div>
     <div className="pillar-grid">
-      <article className="card"><h3>Knowledge</h3><p>Organise knowledge workspaces. Collections and search are planned.</p></article>
-      <article className="card"><h3>Agents</h3><p>Manage agent profiles in the selected workspace. Execution is planned.</p></article>
+      <article className="card"><h3>Knowledge</h3><p>Organise collections and search published knowledge.</p></article>
+      <article className="card"><h3>Agents</h3><p>Manage agent profiles and inspect their executions.</p></article>
       <article className="card"><h3>Governance</h3><p>Manage membership and inspect access and audit activity.</p></article>
     </div>
     <section className="card"><h3>Quick actions</h3><div className="actions">
@@ -212,8 +212,8 @@ export function GovernanceOverview({ client, user, workspace, navigate }: PanelP
   return <section><h2>Governance overview</h2><p>{workspace?.name ?? user.organisationId}</p>
     <div className="actions">{Object.entries(pages).filter(([, allowed]) => allowed).map(([page]) =>
       <button type="button" className="secondary" key={page} onClick={() => navigate(page)}>Open {page}</button>)}
-      {workspace?.access.canAccessResources && <button type="button" className="secondary"
-        onClick={() => navigate(workspace.type === "agent" ? "AWS connectors" : "Knowledge Sources")}>Manage connectors</button>}</div>
+      {(owner || workspace?.access.canAccessResources) && <button type="button" className="secondary"
+        onClick={() => navigate(workspace?.type === "agent" ? "AWS connectors" : workspace?.access.canAccessResources ? "Knowledge Sources" : "Organisation")}>Manage connectors</button>}</div>
     {user.organisationRole !== "organisation-owner" ? <p>Organisation-level governance is available to organisation owners.</p> : <>
       {overview.isLoading && <p>Loading governance...</p>}<ErrorMessage error={overview.error} />
       {overview.data && <div className="metric-grid">

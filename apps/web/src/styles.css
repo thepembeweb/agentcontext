@@ -135,3 +135,7 @@ label.check input { flex: 0 0 auto; width: auto; }
 .table-wrap td small { display: block; color: #52657c; overflow-wrap: anywhere; }
 .card > summary { cursor: pointer; font-weight: 600; }
 .card[open] > summary { margin-bottom: 1rem; }
+
+.policy-form .panel-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); margin: 0; }
+.policy-form label { min-width: 0; }
+.selected-scope { overflow-wrap: anywhere; }

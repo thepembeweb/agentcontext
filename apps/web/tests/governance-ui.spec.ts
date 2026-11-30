@@ -25,7 +25,10 @@ test("owner creates, edits, disables, enables and retires a scoped policy", asyn
     await dialog.getByLabel("Effect", { exact: true }).selectOption("approval-required");
     await dialog.getByLabel("Custom approval settings").check();
     await dialog.getByLabel("Approval lifetime").fill("180000");
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1280, height: 1500 });
     await dialog.screenshot({ path: info.outputPath("m4.09a-policy-editor.png") });
+    if (viewport) await page.setViewportSize(viewport);
     await dialog.getByRole("button", { name: "Save policy" }).click();
     let row = page.getByRole("row").filter({ hasText: "Checkout inventory review" });
     await expect(row).toContainText("approval-required");

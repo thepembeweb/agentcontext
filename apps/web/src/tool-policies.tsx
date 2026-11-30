@@ -55,7 +55,7 @@ export default function ToolPolicies({ client, ws }: Props) {
     <div className="inline-form"><label>Find policy<input value={search} onChange={e => setSearch(e.target.value)}/></label>
       <label>Filter by effect<select value={effect} onChange={e => filter(e.target.value)}><option value="">All effects</option>
         {ToolPolicyInputDto.innerType().shape.effect.options.map(v => <option key={v}>{v}</option>)}</select></label></div>
-    <ErrorMessage error={list.error}/>{message && <p role="status">{message}</p>}
+    {list.isLoading && <p>Loading policies…</p>}<ErrorMessage error={list.error}/>{message && <p role="status">{message}</p>}
     {list.data && selection && !current && <p role="alert">This policy changed. Reopen its current revision to continue.</p>}
     {shown && (shown.length ? <div className="table-wrap"><table><thead><tr>
       <th>Policy</th><th>Effect</th><th>Status</th><th>Revision</th><th>Actions</th></tr></thead><tbody>
@@ -149,7 +149,7 @@ function PolicyForm({ policy, save, options }: EditorProps & { options: Options 
   const parsed = ToolPolicyInputDto.safeParse({ name, subject, tool, scope, agentProfileId: profile || null, effect, status,
     expiresAt: expiry ? new Date(expiry + "Z").toJSON() : null,
     ...(effect === "approval-required" && custom && { approval: { minimumRole: role, lifetimeMs: Number(lifetime) } }) });
-  return <form className="stack" onSubmit={e => { e.preventDefault(); if (parsed.success) save(parsed.data); }}>
+  return <form className="stack policy-form" onSubmit={e => { e.preventDefault(); if (parsed.success) save(parsed.data); }}>
     <label>Policy name<input required maxLength={100} value={name} onChange={e => setName(e.target.value)}/></label>
     <label>Subject<select aria-label="Subject" value={subjectKey} onChange={e => setSubject(e.target.value)}>{subjects.map(s =>
       <option key={JSON.stringify(s.value)} value={JSON.stringify(s.value)}>{s.label}</option>)}</select></label>
@@ -159,6 +159,7 @@ function PolicyForm({ policy, save, options }: EditorProps & { options: Options 
       {options.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>Connector and resource scope<select value={scopeKey} onChange={e => setScope(e.target.value)}>{scopes.map(s =>
       <option key={describeScope(s)}>{describeScope(s)}</option>)}</select></label>
+    {scope && scope.kind !== "any" && <small className="selected-scope">{describeScope(scope)}</small>}
     <div className="panel-grid"><label>Effect<select aria-label="Effect" value={effect} onChange={e => setEffect(shape.effect.parse(e.target.value))}>
       {shape.effect.options.map(v => <option key={v}>{v}</option>)}</select></label>
     <label>Status<select value={status} onChange={e => setStatus(shape.status.parse(e.target.value))}>{shape.status.options.map(v => <option key={v}>{v}</option>)}</select></label></div>
