@@ -2,6 +2,7 @@ import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementRea
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
 export * from "./trigger";
+export * from "./scout";
 import { TriggerIdDto, TriggerDto, TriggerInspectionDto, TriggerCreateDto, TriggerOptionsDto, TriggerVersionInputDto, TriggerLifecycleDto, OccurrenceDto, WebhookEventDto } from "./trigger";
 export * from "./agent-evaluation";
 import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
