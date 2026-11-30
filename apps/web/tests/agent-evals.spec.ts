@@ -16,7 +16,7 @@ async function knowledgeRun(page:Page) {
   }).toBe(true);
   return id;
 }
-async function limitToolInvocations(page:Page) {
+async function publishConstrainedProfile(page:Page) {
   const profileId="agent-knowledge-assistant";
   const response=await page.request.get(root+"/agents/"+profileId+"/configuration");
   const d=apiContract.getProfileConfiguration.responses[200].parse(await response.json()).data;
@@ -25,7 +25,7 @@ async function limitToolInvocations(page:Page) {
   const csrf=(await page.context().cookies()).find(c=>c.name==="agentcontext_csrf")!.value;
   const saved=await page.request.post(root+"/agent-profiles",{headers:{"x-csrf-token":csrf},data:{
     profileId,expectedRevision:d.revision,expectedVersionId:id,name:d.profile.name,description:d.profile.description,
-    composition:{...composition,modelConfiguration:{...composition.modelConfiguration,maxOutputTokens:500},executionLimits:{...composition.executionLimits,maxToolInvocations:1}}}});
+    composition:{...composition,modelConfiguration:{...composition.modelConfiguration,maxOutputTokens:500},executionLimits:{...composition.executionLimits,maxToolInvocations:1,maxCostUsdMicros:1}}}});
   expect(saved.status()).toBe(200);
 }
 test("authors and versions an independent golden case and evaluates its native executions",async({page},info)=>{
@@ -33,7 +33,7 @@ test("authors and versions an independent golden case and evaluates its native e
   await page.goto("/");await login(page,"daniel");await loadScenario(page,"knowledge-assistant");
   try {
     const baseline=await knowledgeRun(page);
-    await limitToolInvocations(page);
+    await publishConstrainedProfile(page);
     const candidate=await knowledgeRun(page);
     await navigate(page,"Agent Evals");await page.getByRole("button",{name:"Create dataset",exact:true}).click();
     const dialog=page.getByRole("dialog");
@@ -49,6 +49,13 @@ test("authors and versions an independent golden case and evaluates its native e
     await dialog.getByRole("button",{name:"Add assertion"}).click();
     const quality=dialog.getByLabel("Assertion type").last(); await quality.selectOption("quality");
     await dialog.getByLabel("Include in harmonic mean").check();
+    await dialog.getByRole("button",{name:"Add assertion"}).click();
+    await dialog.getByLabel("Assertion type").last().selectOption("terminal");
+    await dialog.getByRole("button",{name:"Add assertion"}).click();
+    await dialog.getByLabel("Assertion type").last().selectOption("observation");
+    await dialog.getByLabel("Observed event").selectOption("model-replay");
+    await dialog.getByLabel("Required assertion").last().uncheck();
+    await dialog.evaluate(el=>el.scrollTop=0);
     await dialog.screenshot({path:info.outputPath("m4.09b-dataset.png")});
     await dialog.getByRole("button",{name:"Save immutable version"}).click();
     const row=page.getByRole("row").filter({hasText:"Checkout ownership"}); await expect(row).toBeVisible();
@@ -70,6 +77,29 @@ test("authors and versions an independent golden case and evaluates its native e
       await page.getByRole("button",{name:"Evaluate recorded execution"}).click();
       await expect(page.getByRole("region",{name:"Agent evaluation result"})).toBeVisible();
     }
+    await page.getByRole("button",{name:"Results and comparison",exact:true}).click();
+    const history=apiContract.listAgentEvaluations.responses[200].parse(await (await page.request.get(root+"/agent-evaluations/runs")).json()).data;
+    const a=history.find(r=>r.executionId===baseline)!, b=history.find(r=>r.executionId===candidate)!;
+    expect(a.window.profile.version).not.toBe(b.window.profile.version);
+    expect(b.window.status).toBe("failed");
+    const picker=page.getByLabel("Candidate evaluation",{exact:true});
+    await picker.selectOption(a.id);
+    const result=page.getByRole("region",{name:"Agent evaluation result"});
+    await expect(result).toContainText("Simulated scripted judge · 0.9");
+    await expect(result).toContainText("indeterminate");
+    await result.screenshot({path:info.outputPath("m4.09b-result.png")});
+    await picker.selectOption(b.id);
+    await expect(result).toContainText("Required assertions · fail");
+    await expect(result).toContainText("Harmonic mean · unavailable");
+    await result.screenshot({path:info.outputPath("m4.09b-missing.png")});
+    await page.getByLabel("Baseline evaluation",{exact:true}).selectOption(a.id);
+    const comparison=page.getByRole("region",{name:"Evaluation comparison"});
+    await expect(comparison).toContainText("Incompatible · repeatability · configuration");
+    await page.getByLabel("Comparison mode",{exact:true}).selectOption("candidate");
+    await expect(comparison).toContainText("Compatible · candidate");
+    await expect(comparison).toContainText("pass-to-fail");
+    await expect(comparison).toContainText("metric-unavailable");
+    await comparison.screenshot({path:info.outputPath("m4.09b-comparison.png")});
     expect(dispatches).toBe(0);
   } finally {
     if(await page.getByRole("dialog").isVisible()) await page.keyboard.press("Escape");

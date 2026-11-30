@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@agentcontext/api-client";
-import type { RunPage, RunSummary, TracePage } from "@agentcontext/contracts";
+import type { RunPage, RunSummary } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
 import { RunResult, citations, citationKey } from "./run-result";
+import { useCurrentRead } from "./current-connector-read";
 import { AgentEvaluationPanel } from "./agent-evaluation";
 type Result = Awaited<ReturnType<AgentContextApiClient["runResult"]>>;
 type Content = { question: string; result: Result | null; selected: string | null };
@@ -15,12 +16,14 @@ export function RunInspector({
   client,
   ws,
   initial,
-  mode
+  mode,
+  evaluate
 }: {
   client: AgentContextApiClient;
   ws: string;
   initial: RunSummary;
   mode: "mock" | "simulated";
+  evaluate?: ((id:string)=>void) | undefined;
 }) {
   const first = useRef(initial).current;
   const queries = useQueryClient();
@@ -35,9 +38,10 @@ export function RunInspector({
     [epoch, retry] = useState(0);
   const [cancelBusy, setCancelBusy] = useState(false),
     [notice, setNotice] = useState("");
-  const [observations, setObservations] = useState<TracePage | null>(null);
-  const expanded = useRef(false);
-  const readTrace = useRef<() => void>(() => {});
+  const [expanded, expand] = useState(false);
+  const correlated = useCurrentRead(["inspector-trace",ws,first.id,String(epoch)],expanded && !paused && !!question && connection!=="Access unavailable",
+    signal=>client.executionTrace(ws,first.id,undefined,signal));
+  const observations = correlated.data?.executionId===first.id && correlated.data.generation===first.simulationGeneration ? correlated.data : undefined;
   const session = useRef<AbortController | null>(null);
   const inspect = useRef<(key: string) => Promise<void>>(async () => {});
   useEffect(() => {
@@ -45,7 +49,6 @@ export function RunInspector({
     session.current = controller;
     let disclosure = new AbortController();
     let refreshing: AbortSignal | undefined;
-    let traceSignal: AbortSignal | undefined;
     let inspecting: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>, refreshTimer: ReturnType<typeof setTimeout>;
     let failures = 0,
@@ -56,7 +59,6 @@ export function RunInspector({
       disclosure.abort();
       disclosure = new AbortController();
       setContent(emptyContent);
-      setObservations(null);
     };
     const unavailable = () => {
       clear();
@@ -84,16 +86,6 @@ export function RunInspector({
       latest.current = next;
       setTrace(next);
       setConnection(!page.more && finished(next.run.status) ? "Execution completed" : "Connected");
-    };
-    readTrace.current = () => {
-      if (!expanded.current || paused || !live()) return;
-      const signal = disclosure.signal;
-      if (traceSignal === signal) return;
-      traceSignal = signal;
-      void client.executionTrace(ws, first.id, undefined, signal).then(page => {
-        if (current(signal) && expanded.current && page.generation === first.simulationGeneration && page.executionId === first.id) setObservations(page);
-      }).catch(() => { if (current(signal)) setObservations(null); })
-        .finally(() => { if (traceSignal === signal) traceSignal = undefined; });
     };
     async function refresh() {
       const signal = disclosure.signal;
@@ -135,7 +127,6 @@ export function RunInspector({
       }
     };
     async function watchContent() {
-      readTrace.current();
       await refresh();
       if (live()) refreshTimer = setTimeout(() => void watchContent(), 3000);
     }
@@ -172,7 +163,7 @@ export function RunInspector({
       void connect();
     }
     const focus = () => {
-      if (!paused && live()) { readTrace.current(); void refresh(); }
+      if (!paused && live()) void refresh();
     };
     window.addEventListener("focus", focus);
     return () => {
@@ -258,11 +249,7 @@ export function RunInspector({
             Reconnect progress
           </button>
         )}
-        <details onToggle={event => {
-          expanded.current = event.currentTarget.open;
-          if (expanded.current) readTrace.current();
-          else setObservations(null);
-        }}>
+        <details onToggle={event => expand(event.currentTarget.open)}>
           <summary>Execution trace ({trace.events.length})</summary>
           <p>
             {run.id} · {run.workerAttempts} worker attempts
@@ -291,6 +278,7 @@ export function RunInspector({
         </details>
       </article>
       {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} />}
+      {question && finished(run.status) && evaluate && <button className="secondary" onClick={()=>evaluate(run.id)}>Open execution in Agent Evals</button>}
       {question && finished(run.status) && <AgentEvaluationPanel client={client} ws={ws} run={run} />}
     </section>
   );

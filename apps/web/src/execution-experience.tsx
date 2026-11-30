@@ -314,8 +314,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
         </>
       )}
       {run && <button className="secondary" onClick={() => explore(run.id,after)}>Open execution in Trace Explorer</button>}
-      {run && evaluate && ["succeeded","failed","cancelled"].includes(run.status) && <button className="secondary" onClick={()=>evaluate(run.id)}>Open execution in Agent Evals</button>}
-      {run && <RunInspector key={JSON.stringify([ws,run.simulationGeneration,run.id])} client={client} ws={ws} initial={run} mode={mode} />}
+      {run && <RunInspector key={JSON.stringify([ws,run.simulationGeneration,run.id])} client={client} ws={ws} initial={run} mode={mode} evaluate={evaluate} />}
     </section>
   );
 }

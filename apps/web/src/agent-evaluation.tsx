@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import type { RunSummary } from "@agentcontext/contracts";
 
+import { EvaluationResult, ComparisonResult } from "./evaluation-results";
 import { useCurrentRead } from "./current-connector-read";
 
 type Dataset = Awaited<ReturnType<AgentContextApiClient["createAgentDataset"]>>;
@@ -77,20 +78,16 @@ export function EvaluationForm({ client, ws, run, current }: { client: AgentCont
       {!!history.length && <label>Evaluation result<select value={selection.evaluation} onChange={e => change({ ...selection, evaluation: e.target.value, baseline: "" })}>
         <option value="">Select a result</option>{history.filter(r => r.executionId === run.id && r.datasetVersion === selection.version).map(r => <option key={r.id}>{r.id}</option>)}
       </select></label>}
-      {view.result && <section aria-label="Agent evaluation result">
-        <p>Required assertions · {view.result.verdict} · {view.result.window.mode} · {view.result.window.completeness}</p>
-        <ul>{view.result.results.map(r => <li key={r.id}>{r.id} · {r.verdict} · {r.method === "scripted-judge" ? "Simulated scripted judge" : "Deterministic"}{r.score !== null && " · " + r.score}</li>)}</ul>
-        <p>Quality metrics measured · {view.result.quality.measured} / {view.result.quality.selected} · Harmonic mean {view.result.quality.harmonicMean?.toFixed(3) ?? "unavailable"}</p>
+      {view.result && <><EvaluationResult key={view.result.id} client={client} ws={ws} result={view.result}
+        definition={view.versions.find(d=>d.version===view.result?.datasetVersion)}/>
         <label>Comparison mode<select value={selection.mode} onChange={e => change({ ...selection, mode: e.target.value === "candidate" ? "candidate" : "repeatability" })}>
           <option value="repeatability">Repeatability</option><option value="candidate">Candidate configuration</option>
         </select></label>
         <label>Compare with baseline<select value={selection.baseline} onChange={e => change({ ...selection, baseline: e.target.value })}>
           <option value="">Select a baseline</option>{history.filter(r => r.id !== selection.evaluation).map(r => <option key={r.id}>{r.id}</option>)}
         </select></label>
-        {view.comparison && view.comparison.configuration.baselineDigest !== view.comparison.configuration.candidateDigest &&
-          <p>Profile v{view.comparison.configuration.baselineProfile.version} → v{view.comparison.configuration.candidateProfile.version}</p>}
-        {view.comparison && <p>{!view.comparison.compatible ? "Incomparable · " + view.comparison.incompatibility : view.comparison.changes.map(c => c.id + " · " + c.kind).join(", ") || "No regression detected"}</p>}
-      </section>}
+        {view.comparison && <ComparisonResult value={view.comparison}/>}
+      </>}
     </>}
   </div>;
 }
