@@ -3,7 +3,7 @@ import type { Handler, TransportDependencies } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
 
 export function toolPolicyOperations(deps: Pick<TransportDependencies, "investigationContext">) {
-  const list = (operation: "listToolPolicies" | "listToolPolicyLifecycle"): Handler => async request => {
+  const list = (operation: "listToolPolicies" | "listJiraPolicyScopes" | "listToolPolicyLifecycle"): Handler => async request => {
     const { authentication, toolPolicies } = await deps.investigationContext();
     const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
     const route = apiContract[operation];
@@ -12,10 +12,12 @@ export function toolPolicyOperations(deps: Pick<TransportDependencies, "investig
     const actor = { organisationId: user.organisationId, principalId: user.id, requestId: request.requestId };
     const result = operation === "listToolPolicyLifecycle"
       ? await toolPolicies.listLifecycle(actor, path.data.id, current)
+      : operation === "listJiraPolicyScopes" ? await toolPolicies.listJiraScopes(actor, path.data.id, current)
       : await toolPolicies.list(actor, path.data.id, current);
     return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
   };
   return {
+    listJiraPolicyScopes: list("listJiraPolicyScopes"),
     listToolPolicies: list("listToolPolicies"),
     listToolPolicyLifecycle: list("listToolPolicyLifecycle"),
     retireToolPolicy: async request => {
@@ -46,5 +48,5 @@ export function toolPolicyOperations(deps: Pick<TransportDependencies, "investig
         { id: path.data.policyId, expectedRevision: input.data.expectedRevision });
       return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
     }
-  } satisfies Record<"listToolPolicies" | "listToolPolicyLifecycle" | "retireToolPolicy" | "createToolPolicy" | "updateToolPolicy", Handler>;
+  } satisfies Record<"listJiraPolicyScopes" | "listToolPolicies" | "listToolPolicyLifecycle" | "retireToolPolicy" | "createToolPolicy" | "updateToolPolicy", Handler>;
 }

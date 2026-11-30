@@ -3,7 +3,11 @@ import { lazy, Suspense, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
+import { governancePages } from "./governance-access";
 import "./styles.css";
+
+const ToolPolicies = lazy(() => import("./tool-policies"));
+const ApprovalInbox = lazy(() => import("./operation-review").then(m => ({ default: m.ApprovalInbox })));
 
 const ExecutionExperience = lazy(()=>import("./execution-experience"));
 const ManagementPages = lazy(() => import("./agent-management"));
@@ -43,10 +47,10 @@ const navigation = [
   { heading: "Platform", items: ["Overview"] },
   { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
   { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Executions", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
-  { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Policies", "Approvals", "Evaluations", "Audit logs", "Usage"] },
+  { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Evaluations", "Audit logs", "Usage"] },
   { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
 ];
-const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Users", "Workspaces", "Memberships",
+const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
   "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Knowledge Evaluations", "Graph Explorer"]);
 
@@ -99,6 +103,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   });
   const workspaces = useQuery({
     queryKey: ["workspaces", user.data?.id], queryFn: () => client.listWorkspaces(),
+    refetchInterval: 3000, refetchIntervalInBackground: true,
     enabled: !!user.data && !user.data.mustChangePassword
   });
   const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === workspaceId)
@@ -138,7 +143,10 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   }
 
   const currentUser = user.data;
-  const workspace = selectedWorkspace;
+  const workspace = workspaces.error ? undefined : selectedWorkspace;
+  const orgOwner = currentUser.organisationRole === "organisation-owner";
+  const pages = governancePages(workspace, orgOwner);
+  const available = (item: string) => !Object.hasOwn(pages, item) || pages[item as keyof typeof pages];
   const panels = {
     client, workspace
   };
@@ -149,7 +157,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <nav aria-label="Main navigation">
         {navigation.map((group) => <div className="nav-group" key={group.heading}>
           <p>{group.heading}</p>
-          {group.items.map((item) => <button key={item} type="button" className={`nav-item ${active === item ? "selected" : ""}`}
+          {group.items.filter(available).map((item) => <button key={item} type="button" className={`nav-item ${active === item ? "selected" : ""}`}
             aria-current={active === item ? "page" : undefined} onClick={() => {setLaunch(null);setActive(item);}}>
             <span>{item}</span>{!implemented.has(item) && <span className="planned-label">Planned</span>}
           </button>)}
@@ -191,15 +199,18 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} catalog={()=>setActive("Agent Catalog")} />}
         {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active}/>}
         {["My Agents","Executions"].includes(active) && (workspace?.type==="agent" && workspace.access.canAccessResources ? <ExecutionExperience key={workspace.id+active} client={client} ws={workspace.id} mode={runtimeMode} profile={launch?.ws===workspace.id?launch.id:undefined} history={active==="Executions"} manage={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}/>:<p>Select an accessible Agent Workspace.</p>)}
-        {active === "AWS connectors" && <AgentConnectors key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} orgAdmin={currentUser.organisationRole==="organisation-owner"}/>}
-        {active === "Governance" && <GovernanceOverview client={client} user={currentUser} />}
+        {active === "AWS connectors" && <AgentConnectors key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} userId={currentUser.id} orgAdmin={currentUser.organisationRole==="organisation-owner"}/>}
+        {active === "Governance" && <GovernanceOverview key={workspace?.id} client={client} user={currentUser} workspace={workspace} navigate={setActive} />}
+        {!available(active) && <p>This page requires access in the selected workspace.</p>}
+        {active === "Tool Policies" && pages["Tool Policies"] && workspace && <ToolPolicies key={workspace.id} client={client} ws={workspace.id}/>}
+        {active === "Approval Inbox" && pages["Approval Inbox"] && workspace && <ApprovalInbox key={workspace.id} client={client} ws={workspace.id} audit={pages["Audit logs"]}/>}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
           onSelect={setWorkspaceId} canCreate={currentUser.organisationRole === "organisation-owner"} />}
         {active === "Memberships" && <MembersPanel key={workspace?.id} {...panels} />}
         {active === "Users" && <UsersPanel key={workspace?.id} {...panels} currentUser={currentUser} />}
         {active === "Roles and permissions" && <PermissionsPanel key={workspace?.id} {...panels} />}
         {active === "Resource access" && <ResourceAccessPanel key={workspace?.id} {...panels} />}
-        {active === "Audit logs" && <AuditPanel key={workspace?.id} client={client} workspace={workspace} user={currentUser} />}
+        {active === "Audit logs" && available(active) && <AuditPanel key={workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} user={currentUser} />}
         {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
         {active === "Organisation" && <OrganisationPanel client={client} user={currentUser} />}
         {active === "Demo environment" && <DemoPanel runtimeMode={runtimeMode} owner={currentUser.organisationRole === "organisation-owner"}

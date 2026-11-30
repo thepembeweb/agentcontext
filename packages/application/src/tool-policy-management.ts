@@ -1,4 +1,4 @@
-import { isJiraCreate, jiraProjectId, maxWorkspaceToolPolicies, type ToolPermissionPolicy, type ToolPolicyInput, type ToolDefinition } from "@agentcontext/domain";
+import { isJiraCreate, jiraCreate, jiraProjectId, maxWorkspaceToolPolicies, type ToolPermissionPolicy, type ToolPolicyInput, type ToolDefinition } from "@agentcontext/domain";
 import type { AccountRepository, AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, ManagementRepository,
   MembershipRepository, ToolPolicyRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
@@ -16,6 +16,7 @@ interface Dependencies {
   memberships: MembershipRepository;
   iam: AuthorisationService;
   aws: AwsConnectorService;
+  jiraConnectorId?: string;
   jiraProjects?(ws: string, connector: string): Promise<readonly string[]>;
   audit: AuditService;
   ids: IdGenerator;
@@ -43,7 +44,7 @@ export class ToolPolicyManagement {
       const time = now();
       return session() && this.d.generationCurrent() && (selectorStamp === undefined || selectorStamp === this.d.stamp()) && proofs.every(p => this.d.current(p, time));
     };
-    const visible = async (input: ToolPolicyInput) => {
+    const visible = async (input: Pick<ToolPolicyInput, "tool" | "subject" | "scope" | "agentProfileId">) => {
       selectorStamp ??= this.d.stamp();
       const allow = async (type: "agent" | "tool" | "connector", id: string) => {
         const result = await this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: `${type}:read`,
@@ -99,6 +100,21 @@ export class ToolPolicyManagement {
   async list(actor: RequestActor, ws: string, session: () => boolean) {
     const { details, current } = await this.inspect(actor, ws, session);
     return { data: details, current };
+  }
+
+  async listJiraScopes(actor: RequestActor, ws: string, session: () => boolean) {
+    const access = await this.access(actor, ws, session);
+    const connectorId = this.d.jiraConnectorId;
+    const projects = connectorId && await this.d.jiraProjects?.(ws, connectorId);
+    const data = [];
+    if (connectorId && projects) {
+      for (const resource of projects) {
+        const scope = { kind: "jira-project" as const, connectorId, projectKey: resource.slice("project-".length).toUpperCase(), capability: jiraCreate.capability };
+        if (await access.visible({ tool: { kind: "exact", ...jiraCreate.tool }, subject: { kind: "members" }, agentProfileId: null, scope })) data.push(scope);
+      }
+    }
+    if (!access.current()) throw conflict();
+    return { data, current: access.current };
   }
 
   async listLifecycle(actor: RequestActor, ws: string, session: () => boolean) {

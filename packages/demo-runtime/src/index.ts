@@ -557,7 +557,7 @@ async function buildState(
     return (await compositionConnectors.listSharedResources(ws,id)).filter(r=>r.capabilities.includes(jiraCreate.capability)).map(r=>r.providerResourceId);
   };
   const policyStamp = () => [compositionRepository.managementRevision(), compositionRepository.toolAccessRevision(), compositionConnectors.revision()].join("/");
-  const toolPolicies = new ToolPolicyManagement({ jiraProjects, repository: policyRepository, definitions: compositionRepository, supports: t => toolGateway.supports(t),
+  const toolPolicies = new ToolPolicyManagement({ jiraConnectorId, jiraProjects, repository: policyRepository, definitions: compositionRepository, supports: t => toolGateway.supports(t),
     accounts: identity.accounts, memberships: identity.memberships, workspaces: identity.workspaces, iam: authorisation, aws: awsConnectors,
     audit, ids, clock: options.clock, now: time => policies.now(time), current: authorisationCurrent, generationCurrent, stamp: policyStamp, input: ToolPolicyInputDto });
   if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},

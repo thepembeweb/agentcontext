@@ -41,13 +41,20 @@ export class AgentContextApiClient {
   private readonly client;
   private readonly controller = new AbortController();
   private authenticated = false;
+  private sessionMarker: string | undefined;
   onSessionInvalidated: (() => void) | undefined;
 
   constructor(private readonly options: ApiClientOptions = {}) {
     const contractFetch: ApiFetcher = async ({ route, path, method, headers, body, fetchOptions }) => {
       const signal = fetchOptions?.signal ? AbortSignal.any([this.controller.signal, fetchOptions.signal]) : this.controller.signal;
-      const csrf = typeof document === "undefined" ? undefined : document.cookie.split("; ")
-        .find((cookie) => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
+      const sessionMarker = () => typeof document === "undefined" ? undefined : document.cookie.split("; ")
+        .find(cookie => cookie.startsWith("agentcontext_csrf="))?.slice("agentcontext_csrf=".length);
+      const csrf = sessionMarker();
+      const invalidate = () => {
+        if (!this.controller.signal.aborted) this.onSessionInvalidated?.();
+        throw new DOMException("Session changed", "AbortError");
+      };
+      if (this.authenticated && csrf !== this.sessionMarker) invalidate();
       const response = await fetch(path, {
         method, credentials: "same-origin", signal,
         headers: { ...headers, ...(csrf ? { "x-csrf-token": csrf } : {}) },
@@ -58,9 +65,13 @@ export class AgentContextApiClient {
       const data: unknown = response.status === 204 ? null : await response.json();
       const parsed = schema.parse(data);
       if (signal.aborted) throw new DOMException("Session changed", "AbortError");
+      const changesSession = route.path === apiContract.login.path || route.path === apiContract.logout.path ||
+        route.path === apiContract.changePassword.path || route.path === apiContract.resetDemo.path || route.path === apiContract.loadDemoScenario.path;
+      if (!changesSession && csrf !== sessionMarker()) invalidate();
       if (response.status === 200 && (route.path === apiContract.currentUser.path ||
           route.path === apiContract.login.path || route.path === apiContract.changePassword.path)) {
         this.authenticated = true;
+        this.sessionMarker = sessionMarker();
       }
       if (response.status === 401 && this.authenticated && route.path !== apiContract.login.path) {
         let invalid = true;
@@ -96,8 +107,8 @@ export class AgentContextApiClient {
     return AuthSessionResponse.parse(response.body).data;
   }
 
-  async getOrganisationConnectorPolicy() {
-    const response = await this.client.getOrganisationConnectorPolicy();
+  async getOrganisationConnectorPolicy(signal?: AbortSignal) {
+    const response = await this.client.getOrganisationConnectorPolicy(signal ? { fetchOptions: { signal } } : {});
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return OrganisationConnectorPolicyResponse.parse(response.body).data;
   }
@@ -121,8 +132,8 @@ export class AgentContextApiClient {
   }
 
   async updateOrganisationConnectorPolicy(allowIndependentConnectors: boolean, expectedAllowIndependentConnectors: boolean,
-    change?: Pick<z.infer<typeof apiContract.updateOrganisationConnectorPolicy.body>, "expectedRevision" | "restrictions">) {
-    const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors, ...change } });
+    change?: Pick<z.infer<typeof apiContract.updateOrganisationConnectorPolicy.body>, "expectedRevision" | "restrictions">, signal?: AbortSignal) {
+    const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors, ...change }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return OrganisationConnectorPolicyResponse.parse(response.body).data;
   }
@@ -292,8 +303,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorsResponse.parse(response.body).data;
   }
-  async getAgentCatalog(id: string) {
-    const response = await this.client.getAgentCatalog({ params: { id } });
+  async getAgentCatalog(id: string, signal?: AbortSignal) {
+    const response = await this.client.getAgentCatalog({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
@@ -351,9 +362,11 @@ export class AgentContextApiClient {
   }
 
   async listHumanApprovals(id: string, signal?: AbortSignal) {
-    const r = await this.client.listHumanApprovals({ params: { id }, query: {}, ...(signal && { fetchOptions: { signal } }) });
+    const started = performance.now();
+    const r = await this.client.listHumanApprovals({ params: { id }, query: { includeTiming: "true" }, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
-    return r.body.data;
+    const observed = r.body.observedAt && Date.parse(r.body.observedAt);
+    return r.body.data.map(row => ({ ...row, deadline: typeof observed === "number" ? started + Date.parse(row.expiresAt) - observed : started }));
   }
   async getHumanApproval(id: string, approvalId: string, signal?: AbortSignal) {
     const r = await this.client.getHumanApproval({ params: { id, approvalId }, query: {}, ...(signal && { fetchOptions: { signal } }) });
@@ -366,28 +379,33 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
-  async listToolPolicies(id: string) {
-    const r = await this.client.listToolPolicies({ params: { id }, query: {} });
+  async listJiraPolicyScopes(id: string, signal?: AbortSignal) {
+    const response = await this.client.listJiraPolicyScopes({ params: { id }, query: {}, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listToolPolicies(id: string, signal?: AbortSignal) {
+    const r = await this.client.listToolPolicies({ params: { id }, query: {}, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async listToolPolicyLifecycle(id: string) {
-    const r = await this.client.listToolPolicyLifecycle({ params: { id }, query: {} });
+  async listToolPolicyLifecycle(id: string, signal?: AbortSignal) {
+    const r = await this.client.listToolPolicyLifecycle({ params: { id }, query: {}, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async retireToolPolicy(id: string, policyId: string, expectedRevision: number) {
-    const r = await this.client.retireToolPolicy({ params: { id, policyId }, body: { expectedRevision } });
+  async retireToolPolicy(id: string, policyId: string, expectedRevision: number, signal?: AbortSignal) {
+    const r = await this.client.retireToolPolicy({ params: { id, policyId }, body: { expectedRevision }, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async createToolPolicy(id: string, body: z.infer<typeof apiContract.createToolPolicy.body>) {
-    const r = await this.client.createToolPolicy({ params: { id }, body });
+  async createToolPolicy(id: string, body: z.infer<typeof apiContract.createToolPolicy.body>, signal?: AbortSignal) {
+    const r = await this.client.createToolPolicy({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 201) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async updateToolPolicy(id: string, policyId: string, body: z.infer<typeof apiContract.updateToolPolicy.body>) {
-    const r = await this.client.updateToolPolicy({ params: { id, policyId }, body });
+  async updateToolPolicy(id: string, policyId: string, body: z.infer<typeof apiContract.updateToolPolicy.body>, signal?: AbortSignal) {
+    const r = await this.client.updateToolPolicy({ params: { id, policyId }, body, ...(signal && { fetchOptions: { signal } }) });
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
@@ -452,28 +470,28 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async inspectConnectorGovernance(id: string, connectorId: string) {
-    const response = await this.client.inspectConnectorGovernance({ params: { id, connectorId } });
+  async inspectConnectorGovernance(id: string, connectorId: string, signal?: AbortSignal) {
+    const response = await this.client.inspectConnectorGovernance({ params: { id, connectorId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async createConnectorGrant(id: string, connectorId: string, body: z.infer<typeof apiContract.createConnectorGrant.body>) {
-    const response = await this.client.createConnectorGrant({ params: { id, connectorId }, body });
+  async createConnectorGrant(id: string, connectorId: string, body: z.infer<typeof apiContract.createConnectorGrant.body>, signal?: AbortSignal) {
+    const response = await this.client.createConnectorGrant({ params: { id, connectorId }, body, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async revokeConnectorGrant(id: string, connectorId: string, grantId: string, expectedRevision: number) {
-    const response = await this.client.revokeConnectorGrant({ params: { id, connectorId, grantId }, body: { expectedRevision } });
+  async revokeConnectorGrant(id: string, connectorId: string, grantId: string, expectedRevision: number, signal?: AbortSignal) {
+    const response = await this.client.revokeConnectorGrant({ params: { id, connectorId, grantId }, body: { expectedRevision }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async revokeConnectorCredential(id: string, connectorId: string, expectedRevision: number) {
-    const response = await this.client.revokeConnectorCredential({ params: { id, connectorId }, body: { expectedRevision } });
+  async revokeConnectorCredential(id: string, connectorId: string, expectedRevision: number, signal?: AbortSignal) {
+    const response = await this.client.revokeConnectorCredential({ params: { id, connectorId }, body: { expectedRevision }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async discoverAwsConnectors(id: string) {
-    const response = await this.client.discoverAwsConnectors({ params: { id } });
+  async discoverAwsConnectors(id: string, signal?: AbortSignal) {
+    const response = await this.client.discoverAwsConnectors({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
@@ -750,8 +768,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
   }
 
-  async listMembers(id: string) {
-    const response = await this.client.listMembers({ params: { id } });
+  async listMembers(id: string, signal?: AbortSignal) {
+    const response = await this.client.listMembers({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return MembersResponse.parse(response.body).data;
   }
@@ -830,22 +848,20 @@ export class AgentContextApiClient {
     return GovernanceOverviewResponse.parse(response.body).data;
   }
 
-  async listAuditEvents(query: {
-    offset: number; limit: number; workspaceId?: string; action?: string; resourceType?: string; resourceId?: string;
-  }) {
-    const response = await this.client.listAuditEvents({ query });
+  async listAuditEvents(query: z.output<typeof apiContract.listAuditEvents.query>, signal?: AbortSignal) {
+    const response = await this.client.listAuditEvents({ query, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return AuditEventsResponse.parse(response.body).data;
   }
 
-  async getAuditEvent(id: string, workspaceId?: string) {
-    const response = await this.client.getAuditEvent({ params: { id }, query: workspaceId ? { workspaceId } : {} });
+  async getAuditEvent(id: string, workspaceId?: string, signal?: AbortSignal) {
+    const response = await this.client.getAuditEvent({ params: { id }, query: workspaceId ? { workspaceId } : {}, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return AuditEventResponse.parse(response.body).data;
   }
 
-  async listAgents(workspaceId: string): Promise<Agent[]> {
-    const response = await this.client.listAgents({ params: { id: workspaceId } });
+  async listAgents(workspaceId: string, signal?: AbortSignal): Promise<Agent[]> {
+    const response = await this.client.listAgents({ params: { id: workspaceId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return AgentsResponse.parse(response.body).data;
   }

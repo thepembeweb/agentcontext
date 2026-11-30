@@ -131,3 +131,7 @@ label.check input { flex: 0 0 auto; width: auto; }
   .content { padding: 20px 16px 40px; }
   .page-heading { align-items: start; flex-direction: column; }
 }
+
+.table-wrap td small { display: block; color: #52657c; overflow-wrap: anywhere; }
+.card > summary { cursor: pointer; font-weight: 600; }
+.card[open] > summary { margin-bottom: 1rem; }

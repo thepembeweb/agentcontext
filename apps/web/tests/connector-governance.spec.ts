@@ -30,6 +30,8 @@ test("creates and revokes a personal resource grant and clears details on identi
   await card.getByLabel("Expires at (local time)").fill(new Date(+expiry - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
   await card.getByRole("button", { name: "Grant interactive access" }).click();
   await expect(card.getByRole("button", { name: "Revoke access" })).toBeVisible();
+  await expect(card).toContainText("Credential version");
+  await card.screenshot({ path: info.outputPath("m4.09a-personal-credential.png") });
   await card.getByRole("button", { name: "Revoke access" }).click();
   await expect(card.getByText(/user-sam.*Revoked/)).toBeVisible();
   await expect(card.getByRole("button", { name: "Revoke access" })).toHaveCount(0);

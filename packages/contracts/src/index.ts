@@ -52,7 +52,7 @@ export * from "./tool-policy";
 export * from "./approval";
 import { ApprovalSummaryDto, ApprovalDetailDto, ResolveApprovalDto, ApprovalParams } from "./approval";
 import { maxWorkspaceApprovals } from "@agentcontext/domain";
-import { ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto,
+import { JiraPolicyScopeDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPolicyItemParams, ToolPolicyParams, ToolPolicyUpdateDto,
   ToolPolicyLifecycleDto, ToolPolicyRetireDto, ToolPolicyRetirementDto } from "./tool-policy";
 import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
 export * from "./aws-connector";
@@ -779,8 +779,9 @@ const awsContract = c.router({
 
 const managementContract = c.router({
   listHumanApprovals: {
-    method: "GET", path: "/api/v1/workspaces/:id/approvals", pathParams: ToolPolicyParams, query: z.object({}).strict(),
-    responses: { 200: z.object({ data: z.array(ApprovalSummaryDto).max(maxWorkspaceApprovals) }).strict(), ...knowledgeErrors },
+    method: "GET", path: "/api/v1/workspaces/:id/approvals", pathParams: ToolPolicyParams,
+    query: z.object({ includeTiming: z.literal("true").optional() }).strict(),
+    responses: { 200: z.object({ data: z.array(ApprovalSummaryDto).max(maxWorkspaceApprovals), observedAt: z.string().datetime().optional() }).strict(), ...knowledgeErrors },
     summary: "List approvals visible to the current requester or independent reviewer"
   },
   getHumanApproval: {
@@ -795,6 +796,11 @@ const managementContract = c.router({
     method: "GET", path: "/api/v1/workspaces/:id/tool-policies", pathParams: ToolPolicyParams, query: z.object({}).strict(),
     responses: { 200: z.object({ data: z.array(ToolPermissionPolicyDto).max(maxWorkspaceToolPolicies) }).strict(), ...knowledgeErrors },
     summary: "List current workspace tool policies with visible selectors"
+  },
+  listJiraPolicyScopes: {
+    method: "GET", path: "/api/v1/workspaces/:id/tool-policies/jira-scopes", pathParams: ToolPolicyParams, query: z.object({}).strict(),
+    responses: { 200: z.object({ data: z.array(JiraPolicyScopeDto) }).strict(), ...knowledgeErrors },
+    summary: "Discover currently visible Jira project selectors for tool policies"
   },
   listToolPolicyLifecycle: {
     method: "GET", path: "/api/v1/workspaces/:id/tool-policies/lifecycle", pathParams: ToolPolicyParams, query: z.object({}).strict(),

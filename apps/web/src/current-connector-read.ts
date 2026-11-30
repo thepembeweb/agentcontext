@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
-export function useCurrentConnectorRead<T>(key: string[], enabled: boolean, read: () => Promise<T>) {
-  const query = useQuery({ queryKey: key, enabled, gcTime: 0, retry: false, refetchInterval: 800, refetchIntervalInBackground: true,
+export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal: AbortSignal) => Promise<T>) {
+  const instance = useId();
+  const query = useQuery({ queryKey: [...key, instance], enabled, gcTime: 0, retry: false, refetchInterval: 800, refetchIntervalInBackground: true,
     queryFn: async ({ signal }) => {
       const deadline = performance.now() + 2000;
-      const value = await read();
-      if (signal.aborted || performance.now() >= deadline) throw new Error("Connector access must be refreshed.");
+      const value = await read(signal);
+      if (signal.aborted || performance.now() >= deadline) throw new Error("Access must be refreshed.");
       return { value, deadline };
     }
   });
@@ -18,3 +19,5 @@ export function useCurrentConnectorRead<T>(key: string[], enabled: boolean, read
   }, [query.data]);
   return { ...query, data: enabled && !query.error && query.data && performance.now() < query.data.deadline ? query.data.value : undefined };
 }
+
+export const useCurrentConnectorRead = useCurrentRead;

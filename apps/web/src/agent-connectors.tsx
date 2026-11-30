@@ -1,3 +1,4 @@
+import { ConnectorRestrictions } from "./connector-restrictions";
 import { useCurrentConnectorRead } from "./current-connector-read";
 import { CredentialAccess, useCredentialDisclosure } from "./credential-access";
 import { useState } from "react";
@@ -14,12 +15,14 @@ export default function AgentConnectors({
   client,
   workspace,
   workspaces,
-  orgAdmin
+  orgAdmin,
+  userId
 }: {
   client: Client;
   workspace: Workspace | undefined;
   workspaces: Workspace[];
   orgAdmin: boolean;
+  userId: string;
 }) {
   const disclosure = useCredentialDisclosure();
   const qc = useQueryClient(),
@@ -72,6 +75,8 @@ export default function AgentConnectors({
   return (
     <section>
       <h2>AWS connectors</h2>
+      {workspace && <p>Workspace access mode · {workspace.connectorAccessMode}</p>}
+      {orgAdmin && <ConnectorRestrictions client={client}/>}
       <p>Simulated Lambda and CloudWatch access · {awsAccessProfile}</p>
       <div className="actions">
         {[
@@ -206,8 +211,10 @@ export default function AgentConnectors({
               {list.data?.length === 0 && <p>No configurations.</p>}
             </div>
           )}
-          {independent && selected && !details.isError && details.data?.authentication === "temporary-session" &&
-            <CredentialAccess disclosure={disclosure} key={ws + selected} client={client} workspaceId={ws} connectorId={selected} />}
+          {selected && member && details.data && (details.data.authentication === "temporary-session" ? details.data.createdBy === userId :
+            managed ? orgAdmin : workspace?.access.permissions.includes("workspace:update")) &&
+            <CredentialAccess disclosure={disclosure} ownerId={details.data.authentication === "temporary-session" ? userId : null}
+              connectorOwner={managed ? "Organisation" : "Workspace"} key={ws + selected} client={client} workspaceId={ws} connectorId={selected} />}
           {selected && !details.isError && details.data && (
             <ConnectorDetails
               key={selected}

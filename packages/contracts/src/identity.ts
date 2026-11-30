@@ -229,7 +229,7 @@ export const AuditQuery = z.object({
   offset: z.coerce.number().int().min(0).max(1000000).default(0),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   workspaceId: id.optional(), action: z.string().min(1).max(128).optional(),
-  resourceType: z.string().min(1).max(128).optional(), resourceId: id.optional()
+  outcome: AuditEventDto.shape.outcome.optional(), resourceType: z.string().min(1).max(128).optional(), resourceId: id.optional()
 }).strict();
 export const AuditEventsResponse = z.object({
   data: z.object({ items: z.array(AuditEventDto), total: z.number().int().nonnegative() }).strict()
