@@ -216,9 +216,29 @@ test("authors and versions an independent golden case and evaluates its native e
     await expect(result).toContainText("Simulated scripted judge · 0.9");
     await expect(result).toContainText("indeterminate");
     await result.screenshot({ path: info.outputPath("m4.09b-result.png") });
+    await page.evaluate(async () => {
+      const path = "/tests/protected-read-fixture.ts";
+      const fixture: typeof import("./protected-read-fixture") = await import(path);
+      window.protectedReads = fixture.installProtectedReadBarriers();
+      window.protectedReads.arm("evaluation", "old-evaluation");
+    });
+    await expect.poll(() => page.evaluate(() => window.protectedReads.state("old-evaluation").entered)).toBe(true);
     await picker.selectOption(b.id);
     await expect(result).toContainText("Required assertions · fail");
     await expect(result).toContainText("Harmonic mean · unavailable");
+    async function releaseObsolete(id: string, text: string) {
+      const state = await page.evaluate(async ({ id, text }) => {
+        let restored = false;
+        const watch = new MutationObserver(() => { if (document.body.textContent?.includes(text)) restored = true; });
+        watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+        window.protectedReads.release(id, "success");
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        watch.disconnect();
+        return { restored, ...window.protectedReads.state(id) };
+      }, { id, text });
+      expect(state).toMatchObject({ completed: true, restored: false });
+    }
+    await releaseObsolete("old-evaluation", "Simulated scripted judge · 0.9");
     await result.screenshot({ path: info.outputPath("m4.09b-missing.png") });
     await page.getByLabel("Baseline evaluation", { exact: true }).selectOption(a.id);
     const comparison = page.getByRole("region", { name: "Evaluation comparison" });
@@ -228,16 +248,11 @@ test("authors and versions an independent golden case and evaluates its native e
     await expect(comparison).toContainText("pass-to-fail");
     await expect(comparison).toContainText("metric-unavailable");
     await comparison.screenshot({ path: info.outputPath("m4.09b-comparison.png") });
-    await page.evaluate(async () => {
-      const path = "/tests/protected-read-fixture.ts";
-      const module: typeof import("./protected-read-fixture") = await import(path);
-      window.protectedReads = module.installProtectedReadBarriers();
-      window.protectedReads.arm("comparison", "old-mode");
-    });
+    await page.evaluate(() => window.protectedReads.arm("comparison", "old-mode"));
     await expect.poll(() => page.evaluate(() => window.protectedReads.state("old-mode").entered)).toBe(true);
     await page.getByLabel("Comparison mode", { exact: true }).selectOption("repeatability");
     await expect(comparison).toContainText("Incompatible · repeatability");
-    await page.evaluate(() => window.protectedReads.release("old-mode", "success"));
+    await releaseObsolete("old-mode", "pass-to-fail");
     await expect(comparison).not.toContainText("pass-to-fail");
     const revoked = await withdrawSource();
     await expect(result).toHaveCount(0);
