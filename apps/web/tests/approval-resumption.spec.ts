@@ -81,18 +81,66 @@ test("approval disclosure invalidates both reads on " + failed, async ({ page },
   } finally { await cleanup(page); }
 });
 
-test("approval disclosure permits a slow current refresh to finish across polling intervals", async ({ page }, info) => {
+test("approval disclosure permits an in-budget refresh to finish across polling intervals", async ({ page }, info) => {
   await setup(page, info); await installBarriers(page);
   try {
     await review(page);
+    await page.clock.runFor(500);
     await arm(page, "approvalList", "list"); await arm(page, "approvalDetail", "detail"); await focus(page);
     await entered(page, "list"); await entered(page, "detail");
-    await page.clock.fastForward(6500);
+    await page.clock.runFor(1600);
     await expect(preview(page)).toHaveCount(0);
     expect(await aborted(page, "detail")).toBe(false);
     await release(page, "list", "success"); await expect(preview(page)).toHaveCount(0);
     await release(page, "detail", "success"); await expect(preview(page)).toContainText("lambda-list@2");
   } finally { await cleanup(page); }
+});
+
+for (const held of ["approvalList", "approvalDetail"] as const)
+test("an overdue " + held + " cannot restore a withdrawn reviewer's preview or confirmation", async ({ page, browser, baseURL }, info) => {
+  const membership = await setup(page, info);
+  const context = await browser.newContext(baseURL ? { baseURL } : {});
+  try {
+    const reviewer = await context.newPage();
+    await reviewer.goto("/"); await login(reviewer, "maya"); await installBarriers(reviewer);
+    await navigate(reviewer, "Approval Inbox");
+    const request = reviewer.getByRole("button", { name: /^g\d+-approval-/ });
+    const id = await request.innerText();
+    await request.click();
+    const approve = reviewer.getByRole("button", { name: "Approve operation" });
+    await approve.click();
+    const confirmation = reviewer.getByRole("dialog", { name: "Confirm approval" });
+    await expect(confirmation).toBeVisible();
+    await arm(reviewer, held, "old"); await focus(reviewer); await entered(reviewer, "old");
+    const base = "/api/v1/workspaces/workspace-platform";
+    const csrf = (await page.context().cookies()).find(c => c.name === "agentcontext_csrf")!.value;
+    const role = (role: "owner" | "viewer") => page.request.patch(base + "/members/" + membership, {
+      headers: { "x-csrf-token": csrf }, data: { role }
+    });
+    expect((await role("viewer")).status()).toBe(204);
+    expect([403, 404]).toContain((await reviewer.request.get(base + "/approvals/" + id)).status());
+    await reviewer.clock.runFor(2000);
+    await expect(preview(reviewer)).toHaveCount(0); await expect(confirmation).toHaveCount(0);
+    const disclosure = await reviewer.evaluateHandle(() => {
+      const state = { restored: false };
+      new MutationObserver(() => {
+        if (document.querySelector('[aria-label="Approval detail"], [role="dialog"]') ||
+          document.body.textContent?.includes("Approve operation")) state.restored = true;
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+      return state;
+    });
+    await release(reviewer, "old", "success");
+    await expect(preview(reviewer)).toHaveCount(0); await expect(approve).toHaveCount(0);
+    expect(await disclosure.evaluate(s => s.restored)).toBe(false);
+    expect(await aborted(reviewer, "old")).toBe(true);
+    expect((await role("owner")).status()).toBe(204);
+    await arm(reviewer, held, "fresh");
+    await reviewer.clock.runFor(800); await entered(reviewer, "fresh");
+    await expect(preview(reviewer)).toHaveCount(0);
+    await release(reviewer, "fresh", "success");
+    await expect(preview(reviewer)).toContainText("lambda-list@2");
+    await expect(approve).toBeEnabled(); await expect(confirmation).toHaveCount(0);
+  } finally { await context.close(); await loadScenario(page, "healthy"); }
 });
 
 for (const change of ["close", "workspace", "identity", "reset", "selection"] as const)

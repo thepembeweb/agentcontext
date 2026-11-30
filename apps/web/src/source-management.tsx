@@ -173,7 +173,7 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
   const test = useMutation({ mutationFn: () => client.testConnector(workspaceId, connector.id) });
   return <div className="card"><h4>{connector.name} ({connector.provider}, {connector.status})</h4>
     {connector.ownership.type === "workspace" && connector.createdBy === userId &&
-      <CredentialAccess disclosure={disclosure} key={userId + workspaceId + connector.id} client={client} workspaceId={workspaceId} connectorId={connector.id} />}
+      <CredentialAccess ownerId={userId} disclosure={disclosure} key={userId + workspaceId + connector.id} client={client} workspaceId={workspaceId} connectorId={connector.id} />}
     <p>Accessible associated sources: {sources.map((source) => source.name).join(", ") || "none"}</p>
     <button className="secondary" onClick={() => test.mutate()} disabled={test.isPending}>Test simulated connection</button>
     {test.data && <p role="status">{test.data.message}</p>}

@@ -1,7 +1,10 @@
+import { ConnectorRestrictions } from "./connector-restrictions";
+import { governancePages } from "./governance-access";
+import { useCurrentRead } from "./current-connector-read";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
-import { CreateGrantInput, CreateWorkspaceInput, PublicationPolicyDto, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
+import { AuditEventDto, CreateGrantInput, CreateWorkspaceInput, PublicationPolicyDto, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
 import { Dialog, ErrorMessage, TemporaryPassword } from "./ui";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
@@ -19,8 +22,7 @@ interface PanelProps {
 export function OrganisationPanel({ client, user }: { client: AgentContextApiClient; user: User }) {
   const queryClient = useQueryClient();
   const owner = user.organisationRole === "organisation-owner";
-  const policy = useQuery({ queryKey: ["organisation", "connector-policy"], queryFn: () => client.getOrganisationConnectorPolicy(),
-    enabled: owner, refetchInterval: 1000, refetchIntervalInBackground: true });
+  const policy = useCurrentRead(["organisation", "connector-policy"], owner, signal => client.getOrganisationConnectorPolicy(signal));
   const publicationPolicy = useQuery({ queryKey: ["organisation", "publication-policy"],
     queryFn: () => client.getOrganisationPublicationPolicy(), enabled: owner, refetchInterval: 1000, refetchIntervalInBackground: true });
   const updatePublicationPolicy = useMutation({
@@ -42,7 +44,7 @@ export function OrganisationPanel({ client, user }: { client: AgentContextApiCli
       {policy.data && <>
         <p>Independent connectors: {policy.data.allowIndependentConnectors ? "allowed" : "blocked"}</p>
         <button type="button" disabled={update.isPending || policy.isFetching}
-          onClick={() => update.mutate(policy.data.allowIndependentConnectors)}>
+          onClick={() => { if (policy.data) update.mutate(policy.data.allowIndependentConnectors); }}>
           {policy.data.allowIndependentConnectors ? "Block independent connectors" : "Allow independent connectors"}
         </button>
       </>}
@@ -60,6 +62,7 @@ export function OrganisationPanel({ client, user }: { client: AgentContextApiCli
       </>}
       <ErrorMessage error={publicationPolicy.error || updatePublicationPolicy.error} />
     </div>}
+    {owner && <ConnectorRestrictions client={client}/>}
     {owner && <OrganisationConnectors client={client} />}
   </section>;
 }
@@ -189,8 +192,8 @@ export function OverviewPanel({ client, workspaces, workspace, user, navigate }:
       </section>
     </div>
     <div className="pillar-grid">
-      <article className="card"><h3>Knowledge</h3><p>Organise knowledge workspaces. Collections and search are planned.</p></article>
-      <article className="card"><h3>Agents</h3><p>Manage agent profiles in the selected workspace. Execution is planned.</p></article>
+      <article className="card"><h3>Knowledge</h3><p>Organise collections and search published knowledge.</p></article>
+      <article className="card"><h3>Agents</h3><p>Manage agent profiles and inspect their executions.</p></article>
       <article className="card"><h3>Governance</h3><p>Manage membership and inspect access and audit activity.</p></article>
     </div>
     <section className="card"><h3>Quick actions</h3><div className="actions">
@@ -201,16 +204,16 @@ export function OverviewPanel({ client, workspaces, workspace, user, navigate }:
   </>;
 }
 
-export function GovernanceOverview({ client, user }: { client: AgentContextApiClient; user: User }) {
-  const overview = useQuery({
-    queryKey: ["governance-overview"], queryFn: () => client.governanceOverview(),
-    enabled: user.organisationRole === "organisation-owner"
-  });
-  const events = useQuery({
-    queryKey: ["audit-recent"], queryFn: () => client.listAuditEvents({ offset: 0, limit: 8 }),
-    enabled: user.organisationRole === "organisation-owner"
-  });
-  return <section><h2>Governance overview</h2><p>Live organisation-level counts and recent activity.</p>
+export function GovernanceOverview({ client, user, workspace, navigate }: PanelProps & { user: User; navigate: (page: string) => void }) {
+  const owner = user.organisationRole === "organisation-owner";
+  const pages = governancePages(workspace, owner);
+  const overview = useCurrentRead(["governance-overview"], owner, () => client.governanceOverview());
+  const events = useCurrentRead(["audit-recent"], owner, signal => client.listAuditEvents({ offset: 0, limit: 8 }, signal));
+  return <section><h2>Governance overview</h2><p>{workspace?.name ?? user.organisationId}</p>
+    <div className="actions">{Object.entries(pages).filter(([, allowed]) => allowed).map(([page]) =>
+      <button type="button" className="secondary" key={page} onClick={() => navigate(page)}>Open {page}</button>)}
+      {(owner || workspace?.access.canAccessResources) && <button type="button" className="secondary"
+        onClick={() => navigate(workspace?.type === "agent" ? "AWS connectors" : workspace?.access.canAccessResources ? "Knowledge Sources" : "Organisation")}>Manage connectors</button>}</div>
     {user.organisationRole !== "organisation-owner" ? <p>Organisation-level governance is available to organisation owners.</p> : <>
       {overview.isLoading && <p>Loading governance...</p>}<ErrorMessage error={overview.error} />
       {overview.data && <div className="metric-grid">
@@ -610,48 +613,53 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
   </section>;
 }
 
-export function AuditPanel({ client, workspace, user }: { client: AgentContextApiClient; workspace: Workspace | undefined; user: User }) {
-  const [offset, setOffset] = useState(0);
+type AuditFilters = Parameters<AgentContextApiClient["listAuditEvents"]>[0];
+export function AuditPanel({ client, workspace, workspaces, user }: PanelProps & { workspaces: Workspace[]; user: User }) {
+  const owner = user.organisationRole === "organisation-owner";
+  const enabled = owner || !!workspace?.access.permissions.includes("audit:read");
+  const [scope, setScope] = useState("");
   const [action, setAction] = useState("");
-  const [filter, setFilter] = useState("");
-  const [workspaceId, setWorkspaceId] = useState("");
-  const [workspaceFilter, setWorkspaceFilter] = useState("");
-  const [selected, setSelected] = useState("");
-  const organisationOwner = user.organisationRole === "organisation-owner";
-  const scope = organisationOwner ? workspaceFilter || undefined : workspace?.id;
-  const enabled = organisationOwner || !!workspace?.access.permissions.includes("audit:read");
-  const events = useQuery({
-    queryKey: ["audit", offset, filter, scope],
-    queryFn: () => client.listAuditEvents({
-      offset, limit: 10, ...(filter ? { action: filter } : {}), ...(scope ? { workspaceId: scope } : {})
-    }), enabled
-  });
-  const detail = useQuery({
-    queryKey: ["audit-detail", scope, selected], queryFn: () => client.getAuditEvent(selected, scope), enabled: enabled && !!selected
-  });
-  return <section><h2>Audit logs</h2><p>In-memory activity is not durable or tamper-proof.</p>
-    {!enabled && <p>Audit access requires an authorised workspace or organisation owner.</p>}
-    {enabled && <>
-    <form className="inline-form" onSubmit={(event) => { event.preventDefault(); setOffset(0); setFilter(action); setWorkspaceFilter(workspaceId); }}>
-      <label>Filter by action<input value={action} onChange={(event) => setAction(event.target.value)} placeholder="e.g. membership:add" /></label>
-      {organisationOwner ? <label>Filter by workspace ID<input value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} /></label> :
-        <p>Workspace: {workspace?.name}</p>}
-      <button>Apply filter</button></form>
-    <ErrorMessage error={events.error} />
-    {events.isLoading && <p>Loading audit events...</p>}
-    {events.data?.items.length === 0 && <p>No audit events match the filters.</p>}
-    {events.data && <><div className="table-wrap"><table><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Resource</th><th>Workspace</th><th>Outcome</th><th>Request ID</th><th /></tr></thead>
-      <tbody>{events.data.items.map((event) => <tr key={event.id}><td>{new Date(event.timestamp).toLocaleString()}</td><td>{event.actorId ?? "System"}</td>
-        <td>{event.action}</td><td>{event.resourceType}: {event.resourceId ?? "—"}</td><td>{event.workspaceId ?? "Organisation"}</td>
-        <td>{event.outcome}</td><td>{event.requestId}</td><td><button className="quiet" onClick={() => setSelected(event.id)}>Details</button></td></tr>)}</tbody></table></div>
-      <div className="actions"><button className="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 10))}>Previous</button>
-        <span>{events.data.total === 0 ? 0 : offset + 1}–{Math.min(offset + 10, events.data.total)} of {events.data.total}</span>
-        <button className="secondary" disabled={offset + 10 >= events.data.total} onClick={() => setOffset(offset + 10)}>Next</button></div></>}
-    {selected && <Dialog title="Audit event" onClose={() => setSelected("")}>
-      <ErrorMessage error={detail.error} />{detail.isLoading && <p>Loading...</p>}
-      {detail.data && <dl className="details">{Object.entries(detail.data).map(([key, value]) =>
-        <div key={key}><dt>{key}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value ?? "—")}</dd></div>)}</dl>}
-    </Dialog>}
-    </>}
+  const [resourceType, setType] = useState("");
+  const [resourceId, setId] = useState("");
+  const [outcome, setOutcome] = useState<AuditFilters["outcome"]>();
+  const [selected, select] = useState("");
+  const [query, setQuery] = useState<AuditFilters>({ offset: 0, limit: 10 });
+  const workspaceId = owner ? scope : workspace?.id;
+  const events = useCurrentRead(["audit", workspaceId ?? "", JSON.stringify(query)], enabled, signal =>
+    client.listAuditEvents({ ...query, ...(workspaceId && { workspaceId }) }, signal));
+  const visible = events.data?.items.some(row => row.id === selected);
+  const detail = useCurrentRead(["audit-detail", workspaceId ?? "", selected], !!visible && enabled, signal =>
+    client.getAuditEvent(selected, workspaceId || undefined, signal));
+  function page(offset: number) { select(""); setQuery({ ...query, offset }); }
+  return <section><h2>Audit logs</h2><p>Events are held in this process. Restart and reset can remove history. Production durability and tamper resistance are unavailable.</p>
+    {enabled && <><form className="inline-form" onSubmit={e => {
+      e.preventDefault(); select(""); setQuery({ offset: 0, limit: 10, ...(action && { action }), ...(outcome && { outcome }),
+        ...(resourceType && { resourceType }), ...(resourceId && { resourceId }) });
+    }}>
+      {owner ? <label>Audit scope<select value={scope} onChange={e => { setScope(e.target.value); page(0); }}><option value="">Organisation</option>
+        {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label> : <p>Workspace: {workspace?.name}</p>}
+      <label>Filter by action<input maxLength={128} value={action} onChange={e => setAction(e.target.value)} placeholder="e.g. approval:consumed"/></label>
+      <label>Outcome<select aria-label="Outcome" value={outcome ?? ""} onChange={e => setOutcome(e.target.value ? AuditEventDto.shape.outcome.parse(e.target.value) : undefined)}>
+        <option value="">All outcomes</option>{AuditEventDto.shape.outcome.options.map(v => <option key={v}>{v}</option>)}</select></label>
+      <label>Resource type<input maxLength={128} value={resourceType} onChange={e => setType(e.target.value)}/></label>
+      <label>Resource ID<input maxLength={128} value={resourceId} onChange={e => setId(e.target.value)}/></label><button>Apply filter</button></form>
+    <ErrorMessage error={events.error}/>{events.isLoading && <p>Loading audit events…</p>}
+    {events.data && <>{!events.data.items.length ? <p>No audit events match the filters.</p> : <div className="table-wrap"><table><thead><tr>
+      <th>Timestamp (UTC)</th><th>Actor</th><th>Action</th><th>Resource</th><th>Workspace</th><th>Outcome</th><th>Request ID</th><th>Inspect</th>
+    </tr></thead><tbody>{events.data.items.map(row => <tr key={row.id}><td><time dateTime={row.timestamp}>{row.timestamp}</time></td>
+      <td>{row.actorId ?? "System"}</td><td>{row.action}</td><td>{row.resourceType} · {row.resourceId ?? "—"}</td>
+      <td>{row.workspaceId ?? "Organisation"}</td><td>{row.outcome}</td><td>{row.requestId}</td>
+      <td><button className="quiet" onClick={() => select(row.id)}>Details</button></td></tr>)}</tbody></table></div>}
+      <div className="actions"><button className="secondary" disabled={!query.offset} onClick={() => page(Math.max(0, query.offset - 10))}>Previous</button>
+        <span>{events.data.items.length ? query.offset + 1 : 0}–{Math.min(query.offset + 10, events.data.total)} of {events.data.total}</span>
+        <button className="secondary" disabled={query.offset + 10 >= Math.min(events.data.total, 1000001)} onClick={() => page(query.offset + 10)}>Next</button></div></>}
+    {visible && <Dialog title="Audit event" onClose={() => select("")}><ErrorMessage error={detail.error}/>
+      {detail.data && <><h4>{detail.data.action}</h4><dl className="details">
+        {Object.entries(detail.data).filter(([key]) => key !== "metadata" && key !== "action").map(([key, value]) =>
+          <div key={key}><dt>{key}</dt><dd>{String(value ?? "—")}</dd></div>)}
+        {Object.entries(detail.data.metadata).map(([key, value]) => <div key={key}><dt>{
+          key === "correlationId" && detail.data?.resourceType === "approval" ? "Execution ID" :
+          key === "correlationId" && detail.data?.action.includes("delegation") ? "Connector grant ID" : key
+        }</dt><dd>{String(value)}</dd></div>)}</dl></>}</Dialog>}</>}
   </section>;
 }

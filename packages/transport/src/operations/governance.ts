@@ -23,14 +23,18 @@ export function governanceOperations(deps: {
       if (!body.success) return invalid();
       return { status: 200, body: { data: await (await deps.governance()).updatePublicationPolicy(user, body.data) } };
     },
-    getOrganisationConnectorPolicy: async (request) => ({
-      status: 200, body: { data: await (await deps.governance()).connectorPolicy(await actor(request, await deps.authentication(), false)) }
-    }),
+    getOrganisationConnectorPolicy: async request => {
+      const { actor: user, session, service } = await auditReader(request);
+      return { status: 200, sessionCurrent: session, disclosureCurrent: await service.organisationDisclosure(user, "organisation:connector-policy:manage"),
+        body: { data: await service.connectorPolicy(user) } };
+    },
     updateOrganisationConnectorPolicy: async (request) => {
       const { actor: user, current } = await executionMutationActor(request, await deps.authentication());
       const body = apiContract.updateOrganisationConnectorPolicy.body.safeParse(parseBody(request.body));
       if (!body.success) return invalid();
-      return { status: 200, body: { data: await (await deps.governance()).updateConnectorPolicy(user, body.data, current) } };
+      const service = await deps.governance();
+      const policy = await service.updateConnectorPolicy(user, body.data, current);
+      return { status: 200, sessionCurrent: current, disclosureCurrent: await service.organisationDisclosure(user, "organisation:connector-policy:manage"), body: { data: policy } };
     },
     listUsers: async (request) => ({ status: 200, body: { data: await (await deps.users()).list(await actor(request, await deps.authentication(), false)) } }),
     getUser: async (request) => {
@@ -98,9 +102,11 @@ export function governanceOperations(deps: {
       const { userId, resourceType, resourceId, action } = body.data;
       return { status: 200, body: { data: await (await deps.grants()).evaluate(user, params.data.id, userId, resourceType, resourceId, action) } };
     },
-    governanceOverview: async (request) => ({
-      status: 200, body: { data: await (await deps.governance()).overview(await actor(request, await deps.authentication(), false)) }
-    }),
+    governanceOverview: async request => {
+      const { actor: user, session, service } = await auditReader(request);
+      return { status: 200, sessionCurrent: session, disclosureCurrent: await service.organisationDisclosure(user, "organisation:audit:read"),
+        body: { data: await service.overview(user) } };
+    },
     listAuditEvents: async (request) => {
       const { actor: user, session, service } = await auditReader(request);
       const query = apiContract.listAuditEvents.query.safeParse(request.query);
@@ -108,6 +114,7 @@ export function governanceOperations(deps: {
       return { status: 200, sessionCurrent: session, disclosureCurrent: await service.auditDisclosure(user, query.data.workspaceId), body: { data: await service.events(user, {
         offset: query.data.offset, limit: query.data.limit,
         ...(query.data.workspaceId !== undefined ? { workspaceId: query.data.workspaceId } : {}),
+        ...(query.data.outcome && { outcome: query.data.outcome }),
         ...(query.data.action !== undefined ? { action: query.data.action } : {}),
         ...(query.data.resourceType !== undefined ? { resourceType: query.data.resourceType } : {}),
         ...(query.data.resourceId !== undefined ? { resourceId: query.data.resourceId } : {})

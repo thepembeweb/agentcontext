@@ -7,11 +7,14 @@ export function approvalOperations(deps: Pick<TransportDependencies, "investigat
     const { authentication, approvals } = await deps.investigationContext();
     const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
     const route = apiContract[operation], path = route.pathParams.safeParse(request.params);
-    if (!path.success || !route.query.safeParse(request.query ?? {}).success) return invalid();
+    const query = route.query.safeParse(request.query ?? {});
+    if (!path.success || !query.success) return invalid();
     const actor = { organisationId: user.organisationId, principalId: user.id, requestId: request.requestId };
     const result = "approvalId" in path.data && typeof path.data.approvalId === "string" ? await approvals.detail(actor, path.data.id, path.data.approvalId, current) :
       await approvals.list(actor, path.data.id, current);
-    return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: { data: result.data } };
+    return { status: 200, sessionCurrent: current, policyCurrent: result.current, body: {
+      data: result.data, ...("includeTiming" in query.data && query.data.includeTiming === "true" && "observedAt" in result && { observedAt: result.observedAt })
+    } };
   };
   return {
     listHumanApprovals: read("listHumanApprovals"), getHumanApproval: read("getHumanApproval"),

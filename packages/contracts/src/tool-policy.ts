@@ -6,6 +6,7 @@ import { VersionedReferenceDto } from "./agent-composition";
 
 const id = VersionedReferenceDto.shape.id;
 const revision = VersionedReferenceDto.shape.version;
+export const JiraPolicyScopeDto = z.object({ kind: z.literal("jira-project"), connectorId: id, projectKey: JiraProjectKeyDto, capability: z.literal("jira:issue:create") }).strict();
 const policyInput = z.object({
   name: z.string().trim().min(1).max(100),
   subject: z.discriminatedUnion("kind", [
@@ -21,7 +22,7 @@ const policyInput = z.object({
   scope: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("any") }).strict(),
     z.object({ kind: z.literal("connector"), connectorId: id }).strict(),
-    z.object({ kind: z.literal("jira-project"), connectorId: id, projectKey: JiraProjectKeyDto, capability: z.literal("jira:issue:create") }).strict(),
+    JiraPolicyScopeDto,
     z.object({ kind: z.literal("resource"), connectorId: id, resourceId: AwsResourceScopeDto.shape.providerResourceId,
       region: AwsResourceScopeDto.shape.region, capability: z.enum(awsReadCapabilities) }).strict()
   ]),

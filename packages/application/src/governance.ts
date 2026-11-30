@@ -12,6 +12,11 @@ export class GovernanceService {
     organisations: OrganisationRepository; transactions: PlatformTransactions; auditService: AuditService;
   }) {}
 
+  async organisationDisclosure(actor: RequestActor, action: "organisation:connector-policy:manage" | "organisation:audit:read") {
+    const proof = await this.deps.authorisation.evaluateWithValidity({ ...actor, action });
+    return () => proof.decision.allowed && this.deps.current(proof);
+  }
+
   async connectorPolicy(actor: RequestActor) {
     await this.deps.authorisation.require({ ...actor, action: "organisation:connector-policy:manage" });
     const organisation = await this.deps.organisations.findById(actor.organisationId);
@@ -70,12 +75,12 @@ export class GovernanceService {
   }
 
   async events(actor: RequestActor, input: {
-    offset: number; limit: number; workspaceId?: string; action?: string; resourceType?: string; resourceId?: string;
+    offset: number; limit: number; workspaceId?: string; action?: string; outcome?: AuditEvent["outcome"]; resourceType?: string; resourceId?: string;
   }): Promise<{ items: readonly AuditEvent[]; total: number }> {
     await this.requireAuditScope(actor, input.workspaceId);
     const events = (await this.deps.audit.listByOrganisation(actor.organisationId))
       .filter((event) => (!input.workspaceId || event.workspaceId === input.workspaceId) &&
-        (!input.action || event.action === input.action) && (!input.resourceType || event.resourceType === input.resourceType) &&
+        (!input.outcome || event.outcome === input.outcome) && (!input.action || event.action === input.action) && (!input.resourceType || event.resourceType === input.resourceType) &&
         (!input.resourceId || event.resourceId === input.resourceId))
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id));
     return { items: events.slice(input.offset, input.offset + input.limit), total: events.length };

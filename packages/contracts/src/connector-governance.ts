@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { authenticationCategories, awsReadCapabilities, connectorPurposes, credentialStatuses, grantStatuses, governanceProviders } from "@agentcontext/domain";
 
+export { authenticationCategories, defaultConnectorRestrictions, governanceProviders } from "@agentcontext/domain";
+
 const id = z.string().trim().min(1).max(256);
 const instant = z.number().int().nonnegative().max(8640000000000000);
 const revision = z.number().int().nonnegative().safe();

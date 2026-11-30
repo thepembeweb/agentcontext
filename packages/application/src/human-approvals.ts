@@ -362,7 +362,7 @@ export class HumanApprovals implements RuntimeApprovals {
     }
     const current = () => workspace() && checks.every(check => check());
     if (!current()) throw conflict();
-    return { data, current };
+    return { data, observedAt: new Date(this.d.now()).toISOString(), current };
   }
   private row(actor: RequestActor, ws: string, id: string) {
     const row = this.rows(actor.organisationId, ws).find(r => r.id === id);

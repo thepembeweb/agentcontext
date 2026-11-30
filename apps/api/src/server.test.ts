@@ -296,8 +296,11 @@ for (const mode of ["mock", "simulated"] as const) {
         agentProfileId: null, scope: { kind: "any" }, status: "active", effect: "approval-required", expiresAt: null };
       const body = JSON.stringify(policy);
       await check("listToolPolicies", 401);
+      await check("listJiraPolicyScopes", 401);
+      expect(await check("listJiraPolicyScopes", 200, manager)).toEqual({ data: [] });
       for (const user of [editor, viewer, orgOwner]) {
         await check("listToolPolicies", 403, user);
+        await check("listJiraPolicyScopes", 403, user);
         await check("createToolPolicy", 403, { ...user, body });
       }
       await check("createToolPolicy", 403, { cookie: manager.cookie, body });
@@ -645,7 +648,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listEvaluationRuns", "runEvaluation",
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
-        "listToolPolicies", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
+        "listToolPolicies", "listJiraPolicyScopes", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "inspectConnectorGovernance", "createConnectorGrant", "revokeConnectorGrant", "revokeConnectorCredential",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",
