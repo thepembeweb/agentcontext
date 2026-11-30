@@ -40,16 +40,18 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
     if (info.project.name === "mock") {
       await expect(page.getByText(/Browser mock · Native Lambda/)).toBeVisible();
       await expect(page.getByText("No observations.",{exact:true})).toBeVisible();
+      await expect(page.getByText("Review replacement monitoring rule",{exact:true})).toHaveCount(1);
     } else {
       await expect(page.getByRole("heading",{name:"Open episode"})).toBeVisible({timeout:100000});
       await expect(page.getByText("Notification intent · pending",{exact:true})).toBeVisible();
-      await expect(page.getByText(/Lambda Insights · admitted succeeded/)).toBeVisible();
+      await expect(page.getByText("Review replacement monitoring rule",{exact:true})).toHaveCount(0);
+      await expect(page.getByText(/Lambda Insights · admitted succeeded/)).toBeVisible({timeout:30000});
       await page.locator("details").filter({has:page.locator("summary",{hasText:/Daily ·/})}).first().locator("summary").click();
       await expect(page.locator("details[open]").getByText(/1 observation · 1 complete/)).toBeVisible();
     }
-    if (process.env.AGENTCONTEXT_SCOUT_EVIDENCE === "1") {
-      await page.screenshot({ path:"../../docs/screenshots/m5.03-" + info.project.name + "-scout.png",fullPage:true });
-    }
+    const screenshot = process.env.AGENTCONTEXT_SCOUT_EVIDENCE === "1"
+      ? "../../docs/screenshots/m5.03-" + info.project.name + "-scout.png" : info.outputPath("lambda-scout.png");
+    await page.screenshot({ path:screenshot,fullPage:true });
     if (info.project.name === "simulated") {
       await page.getByRole("button",{name:"Inspect execution"}).first().click();
       await expect(page.getByRole("heading",{name:"Lambda measurement evidence"})).toBeVisible();

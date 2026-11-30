@@ -46,6 +46,8 @@ it("investigates each opening with separate Insights consent and preserves the o
   const f = await monitoring("Duration", 400, true);
   for (let i = 0; i < 4; i++) expect((await f.tick()).latestAssessment?.verdict).toBe("normal");
   const opened = await f.tick();
+  expect(opened.latestMeasurement).toMatchObject({value:609, unit:"Milliseconds", samples:15,
+    window:{start:"2026-01-01T01:00:00.000Z",end:"2026-01-01T01:15:00.000Z"}});
   expect(opened.handoffs).toMatchObject([{ state: "admitted", executionStatus: "queued" }]);
   await f.s.executionWorker.processNext();
   const follow = (await f.rows()).find(r => r.agentProfileId === f.input.agentProfileId)!;
@@ -59,6 +61,8 @@ it("investigates each opening with separate Insights consent and preserves the o
   expect((await f.tick()).episodes).toMatchObject([{ state: "recovered" }]);
   for (let i = 0; i < 5; i++) await f.tick();
   const recur = await f.tick();
+  expect(recur.readings.slice(4,7).map(r => r.observation.value)).toEqual([609,609,179]);
+  expect(recur.latestMeasurement?.value).toBe(609);
   expect(recur.episodes).toHaveLength(2);
   expect(recur.intents).toHaveLength(2);
   await f.s.executionWorker.processNext();

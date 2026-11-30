@@ -156,7 +156,7 @@ export default function Scouts(props: Props) {
     {(!id || (row && replace)) && <ScheduleForm key={id + "/" + row?.version} client={client} ws={ws} row={row}
       options={options.data ?? {generation:0,choices:[]}} valid={valid} saved={refresh}/>}
     {ruleForm && (row?.input && row.scoutConfigured
-      ? <details key={id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
+      ? <details key={"rule/" + id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
     {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&
       <MonitoringState key={id + "/" + row.scoutVersion} {...props} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
     {(list.error || options.error || (row?.input && row.scoutVersion && observed.error)) ? <p role="status">Current Scout access unavailable.</p> : null}
