@@ -42,6 +42,7 @@ export const ExecutionTerminalOutcomeDto = z.discriminatedUnion("status", [
 ]);
 
 export const ExecutionRecordDto = z.object({
+  trigger: z.object({ triggerId: identifier, version: uint.positive(), occurrenceId: identifier }).strict().optional(),
   id: identifier,
   organisationId: identifier,
   workspaceId: identifier,

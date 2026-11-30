@@ -174,6 +174,10 @@ export class ExecutionWorker {
     recordTrace(this.deps.traces, execution, "diagnostic", { kind: "delivery", deliveryId: delivery.deliveryId, attempt: delivery.attempt, workerId: this.deps.workerId });
     if (execution.status !== "queued" && execution.status !== "running") return "ignored";
 
+    if (execution.trigger) {
+      try { await this.deps.refreshContent?.(execution); } catch { return this.rejectUnowned(execution, "AUTHORIZATION_REVOKED"); }
+      if (!this.contentCurrent(execution)) return this.rejectUnowned(execution, "AUTHORIZATION_REVOKED");
+    }
     let claimProof: AuthorisationWriteProof;
     try {
       claimProof = await this.requireCurrentExecutionAccess(execution);

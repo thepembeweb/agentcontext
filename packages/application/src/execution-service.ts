@@ -122,7 +122,8 @@ export class ExecutionService {
   }
 
   async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
-    session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
+    session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
+      executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
     const admissionDecision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
     if (admissionDecision !== "allow" && admissionDecision !== "instruction-like") {
       await this.rejectedAdmission(actor, workspaceId, input, session ?? (() => true)).catch(() => {});
@@ -171,7 +172,9 @@ export class ExecutionService {
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
     }
-    const connectorCurrent = await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
+    if (background && (jiraTask || !investigation || idempotencyKey || !background.current() ||
+        JSON.stringify(compositionSnapshot) !== JSON.stringify(background.version.composition))) throw new ExecutionProfileUnavailableError();
+    const connectorCurrent = background?.current ?? await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
     if (!connectorCurrent()) throw new ExecutionProfileUnavailableError();
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
     if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
@@ -184,7 +187,8 @@ export class ExecutionService {
     const createdAt = now.toISOString();
     const effectiveLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
     const execution = this.readRecord({
-      id: this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
+      id: background?.executionId ?? this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
+      ...(background && { trigger: background.origin }),
       organisationId: actor.organisationId,
       workspaceId,
       principalId: actor.principalId,
@@ -200,7 +204,7 @@ export class ExecutionService {
       effectiveLimits,
       budget: executionBudgetSnapshot(effectiveLimits, [], 0),
       workerAttempts: 0,
-      correlationId: this.deps.ids.next("correlation"),
+      correlationId: background?.origin.occurrenceId ?? this.deps.ids.next("correlation"),
       simulationGeneration,
       terminalOutcome: null,
       revision: 1

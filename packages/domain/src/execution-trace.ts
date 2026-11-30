@@ -38,7 +38,7 @@ export type TraceDetail =
   | { kind: "attempt"; invocationId: string; attemptId: string; ordinal: number; fence: number; durationMs: number | null; state: ToolInvocationStatus | "replayed" }
   | { kind: "gateway"; invocationId: string; attemptId: string; stage: typeof gatewayStages[number] }
   | { kind: "connector"; invocationId: string; attemptId: string; connectorId: string; credentialVersion: number; accessRevision: number;
-      stage: typeof traceStages[number]; shareRevision: number | null; purpose: "interactive"; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
+      stage: typeof traceStages[number]; shareRevision: number | null; purpose: "interactive" | "background"; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
   | { kind: "policy"; invocationId: string; attemptId: string | null; stage: typeof traceStages[number]; epoch: number;
       effect: ToolPolicyDecision["effect"]; reason: ToolPolicyDecision["reason"]; governing: VersionedReference | null; evaluatedAt: number; validUntil: number | null }
   | { kind: "audit"; auditId: string; invocationId: string; attemptId: string; stage: typeof traceStages[number]; reason: string }

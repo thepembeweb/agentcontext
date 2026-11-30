@@ -1,4 +1,5 @@
-import { AgentEvaluationService } from "@agentcontext/application";
+import { AgentEvaluationService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
+import { InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
 import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
 import { projectEvaluationTask } from "./agent-evaluation";
@@ -504,7 +505,14 @@ async function buildState(
     writeAudit(b, type.replaceAll("-","_").toUpperCase(), reconciliation ? "tool:reconcile" : "tool:write",
       type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
-  const toolGateway = createToolGateway({ traces, permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+  const triggerRepository = new InMemoryTriggers((event, apply) => identity.commitTrigger(event, apply));
+  const backgroundVersion = (e: import("@agentcontext/domain/execution").ExecutionRecord) => triggerVersionForExecution(triggerRepository, e);
+  const triggerAuthority = new TriggerAuthority({ agents, iam: authorisation, current: authorisationCurrent,
+    repo: compositionRepository, validator: compositionValidator, governance: connectorGovernance, policies,
+    memberships: identity.memberships, clock: awsRepository.clock, generation: simulationGeneration, generationCurrent });
+  const backgroundProofs = new Map<string, () => boolean>();
+  const backgroundCurrent = (e: import("@agentcontext/domain/execution").ExecutionRecord) => !e.trigger || backgroundProofs.get(e.id)?.() === true;
+  const toolGateway = createToolGateway({ traces, backgroundVersion, permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
@@ -588,6 +596,15 @@ async function buildState(
   const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals) ??
     replay;
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
+    if (e.trigger) {
+      const v = backgroundVersion(e);
+      backgroundProofs.delete(e.id);
+      if (!v) throw new Error("Trigger authority unavailable");
+      const checked = await triggerAuthority.prepare({ organisationId: e.organisationId, principalId: e.principalId, requestId: e.correlationId },
+        e.workspaceId, v.input, v.version);
+      if (JSON.stringify(v) !== JSON.stringify(checked.version)) throw new Error("Trigger configuration changed");
+      backgroundProofs.set(e.id, checked.current);
+    }
     if (protectedInputKind(e.compositionSnapshot)) {
       await protectedResults.refresh(e,options.clock.now().getTime());
     }
@@ -630,7 +647,7 @@ async function buildState(
     },
     refreshContent, trustedModelText, safeCheckpointModelContent,
     protectedInputKind,
-    protectedContentCurrent: (execution, time) => protectedResults.current(execution, time),
+    protectedContentCurrent: (execution, time) => backgroundCurrent(execution) && protectedResults.current(execution, time),
     repository: executionRepository,
     queue: executionQueue,
     compositions: compositionRepository,
@@ -653,7 +670,7 @@ async function buildState(
     queue: executionQueue,
     handler: executionHandler,
     refreshContent,
-    protectedContentCurrent: (e, time) => protectedResults.current(e, time),
+    protectedContentCurrent: (e, time) => backgroundCurrent(e) && protectedResults.current(e, time),
     authorisation,
     authorisationCurrent,
     codecs: executionCodecs,
@@ -688,15 +705,21 @@ async function buildState(
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
-  const pump = new ExecutionPump(()=>executionQueue.pendingCount(),()=>executionWorker.processNext(),()=>cancellations.interruptAll(), () => reconciler.tick(), () => options.clock.now().getTime());
+  const triggers: TriggerService = new TriggerService({ repo: triggerRepository, auth: triggerAuthority, executions: executionRepository,
+    service: executionService, queue: executionQueue, clock: awsRepository.clock, ids, audit, generation: simulationGeneration,
+    current: generationCurrent, wake: () => pump.wake() });
+  const pump = new ExecutionPump(() => executionQueue.pendingCount(), () => executionWorker.processNext(), () => cancellations.interruptAll(), async () => {
+    const due = [await triggers.tick(), await reconciler.tick()].filter((ms): ms is number => ms !== null);
+    return due.length ? Math.min(...due) : null;
+  }, () => options.clock.now().getTime());
   return {
-    agentEvaluation, reconcileApprovals: () => reconciler.tick(),
+    agentEvaluation, triggers, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, triggers, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

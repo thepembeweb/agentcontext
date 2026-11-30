@@ -34,6 +34,7 @@ function freezeJson(value: ModelJson): void {
   for (const child of Object.values(value)) freezeJson(child);
 }
 export interface ToolGatewayDependencies {
+  readonly backgroundVersion?: (execution: ExecutionRecord) => import("@agentcontext/domain").TriggerVersion | undefined;
   readonly governance: import("./connector-governance").ConnectorGovernance;
   readonly permitsWriteObservation: (binding: WriteOperationBinding) => boolean;
   readonly observeWrite?: (e: ExecutionRecord, receipt: ToolAttemptReceipt, evidence: ToolOutcomeEvidence) => Promise<ToolEvidenceResult>;
@@ -139,6 +140,7 @@ export class ProtectedToolGateway implements ToolGateway {
     const membership = await this.deps.memberships.findByWorkspaceAndUser(workspaceId, principalId);
     if (membership?.status !== "active") throw new ToolGatewayError("TOOL_PERMISSION");
     const role = membership.role;
+    if (e.trigger && (internal || def.sideEffect !== "read-only")) throw new ToolGatewayError("TOOL_PERMISSION");
     if (internal) {
       const valid = await internal.authorise(e);
       return { role, connectorId: null, eligible: () => [], resolve: (_r: ToolResource): never => { throw new ToolGatewayError("RESOURCE_SCOPE"); },
