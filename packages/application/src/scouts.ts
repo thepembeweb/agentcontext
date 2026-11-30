@@ -12,7 +12,7 @@ import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError
 
 interface Dependencies {
   repo: ScoutRepository; triggers: TriggerRepository; auth: TriggerAuthority; catalog: CompositionDefinitions;
-  executions: ExecutionRepository; results: ExecutionService; clock: Clock; audit: AuditService; generation: number;
+  executions: ExecutionRepository; results: ExecutionService; clock: Clock; audit: AuditService; generation: number; nativeEvidenceAvailable: boolean;
   current(): boolean;
   policy(input: unknown): ScoutPolicy | null;
   project(result: unknown, e: ExecutionRecord, v: ScoutVersion, window: ScoutWindow): ScoutEvidence | null;
@@ -88,7 +88,7 @@ export class ScoutService {
   /** Trusted completion delivery accepts identifiers only and returns no protected measurements. */
   async consume(triggerId: string, version: number, occurrenceId: string, executionId: string): Promise<void> {
     const row = this.d.repo.get(scoutId(triggerId)), s = row?.definition, v = row?.versions.at(-1);
-    if (!s || !v || v.version !== version) throw scoutUnavailable();
+    if (!s || !v || v.version !== version || !this.d.nativeEvidenceAvailable) throw scoutUnavailable();
     const triggerCurrent = () => {
       const t = this.d.triggers.get(triggerId)?.definition;
       return this.d.current() && t?.version === v.triggerVersion && eligible(t.status);
@@ -98,8 +98,8 @@ export class ScoutService {
     const actor = { organisationId: s.organisationId, principalId: s.principalId, requestId: occurrenceId };
     try {
       const pin = await this.authority(actor, s.workspaceId, source);
-      const result = await this.d.results.resultDisclosure(actor, s.workspaceId, e.id, undefined, triggerCurrent);
-      const current = () => triggerCurrent() && pin() && result.current();
+      const result = await this.readEvidence(actor, e, triggerCurrent);
+      const current = () => pin() && result.current();
       if (!current()) throw scoutUnavailable();
       const evidence = this.d.project(result.data, e, v, scoutWindow(origin.dueAt, v.lookbackMinutes));
       const reading = await this.monitor.accept(s, v, origin, evidence, current);
@@ -112,9 +112,15 @@ export class ScoutService {
     }
   }
 
+  private async readEvidence(actor: RequestActor, e: ExecutionRecord, caller: () => boolean) {
+    const { data, current } = await this.d.results.resultDisclosure(actor, e.workspaceId, e.id, undefined, caller);
+    // The result store and its original evidence dependencies must still authorise this exact terminal record.
+    return { data, current: () => this.d.executions.protectedResult(e, time => caller() && current(time)) !== null };
+  }
+
   async terminal(e: ExecutionRecord) {
     const o = e.trigger;
-    if (!o || e.status !== "succeeded" || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
+    if (!this.d.nativeEvidenceAvailable || !o || e.status !== "succeeded" || e.simulationGeneration !== this.d.generation || !this.d.current()) return;
     const v = this.d.repo.get(scoutId(o.triggerId))?.versions.at(-1);
     if (!v || v.triggerVersion !== o.version) return;
     const trigger = this.d.triggers.get(o.triggerId);
@@ -138,8 +144,8 @@ export class ScoutService {
     }
     for (const { observation: o } of row.readings) {
       const v = row.versions[o.version - 1]!;
-      await this.original(row.definition, v, o.occurrenceId, o.executionId);
-      const protectedResult = await this.d.results.resultDisclosure(actor, ws, o.executionId, undefined, session);
+      const { e } = await this.original(row.definition, v, o.occurrenceId, o.executionId);
+      const protectedResult = await this.readEvidence(actor, e, session);
       guards.push(protectedResult.current);
     }
     const current = () => guards.every(check => check()) && this.d.repo.get(row.definition.id)?.definition.revision === row.definition.revision &&
@@ -147,7 +153,8 @@ export class ScoutService {
     if (!current()) throw scoutUnavailable();
     const v = row.versions.at(-1)!;
     const activeReadings = row.readings.filter(r => r.observation.version === v.version && r.disposition === "current");
-    const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" : t.status;
+    const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" :
+      !this.d.nativeEvidenceAvailable && eligible(t.status) ? "native-evidence-unavailable" : t.status;
     return { data: { ...row, status, latestAssessment: activeReadings.at(-1)?.assessment ?? null,
       investigationIntents: row.episodes.map(ep => investigationIntent(row.definition, ep,
         row.readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };

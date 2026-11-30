@@ -637,7 +637,7 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
     });
 
-    it("authenticates simulated webhooks and withholds trigger configuration at the final disclosure boundary", async () => {
+    it.each(["getTrigger", "inspectScout"] as const)("authenticates simulated webhooks and withholds %s at final disclosure", async operation => {
       const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
       await check("simulateTriggerWebhook", 401, { body: "{}" });
       await check("loadDemoScenario", 204, { ...await login("olivia"), id: "lambda-investigation", body: "{}" });
@@ -666,18 +666,18 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("configureScout", 400, { ...route, body: JSON.stringify({ ...scout, value: 99 }) });
       await check("configureScout", 201, { ...route, body: JSON.stringify(scout) });
       await check("configureScout", 409, { ...route, body: JSON.stringify(scout) });
-      expect(await check("inspectScout", 200, route)).toMatchObject({ data: { status: "active", readings: [], intents: [] } });
+      expect(await check("inspectScout", 200, route)).toMatchObject({ data: { status: mode === "mock" ? "native-evidence-unavailable" : "active", readings: [], intents: [] } });
       await check("inspectScout", 404, { ...await login("alex"), triggerId: created.id });
       await check("versionTrigger", 400, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input: invalidInput }) });
       await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("versionTrigger", 409, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("getTrigger", 404, { ...await login("alex"), triggerId: created.id });
       await check("listTriggerOccurrences", 200, route);
-      const schema = apiContract.getTrigger.responses[200], parse = schema.parse.bind(schema);
+      const schema = apiContract[operation].responses[200], parse = schema.parse.bind(schema);
       const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
         const result = parse(...args); timestamp = new Date(expiresAt).toISOString(); return result;
       });
-      try { await check("getTrigger", 404, route); expect(boundary).toHaveBeenCalledOnce(); }
+      try { await check(operation, 404, route); expect(boundary).toHaveBeenCalledOnce(); }
       finally { boundary.mockRestore(); }
       expect(await check("getTrigger", 200, route)).toMatchObject({ data: { input: null } });
       await check("inspectScout", 404, route);

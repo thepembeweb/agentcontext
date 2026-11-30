@@ -21,7 +21,9 @@ describe("Scout window and assessment", () => {
   it.each([[null, "MISSING_EVIDENCE"], [{ value: 0 }, "RULE_CLEAR"], [{ complete: false }, "INCOMPLETE_EVIDENCE"],
     [{ samples: 1 }, "INCOMPLETE_EVIDENCE"], [{ samples: 121 }, "INVALID_EVIDENCE"], [{ refs: [] }, "MISSING_EVIDENCE"],
     [{ value: null }, "MISSING_EVIDENCE"], [{ value: NaN }, "INVALID_EVIDENCE"], [{ value: Infinity }, "INVALID_EVIDENCE"],
-    [{ unit: "K" }, "INCOMPATIBLE_EVIDENCE"], [{ window: scoutWindow(origin.completedAt, 15) }, "INCOMPATIBLE_EVIDENCE"]
+    [{ unit: "K" }, "INCOMPATIBLE_EVIDENCE"], [{ window: scoutWindow(origin.completedAt, 15) }, "INCOMPATIBLE_EVIDENCE"],
+    [{ observedAt: "2026-01-01T00:06:00" }, "INVALID_EVIDENCE"], [{ metric: "pressure" }, "INCOMPATIBLE_EVIDENCE"],
+    [{ target: { ...version.target, resourceId: "another-machine" } }, "INCOMPATIBLE_EVIDENCE"]
   ] as const)("classifies evidence %j", (patch, reason) => {
     const reading = assessScout(version, origin, patch && { ...sample, ...patch, refs: [...("refs" in patch ? patch.refs : sample.refs)] });
     expect(reading.assessment.reason).toBe(reason);

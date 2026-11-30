@@ -794,7 +794,8 @@
                             "completed",
                             "cancelled",
                             "configuration-changed",
-                            "history-full"
+                            "history-full",
+                            "native-evidence-unavailable"
                           ]
                         },
                         "latestAssessment": {

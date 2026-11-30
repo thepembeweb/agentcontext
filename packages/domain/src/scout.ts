@@ -59,9 +59,16 @@ export interface ScoutInvestigationIntent {
   target: ScoutTarget; window: ScoutWindow; refs: string[];
 }
 
+function utcMilliseconds(value: string) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return NaN;
+  const ms = Date.parse(value);
+  const canonical = value.length === 20 ? value.slice(0, -1) + ".000Z" : value;
+  return Number.isFinite(ms) && new Date(ms).toISOString() === canonical ? ms : NaN;
+}
+
 export function scoutWindow(dueAt: string, minutes: number): ScoutWindow {
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > scoutLimits.lookbackMinutes) throw new RangeError("Invalid Scout lookback");
-  const end = new Date(dueAt);
+  const end = new Date(utcMilliseconds(dueAt));
   return { start: new Date(end.getTime() - minutes * 60_000).toISOString(), end: end.toISOString() };
 }
 
@@ -83,7 +90,7 @@ export function assessScout(v: ScoutVersion, origin: Pick<ScoutObservation, "id"
       t.connectorId !== v.target.connectorId || e.window.start !== origin.window.start || e.window.end !== origin.window.end) {
     return result("INCOMPATIBLE_EVIDENCE");
   }
-  const at = Date.parse(e.observedAt);
+  const at = utcMilliseconds(e.observedAt);
   if (!Number.isFinite(at) || at < Date.parse(origin.window.end) || at > Date.parse(origin.completedAt) ||
       !Number.isSafeInteger(e.samples) || e.samples < 0 || e.samples > scoutLimits.samples ||
       (e.value !== null && !Number.isFinite(e.value)) || e.refs.length > scoutLimits.references ||

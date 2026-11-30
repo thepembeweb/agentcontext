@@ -666,9 +666,11 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const scouts = new ScoutService({ repo: new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply)),
+  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
+  const scouts = new ScoutService({ repo: scoutRepository,
     triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
     results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,
+    nativeEvidenceAvailable: !!(options.executionHandlerFactory || options.executionHandler),
     policy: raw => {
       const p = ScoutPolicyDto.safeParse(raw);
       return p.success && p.data.metric === "verified-minutes" && p.data.unit === "Minutes" ? p.data : null;
@@ -728,7 +730,7 @@ async function buildState(
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {
-    agentEvaluation, triggers, scouts, reconcileApprovals: () => reconciler.tick(),
+    agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
