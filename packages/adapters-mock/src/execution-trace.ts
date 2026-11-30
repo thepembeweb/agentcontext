@@ -58,7 +58,8 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
       // A lost event prefix must never discard the access dependencies of the remaining history.
       if (detail.kind === "connector") {
         const { invocationId, connectorId, credentialVersion, delegationIds } = detail;
-        const authority = { invocationId, connectorId, credentialVersion, delegationIds: [...delegationIds].sort() };
+        const authority = { invocationId, connectorId, credentialVersion, delegationIds: [...delegationIds].sort(),
+          ...(detail.consentIds && { consentIds: [...detail.consentIds].sort() }) };
         const key = JSON.stringify(authority);
         if (!history.authorities.has(key)) {
           if (history.authorities.size < traceLimits.events) history.authorities.set(key, authority);
@@ -92,7 +93,7 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
     for (const { scope, authorities } of this.traces.values()) {
       if (scope.organisationId !== event.organisationId || scope.workspaceId !== event.workspaceId) continue;
       // Credential-only audit events lack a version. Only an exact original grant can establish this link.
-      if ([...authorities.values()].some(d => d.connectorId === connectorId && d.delegationIds.includes(grantId))) {
+      if ([...authorities.values()].some(d => d.connectorId === connectorId && (d.delegationIds.includes(grantId) || d.consentIds?.includes(grantId)))) {
         recordTrace(this, scope, "committed", { kind: "connector-mutation", action, connectorId, revision, grantId, auditId: event.id }, event.timestamp);
       }
     }

@@ -10,6 +10,7 @@ export const writeObservations = ["write-entered", "write-confirmed", "write-rec
 export const gatewayStages = ["claimed", "adapter-entered", "internal-entered", "response", "published", "consumed"] as const;
 export type TraceScope = Pick<ExecutionRecord, "id" | "organisationId" | "workspaceId" | "simulationGeneration">;
 export type TraceDetail =
+  | { kind: "trigger-dispatch"; triggerId: string; occurrenceId: string; version: number; auditId: string }
   | { kind: "execution"; state: ExecutionStatus | "resume-queued" | "resumed" | "recovered" | "cancellation-requested"; revision: number; approvalId?: string;
       workerAttempt: number; fence?: number; failure?: ExecutionFailureCode }
   | { kind: "stale-worker"; workerId: string; fence: number }
@@ -38,7 +39,7 @@ export type TraceDetail =
   | { kind: "attempt"; invocationId: string; attemptId: string; ordinal: number; fence: number; durationMs: number | null; state: ToolInvocationStatus | "replayed" }
   | { kind: "gateway"; invocationId: string; attemptId: string; stage: typeof gatewayStages[number] }
   | { kind: "connector"; invocationId: string; attemptId: string; connectorId: string; credentialVersion: number; accessRevision: number;
-      stage: typeof traceStages[number]; shareRevision: number | null; purpose: "interactive"; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
+      stage: typeof traceStages[number]; shareRevision: number | null; purpose: "interactive" | "background"; consentIds?: string[] | undefined; delegationIds: string[]; provider: import("./connector-governance").GovernanceProvider; decision: "allowed" | "denied" }
   | { kind: "policy"; invocationId: string; attemptId: string | null; stage: typeof traceStages[number]; epoch: number;
       effect: ToolPolicyDecision["effect"]; reason: ToolPolicyDecision["reason"]; governing: VersionedReference | null; evaluatedAt: number; validUntil: number | null }
   | { kind: "audit"; auditId: string; invocationId: string; attemptId: string; stage: typeof traceStages[number]; reason: string }
@@ -50,7 +51,7 @@ export type TraceDetail =
 export type TraceEvidence = typeof traceEvidence[number];
 export interface TraceEvent { sequence: number; occurredAt: string; observedAt: string; evidence: TraceEvidence; detail: TraceDetail }
 export type TraceConnectorEvidence = Pick<Extract<TraceDetail, { kind: "connector" }>,
-  "invocationId" | "connectorId" | "credentialVersion" | "delegationIds">;
+  "invocationId" | "connectorId" | "credentialVersion" | "delegationIds" | "consentIds">;
 export interface TraceWindow { authoritiesComplete: boolean; authorities: TraceConnectorEvidence[]; events: TraceEvent[]; floor: number; head: number; lost: boolean; available: boolean; next: string | null;
   retainedCounts: { modelCalls: number; modelEntries: number; invocations: number; providerEntries: number }; waitingMs: number | null }
 

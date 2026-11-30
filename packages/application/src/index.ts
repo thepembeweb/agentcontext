@@ -3,6 +3,8 @@ import type { AgentReader, AgentTransactions, AuthorisationService, IdGenerator,
 import type { AuditService } from "./audit";
 import type { RequestActor } from "./workspaces";
 
+export * from "./triggers";
+export * from "./trigger-authority";
 export * from "./human-approvals";
 export * from "./agent-evaluation";
 export * from "./tool-policy-management";

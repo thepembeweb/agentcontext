@@ -6,7 +6,8 @@ import type { CurrentToolConnectors, VerifiedToolResource } from "@agentcontext/
 import { sameToolVersion } from "./tool-registry";
 
 export async function toolResourceScope(execution: ExecutionRecord, definition: ToolDefinition,
-  dirs: { governance: import("./connector-governance").ConnectorGovernance; connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory }) {
+  dirs: { governance: import("./connector-governance").ConnectorGovernance; connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory;
+    backgroundVersion?: (e: ExecutionRecord) => import("@agentcontext/domain").TriggerVersion | undefined }) {
   const snapshot = execution.compositionSnapshot;
   const tool = snapshot.tools.find(b => sameToolVersion(b.tool, definition));
   const binding = snapshot.connectorBindings.find(c => c.connectorId === tool?.connectorId);
@@ -41,6 +42,13 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   const ctx = await dirs.governance.prepare({ principalId: execution.principalId, organisationId: execution.organisationId,
     requestId: execution.correlationId }, workspace.id, connector.id);
   if (!ctx) throw new ToolGatewayError("CONNECTOR_PERMISSION");
+  const background = execution.trigger && dirs.backgroundVersion?.(execution);
+  if (execution.trigger && !background) throw new ToolGatewayError("CONNECTOR_PERMISSION");
+  const backgroundChecks = await Promise.all((background?.bindings ?? []).filter(b => b.connectorId === connector.id).map(async b => ({
+    binding: b, current: await dirs.governance.background({ principalId: execution.principalId, organisationId: execution.organisationId,
+      requestId: execution.correlationId }, workspace.id, connector.id, { ...background!.input, ...b }, b, () => ctx.current())
+  })));
+  const consentIds = new Set<string>();
   const delegationByUse = new Map<string, string | null>();
   const observed = new Map<string, () => boolean>();
   const resolve = (resource: ToolResourceIdentity): VerifiedToolResource => {
@@ -51,6 +59,14 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     const row = check(inventory, resource);
     if (shared !== inventory) check(shared, resource);
     const permitted = () => required.capabilities.every(capability => {
+      if (execution.trigger) {
+        const check = backgroundChecks.find(({ binding: b }) => b.providerResourceId === resource.id &&
+          b.region === (resource.region ?? null) && b.capability === capability);
+        if (!check?.current()) return false;
+        consentIds.add(check.binding.consentId);
+        delegationByUse.set(JSON.stringify([resource.id, resource.region, capability]), check.binding.delegationId);
+        return true;
+      }
       const grant = ctx.evidence({ providerResourceId: resource.id, region: resource.region ?? null, capability, purpose: "interactive" });
       // Keep the previous evidence for a denied check. Successful reevaluation replaces the selected delegation.
       if (grant) delegationByUse.set(JSON.stringify([resource.id, resource.region, capability]), grant.delegationId);
@@ -73,6 +89,6 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
     return [...candidates.keys()].sort().map(key => candidates.get(key)!);
   };
   const shareRevision = dirs.connectors.shareRevision?.(workspace.id, connector.id) ?? null;
-  return { connectorId: connector.id, traceAuthority: () => ({ shareRevision, purpose: "interactive" as const, delegationIds: [...new Set([...delegationByUse.values()].filter((id): id is string => id !== null))], connectorId: connector.id, provider: ctx.credential.provider,
-    credentialVersion: ctx.credential.version, accessRevision: ctx.accessRevision }), current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
+  return { connectorId: connector.id, traceAuthority: () => ({ shareRevision, purpose: execution.trigger ? "background" as const : "interactive" as const, delegationIds: [...new Set([...delegationByUse.values()].filter((id): id is string => id !== null))], connectorId: connector.id, provider: ctx.credential.provider,
+    ...(background && { consentIds: [...consentIds] }), credentialVersion: ctx.credential.version, accessRevision: ctx.accessRevision }), current: () => revision === dirs.connectors.revision() && ctx.current() && [...observed.values()].every(test => test()), resolve, eligible };
 }

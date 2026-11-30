@@ -23,6 +23,7 @@ export * from "./knowledge";
 export * from "./knowledge-resources";
 export * from "./connector-scope";
 export * from "./connector-governance";
+export * from "./trigger";
 export * from "./aws-connector";
 export * from "./agent-composition";
 export * from "./agent-management";

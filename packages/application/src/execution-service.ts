@@ -1,4 +1,4 @@
-import { guardrailLimits, inspectJson, inspectText, safeContent } from "@agentcontext/domain";
+import { guardrailLimits, inspectJson, inspectText, safeContent, type TriggerInput } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
 import { traceLimits, executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
@@ -41,6 +41,10 @@ export class ExecutionDispatchError extends Error {
   constructor(readonly executionId: string) {
     super(`Execution ${executionId} was persisted but could not be published to the queue`);
   }
+}
+
+function triggerExecutionInput(input: TriggerInput) {
+  return { agentProfileId: input.agentProfileId, investigation: input.investigation };
 }
 
 export class ExecutionCancellationRegistry {
@@ -121,15 +125,43 @@ export class ExecutionService {
       metadata: { reasonCode: "INPUT_REJECTED" } });
   }
 
-  async create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
-    session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
-    const admissionDecision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
-    if (admissionDecision !== "allow" && admissionDecision !== "instruction-like") {
-      await this.rejectedAdmission(actor, workspaceId, input, session ?? (() => true)).catch(() => {});
-      throw new PlatformInvalidInputError("Invalid execution creation request");
+  create(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>, session?: ExecutionWriteGuard) {
+    return this.admit(actor, workspaceId, input, admission, session);
+  }
+
+  private admissionInput(input: unknown) {
+    const decision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
+    if (decision === "allow" || decision === "instruction-like") {
+      const parsed = this.deps.codecs.create.safeParse(input);
+      if (parsed.success) return { data: parsed.data, decision };
     }
-    const parsed = this.deps.codecs.create.safeParse(input);
-    if (!parsed.success) throw new PlatformInvalidInputError("Invalid execution creation request");
+    throw new PlatformInvalidInputError("Invalid execution creation request");
+  }
+
+  validateTriggerInput(input: TriggerInput) {
+    this.admissionInput(triggerExecutionInput(input));
+  }
+
+  /** Internal scheduler entry. Identity and input come exclusively from the committed trigger configuration. */
+  admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
+    o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean) {
+    if (t.generation !== this.deps.simulationGeneration() || t.id !== o.triggerId || t.version !== v.version ||
+        o.version !== v.version || t.ownerId !== t.principalId || !current()) throw new ExecutionProfileUnavailableError();
+    return this.admit({ organisationId: t.organisationId, principalId: t.principalId, requestId: o.id }, t.workspaceId,
+      triggerExecutionInput(v.input), undefined, undefined,
+      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current });
+  }
+
+  private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
+    session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
+      executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
+    let parsed;
+    try { parsed = this.admissionInput(input); }
+    catch (error) {
+      await this.rejectedAdmission(actor, workspaceId, input, session ?? (() => true)).catch(() => {});
+      throw error;
+    }
+    const admissionDecision = parsed.decision;
     const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
     const simulationGeneration = this.deps.simulationGeneration();
     if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
@@ -171,7 +203,9 @@ export class ExecutionService {
         compositionSnapshot.organisationId !== actor.organisationId) {
       throw new ExecutionProfileUnavailableError();
     }
-    const connectorCurrent = await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
+    if (background && (jiraTask || !investigation || idempotencyKey || !background.current() ||
+        JSON.stringify(compositionSnapshot) !== JSON.stringify(background.version.composition))) throw new ExecutionProfileUnavailableError();
+    const connectorCurrent = background?.current ?? await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
     if (!connectorCurrent()) throw new ExecutionProfileUnavailableError();
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
     if ((kind === "investigation") !== (investigation !== undefined) || (kind === "knowledgeQuestion") !== (knowledgeQuestion !== undefined) || (kind === "jiraTask") !== (jiraTask !== undefined)) {
@@ -184,7 +218,8 @@ export class ExecutionService {
     const createdAt = now.toISOString();
     const effectiveLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
     const execution = this.readRecord({
-      id: this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
+      id: background?.executionId ?? this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
+      ...(background && { trigger: background.origin }),
       organisationId: actor.organisationId,
       workspaceId,
       principalId: actor.principalId,
@@ -200,7 +235,7 @@ export class ExecutionService {
       effectiveLimits,
       budget: executionBudgetSnapshot(effectiveLimits, [], 0),
       workerAttempts: 0,
-      correlationId: this.deps.ids.next("correlation"),
+      correlationId: background?.origin.occurrenceId ?? this.deps.ids.next("correlation"),
       simulationGeneration,
       terminalOutcome: null,
       revision: 1
@@ -215,7 +250,10 @@ export class ExecutionService {
       return this.validSession(session,time) && permitted;
     }, idempotencyKey, inputJson);
     if (created === "input_conflict") throw new ExecutionConflictError("Execution start key is already in use");
-    if (created === "stale_authorisation") throw new ExecutionConflictError("Execution access changed; retry the request");
+    if (created === "stale_authorisation") {
+      if (background) throw new ExecutionProfileUnavailableError();
+      throw new ExecutionConflictError("Execution access changed; retry the request");
+    }
     if (created === "duplicate") throw new ExecutionConflictError("Execution identifier already exists");
     if (typeof created === "object") {
       const existing = this.readRecord(created.existing);

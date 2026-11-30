@@ -57,6 +57,7 @@ export type ExecutionTerminalOutcome =
   | { readonly status: "cancelled" };
 
 export interface ExecutionRecord {
+  readonly trigger?: { triggerId: string; version: number; occurrenceId: string } | undefined;
   readonly id: string;
   readonly organisationId: string;
   readonly workspaceId: string;

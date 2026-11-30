@@ -1,5 +1,6 @@
 import { fitsUtf8 } from "@agentcontext/domain";
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
+import { triggerOperations } from "./operations/triggers";
 import { agentEvaluationOperations } from "./operations/agent-evaluation";
 import { approvalOperations } from "./operations/approvals";
 import { toolPolicyOperations } from "./operations/tool-policies";
@@ -73,7 +74,7 @@ export interface TransportDependencies {
   knowledge: () => Promise<KnowledgeService>;
   publication: () => Promise<PublicationService>;
   sources: () => Promise<SourceService>;
-  investigationContext: () => Promise<{ service: ExecutionService; agentEvaluation: import("@agentcontext/application").AgentEvaluationService; approvals: Pick<import("@agentcontext/application").HumanApprovals, "list" | "detail" | "resolve">; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
+  investigationContext: () => Promise<{ service: ExecutionService; triggers: import("@agentcontext/application").TriggerService; agentEvaluation: import("@agentcontext/application").AgentEvaluationService; approvals: Pick<import("@agentcontext/application").HumanApprovals, "list" | "detail" | "resolve">; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
@@ -148,6 +149,7 @@ export async function executeOperation(operation: Operation, request: TransportR
     }
     const operations = {
       ...runOperations(deps),
+      ...triggerOperations(deps),
       ...agentEvaluationOperations(deps),
       ...toolPolicyOperations(deps),
       ...approvalOperations(deps),
