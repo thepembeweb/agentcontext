@@ -8,6 +8,7 @@ import { ModelAttemptMetadataDto, ModelCallIdDto as id } from "./model-gateway";
 const uint = z.number().int().nonnegative().safe(), positive = uint.positive(), at = z.string().datetime();
 const modelCallId = id, stage = z.enum(traceStages);
 export const TraceDetailDto = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("scout-observation"), scoutId: id, observationId: invocationId }).strict(),
   z.object({ kind: z.literal("trigger-dispatch"), triggerId: id, occurrenceId: id, version: positive, auditId: id }).strict(),
   z.object({ kind: z.literal("execution"), state: z.enum([...ExecutionStatuses,"resumed","resume-queued","recovered","cancellation-requested"]),
     revision: positive, approvalId: id.optional(), workerAttempt: uint, fence: positive.optional(), failure: ExecutionFailureCodeDto.optional() }).strict(),

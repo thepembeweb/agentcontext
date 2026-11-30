@@ -127,6 +127,7 @@ export class ExecutionWorker {
     authorisationCurrent: (proof: AuthorisationWriteProof, commitTime?: number) => boolean;
     refreshContent?: (e: ExecutionRecord) => Promise<void>;
     protectedContentCurrent?: (execution: ExecutionRecord, time: number) => boolean;
+    terminalConsumer?: (execution: ExecutionRecord) => Promise<void>;
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
@@ -155,7 +156,16 @@ export class ExecutionWorker {
     let result: DeliveryResult;
     try {
       result = await this.processDelivery(delivery);
-      if (result !== "recoverable") await this.deps.queue.acknowledge(delivery.deliveryId);
+      if (result !== "recoverable") {
+        if (this.deps.terminalConsumer) {
+          const message = this.deps.codecs.message.safeParse(delivery.message);
+          if (message.success && message.data.simulationGeneration === this.deps.simulationGeneration()) {
+            const record = await this.deps.repository.findById(message.data.executionId);
+            if (record?.trigger && record.status === "succeeded") await this.deps.terminalConsumer(record);
+          }
+        }
+        await this.deps.queue.acknowledge(delivery.deliveryId);
+      }
     } catch (error) {
       await this.deps.queue.retry(delivery.deliveryId);
       throw error;

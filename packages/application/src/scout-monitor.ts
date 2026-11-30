@@ -7,10 +7,13 @@ import { PlatformConflictError, PlatformNotFoundError } from "./workspaces";
 export const scoutUnavailable = () => new PlatformNotFoundError("Scout unavailable");
 export type ScoutOrigin = Pick<ScoutObservation, "occurrenceId" | "executionId" | "dueAt" | "completedAt">;
 type ScoutAction = Extract<AuditInput["action"], `scout:${string}`>;
-export function scoutAudit(audit: AuditService, s: ScoutDefinition, action: ScoutAction, requestId: string, correlationId: string) {
-  return audit.createEvent({ organisationId: s.organisationId, workspaceId: s.workspaceId, actorId: s.principalId,
+export function scoutAuditInput(s: ScoutDefinition, action: ScoutAction, requestId: string, correlationId: string): AuditInput {
+  return { organisationId: s.organisationId, workspaceId: s.workspaceId, actorId: s.principalId,
     action, resourceType: "scout", resourceId: s.id, outcome: action === "scout:deny" ? "denied" : "success", requestId,
-    metadata: { revisionId: String(s.version), correlationId, ...(action === "scout:deny" && { reasonCode: "AUTHORITY_UNAVAILABLE" }) } });
+    metadata: { revisionId: String(s.version), correlationId, ...(action === "scout:deny" && { reasonCode: "AUTHORITY_UNAVAILABLE" }) } };
+}
+export function scoutAudit(audit: AuditService, s: ScoutDefinition, action: ScoutAction, requestId: string, correlationId: string) {
+  return audit.createEvent(scoutAuditInput(s, action, requestId, correlationId));
 }
 
 // The caller holds the version and evidence proofs. A single compare-and-set publishes the whole transition.

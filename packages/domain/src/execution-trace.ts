@@ -10,6 +10,7 @@ export const writeObservations = ["write-entered", "write-confirmed", "write-rec
 export const gatewayStages = ["claimed", "adapter-entered", "internal-entered", "response", "published", "consumed"] as const;
 export type TraceScope = Pick<ExecutionRecord, "id" | "organisationId" | "workspaceId" | "simulationGeneration">;
 export type TraceDetail =
+  | { kind: "scout-observation"; scoutId: string; observationId: string }
   | { kind: "trigger-dispatch"; triggerId: string; occurrenceId: string; version: number; auditId: string }
   | { kind: "execution"; state: ExecutionStatus | "resume-queued" | "resumed" | "recovered" | "cancellation-requested"; revision: number; approvalId?: string;
       workerAttempt: number; fence?: number; failure?: ExecutionFailureCode }

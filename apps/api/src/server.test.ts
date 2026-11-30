@@ -661,6 +661,13 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("createTrigger", 400, { ...owner, body: JSON.stringify({ generation, input: invalidInput }) });
       const created = apiContract.createTrigger.responses[201].parse(await check("createTrigger", 201, { ...owner, body: JSON.stringify({ generation, input }) })).data;
       const route = { ...owner, triggerId: created.id };
+      const scout = { expectedVersion: 0, triggerVersion: created.version, generation, policy: { metric: "verified-minutes", unit: "Minutes",
+        lookbackMinutes: 15, minSamples: 1, baseline: null, rule: { id: "coverage", kind: "threshold", comparator: "gt", threshold: 0 } } };
+      await check("configureScout", 400, { ...route, body: JSON.stringify({ ...scout, value: 99 }) });
+      await check("configureScout", 201, { ...route, body: JSON.stringify(scout) });
+      await check("configureScout", 409, { ...route, body: JSON.stringify(scout) });
+      expect(await check("inspectScout", 200, route)).toMatchObject({ data: { status: "active", readings: [], intents: [] } });
+      await check("inspectScout", 404, { ...await login("alex"), triggerId: created.id });
       await check("versionTrigger", 400, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input: invalidInput }) });
       await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("versionTrigger", 409, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
@@ -673,10 +680,12 @@ for (const mode of ["mock", "simulated"] as const) {
       try { await check("getTrigger", 404, route); expect(boundary).toHaveBeenCalledOnce(); }
       finally { boundary.mockRestore(); }
       expect(await check("getTrigger", 200, route)).toMatchObject({ data: { input: null } });
+      await check("inspectScout", 404, route);
     });
 
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
+        "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
