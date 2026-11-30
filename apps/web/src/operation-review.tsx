@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { ApprovalSummaryDto, ResolveApprovalDto } from "@agentcontext/contracts";
-import { useCurrentRead } from "./current-connector-read";
+import { protectedPollMs, protectedReadAgeMs, useCurrentRead } from "./current-connector-read";
 import { Dialog, ErrorMessage } from "./ui";
 
 type Detail = Awaited<ReturnType<AgentContextApiClient["getHumanApproval"]>>;
@@ -36,10 +36,12 @@ const empty: Disclosure = { list: null, detail: null };
 
 function ApprovalAudit({ client, ws, row }: ReviewProps & { row: Detail }) {
   const events = useCurrentRead(["approval-context", ws, row.id], true, signal =>
-    client.listAuditEvents({ workspaceId: ws, offset: 0, limit: 1, resourceType: "approval", resourceId: row.id }, signal));
-  const meta = events.data?.items[0]?.metadata;
+    client.listAuditEvents({ workspaceId: ws, offset: 0, limit: 1, resourceType: "approval", resourceId: row.id,
+      action: "approval:pending", outcome: "success" }, signal));
+  const meta = events.data?.items.find(event => event.workspaceId === ws && event.resourceType === "approval" &&
+    event.resourceId === row.id && event.action === "approval:pending" && event.outcome === "success")?.metadata;
   return <>{meta?.requesterId && <p>Requester · {meta.requesterId}</p>}
-    {meta?.policyId && <p>Governing policy · {meta.policyId} · revision {meta.policyRevision}</p>}</>;
+    {meta?.policyId && <p>Governing policy · {meta.policyId}{meta.policyRevision != null && ` · revision ${meta.policyRevision}`}</p>}</>;
 }
 
 function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?: boolean }) {
@@ -50,6 +52,7 @@ function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?
   const [view, publish] = useState<Disclosure>(empty);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const displayDeadline = useRef(0);
   const decide = useRef<(row: Detail, decision: Decisions, reason: Parameters<AgentContextApiClient["resolveHumanApproval"]>[2]["reason"]) => void>(() => {});
 
   useLayoutEffect(() => {
@@ -57,27 +60,34 @@ function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?
     let read: AbortController | undefined;
     let deciding = false;
     let expiryTimer: number | undefined;
-    let expires = Infinity;
-    const clear = (reason: unknown) => {
+    let readTimer: number | undefined;
+    const hide = () => {
       window.clearTimeout(expiryTimer);
+      displayDeadline.current = 0;
+      publish(empty);
+      confirm(null);
+    };
+    const clear = (reason: unknown) => {
+      hide();
+      window.clearTimeout(readTimer);
       epoch.abort();
       read?.abort();
       read = undefined;
       epoch = new AbortController();
       deciding = false;
       setBusy(false);
-      publish(empty);
-      confirm(null);
       setError(reason);
     };
     async function refresh() {
-      if (read) clear(null);
+      if (read) return;
       const request = new AbortController();
       read = request;
       const signal = AbortSignal.any([epoch.signal, request.signal]);
+      const deadline = performance.now() + protectedReadAgeMs;
+      readTimer = window.setTimeout(() => clear(null), protectedReadAgeMs);
       try {
         const listRequest = client.listHumanApprovals(ws, signal).then(list => {
-          if (selected && !list.some(summary => summary.id === selected) && !signal.aborted) {
+          if (!signal.aborted && performance.now() < deadline && selected && !list.some(summary => summary.id === selected)) {
             clear(null);
             select("");
           }
@@ -93,18 +103,21 @@ function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?
           }
         }
         const expiring = list.filter(r => r.status === "pending" || r.status === "approved");
-        expires = Math.min(...expiring.map(r => r.deadline));
-        const remaining = expires - performance.now();
+        displayDeadline.current = Math.min(deadline, ...expiring.map(r => r.deadline));
+        const remaining = displayDeadline.current - performance.now();
         if (remaining <= 0) { clear(null); return; }
         window.clearTimeout(expiryTimer);
-        if (Number.isFinite(remaining)) expiryTimer = window.setTimeout(() => { clear(null); void refresh(); }, remaining);
+        // A newer read may still qualify after the previous display expires.
+        expiryTimer = window.setTimeout(hide, remaining);
+        confirm(old => old && detail?.id === old.id && detail.revision === old.revision &&
+          detail.status === "pending" && detail.relationship === "eligible-reviewer" ? old : null);
         publish({ list, detail });
         setError(null);
       } catch (failure) { if (!signal.aborted) clear(failure); }
-      finally { if (read === request) read = undefined; }
+      finally { if (read === request) { window.clearTimeout(readTimer); read = undefined; } }
     }
     decide.current = async (row, decision, reason) => {
-      if (deciding || row.id !== selected || row.status !== "pending" || row.relationship !== "eligible-reviewer" || performance.now() >= expires) return;
+      if (deciding || row.id !== selected || row.status !== "pending" || row.relationship !== "eligible-reviewer" || performance.now() >= displayDeadline.current) return;
       clear(null);
       const { signal } = epoch;
       deciding = true;
@@ -118,14 +131,12 @@ function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?
     setBusy(false);
     setError(null);
     void refresh();
-    const timer = window.setInterval(() => {
-      // A slow authorised pair may still finish. Hide the older display while it is outstanding.
-      if (read) { publish(empty); confirm(null); }
-      else void refresh();
-    }, 3000);
+    const timer = window.setInterval(refresh, protectedPollMs);
     window.addEventListener("focus", refresh);
     return () => {
+      displayDeadline.current = 0;
       window.clearTimeout(expiryTimer);
+      window.clearTimeout(readTimer);
       epoch.abort();
       read?.abort();
       window.clearInterval(timer);
@@ -159,7 +170,11 @@ function OpenReview({ client, ws, audit, inbox = false }: ReviewProps & { inbox?
         <p>Approval lets the worker resume this execution and recheck access. Execution history records the outcome.</p>
         <label>Denial reason<select value={reason} onChange={e => setReason(ResolveApprovalDto.shape.reason.parse(e.target.value))}>
           <option value="insufficient-evidence">Insufficient evidence</option><option value="outside-purpose">Outside purpose</option></select></label>
-        <div className="actions"><button disabled={busy} onClick={() => inbox ? confirm({ id: row.id, revision: row.revision }) : decide.current(row, "approved", "reviewed")}>Approve operation</button>
+        <div className="actions"><button disabled={busy} onClick={() => {
+          if (performance.now() >= displayDeadline.current) { publish(empty); confirm(null); return; }
+          if (inbox) confirm({ id: row.id, revision: row.revision });
+          else decide.current(row, "approved", "reviewed");
+        }}>Approve operation</button>
         <button disabled={busy} onClick={() => decide.current(row, "denied", reason)}>{reason === "outside-purpose" ? "Deny as outside purpose" : "Deny for insufficient evidence"}</button></div>
         {confirmation?.id === row.id && confirmation.revision === row.revision && <Dialog title="Confirm approval" onClose={() => confirm(null)}>
           <h4>{row.preview.operation}</h4><p>Execution · {row.executionId}</p><Preview detail={row}/>

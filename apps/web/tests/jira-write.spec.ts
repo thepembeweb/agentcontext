@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { apiContract } from "@agentcontext/contracts";
 import { login, loadScenario, navigate } from "./management-journeys";
 import { waitForAppReady } from "./readiness";
 
@@ -17,6 +18,7 @@ for (const decision of ["approve", "deny"] as const) test("synthetic Jira Task Â
     await navigate(reviewer, "Approval Inbox");
     const request = reviewer.getByRole("button", { name: /^g\d+-approval-/ });
     await expect(request).toHaveCount(1);
+    const approvalId = await request.innerText();
     await request.click(); const preview = reviewer.getByRole("region", { name: "Approval detail" });
     for (const material of ["Simulated Jira", "CHECKOUT", "Task", "Investigate checkout latency",
       "Review the synthetic checkout investigation and verify the latency regression.", "owner"]) await expect(preview).toContainText(material);
@@ -55,6 +57,31 @@ for (const decision of ["approve", "deny"] as const) test("synthetic Jira Task Â
       for (const field of ["Execution ID", "invocationId", "attemptId", "policyId", "user-daniel"]) await expect(detail).toContainText(field);
       await detail.screenshot({ path: info.outputPath("m4.09a-audit-detail.png") });
       await detail.getByRole("button", { name: "Close Audit event" }).click();
+      // The consumed event remains available even if the original request event is unavailable.
+      const auditPath = apiContract.listAuditEvents.path;
+      const params = { workspaceId: "workspace-platform", resourceType: "approval", resourceId: approvalId };
+      const history = await reviewer.request.get(auditPath, { params });
+      const { items } = apiContract.listAuditEvents.responses[200].parse(await history.json()).data;
+      expect(items[0]?.action).toBe("approval:consumed");
+      const original = items.find(e => e.action === "approval:pending")!;
+      expect(original.metadata.requesterId).toBe("user-daniel");
+      await navigate(reviewer, "Approval Inbox");
+      await reviewer.getByLabel("Approval status").selectOption("history");
+      const auditRead = () => reviewer.waitForResponse(r => new URL(r.url()).pathname === auditPath &&
+        new URL(r.url()).searchParams.get("resourceId") === approvalId);
+      const contextRead = auditRead();
+      await request.click();
+      const context = apiContract.listAuditEvents.responses[200].parse(await (await contextRead).json()).data;
+      expect(context.items.map(e => e.id)).toEqual([original.id]);
+      await expect(preview).toContainText("Governing policy Â· " + original.metadata.policyId + " Â· revision " + original.metadata.policyRevision);
+      await reviewer.route("**/audit/events?**", async route => {
+        const response = await route.fetch();
+        const { data } = apiContract.listAuditEvents.responses[200].parse(await response.json());
+        const available = data.items.filter(e => e.id !== original.id);
+        await route.fulfill({ response, json: { data: { items: available, total: available.length } } });
+      });
+      await expect(preview.getByText(/Governing policy|Requester Â·/)).toHaveCount(0);
+      await expect(preview).toContainText("Investigate checkout latency");
       await navigate(page, "Executions"); await page.getByRole("button", { name: /Checkout follow-up.*succeeded/ }).click();
       await expect(result).toContainText("CHECKOUT-1");
       await navigate(reviewer, "My Agents"); await navigate(reviewer, "Executions");

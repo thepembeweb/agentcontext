@@ -70,6 +70,76 @@ test("a project deny created in Governance prevents the native Jira operation", 
   } finally { await loadScenario(page, "healthy"); }
 });
 
+test("an unrelated selector change and a transient inventory failure preserve the policy draft", async ({ page }, info) => {
+  test.skip(info.project.name !== "simulated", "Uses live member inventory from Fastify.");
+  const dialog = await openEditor(page, info.project.name, "lambda-investigation");
+  try {
+    await dialog.getByLabel("Policy name").fill("Unsaved inventory review");
+    await dialog.getByLabel("Tool or family").selectOption({ label: "lambda-list@2" });
+    const scope = dialog.getByLabel("Connector and resource scope");
+    const resource = await scope.locator("option").filter({ hasText: /eu-west-1/ }).first().innerText();
+    await scope.selectOption({ label: resource });
+    await dialog.getByLabel("Effect", { exact: true }).selectOption("approval-required");
+    await dialog.getByLabel("Custom approval settings").check();
+    await dialog.getByLabel("Approval lifetime").fill("123456");
+    const csrf = (await page.context().cookies()).find(c => c.name === "agentcontext_csrf")!.value;
+    expect((await page.request.post("/api/v1/workspaces/workspace-platform/members", {
+      headers: { "x-csrf-token": csrf }, data: { email: "maya@example.test", role: "viewer" }
+    })).status()).toBe(201);
+    await expect(dialog.getByLabel("Subject", { exact: true }).locator("option").filter({ hasText: /Maya/ })).toHaveCount(1);
+    await expect(dialog.getByLabel("Policy name")).toHaveValue("Unsaved inventory review");
+    await expect(scope.locator("option:checked")).toHaveText(resource);
+
+    const path = "**/tool-policies/jira-scopes";
+    await page.route(path, route => route.abort());
+    await expect(dialog.getByText("Checking eligible selectors…")).toBeVisible();
+    await expect(dialog.getByText(resource, { exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Save policy" })).toHaveCount(0);
+    await page.unroute(path);
+    await expect(dialog.getByLabel("Policy name")).toHaveValue("Unsaved inventory review");
+    await expect(scope.locator("option:checked")).toHaveText(resource);
+    await expect(dialog.getByLabel("Approval lifetime")).toHaveValue("123456");
+    await expect(dialog.getByRole("button", { name: "Save policy" })).toBeEnabled();
+  } finally {
+    if (await dialog.isVisible()) await dialog.getByRole("button", { name: "Close Create tool policy" }).click();
+    await loadScenario(page, "healthy");
+  }
+});
+
+test("a withdrawn project scope requires an explicit choice even after access returns", async ({ page }, info) => {
+  test.skip(info.project.name !== "simulated", "Changes a real connector grant in Fastify.");
+  const dialog = await openEditor(page, info.project.name, "jira-follow-up");
+  try {
+    await dialog.getByLabel("Policy name").fill("Draft project rule");
+    await dialog.getByLabel("Tool or family").selectOption({ label: "jira-create-issue@1" });
+    const scope = dialog.getByLabel("Connector and resource scope");
+    const project = await scope.locator("option").filter({ hasText: "CHECKOUT" }).innerText();
+    await scope.selectOption({ label: project });
+    const base = "/api/v1/workspaces/workspace-platform";
+    const scopes = await page.request.get(base + "/tool-policies/jira-scopes");
+    const { connectorId } = apiContract.listJiraPolicyScopes.responses[200].parse(await scopes.json()).data[0]!;
+    const csrf = (await page.context().cookies()).find(c => c.name === "agentcontext_csrf")!.value;
+    const headers = { "x-csrf-token": csrf };
+    const grant = await page.request.post(base + "/resource-grants", { headers, data: { subjectType: "user", subjectId: "user-daniel",
+      resourceType: "connector", resourceId: connectorId, actions: ["connector:read"], effect: "deny", expiresAt: null } });
+    expect(grant.status()).toBe(201);
+    await expect(scope.locator("option").filter({ hasText: "CHECKOUT" })).toHaveCount(0);
+    await expect(dialog.locator(".selected-scope")).toHaveCount(0);
+    await expect(scope).toHaveValue("");
+    await expect(dialog.getByLabel("Policy name")).toHaveValue("Draft project rule");
+    const save = dialog.getByRole("button", { name: "Save policy" });
+    await expect(save).toBeDisabled();
+    expect((await page.request.delete(base + "/resource-grants/" + (await grant.json()).data.id, { headers })).status()).toBe(204);
+    await expect(scope.locator("option").filter({ hasText: "CHECKOUT" })).toHaveCount(1);
+    await expect(scope).toHaveValue(""); await expect(save).toBeDisabled();
+    await scope.selectOption({ label: project }); await save.click();
+    await expect(page.getByRole("row").filter({ hasText: "Draft project rule" })).toContainText("CHECKOUT");
+  } finally {
+    if (await dialog.isVisible()) await dialog.getByRole("button", { name: "Close Create tool policy" }).click();
+    await loadScenario(page, "healthy");
+  }
+});
+
 test("a competing edit closes the draft and revoked selectors leave only the retirement summary", async ({ page }, info) => {
   test.skip(info.project.name !== "simulated", "Uses a second authenticated Fastify writer.");
   await page.goto("/"); await login(page, "daniel"); await loadScenario(page, "jira-follow-up");
@@ -82,11 +152,18 @@ test("a competing edit closes the draft and revoked selectors leave only the ret
     await navigate(page, "Tool Policies");
     await page.getByRole("row").filter({ hasText: policy.name }).getByRole("button", { name: "Edit", exact: true }).click();
     await expect(page.getByLabel("Policy name")).toHaveValue(policy.name);
+    await page.getByLabel("Policy name").fill("Unsaved previous revision");
     const input = { name: "Concurrent revision", subject: policy.subject, tool: policy.tool, scope: policy.scope, agentProfileId: policy.agentProfileId,
       effect: policy.effect, status: policy.status, expiresAt: policy.expiresAt, approval: policy.approval };
     expect((await page.request.put(base + "/tool-policies/" + policy.id, { headers, data: { expectedRevision: policy.revision, policy: input } })).status()).toBe(200);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("alert")).toContainText("Reopen its current revision");
+    await page.getByRole("row").filter({ hasText: input.name }).getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page.getByLabel("Policy name")).toHaveValue(input.name);
+    const saved = page.waitForRequest(r => r.url().endsWith("/tool-policies/" + policy.id) && r.method() === "PUT");
+    await page.getByRole("button", { name: "Save policy" }).click();
+    expect((await saved).postDataJSON().expectedRevision).toBe(policy.revision + 1);
+    await expect(page.getByRole("status")).toHaveText("Policy change saved.");
     expect((await page.request.post(base + "/resource-grants", { headers, data: { subjectType: "user", subjectId: "user-daniel", resourceType: "tool",
       resourceId: policy.tool.id, actions: ["tool:read"], effect: "deny", expiresAt: null } })).status()).toBe(201);
     const redacted = page.getByRole("row").filter({ hasText: "Protected selectors unavailable" });
