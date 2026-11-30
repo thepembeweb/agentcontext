@@ -161,8 +161,8 @@ export class AgentContextApiClient {
     return HealthResponse.parse(response.body);
   }
 
-  async listWorkspaces() {
-    const response = await this.client.listWorkspaces();
+  async listWorkspaces(signal?: AbortSignal) {
+    const response = await this.client.listWorkspaces({ ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return WorkspacesResponse.parse(response.body).data;
   }
@@ -183,13 +183,13 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return PublicationsResponse.parse(response.body).data;
   }
-  async searchKnowledge(id: string, input: z.infer<typeof RetrievalInput>) {
-    const response = await this.client.searchKnowledge({ params: { id }, body: input });
+  async searchKnowledge(id: string, input: z.infer<typeof RetrievalInput>, signal?: AbortSignal) {
+    const response = await this.client.searchKnowledge({ params: { id }, body: input, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return RetrievalResponse.parse(response.body);
   }
-  async getCitation(id: string, documentId: string, revisionId: string, chunkId: string) {
-    const response = await this.client.getCitation({ params: { id, documentId, revisionId, chunkId } });
+  async getCitation(id: string, documentId: string, revisionId: string, chunkId: string, signal?: AbortSignal) {
+    const response = await this.client.getCitation({ params: { id, documentId, revisionId, chunkId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return KnowledgeCitationResponse.parse(response.body).data;
   }
@@ -318,8 +318,8 @@ export class AgentContextApiClient {
     if(r.status!==202) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async listAgentRuns(id:string,after?:string) {
-    const r=await this.client.listAgentRuns({params:{id},query:after?{after}:{}});
+  async listAgentRuns(id:string,after?:string,signal?:AbortSignal) {
+    const r=await this.client.listAgentRuns({params:{id},query:after?{after}:{},...(signal && {fetchOptions:{signal}})});
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
@@ -410,8 +410,8 @@ export class AgentContextApiClient {
     return r.body.data;
   }
 
-  async getProfileConfiguration(id: string, agentId: string) {
-    const response = await this.client.getProfileConfiguration({ params: { id, agentId } });
+  async getProfileConfiguration(id: string, agentId: string, signal?: AbortSignal) {
+    const response = await this.client.getProfileConfiguration({ params: { id, agentId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

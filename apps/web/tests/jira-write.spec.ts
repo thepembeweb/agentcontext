@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { apiContract } from "@agentcontext/contracts";
 import { login, loadScenario, navigate } from "./management-journeys";
+import { readTimeline } from "./trace-journeys";
 import { waitForAppReady } from "./readiness";
 
 for (const decision of ["approve", "deny"] as const) test("synthetic Jira Task · " + decision, async ({ page, browser, baseURL }, info) => {
@@ -84,6 +85,23 @@ for (const decision of ["approve", "deny"] as const) test("synthetic Jira Task �
       await expect(preview).toContainText("Investigate checkout latency");
       await navigate(page, "Executions"); await page.getByRole("button", { name: /Checkout follow-up.*succeeded/ }).click();
       await expect(result).toContainText("CHECKOUT-1");
+      await page.getByRole("button",{name:"Open execution in Trace Explorer"}).click();
+      let inspectedRequest = false;
+      const observations = await readTimeline(page, async rows => {
+        const pending = rows.filter({has:page.getByRole("cell",{name:"approval · pending",exact:true})});
+        if (inspectedRequest || !await pending.count()) return;
+        await pending.first().getByRole("button").click();
+        const observation = page.getByRole("region",{name:"Selected observation"});
+        await observation.getByRole("button",{name:"Inspect approval preview"}).click();
+        await expect(observation).toContainText("Investigate checkout latency");
+        await observation.getByRole("button",{name:"Inspect audit event"}).click();
+        await expect(observation.getByRole("heading",{name:"approval:pending"})).toBeVisible();
+        await observation.getByRole("button",{name:"Inspect policy revision"}).click();
+        await expect(observation).toContainText(original.metadata.policyId as string);
+        inspectedRequest = true;
+      });
+      expect(inspectedRequest).toBe(true);
+      for (const name of ["approval · consumed","write-entered","write-confirmed"]) expect(observations).toContain(name);
       await navigate(reviewer, "My Agents"); await navigate(reviewer, "Executions");
       await expect(reviewer.getByRole("button", { name: /Checkout follow-up.*succeeded/ })).toHaveCount(0);
     }

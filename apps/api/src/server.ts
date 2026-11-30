@@ -1,7 +1,7 @@
 import { streamExecution } from "./execution-stream";
 import Fastify from "fastify";
 import { apiContract, ApiError } from "@agentcontext/contracts";
-import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType } from "@agentcontext/demo-runtime";
+import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType, type DemoRuntimeOptions } from "@agentcontext/demo-runtime";
 import { discloseResponse, executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
 import type { AccountRecord, Clock } from "@agentcontext/ports";
 import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
@@ -13,7 +13,7 @@ import { runRefineryGraph } from "@agentcontext/agent-framework";
 const demoHasher = new ScryptPasswordHasher();
 const demoTokens = new CryptoSessionTokenProvider();
 
-export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; executionHandlerFactory?: import("@agentcontext/demo-runtime").DemoRuntimeOptions["executionHandlerFactory"] } = {}) {
+export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string } & Pick<DemoRuntimeOptions, "executionHandlerFactory" | "jiraFaults" | "beforeTraceAppend"> = {}) {
   const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, genReqId: () => crypto.randomUUID() });
   let identities: Awaited<ReturnType<typeof openIdentityStore>> | undefined;
   const runtime = (async () => {
@@ -21,6 +21,8 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     try {
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
+        ...(options.jiraFaults && { jiraFaults: options.jiraFaults }),
+        ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
         executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals) => simulatedGraphHandler(clock, catalog, tools, undefined, approvals)),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),

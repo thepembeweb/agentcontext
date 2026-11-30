@@ -102,6 +102,7 @@ dialog::backdrop { background: #0f172a99; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
 .temporary-password { display: block; overflow-wrap: anywhere; background: #f1f5fa; padding: 14px; border-radius: 7px; }
 .details div { display: grid; grid-template-columns: 110px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid #edf1f6; overflow-wrap: anywhere; }
+.digest { display: block; overflow-wrap: anywhere; }
 .details dt { font-weight: 700; }.details dd { margin: 0; }
 .card legend, fieldset legend { font-weight: 700; color: #284a67; }
 fieldset { min-width: 0; border: 1px solid #dce4ef; border-radius: 8px; padding: 12px 16px; }

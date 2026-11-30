@@ -28,6 +28,8 @@ const rule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("lambda-report"), resourceId: z.string().min(1).max(256), metric: z.enum(["Duration","Errors","Throttles"]) }).strict(),
   z.object({ kind: z.literal("quality"), metric: z.enum(qualityMetrics), rubric: ref }).strict()
 ]).refine(r => (!("min" in r) || r.min <= r.max) && (r.kind !== "citation" || !r.source || r.source.revisionId === r.revisionId));
+export const AgentEvaluationRuleDto = rule;
+export { evaluationMeasures, evaluationObservations, qualityMetrics, referenceOrigins, taskOutcomes };
 const assertion = z.object({ id, required: z.boolean(), rule }).strict().refine(a => a.rule.kind !== "quality" || !a.required);
 const unique = (values: string[]) => new Set(values).size === values.length;
 const testCase = z.object({ id, name: z.string().trim().min(1).max(120), referenceExecutionId: id,
