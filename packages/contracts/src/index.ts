@@ -2,6 +2,8 @@ import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementRea
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
 export * from "./trigger";
+export * from "./scout";
+import { ScoutConfiguredDto, ScoutConfigureDto, ScoutInspectionDto } from "./scout";
 import { TriggerIdDto, TriggerDto, TriggerInspectionDto, TriggerCreateDto, TriggerOptionsDto, TriggerVersionInputDto, TriggerLifecycleDto, OccurrenceDto, WebhookEventDto } from "./trigger";
 export * from "./agent-evaluation";
 import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
@@ -147,6 +149,11 @@ const connectorGovernanceContract = c.router({
 const triggerParams = WorkspaceParams.extend({ triggerId: TriggerIdDto });
 const mutationReceipt = z.object({ changed: z.literal(true) }).strict();
 const triggerContract = c.router({
+  configureScout: { method: "POST", path: "/api/v1/workspaces/:id/triggers/:triggerId/scout/versions", pathParams: triggerParams,
+    body: ScoutConfigureDto, responses: { 201: z.object({ data: ScoutConfiguredDto }).strict(), ...knowledgeErrors }, summary: "Pin a Scout monitoring configuration" },
+  inspectScout: { method: "GET", path: "/api/v1/workspaces/:id/triggers/:triggerId/scout", pathParams: triggerParams,
+    query: z.object({ scope: z.literal("current").optional() }).strict(),
+    responses: { 200: z.object({ data: ScoutInspectionDto }).strict(), ...knowledgeErrors }, summary: "Inspect authorised Scout history or its current version" },
   listTriggers: { method: "GET", path: "/api/v1/workspaces/:id/triggers", pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: z.array(TriggerInspectionDto).max(128) }).strict(), ...knowledgeErrors }, summary: "List eligible triggers" },
   getTriggerOptions: { method: "GET", path: "/api/v1/workspaces/:id/triggers/options", pathParams: WorkspaceParams,

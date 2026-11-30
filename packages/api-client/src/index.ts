@@ -218,6 +218,16 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async configureScout(id: string, triggerId: string, body: z.infer<typeof apiContract.configureScout.body>, signal?: AbortSignal) {
+    const response = await this.client.configureScout({ params: { id, triggerId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectScout(id: string, triggerId: string, signal?: AbortSignal, scope?: "current") {
+    const response = await this.client.inspectScout({ params: { id, triggerId }, query: { scope }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async versionTrigger(id: string, triggerId: string, body: z.infer<typeof apiContract.versionTrigger.body>, signal?: AbortSignal) {
     const response = await this.client.versionTrigger({ params: { id, triggerId }, body, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

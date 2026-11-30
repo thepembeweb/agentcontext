@@ -1,5 +1,7 @@
-import { AgentEvaluationService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
-import { InMemoryTriggers } from "@agentcontext/adapters-mock";
+import { AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
+import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
+import { ScoutPolicyDto } from "@agentcontext/contracts";
+import { scoutFixtureEvidence } from "./scout-evidence";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
 import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
 import { projectEvaluationTask } from "./agent-evaluation";
@@ -664,8 +666,19 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
+  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
+  const scouts = new ScoutService({ repo: scoutRepository,
+    triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
+    results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,
+    nativeEvidenceAvailable: !!(options.executionHandlerFactory || options.executionHandler),
+    policy: raw => {
+      const p = ScoutPolicyDto.safeParse(raw);
+      return p.success && p.data.metric === "verified-minutes" && p.data.unit === "Minutes" ? p.data : null;
+    },
+    project: (raw, e, v, window) => scoutFixtureEvidence(raw, e, v, window, protectedResults.consumed(e)),
+    trace: (e, scoutId, observationId) => recordTrace(traces, e, "committed", { kind: "scout-observation", scoutId, observationId }) });
   const createExecutionWorker = (workerId: string) => new ExecutionWorker({
-    traces, workerId,
+    traces, workerId, terminalConsumer: e => scouts.terminal(e),
     leaseDurationMs: options.executionLeaseDurationMs ?? 30_000,
     repository: executionRepository,
     queue: executionQueue,
@@ -717,13 +730,13 @@ async function buildState(
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {
-    agentEvaluation, triggers, reconcileApprovals: () => reconciler.tick(),
+    agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, triggers, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, triggers, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

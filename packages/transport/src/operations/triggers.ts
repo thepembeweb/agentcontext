@@ -5,15 +5,28 @@ import { executionMutationActor, invalid, parseBody } from "../validation";
 
 export function triggerOperations(deps: Pick<TransportDependencies, "investigationContext">) {
   async function context(request: TransportRequest, mutation: boolean) {
-    const { triggers, authentication } = await deps.investigationContext();
-    if (mutation) return { triggers, ...await executionMutationActor(request, authentication) };
+    const { triggers, scouts, authentication } = await deps.investigationContext();
+    if (mutation) return { triggers, scouts, ...await executionMutationActor(request, authentication) };
     const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-    return { triggers, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+    return { triggers, scouts, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
   }
   function reply(status: number, result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) {
     return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
   }
   return {
+    configureScout: async request => {
+      const { scouts, actor, current } = await context(request, true), route = apiContract.configureScout;
+      const params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return reply(201, await scouts.configure(actor, params.data.id, params.data.triggerId, body.data, current), current);
+    },
+    inspectScout: async request => {
+      const { scouts, actor, current } = await context(request, false);
+      const params = apiContract.inspectScout.pathParams.safeParse(request.params);
+      const query = apiContract.inspectScout.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
+      return reply(200, await scouts.inspect(actor, params.data.id, params.data.triggerId, current, query.data.scope), current);
+    },
     listTriggers: async request => {
       const { triggers, actor, current } = await context(request, false);
       const route = apiContract.listTriggers;
@@ -86,5 +99,5 @@ export function triggerOperations(deps: Pick<TransportDependencies, "investigati
       if (body.data.triggerId !== triggerId) return invalid();
       return reply(202, await triggers.webhook(actor, id, triggerId, body.data, current), current);
     }
-  } satisfies Record<"listTriggers" | "getTriggerOptions" | "createTrigger" | "getTrigger" | "versionTrigger" | "changeTriggerLifecycle" | "listTriggerOccurrences" | "simulateTriggerWebhook", Handler>;
+  } satisfies Record<"configureScout" | "inspectScout" | "listTriggers" | "getTriggerOptions" | "createTrigger" | "getTrigger" | "versionTrigger" | "changeTriggerLifecycle" | "listTriggerOccurrences" | "simulateTriggerWebhook", Handler>;
 }

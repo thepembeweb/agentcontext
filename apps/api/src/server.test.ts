@@ -637,7 +637,7 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
     });
 
-    it("authenticates simulated webhooks and withholds trigger configuration at the final disclosure boundary", async () => {
+    async function configureWebhookScout() {
       const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
       await check("simulateTriggerWebhook", 401, { body: "{}" });
       await check("loadDemoScenario", 204, { ...await login("olivia"), id: "lambda-investigation", body: "{}" });
@@ -655,28 +655,88 @@ for (const mode of ["mock", "simulated"] as const) {
       }
       const { generation, choices } = apiContract.getTriggerOptions.responses[200].parse(await check("getTriggerOptions", 200, owner)).data;
       const { agentProfileId, agentProfileVersionId, selectionRevision, consentIds } = choices[0]!;
-      const input = { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, investigation: { question: "Inspect checkout configuration" },
+      const input = { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, investigation: { question: "How many errors did checkout observe in the last 15 minutes?" },
         schedule: { kind: "webhook" } };
       const invalidInput = { ...input, investigation: { question: "\u0001".repeat(800) } };
       await check("createTrigger", 400, { ...owner, body: JSON.stringify({ generation, input: invalidInput }) });
       const created = apiContract.createTrigger.responses[201].parse(await check("createTrigger", 201, { ...owner, body: JSON.stringify({ generation, input }) })).data;
       const route = { ...owner, triggerId: created.id };
+      const scout = { expectedVersion: 0, triggerVersion: created.version, generation, policy: { metric: "verified-minutes", unit: "Minutes",
+        lookbackMinutes: 15, minSamples: 1, baseline: null, rule: { id: "coverage", kind: "threshold", comparator: "gt", threshold: 0 } } };
+      await check("configureScout", 400, { ...route, body: JSON.stringify({ ...scout, value: 99 }) });
+      await check("configureScout", 201, { ...route, body: JSON.stringify(scout) });
+      await check("configureScout", 409, { ...route, body: JSON.stringify(scout) });
+      return { login, issuer, access, expiresAt, generation, input, invalidInput, created, route, scout };
+    }
+
+    it.each(["getTrigger", "inspectScout"] as const)("authenticates simulated webhooks and withholds %s at final disclosure", async operation => {
+      const { login, expiresAt, generation, input, invalidInput, created, route } = await configureWebhookScout();
+      expect(await check("inspectScout", 200, route)).toMatchObject({ data: { status: mode === "mock" ? "native-evidence-unavailable" : "active", readings: [], intents: [] } });
+      await check("inspectScout", 404, { ...await login("alex"), triggerId: created.id });
       await check("versionTrigger", 400, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input: invalidInput }) });
       await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("versionTrigger", 409, { ...route, body: JSON.stringify({ expectedRevision: created.revision, generation, input }) });
       await check("getTrigger", 404, { ...await login("alex"), triggerId: created.id });
       await check("listTriggerOccurrences", 200, route);
-      const schema = apiContract.getTrigger.responses[200], parse = schema.parse.bind(schema);
+      const schema = apiContract[operation].responses[200], parse = schema.parse.bind(schema);
       const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
         const result = parse(...args); timestamp = new Date(expiresAt).toISOString(); return result;
       });
-      try { await check("getTrigger", 404, route); expect(boundary).toHaveBeenCalledOnce(); }
+      try { await check(operation, 404, route); expect(boundary).toHaveBeenCalledOnce(); }
       finally { boundary.mockRestore(); }
       expect(await check("getTrigger", 200, route)).toMatchObject({ data: { input: null } });
+      await check("inspectScout", 404, route);
+    });
+
+    it("inspects only current Scout records following explicit background consent replacement", async () => {
+      timestamp = "2026-01-01T00:15:00.000Z";
+      const { issuer, access, generation, input, created, route, scout, expiresAt } = await configureWebhookScout();
+      const currentRoute = { ...route, query: "?scope=current" };
+      await check("inspectScout", 400, { ...route, query: "?scope=unknown" });
+      const inspect = async () => apiContract.inspectScout.responses[200].parse(await check("inspectScout", 200, currentRoute)).data;
+      const observe = async (version: number) => {
+        if (mode === "simulated") {
+          await check("simulateTriggerWebhook", 202, { ...route, body: JSON.stringify({ generation, triggerId: created.id, version, eventId: "sample-" + version }) });
+          await vi.waitFor(async () => expect((await inspect()).intents).toHaveLength(1));
+        }
+        return inspect();
+      };
+      const first = await observe(1), old = access.grants[0]!;
+      const revoked = apiContract.revokeConnectorGrant.responses[200].parse(await check("revokeConnectorGrant", 200,
+        { ...issuer, grantId: old.id, body: JSON.stringify({ expectedRevision: access.revision }) })).data;
+      await check("inspectScout", 404, route);
+      await check("inspectScout", 404, currentRoute);
+      const renewed = apiContract.createConnectorGrant.responses[201].parse(await check("createConnectorGrant", 201, { ...issuer,
+        body: JSON.stringify({ expectedRevision: revoked.revision, target: old.target, principalId: old.principalId,
+          authorisation: old.authorisation, expiresAt: old.expiresAt }) })).data;
+      const receipt = apiContract.getTrigger.responses[200].parse(await check("getTrigger", 200, route)).data;
+      await check("versionTrigger", 200, { ...route, body: JSON.stringify({ expectedRevision: receipt.revision, generation,
+        input: { ...input, consentIds: input.consentIds.map(id => id === old.id ? renewed.grants.at(-1)!.id : id) } }) });
+      await check("configureScout", 201, { ...route, body: JSON.stringify({ ...scout, expectedVersion: 1, triggerVersion: 2 }) });
+      expect(await inspect()).toMatchObject({ latestMeasurement: null, readings: [], episodes: [], intents: [] });
+      const second = await observe(2);
+      expect(second.versions.map(v => v.version)).toEqual([2]);
+      if (mode === "simulated") {
+        expect(second.latestAttempt).toMatchObject({ status: "succeeded", triggerVersion: 2 });
+        expect(second.latestMeasurement).toMatchObject({ version: 2, value: 15, complete: true });
+        expect(second.episodes).toMatchObject([{ version: 2, state: "open" }]);
+        expect(second.investigationIntents).toMatchObject([{ version: 2, executionId: second.latestAttempt!.executionId }]);
+        const prior = first.latestMeasurement!;
+        for (const id of [prior.id, prior.executionId, prior.occurrenceId, ...prior.refs, first.episodes[0]!.id, first.intents[0]!.id])
+          expect(JSON.stringify(second)).not.toContain(id);
+      } else expect(second).toMatchObject({ status: "native-evidence-unavailable", latestAttempt: null, intents: [] });
+      await check("inspectScout", 404, route);
+      const schema = apiContract.inspectScout.responses[200], parse = schema.parse.bind(schema);
+      const boundary = vi.spyOn(schema, "parse").mockImplementationOnce((...args) => {
+        const result = parse(...args); timestamp = new Date(expiresAt).toISOString(); return result;
+      });
+      try { await check("inspectScout", 404, currentRoute); expect(boundary).toHaveBeenCalledOnce(); }
+      finally { boundary.mockRestore(); }
     });
 
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
+        "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",

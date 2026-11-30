@@ -71,7 +71,7 @@ export class InMemoryExecutionTraces implements ExecutionTraceRepository {
       const observedAt = this.clock.now().toISOString();
       if (occurredAt !== undefined && !Number.isFinite(Date.parse(occurredAt))) { history.lost = true; return; }
       // Source revisions and receipts identify immutable facts. Repeated diagnostics are independent observations.
-      if (detail.kind === "invocation" || detail.kind === "approval" || detail.kind === "audit" ||
+      if (detail.kind === "scout-observation" || detail.kind === "invocation" || detail.kind === "approval" || detail.kind === "audit" ||
           detail.kind === "checkpoint" || detail.kind === "execution" || detail.kind === "model-settlement" || detail.kind === "model-reservation") {
         const encoded = JSON.stringify(detail);
         if (history.events.some(e => e.detail.kind === detail.kind && JSON.stringify(e.detail) === encoded)) return;

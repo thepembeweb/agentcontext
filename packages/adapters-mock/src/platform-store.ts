@@ -1661,13 +1661,18 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   commitTrigger(event: AuditEvent, apply: () => boolean) {
-    const entry = copyEvent(event);
+    return this.commitMonitoringEvents([event], apply);
+  }
+
+  commitMonitoringEvents(events: AuditEvent[], apply: () => boolean) {
+    const entries = events.map(copyEvent);
     return this.state.write(() => {
-      const workspace = entry.workspaceId && this.state.workspaces.get(entry.workspaceId);
+      const id = entries[0]?.workspaceId;
+      const workspace = id && this.state.workspaces.get(id);
       if (!workspace) return false;
-      this.validateAudit(entry, workspace);
+      this.validateAudits(entries, workspace);
       if (!apply()) return false;
-      this.state.auditEvents.set(entry.id, entry);
+      for (const entry of entries) this.state.auditEvents.set(entry.id, entry);
       return true;
     });
   }
