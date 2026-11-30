@@ -19,6 +19,50 @@ Evolve the existing Knowledge, Agents and Governance pillars with reusable proac
 | P2-08 | Agent-proposed schedules | Policy-controlled recurring or event-driven tasks with quotas, idempotency, cancellation, expiry and audit. |
 | P2-09 | Multi-agent orchestration | Coordinate specialised agents toward shared goals with explicit delegation, permissions, budgets and trace correlation. |
 
+## P2-06 — Goal-driven agents (expanded design)
+
+Introduce a proposed Goal-Driven archetype: reactive agents answer questions, Scouts detect changes, and goal-driven agents pursue measurable outcomes across repeated bounded runs. Reuse LangGraph, Insights, Scout and Knowledge capabilities, skills, tool gateway, checkpoints, approvals and audit. Persist goal state separately from run checkpoints in MongoDB. No new connector is required for the initial read-only pilot.
+
+### Goal lifecycle and execution
+Version objective, owner, workspace, connector/resource scope, baseline, metric definitions and aggregation windows, success criteria, sustained success period, deadline, evaluation cadence, cost/action budgets, allowed capabilities, approval policy and stopping conditions. Track evidence provenance, plans, tasks, blockers, action ledger references and verified outcomes. States: draft, active, waiting for approval, blocked, paused, achieved, expired, cancelled, failed. Maintenance goals may continue monitoring under explicit policy; finite goals stop. Missing or stale evidence is unknown, never success.
+
+Each bounded scheduled/event-triggered graph run observes, evaluates progress, plans/replans, executes authorised actions through the gateway, verifies outcomes and persists state. Use leases, idempotency, bounded retries, cooldowns and deduplication. Revalidate permissions; pause on revoked access, exhausted budgets or policy conflicts. Goal edits create a new revision and invalidate incompatible pending plans/approvals. Escalate blockers through the Attention Gateway and Inbox.
+
+### Candidate agents
+| Agent | Example objective | Connector scope |
+|---|---|---|
+| Lambda Reliability | Sustain error and latency improvements | AWS; optional Jira, Git, Confluence |
+| AWS Cost Optimisation | Reduce spend without degrading reliability | AWS cost tools; optional Jira, Confluence |
+| Knowledge Quality | Keep service documentation accurate and current | Git, Confluence, Jira |
+| Sprint Delivery | Reduce blocked work and improve predictability | Jira, Git, Confluence |
+| Engineering Security | Resolve critical vulnerabilities within SLA | Git, Jira, AWS; requires vulnerability evidence/scanning tools |
+
+Validate actual tool coverage and permissions before activation. Connector-specific writes require implemented, authorised tools; these examples do not assert current functionality.
+
+### Initial pilot — Lambda Reliability Goal Agent
+Illustrative configuration: one AWS account, selected regions/functions, 30-day deadline, evaluation every 30 minutes, error rate <= 0.5% and P95 duration <= 800 ms sustained for seven days. Define minimum invocation volume, aggregation windows and per-function versus fleet metrics before activation. Track throttling, cost and incident status as secondary indicators/constraints. Lambda Scout supplies observations; Lambda Insights investigates metrics/logs/configuration; Knowledge retrieval supplies runbooks. Optional Git/Jira provide deployment and incident context. Recommend remediation, track human-approved actions and verify subsequent metrics against baseline; do not infer causality from metric changes alone. Optional Jira creation is policy-gated. Infrastructure mutation is excluded from the initial pilot.
+
+### Goal management UI
+Templates, scope and metric configuration, baseline/target/current values, evidence freshness, progress timeline, plans/tasks, approval queue, budgets, blockers, action/outcome history, pause/resume/cancel and final outcome report. Distinguish measured progress from estimates. Integrate P2-01, P2-02 and P2-04.
+
+### Deferred delivery subpackages
+| ID | Scope |
+|---|---|
+| G1 | Goal definition and lifecycle |
+| G2 | Persistent goal state, revisions and history |
+| G3 | Deterministic success criteria and evidence evaluation |
+| G4 | Bounded Goal-Driven LangGraph archetype and scheduling |
+| G5 | Adaptive planning, replanning and stopping policies |
+| G6 | Lambda Reliability pilot |
+| G7 | Goal Management UI and Inbox integration |
+| G8 | Goal-level evaluation, governance and hardening |
+| G9 | Multi-goal coordination, aligned with P2-09 |
+
+These are proposed Phase 2 subpackages, not Phase 1 milestones. G9 requires shared-resource arbitration and budget allocation; multi-agent orchestration is not a prerequisite for the pilot.
+
+### Acceptance and evaluation
+Test sustained versus transient success, missing evidence, failed remediation, duplicate triggers, restart recovery, stale revisions, revoked permissions, approval expiry, budget/deadline exhaustion, cancellation and conflicting goals. Compare with Scout-only baseline: attainment rate, time to attainment, sustained attainment, verified improvement, cost per achieved goal, intervention rate, unnecessary actions and policy violations. Require zero unauthorised actions in acceptance scenarios. Use simulated fixtures before a separately approved read-only production pilot.
+
 ## Governance and context assembly
 Organisation policy overrides conflicting workspace policy, agent configuration and personal preferences. Memory is data, not authority; current verified source facts take precedence over stale recollections. Enforce access at retrieval and output boundaries, including shared conversations and background jobs. Organisation/workspace memory changes require authorised review; personal memory is user-inspectable and editable. Preserve tool gateway, approval, audit, retention and deletion requirements. Treat retrieved content as untrusted; prevent memory poisoning and cross-user leakage. Critical escalation rules are deterministic and fail closed where appropriate.
 
