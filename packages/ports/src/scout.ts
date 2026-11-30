@@ -3,7 +3,7 @@ import type { AuditEvent, ScoutDefinition, ScoutEpisode, ScoutNotificationIntent
 export interface ScoutState {
   definition: ScoutDefinition;
   versions: ScoutVersion[];
-  readings: ScoutReading[];
+  readings: (ScoutReading & { disposition: "current" | "historical" })[];
   episodes: ScoutEpisode[];
   intents: ScoutNotificationIntent[];
 }

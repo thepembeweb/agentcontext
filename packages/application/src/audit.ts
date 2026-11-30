@@ -26,6 +26,7 @@ export type AuditAction =
   | "agent-evaluation:dataset" | "agent-evaluation:version" | "agent-evaluation:submit" | "agent-evaluation:complete"
   | "agent-evaluation:processing" | "agent-evaluation:compare" | "agent-evaluation:access"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
+  | `scout:${"configure" | "observe" | "open" | "recover" | "intent" | "deny"}`
   | `trigger:${"create" | "version" | "pause" | "resume" | "cancel" | "due" | "dispatch" | "duplicate" | "blocked" | "skip"}`
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`
@@ -43,7 +44,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy" | "approval" | "trigger";
+    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy" | "approval" | "trigger" | "scout";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
