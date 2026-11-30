@@ -269,7 +269,7 @@ describe("personal connector governance through native execution", () => {
       expect((await f.inspect())?.status).toBe("failed");
       expect(await f.state.awsConnectors.discover(delegate, workspace)).toEqual([]);
     });
-  it.each(["disable", "new version", "private selection", "owner departure", "replacement", "background policy", "delegation revoked", "consent expiry", "delegation expiry"] as const)(
+  it.each(["disable", "new version", "private selection", "owner departure", "recipient departure", "replacement", "credential retired", "background policy", "delegation revoked", "consent expiry", "delegation expiry"] as const)(
     "revalidates pinned background authority at issue after %s", async fault => {
       const f = await setup(true), g = f.state.connectorGovernance, id = connectorId(f);
       const initial = (await g.inspect(owner, workspace, id, () => true)).data;
@@ -303,6 +303,11 @@ describe("personal connector governance through native execution", () => {
       }
       if (fault === "background policy") await f.state.governance.updateConnectorPolicy(admin, { allowIndependentConnectors: true,
         expectedAllowIndependentConnectors: true, expectedRevision: 0, restrictions: { ...defaultConnectorRestrictions, allowBackground: false } });
+      if (fault === "recipient departure") {
+        const recipient = (await f.state.identity.memberships.findByWorkspaceAndUser(workspace, delegate.principalId))!;
+        await f.state.workspaces.removeMember(owner, workspace, recipient.id);
+      }
+      if (fault === "credential retired") await g.revoke(owner, workspace, id, null, consent.data.revision, () => true);
       if (fault === "delegation revoked") await g.revoke(owner, workspace, id, grant.id, 2, () => true);
       if (fault === "consent expiry") f.advance(50);
       if (fault === "delegation expiry") f.advance(75);
@@ -312,6 +317,8 @@ describe("personal connector governance through native execution", () => {
       if (fault !== "owner departure") {
         const fresh = (await g.inspect(owner, workspace, id, () => true)).data;
         const status = fresh.grants.find(row => row.id === pin.consentId)?.effectiveStatus;
+        if (fault === "recipient departure") expect(fresh.grants).toHaveLength(0);
+        if (fault === "credential retired") expect(fresh).toMatchObject({ credentialStatus: "retired", grants: [] });
         if (fault === "disable" || fault === "new version" || fault === "private selection") expect(status).toBe("profile-unavailable");
         if (fault === "background policy") expect(status).toBe("policy-blocked");
         if (fault === "delegation revoked") expect(status).toBe("coverage-unavailable");

@@ -99,12 +99,21 @@ it.each(["approved","denied"] as const)("evaluates %s Jira from original receipt
   await f.state.reconcileApprovals();
   await f.process();
   const n = decision === "approved" ? 1 : 0, counters = { ...f.state.jira!.counters };
+  const admissions = vi.spyOn(f.state.executionRepository, "create");
+  const deliveries = vi.spyOn(f.state.executionQueue, "enqueue");
+  const terminal = await f.inspect();
   const g = await golden(f, [required("review", { kind: "approval", tool: jira, status: n ? "consumed" : "denied" }),
     ...(n ? [required("issue-after-review", { kind: "approved-jira-issue" }), required("publication", { kind: "task", outcome: "issue-published" })] : []),
     required("entries", { kind: "measure", measure: "jiraEntries", min: n, max: n }),
     required("effects", { kind: "measure", measure: "jiraEffects", min: n, max: n })]);
-  expect((await g.submit()).data.results.filter(r => r.verdict !== "pass")).toEqual([]);
+  const [initial, duplicate] = await Promise.all([g.submit(), g.submit()]);
+  expect(initial.data.results.filter(r => r.verdict !== "pass")).toEqual([]);
+  expect(duplicate.data).toEqual(initial.data);
   await g.submit("fresh");
+  expect((await g.engine.history(owner, workspace, current)).data).toHaveLength(2);
+  expect(admissions).not.toHaveBeenCalled();
+  expect(deliveries).not.toHaveBeenCalled();
+  expect(await f.inspect()).toEqual(terminal);
   expect(f.state.jira!.counters).toEqual(counters);
   expect(counters).toMatchObject({ entries: n, creations: n, replays: 0 });
   if (n) {
@@ -113,6 +122,34 @@ it.each(["approved","denied"] as const)("evaluates %s Jira from original receipt
     expect(saved.current()).toBe(false);
     await expect(g.engine.get(owner, workspace, saved.data.id, current)).rejects.toThrow();
   }
+});
+
+it("checks evidence authority inside the result commit and keeps the submission key available", async () => {
+  const f = await fixture({ question, normalEntry: true });
+  await f.process();
+  const g = await golden(f, [quality("faithfulness", "faithfulness")]);
+  const document = (await f.state.knowledge.listDocuments(owner, "workspace-checkout")).find(d => d.slug === "checkout-order-flow")!;
+  const sourceOwner = { ...owner, principalId: "user-maya" };
+  const identity = f.state.identity, commit = identity.commitManagementEvent.bind(identity);
+  let denyId: string | undefined;
+  vi.spyOn(identity, "commitManagementEvent").mockImplementationOnce(async (...args) => {
+    expect(args[0].action).toBe("agent-evaluation:complete");
+    const deny = await f.state.resourceGrants.add(sourceOwner, "workspace-checkout", {
+      resourceType: "knowledge-document", resourceId: document.id, subjectType: "user", subjectId: owner.principalId,
+      effect: "deny", actions: ["knowledge:read"], expiresAt: null
+    });
+    denyId = deny.id;
+    return commit(...args);
+  });
+  await expect(g.submit()).rejects.toThrow(/authority changed/);
+  expect((await identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "agent-evaluation:complete")).toEqual([]);
+  await f.state.resourceGrants.remove(sourceOwner, "workspace-checkout", denyId!);
+  expect((await g.engine.history(owner, workspace, current)).data).toEqual([]);
+  const saved = await g.submit();
+  expect((await g.engine.get(owner, workspace, saved.data.id, current)).data).toEqual(saved.data);
+  await f.runtime.reset();
+  expect(saved.current()).toBe(false);
+  await expect(f.runtime.state.agentEvaluation.get(owner, workspace, saved.data.id, current)).rejects.toThrow();
 });
 
 it.each([true,false])("preserves settled guardrail usage with recording loss=%s", async loss => {

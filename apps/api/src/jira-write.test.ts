@@ -166,6 +166,14 @@ it.each(["denied", "expired", "cancelled", "reviewer revoked", "project withdraw
   expect(f.state.jira!.counters.entries).toBe(0);
   expect(f.state.jira!.createdIssues()).toHaveLength(0);
   expect(f.state.approvals.consumedWrite(f.record, ref.invocationId)).toBeNull();
+  const ledger = f.state.executionRepository.toolInvocations;
+  expect((await ledger.findInvocation(f.scope, ref.invocationId))?.attempts).toEqual([]);
+  expect(await ledger.invocationBudget(f.scope)).toMatchObject({ logicalInvocations: 1, dispatchAttempts: 0, retries: 0 });
+  if (mode === "denied" || mode === "expired") {
+    expect((await f.inspect())?.terminalOutcome).toMatchObject({
+      status: "failed", code: mode === "denied" ? "APPROVAL_DENIED" : "APPROVAL_EXPIRED"
+    });
+  }
 });
 
 it.each(["after-proposal-checkpoint", "after-intent", "before-approval-interrupt", "before-waiting-human"] as const)(
@@ -592,7 +600,13 @@ it("preserves the approved project and ledger correlation across duplicate resum
   expect((await f.inspect())?.status).toBe("succeeded"); expect(f.state.jira!.createdIssues()).toHaveLength(1);
   const events = await f.state.identity.audit.listByOrganisation(owner.organisationId);
   expect(events.filter(e => e.action === "approval:consumed")).toHaveLength(1);
-  const b = f.state.approvals.consumedWrite(f.record, ref.invocationId)!.binding;
+  const { binding: b, receipt } = f.state.approvals.consumedWrite(f.record, ref.invocationId)!;
+  const ledger = f.state.executionRepository.toolInvocations;
+  expect(await ledger.invocationBudget(f.scope)).toMatchObject({ logicalInvocations: 1, dispatchAttempts: 1, retries: 0 });
+  expect(await ledger.findInvocation(f.scope, ref.invocationId)).toMatchObject({
+    invocationId: receipt.invocationId, status: "succeeded", attempts: [{ attemptId: receipt.attemptId }]
+  });
+  expect(f.state.jira!.counters).toMatchObject({ entries: 1, creations: 1, replays: 0 });
   expect(events.find(e => e.action === "tool:write" && e.metadata.reasonCode === "WRITE_CONFIRMED")?.metadata)
     .toMatchObject({ operationKey: b.operationKey, invocationId: ref.invocationId, attemptId: b.attemptId, approvalId: ref.approvalId });
   expect(JSON.stringify(events)).not.toContain("verify the latency regression");
