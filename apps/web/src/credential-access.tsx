@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useCurrentRead } from "./current-connector-read";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 
 type Details = Awaited<ReturnType<AgentContextApiClient["inspectConnectorGovernance"]>>;
@@ -83,6 +84,8 @@ function AccessForm({ client, workspaceId, connectorId, ownerId, connectorOwner 
       <div><dt>Connector owner</dt><dd>{connectorOwner}</dd></div><div><dt>Credential version</dt><dd>{details.credentialVersion}</dd></div>
       <div><dt>Authentication</dt><dd>{details.authentication}</dd></div><div><dt>Credential expiry (exclusive)</dt>
         <dd>{details.expiresAt === null ? "No deadline" : new Date(details.expiresAt).toISOString()}</dd></div></dl>
+    {details.active && details.provider === "aws" && <BackgroundConsent key={details.credentialVersion + "/" + details.revision}
+      client={client} ws={workspaceId} connector={connectorId} details={details} owner={ownerId} mutate={mutate}/>}
     {details.active && ownerId && <form onSubmit={event => {
       event.preventDefault();
       if (target && members.some(m => m.id === principal)) void mutate(signal => client.createConnectorGrant(workspaceId, connectorId, { expectedRevision: details.revision,
@@ -117,4 +120,46 @@ function AccessForm({ client, workspaceId, connectorId, ownerId, connectorOwner 
         void mutate(signal => client.revokeConnectorGrant(workspaceId, connectorId, g.id, details.revision, signal))}>Revoke access</button>}
     </div>)}{message && <p role="status">{message}</p>}
   </div>;
+}
+
+function BackgroundConsent({client, ws, connector, details, owner, mutate}: {
+  client: AgentContextApiClient; ws: string; connector: string; details: Details; owner: string | null;
+  mutate(action: (signal: AbortSignal) => Promise<unknown>): Promise<void>
+}) {
+  const [profile, selectProfile] = useState(""), [principal, selectPrincipal] = useState("");
+  const [revision, selectRevision] = useState(""), [expiry, selectExpiry] = useState("");
+  const [scope, selectScope] = useState(""), [delegation, selectDelegation] = useState("");
+  const read = useCurrentRead(["background-profile",ws,connector,profile], !!profile, signal => client.getProfileConfiguration(ws,profile,signal));
+  const version = read.data?.versions.find(v => v.id === read.data?.profile.currentVersionId);
+  const binding = version?.configuration?.connectorBindings.find(b => b.connectorId === connector);
+  const targets = details.targets.filter(t => binding?.resourceIds.includes(t.providerResourceId) &&
+    binding.requiredCapabilities.includes(t.capability) && !!t.region && binding.regions?.includes(t.region));
+  const target = targets.find(t => JSON.stringify(t) === scope);
+  const delegates = details.grants.filter(g => g.principalId === principal && g.effectiveStatus === "active" &&
+    g.credentialVersion === details.credentialVersion && g.authorisation.kind === "delegation" && g.effectivePurposes.includes("background") &&
+    g.target.providerResourceId === target?.providerResourceId && g.target.region === target.region && g.target.capability === target.capability);
+  const covering = delegates.find(g => g.id === delegation);
+  if (scope && !target) selectScope("");
+  if (delegation && !covering) selectDelegation("");
+  const needsDelegation = !!owner && owner !== principal;
+  return <details><summary>Grant Lambda background consent</summary><form className="stack" onSubmit={e => {
+    e.preventDefault();
+    if (!read.isCurrent() || !version || !target || !principal.trim() || (needsDelegation && !covering)) return;
+    void mutate(signal => client.createConnectorGrant(ws,connector,{ expectedRevision: details.revision, expectedCredentialVersion: details.credentialVersion,
+      principalId:principal.trim(), target, expiresAt:Date.parse(expiry + "Z"), authorisation:{ kind:"background-consent",agentProfileId:profile,
+        agentProfileVersionId:version.id,selectionRevision:Number(revision),delegationId:needsDelegation ? covering!.id : null } },signal));
+  }}>
+    <label>Background profile<select required value={profile} onChange={e => {selectProfile(e.target.value);selectScope("");}}>
+      <option value="">Select profile</option><option value="agent-lambda-scout">Lambda Scout</option>
+      <option value="agent-lambda-investigator">Lambda Insights</option></select></label>
+    {version && <p>Reviewed profile {version.id} · Credential version {details.credentialVersion}</p>}
+    <label>Executing principal ID<input required value={principal} onChange={e => selectPrincipal(e.target.value)} /></label>
+    <label>Executing principal’s private selection revision<input required type="number" min="0" step="1" value={revision} onChange={e => selectRevision(e.target.value)}/></label>
+    <label>Exact Lambda resource and capability<select required value={scope} onChange={e => selectScope(e.target.value)}>
+      <option value="">Select a scope</option>{targets.map(t => <option value={JSON.stringify(t)} key={JSON.stringify(t)}>{t.providerResourceId} · {t.region} · {t.capability}</option>)}</select></label>
+    {needsDelegation && <label>Covering background delegation<select required value={delegation} onChange={e => selectDelegation(e.target.value)}>
+      <option value="">Select delegation</option>{delegates.map(g => <option key={g.id}>{g.id}</option>)}</select></label>}
+    <label>Consent expires at (UTC)<input required type="datetime-local" value={expiry} onChange={e => selectExpiry(e.target.value)}/></label>
+    <button disabled={!target || !version || (needsDelegation && !covering)}>Grant exact background consent</button>
+  </form></details>;
 }

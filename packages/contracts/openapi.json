@@ -803,6 +803,10 @@
                                 ],
                                 "additionalProperties": false
                               },
+                              "scheduleAnchor": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
                               "occurrenceOffset": {
                                 "type": "integer",
                                 "minimum": -9007199254740991,
@@ -1479,6 +1483,189 @@
                           },
                           "maxItems": 128
                         },
+                        "reports": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "maxLength": 256
+                              },
+                              "cadence": {
+                                "type": "string",
+                                "enum": [
+                                  "daily",
+                                  "weekly"
+                                ]
+                              },
+                              "interval": {
+                                "type": "object",
+                                "properties": {
+                                  "start": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "required": [
+                                  "start",
+                                  "end"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "scheduled": {
+                                "type": "boolean"
+                              },
+                              "target": {
+                                "type": "object",
+                                "properties": {
+                                  "connectorId": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                  },
+                                  "resourceId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "region": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                  }
+                                },
+                                "required": [
+                                  "connectorId",
+                                  "resourceId",
+                                  "region"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "metric": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                              },
+                              "unit": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                              },
+                              "eligible": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "completeObservations": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "incompleteObservations": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "indeterminate": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "coveredMinutes": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "periodMinutes": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "minimum": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "maximum": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "total": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "opened": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "recovered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "ongoing": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "expected": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "missing": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "skipped": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "complete": {
+                                "type": "boolean"
+                              },
+                              "investigations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "maxItems": 128
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "cadence",
+                              "interval",
+                              "scheduled",
+                              "target",
+                              "metric",
+                              "unit",
+                              "eligible",
+                              "completeObservations",
+                              "incompleteObservations",
+                              "indeterminate",
+                              "coveredMinutes",
+                              "periodMinutes",
+                              "minimum",
+                              "maximum",
+                              "total",
+                              "opened",
+                              "recovered",
+                              "ongoing",
+                              "expected",
+                              "missing",
+                              "skipped",
+                              "complete",
+                              "investigations"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 4
+                        },
                         "handoffs": {
                           "type": "array",
                           "items": {
@@ -2120,185 +2307,335 @@
                                 "format": "date-time",
                                 "nullable": true
                               },
+                              "scoutConfigured": {
+                                "type": "boolean"
+                              },
+                              "scoutVersion": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
                               "input": {
-                                "type": "object",
-                                "properties": {
-                                  "agentProfileId": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                  },
-                                  "agentProfileVersionId": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                  },
-                                  "selectionRevision": {
-                                    "type": "integer",
-                                    "minimum": -9007199254740991,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "consentIds": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string",
-                                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                    },
-                                    "minItems": 1,
-                                    "maxItems": 32
-                                  },
-                                  "schedule": {
-                                    "discriminator": {
-                                      "propertyName": "kind"
-                                    },
-                                    "oneOf": [
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "webhook"
-                                            ]
-                                          }
-                                        },
-                                        "required": [
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "once"
-                                            ]
-                                          },
-                                          "at": {
-                                            "type": "string",
-                                            "format": "date-time"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "at"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "interval"
-                                            ]
-                                          },
-                                          "minutes": {
-                                            "type": "number",
-                                            "enum": [
-                                              15,
-                                              60
-                                            ]
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "minutes"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "calendar"
-                                            ]
-                                          },
-                                          "timeZone": {
-                                            "type": "string",
-                                            "minLength": 1,
-                                            "maxLength": 80
-                                          },
-                                          "localTime": {
-                                            "type": "string",
-                                            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-                                          },
-                                          "weekday": {
-                                            "type": "integer",
-                                            "minimum": 0,
-                                            "maximum": 6
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "timeZone",
-                                          "localTime"
-                                        ],
-                                        "additionalProperties": false
-                                      }
-                                    ]
-                                  },
-                                  "monitoring": {
+                                "oneOf": [
+                                  {
                                     "type": "object",
                                     "properties": {
-                                      "signal": {
+                                      "agentProfileId": {
                                         "type": "string",
-                                        "enum": [
-                                          "Duration",
-                                          "Errors",
-                                          "Throttles",
-                                          "Invocations",
-                                          "ErrorRate"
-                                        ]
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
                                       },
-                                      "lookbackMinutes": {
+                                      "agentProfileVersionId": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                      },
+                                      "selectionRevision": {
                                         "type": "integer",
-                                        "minimum": 0,
-                                        "exclusiveMinimum": 0,
-                                        "maximum": 120
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
                                       },
-                                      "periodSeconds": {
-                                        "type": "number",
-                                        "enum": [
-                                          60,
-                                          300,
-                                          900
+                                      "consentIds": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                        },
+                                        "minItems": 1,
+                                        "maxItems": 32
+                                      },
+                                      "schedule": {
+                                        "discriminator": {
+                                          "propertyName": "kind"
+                                        },
+                                        "oneOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "webhook"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "once"
+                                                ]
+                                              },
+                                              "at": {
+                                                "type": "string",
+                                                "format": "date-time"
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "at"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "interval"
+                                                ]
+                                              },
+                                              "minutes": {
+                                                "type": "number",
+                                                "enum": [
+                                                  15,
+                                                  60
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "minutes"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "calendar"
+                                                ]
+                                              },
+                                              "timeZone": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 80
+                                              },
+                                              "localTime": {
+                                                "type": "string",
+                                                "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                              },
+                                              "weekday": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 6
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "timeZone",
+                                              "localTime"
+                                            ],
+                                            "additionalProperties": false
+                                          }
                                         ]
+                                      },
+                                      "monitoring": {
+                                        "type": "object",
+                                        "properties": {
+                                          "signal": {
+                                            "type": "string",
+                                            "enum": [
+                                              "Duration",
+                                              "Errors",
+                                              "Throttles",
+                                              "Invocations",
+                                              "ErrorRate"
+                                            ]
+                                          },
+                                          "lookbackMinutes": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": 0,
+                                            "maximum": 120
+                                          },
+                                          "periodSeconds": {
+                                            "type": "number",
+                                            "enum": [
+                                              60,
+                                              300,
+                                              900
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "signal",
+                                          "lookbackMinutes",
+                                          "periodSeconds"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "investigation": {
+                                        "readOnly": true
                                       }
                                     },
                                     "required": [
-                                      "signal",
-                                      "lookbackMinutes",
-                                      "periodSeconds"
+                                      "agentProfileId",
+                                      "agentProfileVersionId",
+                                      "selectionRevision",
+                                      "consentIds",
+                                      "schedule",
+                                      "monitoring"
                                     ],
                                     "additionalProperties": false
                                   },
-                                  "investigation": {
+                                  {
                                     "type": "object",
                                     "properties": {
-                                      "question": {
+                                      "agentProfileId": {
                                         "type": "string",
-                                        "maxLength": 1200,
-                                        "minLength": 1
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                      },
+                                      "agentProfileVersionId": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                      },
+                                      "selectionRevision": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "consentIds": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                        },
+                                        "minItems": 1,
+                                        "maxItems": 32
+                                      },
+                                      "schedule": {
+                                        "discriminator": {
+                                          "propertyName": "kind"
+                                        },
+                                        "oneOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "webhook"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "once"
+                                                ]
+                                              },
+                                              "at": {
+                                                "type": "string",
+                                                "format": "date-time"
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "at"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "interval"
+                                                ]
+                                              },
+                                              "minutes": {
+                                                "type": "number",
+                                                "enum": [
+                                                  15,
+                                                  60
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "minutes"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "calendar"
+                                                ]
+                                              },
+                                              "timeZone": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 80
+                                              },
+                                              "localTime": {
+                                                "type": "string",
+                                                "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                              },
+                                              "weekday": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 6
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "timeZone",
+                                              "localTime"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "investigation": {
+                                        "type": "object",
+                                        "properties": {
+                                          "question": {
+                                            "type": "string",
+                                            "maxLength": 1200,
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "question"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "monitoring": {
+                                        "readOnly": true
                                       }
                                     },
                                     "required": [
-                                      "question"
+                                      "agentProfileId",
+                                      "agentProfileVersionId",
+                                      "selectionRevision",
+                                      "consentIds",
+                                      "schedule",
+                                      "investigation"
                                     ],
                                     "additionalProperties": false
                                   }
-                                },
-                                "required": [
-                                  "agentProfileId",
-                                  "agentProfileVersionId",
-                                  "selectionRevision",
-                                  "consentIds",
-                                  "schedule"
-                                ],
-                                "additionalProperties": false
+                                ]
                               }
                             },
                             "required": [
@@ -2779,184 +3116,327 @@
                     "maximum": 9007199254740991
                   },
                   "input": {
-                    "type": "object",
-                    "properties": {
-                      "agentProfileId": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                      },
-                      "agentProfileVersionId": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                      },
-                      "selectionRevision": {
-                        "type": "integer",
-                        "minimum": -9007199254740991,
-                        "maximum": 9007199254740991
-                      },
-                      "consentIds": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                        },
-                        "minItems": 1,
-                        "maxItems": 32
-                      },
-                      "schedule": {
-                        "discriminator": {
-                          "propertyName": "kind"
-                        },
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "webhook"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "kind"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "once"
-                                ]
-                              },
-                              "at": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "at"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "interval"
-                                ]
-                              },
-                              "minutes": {
-                                "type": "number",
-                                "enum": [
-                                  15,
-                                  60
-                                ]
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "minutes"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "calendar"
-                                ]
-                              },
-                              "timeZone": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 80
-                              },
-                              "localTime": {
-                                "type": "string",
-                                "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-                              },
-                              "weekday": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 6
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "timeZone",
-                              "localTime"
-                            ],
-                            "additionalProperties": false
-                          }
-                        ]
-                      },
-                      "monitoring": {
+                    "oneOf": [
+                      {
                         "type": "object",
                         "properties": {
-                          "signal": {
+                          "agentProfileId": {
                             "type": "string",
-                            "enum": [
-                              "Duration",
-                              "Errors",
-                              "Throttles",
-                              "Invocations",
-                              "ErrorRate"
-                            ]
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
                           },
-                          "lookbackMinutes": {
+                          "agentProfileVersionId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "selectionRevision": {
                             "type": "integer",
-                            "minimum": 0,
-                            "exclusiveMinimum": 0,
-                            "maximum": 120
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
                           },
-                          "periodSeconds": {
-                            "type": "number",
-                            "enum": [
-                              60,
-                              300,
-                              900
+                          "consentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "schedule": {
+                            "discriminator": {
+                              "propertyName": "kind"
+                            },
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "webhook"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "once"
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "at"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "interval"
+                                    ]
+                                  },
+                                  "minutes": {
+                                    "type": "number",
+                                    "enum": [
+                                      15,
+                                      60
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "minutes"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "calendar"
+                                    ]
+                                  },
+                                  "timeZone": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "localTime": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "weekday": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 6
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "timeZone",
+                                  "localTime"
+                                ],
+                                "additionalProperties": false
+                              }
                             ]
+                          },
+                          "monitoring": {
+                            "type": "object",
+                            "properties": {
+                              "signal": {
+                                "type": "string",
+                                "enum": [
+                                  "Duration",
+                                  "Errors",
+                                  "Throttles",
+                                  "Invocations",
+                                  "ErrorRate"
+                                ]
+                              },
+                              "lookbackMinutes": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": 0,
+                                "maximum": 120
+                              },
+                              "periodSeconds": {
+                                "type": "number",
+                                "enum": [
+                                  60,
+                                  300,
+                                  900
+                                ]
+                              }
+                            },
+                            "required": [
+                              "signal",
+                              "lookbackMinutes",
+                              "periodSeconds"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "investigation": {
+                            "readOnly": true
                           }
                         },
                         "required": [
-                          "signal",
-                          "lookbackMinutes",
-                          "periodSeconds"
+                          "agentProfileId",
+                          "agentProfileVersionId",
+                          "selectionRevision",
+                          "consentIds",
+                          "schedule",
+                          "monitoring"
                         ],
                         "additionalProperties": false
                       },
-                      "investigation": {
+                      {
                         "type": "object",
                         "properties": {
-                          "question": {
+                          "agentProfileId": {
                             "type": "string",
-                            "maxLength": 1200,
-                            "minLength": 1
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "agentProfileVersionId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "selectionRevision": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "consentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "schedule": {
+                            "discriminator": {
+                              "propertyName": "kind"
+                            },
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "webhook"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "once"
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "at"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "interval"
+                                    ]
+                                  },
+                                  "minutes": {
+                                    "type": "number",
+                                    "enum": [
+                                      15,
+                                      60
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "minutes"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "calendar"
+                                    ]
+                                  },
+                                  "timeZone": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "localTime": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "weekday": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 6
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "timeZone",
+                                  "localTime"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "investigation": {
+                            "type": "object",
+                            "properties": {
+                              "question": {
+                                "type": "string",
+                                "maxLength": 1200,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "question"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "monitoring": {
+                            "readOnly": true
                           }
                         },
                         "required": [
-                          "question"
+                          "agentProfileId",
+                          "agentProfileVersionId",
+                          "selectionRevision",
+                          "consentIds",
+                          "schedule",
+                          "investigation"
                         ],
                         "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "agentProfileId",
-                      "agentProfileVersionId",
-                      "selectionRevision",
-                      "consentIds",
-                      "schedule"
-                    ],
-                    "additionalProperties": false
+                    ]
                   }
                 },
                 "required": [
@@ -3056,185 +3536,335 @@
                           "format": "date-time",
                           "nullable": true
                         },
+                        "scoutConfigured": {
+                          "type": "boolean"
+                        },
+                        "scoutVersion": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
                         "input": {
-                          "type": "object",
-                          "properties": {
-                            "agentProfileId": {
-                              "type": "string",
-                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                            },
-                            "agentProfileVersionId": {
-                              "type": "string",
-                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                            },
-                            "selectionRevision": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "consentIds": {
-                              "type": "array",
-                              "items": {
-                                "type": "string",
-                                "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                              },
-                              "minItems": 1,
-                              "maxItems": 32
-                            },
-                            "schedule": {
-                              "discriminator": {
-                                "propertyName": "kind"
-                              },
-                              "oneOf": [
-                                {
-                                  "type": "object",
-                                  "properties": {
-                                    "kind": {
-                                      "type": "string",
-                                      "enum": [
-                                        "webhook"
-                                      ]
-                                    }
-                                  },
-                                  "required": [
-                                    "kind"
-                                  ],
-                                  "additionalProperties": false
-                                },
-                                {
-                                  "type": "object",
-                                  "properties": {
-                                    "kind": {
-                                      "type": "string",
-                                      "enum": [
-                                        "once"
-                                      ]
-                                    },
-                                    "at": {
-                                      "type": "string",
-                                      "format": "date-time"
-                                    }
-                                  },
-                                  "required": [
-                                    "kind",
-                                    "at"
-                                  ],
-                                  "additionalProperties": false
-                                },
-                                {
-                                  "type": "object",
-                                  "properties": {
-                                    "kind": {
-                                      "type": "string",
-                                      "enum": [
-                                        "interval"
-                                      ]
-                                    },
-                                    "minutes": {
-                                      "type": "number",
-                                      "enum": [
-                                        15,
-                                        60
-                                      ]
-                                    }
-                                  },
-                                  "required": [
-                                    "kind",
-                                    "minutes"
-                                  ],
-                                  "additionalProperties": false
-                                },
-                                {
-                                  "type": "object",
-                                  "properties": {
-                                    "kind": {
-                                      "type": "string",
-                                      "enum": [
-                                        "calendar"
-                                      ]
-                                    },
-                                    "timeZone": {
-                                      "type": "string",
-                                      "minLength": 1,
-                                      "maxLength": 80
-                                    },
-                                    "localTime": {
-                                      "type": "string",
-                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-                                    },
-                                    "weekday": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "maximum": 6
-                                    }
-                                  },
-                                  "required": [
-                                    "kind",
-                                    "timeZone",
-                                    "localTime"
-                                  ],
-                                  "additionalProperties": false
-                                }
-                              ]
-                            },
-                            "monitoring": {
+                          "oneOf": [
+                            {
                               "type": "object",
                               "properties": {
-                                "signal": {
+                                "agentProfileId": {
                                   "type": "string",
-                                  "enum": [
-                                    "Duration",
-                                    "Errors",
-                                    "Throttles",
-                                    "Invocations",
-                                    "ErrorRate"
-                                  ]
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
                                 },
-                                "lookbackMinutes": {
+                                "agentProfileVersionId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "selectionRevision": {
                                   "type": "integer",
-                                  "minimum": 0,
-                                  "exclusiveMinimum": 0,
-                                  "maximum": 120
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
                                 },
-                                "periodSeconds": {
-                                  "type": "number",
-                                  "enum": [
-                                    60,
-                                    300,
-                                    900
+                                "consentIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 32
+                                },
+                                "schedule": {
+                                  "discriminator": {
+                                    "propertyName": "kind"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "webhook"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "kind"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "once"
+                                          ]
+                                        },
+                                        "at": {
+                                          "type": "string",
+                                          "format": "date-time"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "at"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "interval"
+                                          ]
+                                        },
+                                        "minutes": {
+                                          "type": "number",
+                                          "enum": [
+                                            15,
+                                            60
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "minutes"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "calendar"
+                                          ]
+                                        },
+                                        "timeZone": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 80
+                                        },
+                                        "localTime": {
+                                          "type": "string",
+                                          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                        },
+                                        "weekday": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 6
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "timeZone",
+                                        "localTime"
+                                      ],
+                                      "additionalProperties": false
+                                    }
                                   ]
+                                },
+                                "monitoring": {
+                                  "type": "object",
+                                  "properties": {
+                                    "signal": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Duration",
+                                        "Errors",
+                                        "Throttles",
+                                        "Invocations",
+                                        "ErrorRate"
+                                      ]
+                                    },
+                                    "lookbackMinutes": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": 0,
+                                      "maximum": 120
+                                    },
+                                    "periodSeconds": {
+                                      "type": "number",
+                                      "enum": [
+                                        60,
+                                        300,
+                                        900
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "signal",
+                                    "lookbackMinutes",
+                                    "periodSeconds"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "investigation": {
+                                  "readOnly": true
                                 }
                               },
                               "required": [
-                                "signal",
-                                "lookbackMinutes",
-                                "periodSeconds"
+                                "agentProfileId",
+                                "agentProfileVersionId",
+                                "selectionRevision",
+                                "consentIds",
+                                "schedule",
+                                "monitoring"
                               ],
                               "additionalProperties": false
                             },
-                            "investigation": {
+                            {
                               "type": "object",
                               "properties": {
-                                "question": {
+                                "agentProfileId": {
                                   "type": "string",
-                                  "maxLength": 1200,
-                                  "minLength": 1
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "agentProfileVersionId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                },
+                                "selectionRevision": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "consentIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 32
+                                },
+                                "schedule": {
+                                  "discriminator": {
+                                    "propertyName": "kind"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "webhook"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "kind"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "once"
+                                          ]
+                                        },
+                                        "at": {
+                                          "type": "string",
+                                          "format": "date-time"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "at"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "interval"
+                                          ]
+                                        },
+                                        "minutes": {
+                                          "type": "number",
+                                          "enum": [
+                                            15,
+                                            60
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "minutes"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "calendar"
+                                          ]
+                                        },
+                                        "timeZone": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 80
+                                        },
+                                        "localTime": {
+                                          "type": "string",
+                                          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                        },
+                                        "weekday": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 6
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "timeZone",
+                                        "localTime"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "investigation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "question": {
+                                      "type": "string",
+                                      "maxLength": 1200,
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "question"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "monitoring": {
+                                  "readOnly": true
                                 }
                               },
                               "required": [
-                                "question"
+                                "agentProfileId",
+                                "agentProfileVersionId",
+                                "selectionRevision",
+                                "consentIds",
+                                "schedule",
+                                "investigation"
                               ],
                               "additionalProperties": false
                             }
-                          },
-                          "required": [
-                            "agentProfileId",
-                            "agentProfileVersionId",
-                            "selectionRevision",
-                            "consentIds",
-                            "schedule"
-                          ],
-                          "additionalProperties": false
+                          ]
                         }
                       },
                       "required": [
@@ -4189,185 +4819,335 @@
                               "format": "date-time",
                               "nullable": true
                             },
+                            "scoutConfigured": {
+                              "type": "boolean"
+                            },
+                            "scoutVersion": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
                             "input": {
-                              "type": "object",
-                              "properties": {
-                                "agentProfileId": {
-                                  "type": "string",
-                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                },
-                                "agentProfileVersionId": {
-                                  "type": "string",
-                                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                },
-                                "selectionRevision": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "consentIds": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                                  },
-                                  "minItems": 1,
-                                  "maxItems": 32
-                                },
-                                "schedule": {
-                                  "discriminator": {
-                                    "propertyName": "kind"
-                                  },
-                                  "oneOf": [
-                                    {
-                                      "type": "object",
-                                      "properties": {
-                                        "kind": {
-                                          "type": "string",
-                                          "enum": [
-                                            "webhook"
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "kind"
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    {
-                                      "type": "object",
-                                      "properties": {
-                                        "kind": {
-                                          "type": "string",
-                                          "enum": [
-                                            "once"
-                                          ]
-                                        },
-                                        "at": {
-                                          "type": "string",
-                                          "format": "date-time"
-                                        }
-                                      },
-                                      "required": [
-                                        "kind",
-                                        "at"
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    {
-                                      "type": "object",
-                                      "properties": {
-                                        "kind": {
-                                          "type": "string",
-                                          "enum": [
-                                            "interval"
-                                          ]
-                                        },
-                                        "minutes": {
-                                          "type": "number",
-                                          "enum": [
-                                            15,
-                                            60
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "kind",
-                                        "minutes"
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    {
-                                      "type": "object",
-                                      "properties": {
-                                        "kind": {
-                                          "type": "string",
-                                          "enum": [
-                                            "calendar"
-                                          ]
-                                        },
-                                        "timeZone": {
-                                          "type": "string",
-                                          "minLength": 1,
-                                          "maxLength": 80
-                                        },
-                                        "localTime": {
-                                          "type": "string",
-                                          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-                                        },
-                                        "weekday": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "maximum": 6
-                                        }
-                                      },
-                                      "required": [
-                                        "kind",
-                                        "timeZone",
-                                        "localTime"
-                                      ],
-                                      "additionalProperties": false
-                                    }
-                                  ]
-                                },
-                                "monitoring": {
+                              "oneOf": [
+                                {
                                   "type": "object",
                                   "properties": {
-                                    "signal": {
+                                    "agentProfileId": {
                                       "type": "string",
-                                      "enum": [
-                                        "Duration",
-                                        "Errors",
-                                        "Throttles",
-                                        "Invocations",
-                                        "ErrorRate"
-                                      ]
+                                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
                                     },
-                                    "lookbackMinutes": {
+                                    "agentProfileVersionId": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                    },
+                                    "selectionRevision": {
                                       "type": "integer",
-                                      "minimum": 0,
-                                      "exclusiveMinimum": 0,
-                                      "maximum": 120
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
                                     },
-                                    "periodSeconds": {
-                                      "type": "number",
-                                      "enum": [
-                                        60,
-                                        300,
-                                        900
+                                    "consentIds": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                      },
+                                      "minItems": 1,
+                                      "maxItems": 32
+                                    },
+                                    "schedule": {
+                                      "discriminator": {
+                                        "propertyName": "kind"
+                                      },
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "webhook"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "kind"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "once"
+                                              ]
+                                            },
+                                            "at": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "at"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "interval"
+                                              ]
+                                            },
+                                            "minutes": {
+                                              "type": "number",
+                                              "enum": [
+                                                15,
+                                                60
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "calendar"
+                                              ]
+                                            },
+                                            "timeZone": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 80
+                                            },
+                                            "localTime": {
+                                              "type": "string",
+                                              "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                            },
+                                            "weekday": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 6
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "timeZone",
+                                            "localTime"
+                                          ],
+                                          "additionalProperties": false
+                                        }
                                       ]
+                                    },
+                                    "monitoring": {
+                                      "type": "object",
+                                      "properties": {
+                                        "signal": {
+                                          "type": "string",
+                                          "enum": [
+                                            "Duration",
+                                            "Errors",
+                                            "Throttles",
+                                            "Invocations",
+                                            "ErrorRate"
+                                          ]
+                                        },
+                                        "lookbackMinutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": 0,
+                                          "maximum": 120
+                                        },
+                                        "periodSeconds": {
+                                          "type": "number",
+                                          "enum": [
+                                            60,
+                                            300,
+                                            900
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "signal",
+                                        "lookbackMinutes",
+                                        "periodSeconds"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "investigation": {
+                                      "readOnly": true
                                     }
                                   },
                                   "required": [
-                                    "signal",
-                                    "lookbackMinutes",
-                                    "periodSeconds"
+                                    "agentProfileId",
+                                    "agentProfileVersionId",
+                                    "selectionRevision",
+                                    "consentIds",
+                                    "schedule",
+                                    "monitoring"
                                   ],
                                   "additionalProperties": false
                                 },
-                                "investigation": {
+                                {
                                   "type": "object",
                                   "properties": {
-                                    "question": {
+                                    "agentProfileId": {
                                       "type": "string",
-                                      "maxLength": 1200,
-                                      "minLength": 1
+                                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                    },
+                                    "agentProfileVersionId": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                    },
+                                    "selectionRevision": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "consentIds": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                                      },
+                                      "minItems": 1,
+                                      "maxItems": 32
+                                    },
+                                    "schedule": {
+                                      "discriminator": {
+                                        "propertyName": "kind"
+                                      },
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "webhook"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "kind"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "once"
+                                              ]
+                                            },
+                                            "at": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "at"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "interval"
+                                              ]
+                                            },
+                                            "minutes": {
+                                              "type": "number",
+                                              "enum": [
+                                                15,
+                                                60
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "minutes"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "calendar"
+                                              ]
+                                            },
+                                            "timeZone": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 80
+                                            },
+                                            "localTime": {
+                                              "type": "string",
+                                              "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                            },
+                                            "weekday": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 6
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "timeZone",
+                                            "localTime"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    },
+                                    "investigation": {
+                                      "type": "object",
+                                      "properties": {
+                                        "question": {
+                                          "type": "string",
+                                          "maxLength": 1200,
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "question"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "monitoring": {
+                                      "readOnly": true
                                     }
                                   },
                                   "required": [
-                                    "question"
+                                    "agentProfileId",
+                                    "agentProfileVersionId",
+                                    "selectionRevision",
+                                    "consentIds",
+                                    "schedule",
+                                    "investigation"
                                   ],
                                   "additionalProperties": false
                                 }
-                              },
-                              "required": [
-                                "agentProfileId",
-                                "agentProfileVersionId",
-                                "selectionRevision",
-                                "consentIds",
-                                "schedule"
-                              ],
-                              "additionalProperties": false
+                              ]
                             }
                           },
                           "required": [
@@ -4863,184 +5643,327 @@
                     "maximum": 9007199254740991
                   },
                   "input": {
-                    "type": "object",
-                    "properties": {
-                      "agentProfileId": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                      },
-                      "agentProfileVersionId": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                      },
-                      "selectionRevision": {
-                        "type": "integer",
-                        "minimum": -9007199254740991,
-                        "maximum": 9007199254740991
-                      },
-                      "consentIds": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "pattern": "^[A-Za-z0-9_-]{1,128}$"
-                        },
-                        "minItems": 1,
-                        "maxItems": 32
-                      },
-                      "schedule": {
-                        "discriminator": {
-                          "propertyName": "kind"
-                        },
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "webhook"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "kind"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "once"
-                                ]
-                              },
-                              "at": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "at"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "interval"
-                                ]
-                              },
-                              "minutes": {
-                                "type": "number",
-                                "enum": [
-                                  15,
-                                  60
-                                ]
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "minutes"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "kind": {
-                                "type": "string",
-                                "enum": [
-                                  "calendar"
-                                ]
-                              },
-                              "timeZone": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 80
-                              },
-                              "localTime": {
-                                "type": "string",
-                                "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-                              },
-                              "weekday": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 6
-                              }
-                            },
-                            "required": [
-                              "kind",
-                              "timeZone",
-                              "localTime"
-                            ],
-                            "additionalProperties": false
-                          }
-                        ]
-                      },
-                      "monitoring": {
+                    "oneOf": [
+                      {
                         "type": "object",
                         "properties": {
-                          "signal": {
+                          "agentProfileId": {
                             "type": "string",
-                            "enum": [
-                              "Duration",
-                              "Errors",
-                              "Throttles",
-                              "Invocations",
-                              "ErrorRate"
-                            ]
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
                           },
-                          "lookbackMinutes": {
+                          "agentProfileVersionId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "selectionRevision": {
                             "type": "integer",
-                            "minimum": 0,
-                            "exclusiveMinimum": 0,
-                            "maximum": 120
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
                           },
-                          "periodSeconds": {
-                            "type": "number",
-                            "enum": [
-                              60,
-                              300,
-                              900
+                          "consentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "schedule": {
+                            "discriminator": {
+                              "propertyName": "kind"
+                            },
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "webhook"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "once"
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "at"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "interval"
+                                    ]
+                                  },
+                                  "minutes": {
+                                    "type": "number",
+                                    "enum": [
+                                      15,
+                                      60
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "minutes"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "calendar"
+                                    ]
+                                  },
+                                  "timeZone": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "localTime": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "weekday": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 6
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "timeZone",
+                                  "localTime"
+                                ],
+                                "additionalProperties": false
+                              }
                             ]
+                          },
+                          "monitoring": {
+                            "type": "object",
+                            "properties": {
+                              "signal": {
+                                "type": "string",
+                                "enum": [
+                                  "Duration",
+                                  "Errors",
+                                  "Throttles",
+                                  "Invocations",
+                                  "ErrorRate"
+                                ]
+                              },
+                              "lookbackMinutes": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": 0,
+                                "maximum": 120
+                              },
+                              "periodSeconds": {
+                                "type": "number",
+                                "enum": [
+                                  60,
+                                  300,
+                                  900
+                                ]
+                              }
+                            },
+                            "required": [
+                              "signal",
+                              "lookbackMinutes",
+                              "periodSeconds"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "investigation": {
+                            "readOnly": true
                           }
                         },
                         "required": [
-                          "signal",
-                          "lookbackMinutes",
-                          "periodSeconds"
+                          "agentProfileId",
+                          "agentProfileVersionId",
+                          "selectionRevision",
+                          "consentIds",
+                          "schedule",
+                          "monitoring"
                         ],
                         "additionalProperties": false
                       },
-                      "investigation": {
+                      {
                         "type": "object",
                         "properties": {
-                          "question": {
+                          "agentProfileId": {
                             "type": "string",
-                            "maxLength": 1200,
-                            "minLength": 1
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "agentProfileVersionId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                          },
+                          "selectionRevision": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "consentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "schedule": {
+                            "discriminator": {
+                              "propertyName": "kind"
+                            },
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "webhook"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "once"
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "at"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "interval"
+                                    ]
+                                  },
+                                  "minutes": {
+                                    "type": "number",
+                                    "enum": [
+                                      15,
+                                      60
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "minutes"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "calendar"
+                                    ]
+                                  },
+                                  "timeZone": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "localTime": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "weekday": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 6
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "timeZone",
+                                  "localTime"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "investigation": {
+                            "type": "object",
+                            "properties": {
+                              "question": {
+                                "type": "string",
+                                "maxLength": 1200,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "question"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "monitoring": {
+                            "readOnly": true
                           }
                         },
                         "required": [
-                          "question"
+                          "agentProfileId",
+                          "agentProfileVersionId",
+                          "selectionRevision",
+                          "consentIds",
+                          "schedule",
+                          "investigation"
                         ],
                         "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "agentProfileId",
-                      "agentProfileVersionId",
-                      "selectionRevision",
-                      "consentIds",
-                      "schedule"
-                    ],
-                    "additionalProperties": false
+                    ]
                   }
                 },
                 "required": [
@@ -17997,6 +18920,12 @@
                     "type": "integer",
                     "minimum": -9007199254740991,
                     "maximum": 9007199254740991
+                  },
+                  "expectedCredentialVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "exclusiveMinimum": 0
                   },
                   "principalId": {
                     "type": "string",

@@ -23,10 +23,10 @@ const authorisation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("background-consent"), agentProfileId: id, agentProfileVersionId: id, selectionRevision: revision, delegationId: id.nullable() }).strict()
 ]);
 export const CreateConnectorGrantInput = z.object({
-  expectedRevision: revision, principalId: id, target: ConnectorGrantTargetDto, expiresAt: instant, authorisation
+  expectedRevision: revision, expectedCredentialVersion: revision.positive().optional(), principalId: id, target: ConnectorGrantTargetDto, expiresAt: instant, authorisation
 }).strict();
 export const ConnectorRevisionInput = z.object({ expectedRevision: revision }).strict();
-export const ConnectorGrantDto = CreateConnectorGrantInput.omit({ expectedRevision: true }).extend({
+export const ConnectorGrantDto = CreateConnectorGrantInput.omit({ expectedRevision: true, expectedCredentialVersion: true }).extend({
   id, organisationId: id, workspaceId: id, connectorId: id, provider: z.enum(governanceProviders), ownerId: id,
   credentialVersion: revision, createdAt: instant, revision, revokedAt: instant.nullable(), effectiveStatus: z.enum(grantStatuses),
   effectivePurposes: z.array(z.enum(connectorPurposes)).max(3)

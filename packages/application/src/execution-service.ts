@@ -164,7 +164,7 @@ export class ExecutionService {
         !destination.bindings.every(b => b.connectorId === intent.target.connectorId && b.providerResourceId === intent.target.resourceId &&
           b.region === intent.target.region) || !current()) throw new ExecutionProfileUnavailableError();
     return this.admit({ organisationId: intent.organisationId, principalId: intent.principalId, requestId: id }, intent.workspaceId,
-      { agentProfileId: destination.input.agentProfileId, investigation: { question: "Investigate the " + metric + " anomaly for this Lambda function.",
+      { agentProfileId: destination.input.agentProfileId, investigation: { question: "Investigate the " + metric + " anomaly in Lambda telemetry.",
         resource: intent.target.resourceId, region: intent.target.region, incident: intent.window } },
       undefined, undefined, { origin, executionId: id, version: destination, current });
   }

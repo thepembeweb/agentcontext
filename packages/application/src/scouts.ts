@@ -1,4 +1,4 @@
-import { lambdaReports, scoutLimits, type ScoutDefinition, type ScoutPolicy, type ScoutVersion, type ScoutWindow, scoutWindow,
+import { lambdaReportId, lambdaReportPeriods, nextLambdaReport, lambdaReports, scoutLimits, type ScoutDefinition, type ScoutPolicy, type ScoutVersion, type ScoutWindow, scoutWindow,
   type ScoutEvidence, type TriggerVersion } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { Clock, CompositionDefinitions, ScoutRepository, ScoutState, TriggerRepository } from "@agentcontext/ports";
@@ -65,6 +65,8 @@ export class ScoutService {
     if (input.expectedVersion !== s.version) throw conflict();
     const expected = s.revision++;
     s.version++; s.updatedAt = now;
+    if (source.input.monitoring) row.reportSchedule = (["daily", "weekly"] as const).map(cadence => ({
+      version: s.version, cadence, due: nextLambdaReport(cadence, Date.parse(now)), lastPeriodId: null }));
     if (destination) (row.destinations ??= {})[s.version] = destination.version;
     row.versions.push({ ...policy, version: s.version, archetype: { id: archetype.id, version: archetype.version }, triggerVersion: t.version,
       ...(source.input.monitoring && { scheduleAnchor: t.nextDue ?? t.lastOccurrence ?? now }),
@@ -151,6 +153,32 @@ export class ScoutService {
       if (saved === "committed") return;
       if (saved !== "stale") throw scoutUnavailable();
     }
+  }
+
+  /** Calendar receipts run inside the existing trigger tick. Only identifiers enter the audit transaction. */
+  async dueReports(triggerId: string, triggerVersion: number, at: number) {
+    const row = this.d.repo.get(scoutId(triggerId)), v = row?.versions.at(-1);
+    if (!this.d.nativeEvidenceAvailable || !row?.reportSchedule || v?.triggerVersion !== triggerVersion) return Infinity;
+    const schedules = row.reportSchedule;
+    if (schedules.some(s => Date.parse(s.due) <= at)) {
+      const trigger = this.d.triggers.get(triggerId), source = trigger?.versions.at(-1);
+      if (!source?.input.monitoring || !trigger || !eligible(trigger.definition.status)) return Infinity;
+      const actor = { organisationId:row.definition.organisationId, principalId:row.definition.principalId, requestId:row.definition.id };
+      const current = await this.authority(actor, row.definition.workspaceId, source);
+      const events = [];
+      for (const [cadence, boundary, length] of lambdaReportPeriods(at)) {
+        const schedule = schedules.find(s => s.cadence === cadence)!;
+        if (Date.parse(schedule.due) > at) continue;
+        schedule.lastPeriodId = lambdaReportId(row.definition.id, v.version, cadence, boundary - length);
+        schedule.due = nextLambdaReport(cadence, at);
+        events.push(scoutAudit(this.d.audit, row.definition, "scout:report", triggerId, schedule.lastPeriodId));
+      }
+      const expected = row.definition.revision++;
+      const saved = await this.d.repo.commit(row, expected, events, () => current() && this.d.current() &&
+        this.d.triggers.get(triggerId)?.definition.revision === trigger.definition.revision);
+      if (saved !== "committed") return at + 1000;
+    }
+    return Math.min(...schedules.map(s => Date.parse(s.due)));
   }
 
   async handoffSourceGuard(e: ExecutionRecord) {
@@ -242,7 +270,7 @@ export class ScoutService {
     const source = trigger.versions.find(tv => tv.version === v.triggerVersion)!;
     const reports = source.input.monitoring ? lambdaReports({ scout: row.definition, version: v, schedule: source.input.schedule,
       anchor: Date.parse(v.scheduleAnchor ?? t.createdAt), now: this.d.clock.now().getTime(), readings: active,
-      episodes: episodes.filter(ep => ep.version === v.version), occurrences: trigger.occurrences.slice(v.occurrenceOffset), follow: handoffs }) : undefined;
+      episodes: episodes.filter(ep => ep.version === v.version), occurrences: trigger.occurrences.slice(v.occurrenceOffset), follow: handoffs }).map(report => ({ ...report, scheduled: row.reportSchedule?.some(s => s.lastPeriodId === report.id) ?? false })) : undefined;
     return { data: { definition: row.definition, versions, readings, episodes, intents, handoffs, reports, status, latestAttempt, latestMeasurement,
       latestAssessment: latest?.assessment ?? null, investigationIntents: episodes.map(ep => investigationIntent(row.definition, ep,
         readings.find(r => r.observation.id === ep.openingObservationId)!.observation)) }, current };

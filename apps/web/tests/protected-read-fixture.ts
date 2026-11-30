@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList";
+type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, triggerList: 0 };
+  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -35,6 +35,8 @@ export function installProtectedReadBarriers() {
     return value;
   }
   const search = prototype.searchKnowledge;
+  const inspectScout = prototype.inspectScout;
+  prototype.inspectScout = function (...args) { return wait("scout",args[2],() => inspectScout.apply(this,args)); };
   const listTriggers = prototype.listTriggers;
   prototype.listTriggers = function (...args) {
     return wait("triggerList", args[1], () => listTriggers.apply(this, args));

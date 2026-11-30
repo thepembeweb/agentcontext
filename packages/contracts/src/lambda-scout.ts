@@ -18,3 +18,5 @@ export const LambdaMonitoringResultDto = z.object({ kind: z.literal("lambda-moni
   input: LambdaMonitoringInputDto, evidence: ToolInvocationResultLinkDto.extend({ resultRef: z.string().min(1).max(160) }).strict() }).strict();
 
 export type LambdaMonitoringResult = z.infer<typeof LambdaMonitoringResultDto>;
+
+export { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/domain";

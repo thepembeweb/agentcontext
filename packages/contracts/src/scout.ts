@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { scoutComparators, scoutLimits, scoutReasons, scoutRuleKinds, triggerStatuses } from "@agentcontext/domain";
-import { TriggerInputDto, TriggerIdDto } from "./trigger";
+import { TriggerBindingDto, TriggerIdDto } from "./trigger";
 import { VersionedReferenceDto } from "./agent-composition";
 
 const policy = z.object({
@@ -32,11 +32,11 @@ const intent = z.object({ id, scoutId: id, episodeId: id, observationId: hash, r
   transition: z.literal("opened"), status: z.literal("pending"), createdAt: utc }).strict();
 const investigation = z.object({ ...scope, scoutId: id, version: positive, episodeId: id, observationId: hash, executionId: id, target, window, refs }).strict();
 export const ScoutConfigureDto = z.object({ generation: positive, triggerVersion: positive, expectedVersion: zero,
-  destination: TriggerInputDto.pick({ agentProfileId: true, agentProfileVersionId: true, selectionRevision: true, consentIds: true }).optional(),
+  destination: TriggerBindingDto.optional(),
   policy: ScoutPolicyDto }).strict();
 export const ScoutConfiguredDto = z.object({ id, version: positive }).strict();
 export const LambdaReportDto = z.object({ id: z.string().max(256), cadence: z.enum(["daily", "weekly"]), interval: window,
-  target, metric: id, unit: id, eligible: zero, completeObservations: zero, incompleteObservations: zero, indeterminate: zero,
+  scheduled: z.boolean(), target, metric: id, unit: id, eligible: zero, completeObservations: zero, incompleteObservations: zero, indeterminate: zero,
   coveredMinutes: z.number().finite().nonnegative(), periodMinutes: positive, minimum: z.number().finite().nullable(),
   maximum: z.number().finite().nullable(), total: z.number().finite().nullable(), opened: zero, recovered: zero, ongoing: zero,
   expected: zero, missing: zero, skipped: zero, complete: z.boolean(), investigations: z.array(id).max(scoutLimits.observations) }).strict();

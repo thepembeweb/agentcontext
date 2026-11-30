@@ -26,7 +26,7 @@ export type AuditAction =
   | "agent-evaluation:dataset" | "agent-evaluation:version" | "agent-evaluation:submit" | "agent-evaluation:complete"
   | "agent-evaluation:processing" | "agent-evaluation:compare" | "agent-evaluation:access"
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
-  | `scout:${"configure" | "observe" | "open" | "recover" | "handoff" | "intent" | "deny"}`
+  | `scout:${"configure" | "observe" | "open" | "recover" | "report" | "handoff" | "intent" | "deny"}`
   | `trigger:${"create" | "version" | "pause" | "resume" | "cancel" | "due" | "dispatch" | "duplicate" | "blocked" | "skip"}`
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`

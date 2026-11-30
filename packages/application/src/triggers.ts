@@ -14,7 +14,8 @@ type Caller = () => boolean;
 type Mutation = "pause" | "resume" | "cancel" | "version";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
   queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
-  scoutVersion(triggerId: string, triggerVersion: number): { scoutId: string; scoutVersion: number } | undefined;
+  dueReports(triggerId: string, version: number, now: number): Promise<number>;
+  scoutVersion(triggerId: string, triggerVersion?: number): { scoutId: string; scoutVersion: number } | undefined;
   observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
@@ -77,7 +78,9 @@ export class TriggerService {
       return { data: { id, revision, version, generation, status, reason, input: null }, current };
     }
     if (!current()) throw triggerUnavailable();
-    return { data: projected(row), current };
+    const scoutVersion = v.input.monitoring ? this.d.scoutVersion(id)?.scoutVersion ?? 0 : undefined;
+    return { data: { ...projected(row), ...(scoutVersion !== undefined && { scoutVersion, scoutConfigured: !!this.d.scoutVersion(id, v.version) }) },
+      current: () => current() && (scoutVersion === undefined || (this.d.scoutVersion(id)?.scoutVersion ?? 0) === scoutVersion) };
   }
   async list(actor: RequestActor, ws: string, caller: Caller) {
     const access = await this.d.auth.access(actor, ws);
@@ -217,6 +220,10 @@ export class TriggerService {
       }
       try {
         const row = this.d.repo.get(id);
+        if (row?.versions.at(-1)?.input.monitoring && ["active", "completed"].includes(row.definition.status)) {
+          const reportDue = await this.d.dueReports(id, row.definition.version, now).catch(() => now + 60000);
+          next = Math.min(next, reportDue);
+        }
         if (!row || row.definition.status !== "active") continue;
         const t = row.definition;
         const pending = row.occurrences.find(o => o.status === "preparing");

@@ -3,11 +3,11 @@ import { lambdaScoutProfile, lambdaSignal, type LambdaScoutSignal } from "@agent
 import { current, setupTrigger } from "./trigger-test-fixture";
 import { workspace } from "./graph-test-fixture";
 
-async function monitoring(signal: LambdaScoutSignal = "Errors", threshold = 2, handoff = false) {
+async function monitoring(signal: LambdaScoutSignal = "Errors", threshold = 2, handoff = false, resource = "checkout") {
   const f = await setupTrigger({ kind: "webhook" });
-  const grant = f.access.targets.find(t => t.capability === "cloudwatch:metrics" && t.providerResourceId.endsWith(":checkout"))!;
+  const grant = f.access.targets.find(t => t.capability === "cloudwatch:metrics" && t.providerResourceId.endsWith(":" + resource))!;
   const { data: consent } = await f.s.connectorGovernance.create(f.issuer, workspace, f.connectorId, {
-    expectedRevision: f.access.revision, principalId: f.principal.principalId, target: grant, expiresAt: Date.UTC(2026, 0, 2),
+    expectedRevision: f.access.revision, principalId: f.principal.principalId, target: grant, expiresAt: Date.UTC(2026, 0, 15),
     authorisation: { kind: "background-consent", agentProfileId: lambdaScoutProfile, agentProfileVersionId: lambdaScoutProfile + "-v2",
       selectionRevision: 0, delegationId: null } }, current);
   const input = { agentProfileId: lambdaScoutProfile, agentProfileVersionId: lambdaScoutProfile + "-v2", selectionRevision: 0,
@@ -86,4 +86,39 @@ it("recovers interrupted investigation queue publication with its original reser
   await f.s.executionWorker.processNext();
   await f.s.executionWorker.processNext();
   expect((await f.rows()).filter(r => r.agentProfileId === f.input.agentProfileId)).toMatchObject([{ id: follow.id, status: "succeeded" }]);
+});
+
+it.each(["ErrorRate","Duration"] as const)("treats absent %s on the archive as indeterminate and retains the previous observation", async signal => {
+  const f = await monitoring(signal, -1, false, "archive");
+  await f.tick(); await f.tick();
+  const before = await f.tick();
+  expect(before.latestMeasurement?.complete).toBe(true);
+  const missing = await f.tick();
+  expect(missing.latestAssessment?.verdict).toBe("indeterminate");
+  expect(missing.latestMeasurement?.id).toBe(before.latestMeasurement?.id);
+  expect(missing.episodes).toMatchObject([{ state:"open" }]);
+  expect(missing.intents).toHaveLength(1);
+});
+it("summarises retained measurements without inventing missing or overlapping totals", async () => {
+  const f = await monitoring("Errors", -1);
+  await f.tick();
+  const state = await f.tick(45 * 60000);
+  const report = state.reports![0]!;
+  expect(report).toMatchObject({ cadence:"daily", eligible:2, expected:4, missing:2, coveredMinutes:30, complete:false,
+    completeObservations:2, total:null, opened:1, ongoing:1 });
+  const again = await f.s.scouts.inspect(f.principal,workspace,f.trigger.id,current,"current");
+  expect(again.data.reports).toEqual(state.reports);
+  expect(state.reports![2]).toMatchObject({ cadence:"weekly", complete:false, periodMinutes:10080 });
+});
+
+it("coalesces calendar rollovers and commits one daily and weekly report receipt per closed period", async () => {
+  const f = await monitoring();
+  await f.tick();
+  const result = await f.tick(4 * 86400000);
+  await f.s.triggers.tick();
+  const scheduled = result.reports!.filter(r => r.scheduled);
+  expect(scheduled.map(r => r.cadence)).toEqual(["daily", "weekly"]);
+  expect(scheduled.every(r => !r.complete && r.total === null)).toBe(true);
+  const audits = await f.s.identity.audit.listByOrganisation(f.principal.organisationId);
+  expect(audits.filter(a => a.action === "scout:report").map(a => a.metadata.correlationId).sort()).toEqual(scheduled.map(r => r.id).sort());
 });

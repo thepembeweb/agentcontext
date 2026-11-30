@@ -174,7 +174,8 @@ export function investigationSeed(): CompositionSeed {
   const scoutGraph = { id: "graph-scout", version: 2 };
   const scoutArchetype = { ...archetypes.find(a => a.id === "scout")!, version: 2, graph: scoutGraph };
   const scoutVersion = { ...lambdaScoutComposition, agentProfileId: "agent-lambda-scout", id: "agent-lambda-scout-v2", version: 2,
-    createdAt, createdBy, archetype: ref("scout", 2), tools: [awsToolBinding(ref("lambda-metrics", 2))] };
+    createdAt, createdBy, archetype: ref("scout", 2),
+    connectorBindings: version.connectorBindings.map(b => ({ ...b, requiredCapabilities: ["cloudwatch:metrics"] })), tools: [awsToolBinding(ref("lambda-metrics", 2))] };
   return { ...compositionSeed, archetypes: [...archetypes,archetype,scoutArchetype], tools: [...tools,search], skills: [...compositionSeed.skills,skill],
     graphs: [...compositionSeed.graphs,graph,scoutGraph], schemas: [...compositionSeed.schemas,publishedInput,publishedOutput,outputSchema],
     versions: [...compositionSeed.versions,version,scoutVersion], profiles: compositionSeed.profiles.map(p => p.id === scoutVersion.agentProfileId ?

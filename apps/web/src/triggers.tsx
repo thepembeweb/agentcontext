@@ -11,13 +11,13 @@ type Trigger = Awaited<ReturnType<AgentContextApiClient["createTrigger"]>>;
 type Receipt = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Schedule = Trigger["input"]["schedule"];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-function scheduleLabel(s: Schedule) {
+export function scheduleLabel(s: Schedule) {
   if (s.kind === "webhook") return "Authenticated webhook";
   if (s.kind === "once") return "Once · " + s.at;
   if (s.kind === "interval") return "Every " + s.minutes + " minutes · UTC";
   return (s.weekday === undefined ? "Daily" : weekdays[s.weekday]) + " at " + s.localTime + " · " + s.timeZone;
 }
-function useCommand(completed: () => void) {
+export function useCommand(completed: () => void) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => active.current?.abort(), []);
@@ -42,9 +42,10 @@ function Composer({ client, ws, options, current, saved, row }: EditorProps) {
   const [zone, setZone] = useState("UTC"), [local, setLocal] = useState("09:00"), [weekday, setWeekday] = useState("");
   const [question, setQuestion] = useState("");
   const cmd = useCommand(saved);
-  const selected = options?.choices.find(binding => JSON.stringify(binding) === choice);
+  const choices = options?.choices.filter(b => b.agentProfileId !== "agent-lambda-scout");
+  const selected = choices?.find(binding => JSON.stringify(binding) === choice);
   if (choice && !selected) setChoice("");
-  if (!options?.choices.length) return <p className="notice">{row ? "A new configuration" : "Creation"} requires current background consent for a Lambda Insights profile and an exact AWS resource.</p>;
+  if (!options || !choices?.length) return <p className="notice">{row ? "A new configuration" : "Creation"} requires current background consent for a Lambda Insights profile and an exact AWS resource.</p>;
   const schedule = TriggerScheduleDto.safeParse(kind === "webhook" ? { kind } : kind === "once" ?
     { kind, at: at && at + ":00.000Z" } : kind === "calendar" ? { kind, timeZone: zone, localTime: local, ...(weekday && { weekday: Number(weekday) }) } :
     { kind: "interval", minutes: Number(kind) });
@@ -62,7 +63,7 @@ function Composer({ client, ws, options, current, saved, row }: EditorProps) {
     <h2>{row ? "New configuration" : "Create trigger"}</h2>
     <label>Background binding<select value={choice} onChange={e => setChoice(e.target.value)} required>
       <option value="">Select an authorised profile and resource</option>
-      {options.choices.map(row => <option key={JSON.stringify(row)} value={JSON.stringify(row)}>
+      {choices.map(row => <option key={JSON.stringify(row)} value={JSON.stringify(row)}>
         {row.name} · {row.agentProfileVersionId} · {row.resource}</option>)}</select></label>
     {selected && <p>Private selection {selected.selectionRevision} · Consent {selected.consentIds.join(", ")}</p>}
     <label>Investigation question<input required maxLength={1200} value={question} onChange={e => setQuestion(e.target.value)} /></label>

@@ -8,11 +8,19 @@ type Context = { scout: ScoutDefinition; version: ScoutVersion; schedule: Trigge
   readings: ScoutReading[]; episodes: ScoutEpisode[]; occurrences: TriggerOccurrence[]; follow: Follow[] };
 
 /** UTC calendar rollovers define report identities. A replay materialises the same period from eligible retained rows. */
-export function lambdaReports(context: Context) {
-  const { now } = context;
+export function lambdaReportPeriods(now: number) {
   const midnight = Math.floor(now / day) * day;
   const monday = midnight - ((new Date(midnight).getUTCDay() + 6) % 7) * day;
-  return ([["daily", midnight, day], ["weekly", monday, 7 * day]] as const).flatMap(([cadence, start, length]) =>
+  return [["daily", midnight, day], ["weekly", monday, 7 * day]] as const;
+}
+export function lambdaReportId(scoutId: string, version: number, cadence: "daily" | "weekly", start: number) {
+  return [scoutId, version, cadence, iso(start)].join(":");
+}
+export function nextLambdaReport(cadence: "daily" | "weekly", now: number) {
+  return nextTriggerDue({kind:"calendar", timeZone:"UTC", localTime:"00:00", ...(cadence === "weekly" && {weekday:1})}, now)!;
+}
+export function lambdaReports(context: Context) {
+  return lambdaReportPeriods(context.now).flatMap(([cadence, start, length]) =>
     [start, start - length].map(from => lambdaReport(context, cadence, from, from + length)));
 }
 
@@ -43,7 +51,7 @@ function lambdaReport(c: Context, cadence: "daily" | "weekly", start: number, en
   const relevant = new Set([...opened, ...recovered, ...ongoing].map(e => e.id));
   const indeterminate = rows.filter(r => r.assessment.verdict === "indeterminate").length;
   const complete = cutoff === end && covered === end - start && !missing && !skipped && !indeterminate;
-  return { id: [c.scout.id, c.version.version, cadence, iso(start)].join("/"), cadence, interval: { start: iso(start), end: iso(end) },
+  return { id: lambdaReportId(c.scout.id, c.version.version, cadence, start), cadence, interval: { start: iso(start), end: iso(end) },
     target: c.version.target, metric: c.version.metric, unit: c.version.unit, eligible: rows.length, completeObservations: measured.length,
     incompleteObservations: rows.length - measured.length, indeterminate, coveredMinutes: covered / 60000, periodMinutes: (end - start) / 60000,
     minimum: values.length ? Math.min(...values) : null, maximum: values.length ? Math.max(...values) : null,

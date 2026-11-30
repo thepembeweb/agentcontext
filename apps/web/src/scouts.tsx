@@ -1,0 +1,160 @@
+import { useState } from "react";
+import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { TriggerScheduleDto, ScoutPolicyDto } from "@agentcontext/contracts";
+import { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/contracts/lambda-scout";
+import { useCurrentRead } from "./current-connector-read";
+import { RunInspector } from "./run-inspector";
+import { scheduleLabel, useCommand } from "./triggers";
+
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void };
+type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
+type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
+type Binding = Options["choices"][number];
+type Inspection = Awaited<ReturnType<AgentContextApiClient["inspectScout"]>>;
+const binding = ({ agentProfileId, agentProfileVersionId, consentIds, selectionRevision }: Binding) =>
+  ({ agentProfileId, agentProfileVersionId, consentIds, selectionRevision });
+const label = (b: Binding) => b.agentProfileVersionId + " · " + b.resource;
+function BindingSelect({ title, choices, value, change }: { title: string; choices: Binding[]; value: string; change(s: string): void }) {
+  return <label>{title}<select value={value} onChange={e => change(e.target.value)}>
+    <option value="">Select a binding</option>{choices.map(b => <option key={JSON.stringify(b)} value={JSON.stringify(b)}>{label(b)}</option>)}
+  </select></label>;
+}
+function ScheduleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client"|"ws"> & {
+  row?: Row | undefined; options: Options; valid(): boolean; saved(id?: string): void
+}) {
+  const [key, select] = useState(""), [signal, metric] = useState<LambdaMonitoring["signal"]>("Duration");
+  const [minutes, lookback] = useState(15), [period, bucket] = useState<LambdaMonitoring["periodSeconds"]>(60);
+  const [kind, schedule] = useState("15"), [time, at] = useState("09:00"), [zone, timezone] = useState("UTC"), [instant, once] = useState("");
+  const choices = options.choices.filter(b => b.agentProfileId === lambdaScoutProfile);
+  const selected = choices.find(b => JSON.stringify(b) === key);
+  if (key && !selected) select("");
+  const cmd = useCommand(() => saved());
+  const monitoring = { signal, lookbackMinutes: minutes, periodSeconds: period };
+  const when = TriggerScheduleDto.safeParse(kind === "calendar" ? { kind, localTime: time, timeZone: zone } :
+    kind === "once" ? { kind, at: instant + ":00.000Z" } : { kind: "interval", minutes: Number(kind) });
+  return <form className="stack card" onSubmit={e => {
+    e.preventDefault();
+    if (!valid() || !selected || !when.success || !validLambdaMonitoring(monitoring)) return;
+    const input = { ...binding(selected), schedule: when.data, monitoring };
+    void cmd.submit(async abort => {
+      if (row) await client.versionTrigger(ws, row.id, { input, expectedRevision: row.revision, generation: row.generation }, abort);
+      else {
+        const created = await client.createTrigger(ws, { input, generation: options.generation }, abort);
+        if (!abort.aborted) saved(created.id);
+      }
+    });
+  }}><h2>{row ? "Replace monitoring schedule" : "New monitoring schedule"}</h2>
+    <BindingSelect title="Scout background binding" choices={choices} value={key} change={select}/>
+    {!choices.length && <p>Review an exact Lambda Scout consent in connector governance to enable scheduling.</p>}
+    {selected && <p>Private selection {selected.selectionRevision} · Consent {selected.consentIds.join(", ")}</p>}
+    <div className="panel-grid"><label>Monitoring signal<select value={signal} onChange={e => metric(e.target.value as typeof signal)}>
+      {lambdaScoutSignals.map(s => <option key={s} value={s}>{s} · {lambdaSignal(s).statistic} · {lambdaSignal(s).unit}</option>)}</select></label>
+    <label>Lookback (minutes)<input type="number" required min="1" max="120" value={minutes} onChange={e => lookback(e.target.valueAsNumber)}/></label>
+    <label>Period (seconds)<select value={period} onChange={e => bucket(Number(e.target.value) as typeof period)}>
+      {[60,300,900].map(n => <option key={n}>{n}</option>)}</select></label>
+    <label>Monitoring interval<select value={kind} onChange={e => schedule(e.target.value)}><option value="15">Every 15 minutes · UTC</option>
+      <option value="60">Every hour · UTC</option><option value="calendar">Daily local time</option><option value="once">One time · UTC</option></select></label></div>
+    {kind === "calendar" && <><label>Local time<input type="time" value={time} onChange={e => at(e.target.value)} required/></label>
+      <label>IANA timezone<input value={zone} onChange={e => timezone(e.target.value)} required/></label></>}
+    {kind === "once" && <label>Due at (UTC)<input type="datetime-local" value={instant} onChange={e => once(e.target.value)} required/></label>}
+    {!validLambdaMonitoring(monitoring) && <p>Choose a lookback divisible by the period, with at most 24 periods.</p>}
+    <button disabled={!selected || !when.success || cmd.busy || !validLambdaMonitoring(monitoring)}>{row ? "Save replacement schedule" : "Create schedule"}</button>
+    {cmd.error && <p role="alert">{cmd.error}</p>}</form>;
+}
+
+function RuleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client"|"ws"> & {
+  row: Extract<Row,{input: object}>; options: Options; valid(): boolean; saved(): void
+}) {
+  const [destination, select] = useState(""), [rule, setRule] = useState<ScoutPolicy["rule"]["kind"]>("threshold");
+  const [op, comparator] = useState<ScoutPolicy["rule"]["comparator"]>("gt"), [limit, threshold] = useState("400"), [base, baseline] = useState("");
+  const m = row.input.monitoring!, unit = lambdaSignal(m.signal).unit;
+  const source = options.choices.find(b => b.agentProfileId === row.input.agentProfileId && b.consentIds.every(id => row.input.consentIds.includes(id)));
+  const destinations = options.choices.filter(b => b.agentProfileId === "agent-lambda-investigator" && b.resource === source?.resource);
+  const selected = destinations.find(b => JSON.stringify(b) === destination);
+  if (destination && !selected) select("");
+  const cmd = useCommand(saved);
+  return <form className="card stack" onSubmit={e => {
+    e.preventDefault();
+    if (!valid() || !source || (rule === "percentage-deviation" && Number(base) === 0)) return;
+    const policy = ScoutPolicyDto.safeParse({ metric: m.signal, unit, lookbackMinutes: m.lookbackMinutes, minSamples: 1,
+      rule: { id: "lambda-rule", kind: rule, comparator: op, threshold: Number(limit) }, baseline: rule === "threshold" ? null : Number(base) });
+    if (policy.success) void cmd.submit(signal => client.configureScout(ws, row.id, { generation: row.generation,
+      triggerVersion: row.version, expectedVersion: row.scoutVersion ?? 0, policy: policy.data, ...(selected && { destination: binding(selected) }) }, signal));
+  }}><h3>Review monitoring rule</h3>
+    {source && <p>{source.resource} · {m.signal} {lambdaSignal(m.signal).statistic} · {m.lookbackMinutes} minute lookback · {m.periodSeconds}s periods</p>}
+    <div className="panel-grid">
+    <label>Rule<select value={rule} onChange={e => setRule(e.target.value as typeof rule)}>
+      <option value="threshold">Threshold</option><option value="absolute-deviation">Absolute deviation</option>
+      <option value="percentage-deviation">Percentage deviation</option></select></label>
+    {rule !== "threshold" && <label>Reviewed baseline ({unit})<input type="number" step="any" value={base} required onChange={e => baseline(e.target.value)}/></label>}
+    <label>Comparison<select value={op} onChange={e => comparator(e.target.value as typeof op)}>{["gt","gte","lt","lte"].map(v => <option key={v}>{v}</option>)}</select></label>
+    <label>Threshold ({rule === "percentage-deviation" ? "%" : unit})<input type="number" step="any" value={limit} required onChange={e => threshold(e.target.value)}/></label></div>
+    <BindingSelect title="Optional Insights background binding" choices={destinations} value={destination} change={select}/>
+    {selected && <p>Investigate an opening anomaly using consent {selected.consentIds.join(", ")} · Private selection {selected.selectionRevision}</p>}
+    <button disabled={cmd.busy || !source}>Save monitoring rule</button>{cmd.error && <p role="alert">{cmd.error}</p>}</form>;
+}
+
+function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; valid(): boolean }) {
+  const [run, inspect] = useState("");
+  const permitted = data.readings.some(r => r.observation.executionId === run) || data.handoffs?.some(h => h.executionId === run);
+  const page = useCurrentRead(["scout-execution", props.ws, data.definition.id, String(data.definition.version), run], !!run && !!permitted,
+    signal => props.client.runEvents(props.ws, run, undefined, signal));
+  const { latestAttempt: attempt, latestMeasurement: measure, latestAssessment: assessment } = data;
+  const links = (id: string) => <><button className="quiet" onClick={() => valid() && inspect(id)}>Inspect execution</button>
+    <button className="quiet" onClick={() => valid() && props.trace(id)}>View trace</button></>;
+  return <div className="stack"><article className="card"><h2>Monitoring state</h2><p>Scout v{data.definition.version} · {data.status}</p>
+    <p>{data.versions.at(-1)?.target.resourceId} · {data.versions.at(-1)?.target.region}</p>
+    <p>{data.versions.at(-1)?.metric} · {data.versions.at(-1)?.rule.kind} {data.versions.at(-1)?.rule.comparator} {data.versions.at(-1)?.rule.threshold}</p>
+    <p>Latest attempt · {attempt ? attempt.status + " · " + attempt.completedAt : "No attempts"}</p>
+    <p>Latest assessment · {assessment ? assessment.verdict + " · " + assessment.reason : "Awaiting observation"}</p>
+    <p>Last complete measurement · {measure ? measure.value + " " + measure.unit + " · " + measure.window.end : "Unavailable"}</p>
+    <h3>Observation history</h3>{data.readings.length ? <table><thead><tr><th>Window (UTC)</th><th>Observation</th><th>Assessment</th><th>Execution</th></tr></thead>
+      <tbody>{[...data.readings].reverse().map(({observation:o,assessment:a}) => <tr key={o.id}><td>{o.window.start} – {o.window.end}</td>
+        <td>{o.value ?? "Unavailable"} {o.unit} · {o.samples} samples</td><td>{a.verdict} · {a.reason}</td><td>{links(o.executionId)}</td></tr>)}</tbody></table> : <p>No observations.</p>}</article>
+    <article className="card"><h2>Anomaly episodes</h2>{!data.episodes.length && <p>No episodes.</p>}{data.episodes.map(ep => {
+      const h = data.handoffs?.find(h => h.episodeId === ep.id), intent = data.intents.find(i => i.episodeId === ep.id);
+      return <section key={ep.id}><h3>{ep.state === "open" ? "Open episode" : "Recovered episode"}</h3>
+        <p>{ep.firstDetectedAt} · {ep.anomalousCount} anomalous observations</p>{intent && <p>Notification intent · {intent.status}</p>}
+        <p>Lambda Insights · {h?.state ?? "unavailable"} {h?.executionStatus}</p>{h?.executionId && links(h.executionId)}</section>;
+    })}</article>
+    <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id}><summary>
+      {r.cadence === "daily" ? "Daily" : "Weekly"} · {r.interval.start.slice(0,10)} · {r.complete ? "Complete" : "Partial"}</summary>
+      <p>{r.scheduled ? "Scheduled report · " : ""}{r.interval.start} – {r.interval.end} · UTC · {r.target.resourceId}</p><p>{r.metric} · {r.unit} · {r.eligible} {r.eligible === 1 ? "observation" : "observations"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>
+      <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · {r.expected} intervals due · {r.missing} missing · {r.skipped} skipped</p>
+      <p>Measured min {r.minimum ?? "unavailable"} · max {r.maximum ?? "unavailable"} · period total {r.total ?? "unavailable"}</p>
+      <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p></details>)}</article>
+    {permitted && page.data?.run.id === run && <RunInspector key={run} client={props.client} ws={props.ws} mode={props.mode} initial={page.data.run}/>}
+  </div>;
+}
+
+export default function Scouts(props: Props) {
+  const { client, ws } = props, [id, select] = useState(""), [replace, edit] = useState(false);
+  const list = useCurrentRead(["scout-triggers", ws], true, signal => client.listTriggers(ws,signal));
+  const row = list.data?.find(r => r.id === id);
+  const options = useCurrentRead(["scout-options", ws, id, String(row?.version), String(row?.generation)], true, signal => client.getTriggerOptions(ws, signal));
+  const observed = useCurrentRead(["scout-state", ws, id, String(row?.generation), String(row?.version), String(row?.input && row.scoutVersion)],
+    !!row?.input?.monitoring && !!row.scoutVersion, signal => client.inspectScout(ws, id, signal, "current"));
+  const refresh = (created?: string) => { if (created) select(created); void list.refetch(); if (row?.input && row.scoutVersion) void observed.refetch(); };
+  const command = useCommand(refresh);
+  const valid = () => list.isCurrent() && options.isCurrent();
+  return <section className="stack"><h1>Lambda Scouts</h1>
+    {props.mode === "mock" && <p className="notice">Browser mock · Native Lambda monitoring evidence is unavailable.</p>}
+    <section className="card"><h2>Monitoring schedules</h2><select aria-label="Monitoring schedule" value={id} onChange={e => { select(e.target.value); edit(false); }}>
+      <option value="">New schedule</option>{list.data?.filter(r => r.input === null || r.input.monitoring).map(r => <option key={r.id} value={r.id}>
+      {r.input ? r.input.monitoring?.signal + " · " + scheduleLabel(r.input.schedule) : "Access withdrawn"} · {r.id}</option>)}</select>
+    {row && <><p>Trigger v{row.version} · {row.status} {row.reason}</p>{row.input && <p>{row.input.agentProfileVersionId} · {row.nextDue ?? "No next occurrence"}</p>}
+      {(["pause","resume","cancel"] as const).filter(a => a === "pause" ? row.status === "active" : a === "resume" ?
+        !!row.input && ["paused","blocked"].includes(row.status) : !["cancelled","completed"].includes(row.status)).map(action =>
+        <button className="quiet" key={action} disabled={command.busy} onClick={() => list.isCurrent() && void command.submit(signal =>
+          client.changeTriggerLifecycle(ws,id,{ action, expectedRevision:row.revision, generation:row.generation },signal))}>{action}</button>)}
+      {!["completed","cancelled"].includes(row.status) && <button className="quiet" onClick={() => list.isCurrent() && edit(!replace)}>Review replacement schedule</button>}</>}
+    {command.error && <p role="alert">{command.error}</p>}</section>
+    {(!id || (row && replace)) && <ScheduleForm key={id + "/" + row?.version} client={client} ws={ws} row={row}
+      options={options.data ?? {generation:0,choices:[]}} valid={valid} saved={refresh}/>}
+    {row?.input?.monitoring && options.data && ["active","paused","blocked"].includes(row.status) && <RuleForm key={id + "/" + row.version + "/" + row.scoutVersion}
+      client={client} ws={ws} row={row} options={options.data} valid={() => valid() && (!row.scoutConfigured || observed.isCurrent())} saved={refresh}/>}
+    {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&
+      <MonitoringState key={id + "/" + row.scoutVersion} {...props} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
+    {(list.error || options.error || (row?.input && row.scoutVersion && observed.error)) ? <p role="status">Current Scout access unavailable.</p> : null}
+  </section>;
+}
