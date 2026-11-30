@@ -189,7 +189,11 @@ export default function AgentEvals({
                 seed={seed}
                 runs={runs.data ?? []}
                 visible={!!data.data && !!runs.data && (!editor.id || seed?.version === editor.version)}
-                current={() => data.isCurrent() && runs.isCurrent()}
+                current={() =>
+                  data.isCurrent() &&
+                  runs.isCurrent() &&
+                  (!editor.id || (seed?.id === editor.id && seed.version === editor.version))
+                }
                 conflict={conflict}
                 saved={(id) => {
                   edit(null);

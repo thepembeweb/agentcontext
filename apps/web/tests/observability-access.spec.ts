@@ -36,13 +36,16 @@ for (const change of ["deadline", "selection", "workspace", "identity", "generat
             subjectId: "user-daniel",
             resourceType: "tool",
             resourceId: "lambda-list",
-            actions: ["tool:read"],
+            actions: ["tool:read", "tool:execute"],
             effect: "deny",
             expiresAt: null
           }
         });
         expect(denied.status()).toBe(201);
         grant = (await denied.json()).data.id;
+        const executionId = await page.getByLabel("Execution", { exact: true }).inputValue();
+        const trace = await page.request.get(base + "/agent-executions/" + executionId + "/trace");
+        expect(trace.status()).toBe(404);
         await expect.poll(() => page.evaluate(() => window.protectedReads.state("old").aborted)).toBe(true);
         await expect(page.getByText(/Original execution · succeeded/)).toBeVisible();
       }

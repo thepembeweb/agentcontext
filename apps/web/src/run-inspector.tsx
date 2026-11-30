@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@agentcontext/api-client";
 import type { RunPage, RunSummary } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
+import { ExecutionAccounting } from "./execution-accounting";
 import { RunResult, citations, citationKey } from "./run-result";
 import { useCurrentRead } from "./current-connector-read";
 import { AgentEvaluationPanel } from "./agent-evaluation";
@@ -257,11 +258,7 @@ export function RunInspector({
           {run.startedAt && run.completedAt && (
             <p>Execution duration · {Date.parse(run.completedAt) - Date.parse(run.startedAt)} ms</p>
           )}
-          <p>
-            Simulated accounting · Tokens consumed {run.budget.tokens.consumed ?? "unavailable"} · Reserved{" "}
-            {run.budget.tokens.reserved ?? "unavailable"} · Available {run.budget.tokens.available ?? "unavailable"} · Cost
-            consumed {run.budget.costUsdMicros.consumed ?? "unavailable"} USD microdollars
-          </p>
+          <ExecutionAccounting budget={run.budget} />
           {observations ? <p aria-label="Correlated observations">
             Retained observations · {observations.completeness} · {observations.retainedCounts.modelCalls} logical model calls ·{" "}
             {observations.retainedCounts.modelEntries} model provider entries · {observations.retainedCounts.invocations} logical tool invocations ·{" "}

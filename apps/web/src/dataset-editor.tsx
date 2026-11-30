@@ -7,7 +7,6 @@ import {
   Choice,
   RuleEditor,
   emptyTool,
-  toolKey,
   type DatasetCase,
   type DatasetInput,
   type ToolRef
@@ -46,6 +45,13 @@ function clearAnchor(c: DraftCase, id: string): DraftCase {
 const uniqueSources = (sources: CitationPointer[]) => [
   ...new Map(sources.map((s) => [pointerKey(s), s])).values()
 ];
+function caseCitations(
+  expected: CitationPointer[],
+  anchor: Awaited<ReturnType<typeof anchorEvidence>> | null | undefined
+) {
+  if (!anchor) return [];
+  return uniqueSources([...expected, ...anchor.citations].filter((p) => permits(anchor.scopes, p)));
+}
 async function readBindings(
   client: AgentContextApiClient,
   ws: string,
@@ -81,16 +87,17 @@ function validCase(c: DraftCase, bindings: Awaited<ReturnType<typeof readBinding
       withdrawn: true,
       referenceAnswer: current.referenceOrigin === "published-source" ? null : current.referenceAnswer
     };
-  const citations = [...sources, ...(anchor?.citations ?? [])];
-  const validTool = (t: ToolRef) => !t.id || bindings.tools.some((v) => toolKey(v) === toolKey(t));
+  const citations = caseCitations(sources, anchor);
+  const validTool = (t: ToolRef) => !t.id || bindings.tools.some((v) => v.id === t.id && v.version === t.version);
   const assertions = current.assertions.map((a) => {
     const r = a.rule;
     if (
       r.kind === "citation" &&
       r.revisionId &&
-      !citations.some(
-        (p) => p.revisionId === r.revisionId && (!r.source || pointerKey(r.source) === pointerKey(p))
-      )
+      ((r.source && !bindings.exact.get(pointerKey(r.source))) ||
+        !citations.some(
+          (p) => p.revisionId === r.revisionId && (!r.source || pointerKey(r.source) === pointerKey(p))
+        ))
     ) {
       return { ...a, rule: { kind: "citation" as const, revisionId: "" } };
     }
@@ -100,6 +107,24 @@ function validCase(c: DraftCase, bindings: Awaited<ReturnType<typeof readBinding
     return a;
   });
   return assertions.some((a, i) => a !== current.assertions[i]) ? { ...current, assertions } : current;
+}
+
+export function checkedDatasetInput(draft: Draft, bindings: Awaited<ReturnType<typeof readBindings>> | undefined) {
+  if (!bindings || draft.cases.some((c) => c.withdrawn)) return null;
+  const parsed = AgentDatasetInputDto.safeParse({
+    ...draft,
+    cases: draft.cases.map(({ withdrawn: _, referenceOrigin, ...row }) =>
+      row.referenceAnswer && referenceOrigin ? { ...row, referenceOrigin } : row
+    )
+  });
+  if (!parsed.success) return null;
+  // Reconciliation returns the same case only when every protected selection is still eligible.
+  // A submit must reject a changed case, never post the reconciled replacement.
+  return parsed.data.cases.every(
+    (c) => bindings.anchors.get(c.referenceExecutionId) && validCase(c, bindings) === c
+  )
+    ? parsed.data
+    : null;
 }
 
 export function DatasetEditor({
@@ -130,7 +155,12 @@ export function DatasetEditor({
   const action = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => action.current?.abort(), []);
   const anchors = runs.filter((r) => draft.cases.some((c) => c.referenceExecutionId === r.id));
-  const pointers = uniqueSources(draft.cases.flatMap((c) => c.expectedSources ?? []));
+  const pointers = uniqueSources(
+    draft.cases.flatMap((c) => [
+      ...(c.expectedSources ?? []),
+      ...c.assertions.flatMap(({ rule }) => (rule.kind === "citation" && rule.source ? [rule.source] : []))
+    ])
+  );
   const bindings = useCurrentRead(
     [
       "dataset-bindings",
@@ -154,17 +184,18 @@ export function DatasetEditor({
   }
   const c = draft.cases[active]!;
   const anchor = bindings.data?.anchors.get(c.referenceExecutionId);
-  const parsed = AgentDatasetInputDto.safeParse({
-    ...draft,
-    cases: draft.cases.map(({ withdrawn: _, referenceOrigin, ...row }) =>
-      row.referenceAnswer && referenceOrigin ? { ...row, referenceOrigin } : row
-    )
-  });
-  const valid =
-    parsed.success &&
-    !draft.cases.some((row) => row.withdrawn || !bindings.data?.anchors.get(row.referenceExecutionId));
+  const searchContext = visible && anchor ? JSON.stringify([c.id, c.referenceExecutionId, anchor.scopes]) : null;
+  const activeSearch = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeSearch.current = searchContext;
+    return () => {
+      activeSearch.current = null;
+    };
+  }, [searchContext]);
   async function save() {
-    if (action.current || !valid || !parsed.success || !bindings.isCurrent() || !current()) return;
+    if (action.current || !visible) return;
+    const input = checkedDatasetInput(draft, bindings.data);
+    if (!input || !current() || !bindings.isCurrent()) return;
     const request = new AbortController();
     action.current = request;
     setBusy(true);
@@ -174,10 +205,10 @@ export function DatasetEditor({
         ? await client.createAgentDatasetVersion(
             ws,
             seed.id,
-            { ...parsed.data, expectedVersion: seed.version },
+            { ...input, expectedVersion: seed.version },
             request.signal
           )
-        : await client.createAgentDataset(ws, parsed.data, request.signal);
+        : await client.createAgentDataset(ws, input, request.signal);
       if (!request.signal.aborted) saved(row.id);
     } catch (error) {
       if (!request.signal.aborted) {
@@ -192,10 +223,25 @@ export function DatasetEditor({
     }
   }
   if (!visible || !bindings.data) return <p role="status">Checking current dataset and selector access…</p>;
-  const sources = uniqueSources([...(c.expectedSources ?? []), ...(anchor?.citations ?? [])]);
-  const addSource = (p: CitationPointer) => {
-    if (current() && bindings.isCurrent())
-      change({ ...c, withdrawn: false, expectedSources: uniqueSources([...(c.expectedSources ?? []), p]) });
+  const sources = caseCitations(c.expectedSources ?? [], anchor);
+  const addSource = (context: string, p: CitationPointer) => {
+    if (
+      context !== activeSearch.current ||
+      context !== searchContext ||
+      !anchor ||
+      !current() ||
+      !bindings.isCurrent() ||
+      !permits(anchor.scopes, p)
+    )
+      return;
+    set((prev) => ({
+      ...prev,
+      cases: prev.cases.map((row) =>
+        row.id === c.id && row.referenceExecutionId === c.referenceExecutionId
+          ? { ...row, withdrawn: false, expectedSources: uniqueSources([...(row.expectedSources ?? []), p]) }
+          : row
+      )
+    }));
   };
   return (
     <form
@@ -299,8 +345,14 @@ export function DatasetEditor({
           }
         />
       </label>
-      {anchor && (
-        <SourceSearch key={c.id + c.referenceExecutionId} client={client} scopes={anchor.scopes} add={addSource} />
+      {anchor && searchContext && (
+        <SourceSearch
+          key={searchContext}
+          context={searchContext}
+          client={client}
+          scopes={anchor.scopes}
+          add={addSource}
+        />
       )}
       {!!c.expectedSources?.length && (
         <ul aria-label="Expected sources">
@@ -383,7 +435,7 @@ export function DatasetEditor({
         Add assertion
       </button>
       {notice && <p role="alert">{notice}</p>}
-      <button disabled={!valid || busy}>Save immutable version</button>
+      <button disabled={!checkedDatasetInput(draft, bindings.data) || busy}>Save immutable version</button>
     </form>
   );
 }

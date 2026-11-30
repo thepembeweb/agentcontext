@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { RunSummary, TracePage } from "@agentcontext/contracts";
 import { useCurrentRead } from "./current-connector-read";
+import { ExecutionAccounting } from "./execution-accounting";
 import {
   ApprovalEvidence,
   AuditEvidence,
@@ -341,10 +342,8 @@ export default function TraceExplorer({
                 Original execution · {run.status} · {run.id}
                 {run.failureCode && " · " + run.failureCode}
               </p>
-              <p>
-                Profile v{run.profileVersion} · Tokens consumed {run.budget.tokens.consumed ?? "unavailable"} ·
-                Cost {run.budget.costUsdMicros.consumed ?? "unavailable"} USD micros
-              </p>
+              <p>Profile v{run.profileVersion}</p>
+              <ExecutionAccounting budget={run.budget} />
             </>
           )}
         </article>

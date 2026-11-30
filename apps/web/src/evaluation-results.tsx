@@ -7,6 +7,15 @@ import type { Dataset } from "./dataset-evidence";
 type Evaluation = Awaited<ReturnType<AgentContextApiClient["getAgentEvaluation"]>>;
 type Comparison = Awaited<ReturnType<AgentContextApiClient["compareAgentEvaluations"]>>;
 
+export function CapturedEvaluationMeasures({ measures }: { measures: Evaluation["window"]["measures"] }) {
+  return (
+    <section aria-label="Captured evaluation measures">
+      <h4>Captured evaluation measures</h4>
+      <EvidenceFields values={measures} />
+    </section>
+  );
+}
+
 export function EvaluationResult({
   client,
   ws,
@@ -138,10 +147,10 @@ export function EvaluationResult({
         </div>
       </div>
       <details>
-        <summary>Authoritative measures and evaluation identities</summary>
+        <summary>Captured evaluation measures and identities</summary>
+        <CapturedEvaluationMeasures measures={w.measures} />
         <EvidenceFields
           values={{
-            ...w.measures,
             datasetId: result.datasetId,
             caseId: result.caseId,
             caseDigest: result.caseDigest,

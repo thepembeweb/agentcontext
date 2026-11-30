@@ -72,38 +72,39 @@ export async function anchorEvidence(
 }
 export function SourceSearch({
   client,
+  context,
   scopes,
   add
-}: Pick<WorkspaceClient, "client"> & { scopes: Scope[]; add: (p: CitationPointer) => void }) {
+}: Pick<WorkspaceClient, "client"> & {
+  context: string;
+  scopes: Scope[];
+  add: (context: string, p: CitationPointer) => void;
+}) {
   const [text, setText] = useState(""),
     [query, search] = useState("");
-  const hits = useCurrentRead(
-    ["golden-sources", JSON.stringify(scopes), query],
-    !!query && !!scopes.length,
-    async (signal) => {
-      const lists = await Promise.all(
-        [...new Set(scopes.map((s) => s.workspaceId))].map(async (ws) => {
-          const selected = scopes.filter((s) => s.workspaceId === ws);
-          const result = await client.searchKnowledge(
-            ws,
-            {
-              query,
-              strategy: "lexical",
-              topK: 20,
-              ...(selected.every((s) => s.type === "collection") && {
-                collectionIds: selected.map((s) => s.collectionId)
-              })
-            },
-            signal
-          );
-          return result.data
-            .filter((h) => permits(selected, h.citation))
-            .map((h) => ({ title: h.title, pointer: CitationPointerDto.strip().parse(h.citation) }));
-        })
-      );
-      return lists.flat();
-    }
-  );
+  const hits = useCurrentRead(["golden-sources", context, query], !!query && !!scopes.length, async (signal) => {
+    const lists = await Promise.all(
+      [...new Set(scopes.map((s) => s.workspaceId))].map(async (ws) => {
+        const selected = scopes.filter((s) => s.workspaceId === ws);
+        const result = await client.searchKnowledge(
+          ws,
+          {
+            query,
+            strategy: "lexical",
+            topK: 20,
+            ...(selected.every((s) => s.type === "collection") && {
+              collectionIds: selected.map((s) => s.collectionId)
+            })
+          },
+          signal
+        );
+        return result.data
+          .filter((h) => permits(selected, h.citation))
+          .map((h) => ({ title: h.title, pointer: CitationPointerDto.strip().parse(h.citation) }));
+      })
+    );
+    return lists.flat();
+  });
   return (
     <fieldset>
       <legend>Find an expected published source</legend>
@@ -136,7 +137,7 @@ export function SourceSearch({
                   type="button"
                   className="quiet"
                   onClick={() => {
-                    if (hits.isCurrent()) add(h.pointer);
+                    if (hits.isCurrent()) add(context, h.pointer);
                   }}
                 >
                   Select source
