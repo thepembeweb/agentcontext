@@ -15,6 +15,17 @@ async function result(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("versioned Lambda Insights investigation", () => {
+  it("discloses native duration evidence to the requesting editor and withholds that execution from the workspace owner", async () => {
+    const f = await fixture({ investigation: { question, incident, baseline }, principal: "user-alex", normalEntry: true });
+    const membership = await f.state.identity.memberships.findByWorkspaceAndUser(workspace, f.actor.principalId);
+    expect(membership?.role).toBe("editor");
+    const report = await result(f);
+    expect(report.executionId).toBe(f.record.id);
+    expect(report.charts.map(chart => chart.window)).toEqual([incident, baseline]);
+    expect(report.evidence.some(row => row.tool.id === "lambda-metrics")).toBe(true);
+    await expect(f.state.executionService.getResult(owner, workspace, f.record.id)).rejects.toThrow();
+  });
+
   it("executes the normal simulated graph, grounds a duration comparison, initialization hypothesis, charts and exact runbook citations", async () => {
     const f = await fixture({ investigation: { question, incident, baseline }, normalEntry: true });
     const r = await result(f);

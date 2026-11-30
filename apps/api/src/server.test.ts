@@ -538,13 +538,20 @@ for (const mode of ["mock", "simulated"] as const) {
         await check("createAgentDatasetVersion", 201, { ...member, datasetId, body: JSON.stringify({ ...dataset, expectedVersion: 1 }) });
         await check("listAgentDatasetVersions", 200, { ...member, datasetId });
         const submission = { datasetId, datasetVersion: 1, caseId: "case", executionId: run.id, idempotencyKey: "http" };
+        expect(await check("submitAgentEvaluation", 403, { cookie: member.cookie, body: JSON.stringify(submission) }))
+          .toMatchObject({ code: "FORBIDDEN" });
         const evaluated = apiContract.submitAgentEvaluation.responses[201].parse(await check("submitAgentEvaluation", 201,
           { ...member, body: JSON.stringify(submission) })).data;
+        expect(await check("submitAgentEvaluation", 201, { ...member, body: JSON.stringify(submission) })).toEqual({ data: evaluated });
+        expect(await check("submitAgentEvaluation", 409, { ...member, body: JSON.stringify({ ...submission, datasetVersion: 2 }) }))
+          .toMatchObject({ code: "CONFLICT" });
         expect(evaluated).toMatchObject({ verdict: "pass", window: { mode: mode === "mock" ? "browser-replay" : "simulated-graph" } });
         await check("listAgentEvaluations", 200, member);
         await check("getAgentEvaluation", 200, { ...member, executionId: evaluated.id });
         await check("getAgentEvaluation", 401, { executionId: evaluated.id });
         const compare = { ...member, executionId: evaluated.id, datasetId: evaluated.id };
+        await check("compareAgentEvaluations", 403, { ...compare, ...other });
+        await check("compareAgentEvaluations", 404, { ...compare, datasetId: "missing" });
         expect(await check("compareAgentEvaluations", 200, compare)).toMatchObject({ data: { mode: "repeatability", compatible: true, changes: [] } });
         expect(await check("compareAgentEvaluations", 200, { ...compare, query: "?mode=candidate" })).toMatchObject({ data: { mode: "candidate", compatible: true } });
         await check("compareAgentEvaluations", 400, { ...compare, query: "?mode=other" });
