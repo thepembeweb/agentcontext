@@ -137,6 +137,10 @@ export default function Scouts(props: Props) {
   const refresh = (created?: string) => { if (created) select(created); void list.refetch(); if (row?.input && row.scoutVersion) void observed.refetch(); };
   const command = useCommand(refresh);
   const valid = () => list.isCurrent() && options.isCurrent();
+  const ruleForm = row?.input?.monitoring && options.data && ["active","paused","blocked"].includes(row.status)
+    ? <RuleForm key={id + "/" + row.version + "/" + row.scoutVersion} client={client} ws={ws} row={row} options={options.data}
+        valid={() => valid() && (!row.scoutConfigured || observed.isCurrent())} saved={refresh}/>
+    : null;
   return <section className="stack"><h1>Lambda Scouts</h1>
     {props.mode === "mock" && <p className="notice">Browser mock · Native Lambda monitoring evidence is unavailable.</p>}
     <section className="card"><h2>Monitoring schedules</h2><select aria-label="Monitoring schedule" value={id} onChange={e => { select(e.target.value); edit(false); }}>
@@ -151,8 +155,8 @@ export default function Scouts(props: Props) {
     {command.error && <p role="alert">{command.error}</p>}</section>
     {(!id || (row && replace)) && <ScheduleForm key={id + "/" + row?.version} client={client} ws={ws} row={row}
       options={options.data ?? {generation:0,choices:[]}} valid={valid} saved={refresh}/>}
-    {row?.input?.monitoring && options.data && ["active","paused","blocked"].includes(row.status) && <RuleForm key={id + "/" + row.version + "/" + row.scoutVersion}
-      client={client} ws={ws} row={row} options={options.data} valid={() => valid() && (!row.scoutConfigured || observed.isCurrent())} saved={refresh}/>}
+    {ruleForm && (row?.input && row.scoutConfigured
+      ? <details key={id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
     {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&
       <MonitoringState key={id + "/" + row.scoutVersion} {...props} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
     {(list.error || options.error || (row?.input && row.scoutVersion && observed.error)) ? <p role="status">Current Scout access unavailable.</p> : null}

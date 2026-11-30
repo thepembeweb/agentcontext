@@ -55,11 +55,11 @@ export function investigationWindows(input: WindowInput, anchor: string, compare
   return { valid: true as const, requestedTimeframe, incident, baseline, periodSeconds };
 }
 
-export function investigationMessages(input: WindowInput, observedAt: string, limits: RequestedExecutionLimits): { role: "system" | "user"; text: string }[] {
+export function investigationMessages(input: WindowInput, observedAt: string, limits: RequestedExecutionLimits, incidentOnly = false): { role: "system" | "user"; text: string }[] {
   const { question, ...scope } = input;
   const objective = investigationObjective(question);
   const observation = investigationWindows(input, observedAt, objective === "duration");
-  return [{ role: "system", text: JSON.stringify({ scope, observedAt, objective, observation,
+  return [{ role: "system", text: JSON.stringify({ scope, observedAt, objective, observation, ...(incidentOnly && { incidentOnly }),
     maxTools: limits.maxToolInvocations, maxSteps: limits.maxSteps }) },
   { role: "user", text: question }];
 }

@@ -1,6 +1,6 @@
 import { LambdaMonitoringInputDto, LambdaMonitoringResultDto } from "@agentcontext/contracts/lambda-scout";
 import { LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
-import { lambdaScoutTool, lambdaSignal, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
+import { isScoutInvestigation, lambdaScoutTool, lambdaSignal, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
 import { JiraTaskRequestDto, JiraTaskAckDto, JiraToolResultDto } from "@agentcontext/contracts/jira-write";
 import { isJiraCreate, jiraTaskAckSchema } from "@agentcontext/domain";
 import { KnowledgeDecisionDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
@@ -67,7 +67,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
     messages.push(...knowledgeMessages(input,run.execution.effectiveLimits));
   } else if (graph.kind === "investigation") {
     const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
-    messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits));
+    messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits,isScoutInvestigation(run.execution)));
   } else if (graph.kind !== "monitoring") messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const tools: VersionedReference[] = [];

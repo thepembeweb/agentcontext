@@ -1,7 +1,7 @@
 import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
 import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
-import { lambdaSignal, canonicalJson as canonicalScoutJson } from "@agentcontext/domain";
+import { isScoutInvestigation, lambdaSignal, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
@@ -373,7 +373,7 @@ async function buildState(
     } else if (graph.id === "graph-investigator" && graph.version === 2) {
       const parsed = InvestigationInputDto.safeParse(input);
       if (!parsed.success) return null;
-      text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits)[0]!.text);
+      text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits, isScoutInvestigation(e))[0]!.text);
     }
     return text;
   }
@@ -426,7 +426,7 @@ async function buildState(
       if (graph.id === "graph-scout" && graph.version === 2) {
         const entries = protectedResults.consumed(execution), projected = lambdaScoutEvidence(value, execution, entries);
         const stored = LambdaMonitoringInputDto.safeParse(input);
-        return !!projected && stored.success && canonicalScoutJson(projected.input) === canonicalScoutJson(stored.data) &&
+        return !!projected && stored.success && canonicalJson(projected.input) === canonicalJson(stored.data) &&
           entries.every(({ invocationId, result }) => linked(invocationId, result.attemptId, result.argumentHash));
       }
       if (graph.id !== "graph-investigator" || graph.version !== 2) return false;
@@ -688,7 +688,7 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const scouts: ScoutService = new ScoutService({ repo: scoutRepository,
+  const scouts: ScoutService = new ScoutService({ repo: scoutRepository, wake: () => pump.wake(),
     republish: e => executionQueue.enqueue({ executionId: e.id, simulationGeneration: e.simulationGeneration }),
     triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
     results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,

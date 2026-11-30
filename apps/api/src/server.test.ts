@@ -469,6 +469,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const member=await login("daniel"),reviewer=await login("maya"),viewer=await login("jordan");
       const body=JSON.stringify({agentProfileId:"agent-checkout-follow-up",idempotencyKey:"jira-http",
         jiraTask:{question:"Create a follow-up task for the checkout investigation."}});
+      await check("getMonitoringResult",401);
       await check("getJiraTaskResult",401);
       await check("startAgentRun",403,{cookie:member.cookie,body});
       if(mode==="mock"){
@@ -744,7 +745,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult",
+        "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult","getMonitoringResult",
         "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",

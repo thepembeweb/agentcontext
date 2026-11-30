@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { scoutComparators, scoutLimits, scoutReasons, scoutRuleKinds, triggerStatuses } from "@agentcontext/domain";
 import { TriggerBindingDto, TriggerIdDto } from "./trigger";
+import { ExecutionStatusDto } from "./execution";
 import { VersionedReferenceDto } from "./agent-composition";
 
 const policy = z.object({
@@ -49,5 +50,5 @@ export const ScoutInspectionDto = z.object({ definition, versions: z.array(versi
   episodes: z.array(episode).max(scoutLimits.observations), intents: z.array(intent).max(scoutLimits.observations),
   reports: z.array(LambdaReportDto).max(4).optional(),
   handoffs: z.array(z.object({ episodeId: id, state: z.enum(["unavailable", "blocked", "reserved", "admitted"]),
-    executionId: id.nullable(), executionStatus: z.string().max(32).nullable() }).strict()).max(scoutLimits.observations).optional(),
+    executionId: id.nullable(), executionStatus: ExecutionStatusDto.nullable() }).strict()).max(scoutLimits.observations).optional(),
   investigationIntents: z.array(investigation).max(scoutLimits.observations) }).strict();

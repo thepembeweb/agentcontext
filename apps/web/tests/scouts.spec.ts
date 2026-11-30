@@ -11,10 +11,20 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
     await logout(page); await login(page,"olivia");
     const access = await grantCheckout(page,"user-daniel");
     const target = access.targets.find(t => t.capability === "cloudwatch:metrics" && t.providerResourceId.endsWith(":checkout"))!;
-    const grant = await request(page,governance + "/grants",{ expectedRevision:access.revision, principalId:"user-daniel",
-      authorisation:{ kind:"background-consent", agentProfileId:"agent-lambda-scout", agentProfileVersionId:"agent-lambda-scout-v2", selectionRevision:0, delegationId:null },
-      expiresAt:access.observedAt + 86400000, target });
-    expect(grant.status).toBe(201);
+    await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-platform");
+    await navigate(page,"AWS connectors");
+    await page.getByRole("button",{name:"Synthetic checkout AWS",exact:true}).click();
+    await page.getByText("Connector access and background consent",{exact:true}).click();
+    await page.getByText("Grant Lambda background consent",{exact:true}).click();
+    await page.getByLabel("Background profile").selectOption("agent-lambda-scout");
+    await page.getByLabel("Executing principal ID").fill("user-daniel");
+    await page.getByLabel("private selection revision",{exact:false}).fill("0");
+    await page.getByLabel("Exact Lambda resource and capability").selectOption({label:
+      target.providerResourceId + " · " + target.region + " · " + target.capability});
+    await page.getByLabel("Consent expires at (UTC)").fill(new Date(access.observedAt + 86400000).toISOString().slice(0,16));
+    const grant = page.waitForResponse(r => r.url().endsWith("/governance/grants") && r.request().method() === "POST");
+    await page.getByRole("button",{name:"Grant exact background consent"}).click();
+    expect((await grant).status()).toBe(201);
     await logout(page); await login(page,"daniel"); await navigate(page,"Scouts");
     await page.getByLabel("Scout background binding").selectOption({index:1});
     await page.getByLabel("Monitoring interval").selectOption("once");

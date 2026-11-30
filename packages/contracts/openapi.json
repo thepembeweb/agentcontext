@@ -1691,7 +1691,15 @@
                               },
                               "executionStatus": {
                                 "type": "string",
-                                "maxLength": 32,
+                                "enum": [
+                                  "queued",
+                                  "running",
+                                  "waiting-human",
+                                  "waiting-tool",
+                                  "succeeded",
+                                  "failed",
+                                  "cancelled"
+                                ],
                                 "nullable": true
                               }
                             },
@@ -2471,9 +2479,6 @@
                                           "periodSeconds"
                                         ],
                                         "additionalProperties": false
-                                      },
-                                      "investigation": {
-                                        "readOnly": true
                                       }
                                     },
                                     "required": [
@@ -2620,9 +2625,6 @@
                                           "question"
                                         ],
                                         "additionalProperties": false
-                                      },
-                                      "monitoring": {
-                                        "readOnly": true
                                       }
                                     },
                                     "required": [
@@ -3272,9 +3274,6 @@
                               "periodSeconds"
                             ],
                             "additionalProperties": false
-                          },
-                          "investigation": {
-                            "readOnly": true
                           }
                         },
                         "required": [
@@ -3421,9 +3420,6 @@
                               "question"
                             ],
                             "additionalProperties": false
-                          },
-                          "monitoring": {
-                            "readOnly": true
                           }
                         },
                         "required": [
@@ -3700,9 +3696,6 @@
                                     "periodSeconds"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "investigation": {
-                                  "readOnly": true
                                 }
                               },
                               "required": [
@@ -3849,9 +3842,6 @@
                                     "question"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "monitoring": {
-                                  "readOnly": true
                                 }
                               },
                               "required": [
@@ -4983,9 +4973,6 @@
                                         "periodSeconds"
                                       ],
                                       "additionalProperties": false
-                                    },
-                                    "investigation": {
-                                      "readOnly": true
                                     }
                                   },
                                   "required": [
@@ -5132,9 +5119,6 @@
                                         "question"
                                       ],
                                       "additionalProperties": false
-                                    },
-                                    "monitoring": {
-                                      "readOnly": true
                                     }
                                   },
                                   "required": [
@@ -5799,9 +5783,6 @@
                               "periodSeconds"
                             ],
                             "additionalProperties": false
-                          },
-                          "investigation": {
-                            "readOnly": true
                           }
                         },
                         "required": [
@@ -5948,9 +5929,6 @@
                               "question"
                             ],
                             "additionalProperties": false
-                          },
-                          "monitoring": {
-                            "readOnly": true
                           }
                         },
                         "required": [

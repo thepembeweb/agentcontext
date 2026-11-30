@@ -27,12 +27,13 @@ export function lambdaReports(context: Context) {
 function lambdaReport(c: Context, cadence: "daily" | "weekly", start: number, end: number) {
   const cutoff = Math.min(c.now, end);
   const inPeriod = (utc: string) => Date.parse(utc) > start && Date.parse(utc) <= cutoff;
+  const eventInPeriod = (utc: string) => Date.parse(utc) >= start && Date.parse(utc) < end && Date.parse(utc) <= cutoff;
   const rows = c.readings.filter(r => inPeriod(r.observation.window.end));
   const measured = rows.map(r => r.observation).filter(o => o.complete && o.value !== null);
   const values = measured.map(o => o.value!);
   const due = new Set(rows.map(r => Date.parse(r.observation.window.end)));
   let missing = 0, expected = 0;
-  for (let at = nextTriggerDue(c.schedule, start, c.anchor); at && Date.parse(at) <= cutoff;
+  for (let at = nextTriggerDue(c.schedule, Math.max(start, c.anchor - 1), c.anchor); at && Date.parse(at) <= cutoff;
        at = nextTriggerDue(c.schedule, Date.parse(at), c.anchor)) {
     expected++;
     if (!due.has(Date.parse(at))) missing++;
@@ -45,9 +46,10 @@ function lambdaReport(c: Context, cadence: "daily" | "weekly", start: number, en
     covered += Math.max(0, to - Math.max(from, previousEnd));
     previousEnd = Math.max(to, previousEnd);
   }
-  const opened = c.episodes.filter(ep => inPeriod(ep.firstDetectedAt));
-  const recovered = c.episodes.filter(ep => ep.closedAt && inPeriod(ep.closedAt));
-  const ongoing = c.episodes.filter(ep => Date.parse(ep.firstDetectedAt) <= cutoff && (!ep.closedAt || Date.parse(ep.closedAt) > cutoff));
+  const opened = c.episodes.filter(ep => eventInPeriod(ep.firstDetectedAt));
+  const recovered = c.episodes.filter(ep => ep.closedAt && eventInPeriod(ep.closedAt));
+  const asOf = cutoff === end ? end - 1 : cutoff;
+  const ongoing = c.episodes.filter(ep => Date.parse(ep.firstDetectedAt) <= asOf && (!ep.closedAt || Date.parse(ep.closedAt) > asOf));
   const relevant = new Set([...opened, ...recovered, ...ongoing].map(e => e.id));
   const indeterminate = rows.filter(r => r.assessment.verdict === "indeterminate").length;
   const complete = cutoff === end && covered === end - start && !missing && !skipped && !indeterminate;

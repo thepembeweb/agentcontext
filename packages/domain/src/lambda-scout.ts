@@ -26,3 +26,7 @@ export function validLambdaMonitoring(m: LambdaMonitoring) {
     Number.isInteger(m.lookbackMinutes) && m.lookbackMinutes > 0 && m.lookbackMinutes <= maxLambdaWindowMinutes &&
     Number.isInteger(points) && points <= maxLambdaDatapoints;
 }
+
+export function isScoutInvestigation(e: Pick<import("./execution").ExecutionRecord, "id" | "trigger">) {
+  return !!e.trigger && /^insights-[a-f0-9]{64}$/u.test(e.id);
+}
