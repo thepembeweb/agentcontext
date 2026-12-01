@@ -1,4 +1,5 @@
 import { ConnectorRestrictions } from "./connector-restrictions";
+import { ModeMigration } from "./mode-migration";
 import { governancePages } from "./governance-access";
 import { useCurrentRead } from "./current-connector-read";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -296,12 +297,13 @@ function WorkspaceSettings({ client, workspace }: { client: AgentContextApiClien
       <label>Connector access mode<select value={requestedMode ?? workspace.connectorAccessMode} disabled={!canUpdate}
         onChange={(event) => setRequestedMode(CreateWorkspaceInput.shape.connectorAccessMode.unwrap().parse(event.target.value))}>
         <option value="managed">Managed</option><option value="independent">Independent</option></select></label>
-      <p>Mode changes are blocked while local connectors or managed shares exist.</p>
+      <p>Empty workspaces can change mode here. Use a migration review for configured workspaces.</p>
       <div className="actions">{canUpdate && <button disabled={workspace.status === "archived" || update.isPending}>Save workspace</button>}
         {canArchive && <button type="button" className="secondary" disabled={workspace.status === "archived" || archive.isPending}
           onClick={() => { if (window.confirm(`Archive ${workspace.name}?`)) archive.mutate(); }}>Archive workspace</button>}</div>
       <ErrorMessage error={update.error || archive.error} />
     </form>
+    {canUpdate && workspace.access.permissions.includes("connector:update") && <ModeMigration key={workspace.id} client={client} workspace={workspace}/>}
     {workspace.type === "knowledge" && <form className="stack" onSubmit={(event) => { event.preventDefault(); updatePublication.mutate(); }}>
       <h4>Publication review policy</h4>
       <p>Effective policy: {workspace.access.effectivePublicationPolicy}.</p>

@@ -10,6 +10,8 @@ import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/por
 export type AuditAction =
   | "login" | "logout" | "user:provision" | "user:update" | "password:change" | "password:reset" | "session:revoke"
   | "workspace:create" | "workspace:update" | "workspace:archive" | "organisation:connector-policy:update"
+  | "resource-group:create" | "resource-group:edit" | "resource-group:archive"
+  | "connector-migration:assess" | "connector-migration:commit" | "connector-migration:cancel" | "connector-migration:reject"
   | "organisation:publication-policy:update" | "workspace:publication-policy:update"
   | "publication:submit" | "publication:changes-requested" | "publication:approve" | "publication:approval:invalidate"
   | "publication:publish" | "publication:archive"

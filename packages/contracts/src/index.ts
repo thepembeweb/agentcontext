@@ -70,6 +70,8 @@ import { JiraPolicyScopeDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ToolPo
 import { maxWorkspaceToolPolicies } from "@agentcontext/domain";
 export * from "./aws-connector";
 export * from "./connector-governance";
+export * from "./connector-management";
+import { GroupChangeInput, ResourceLibraryDto, MigrationAssessmentInput, MigrationDecisionInput, MigrationPlanDto } from "./connector-management";
 import { ConnectorGovernanceDto, CreateConnectorGrantInput, ConnectorRevisionInput } from "./connector-governance";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
 
@@ -143,7 +145,20 @@ const knowledgeErrors = {
 };
 
 const governanceResponse = z.object({ data: ConnectorGovernanceDto }).strict();
+const libraryResponse = z.object({ data: ResourceLibraryDto }).strict();
+const migrationResponse = z.object({ data: MigrationPlanDto }).strict();
+const migrationParams = WorkspaceParams.extend({ planId: z.string().min(1).max(128) }).strict();
 const connectorGovernanceContract = c.router({
+  resourceLibrary: { method: "GET", path: "/api/v1/workspaces/:id/resource-groups", pathParams: WorkspaceParams,
+    responses: { 200: libraryResponse, ...knowledgeErrors }, summary: "Discover groups and currently eligible members" },
+  changeResourceGroup: { method: "POST", path: "/api/v1/workspaces/:id/resource-groups", pathParams: WorkspaceParams, body: GroupChangeInput,
+    responses: { 200: libraryResponse, ...knowledgeErrors }, summary: "Create, edit or archive a resource group" },
+  assessMigration: { method: "POST", path: "/api/v1/workspaces/:id/connector-migrations", pathParams: WorkspaceParams, body: MigrationAssessmentInput,
+    responses: { 201: migrationResponse, ...knowledgeErrors }, summary: "Prepare a reviewed connector mode migration" },
+  inspectMigration: { method: "GET", path: "/api/v1/workspaces/:id/connector-migrations/:planId", pathParams: migrationParams,
+    responses: { 200: migrationResponse, ...knowledgeErrors }, summary: "Recover this migration attempt" },
+  decideMigration: { method: "POST", path: "/api/v1/workspaces/:id/connector-migrations/:planId", pathParams: migrationParams, body: MigrationDecisionInput,
+    responses: { 200: migrationResponse, ...knowledgeErrors }, summary: "Confirm or cancel the reviewed migration" },
   inspectConnectorGovernance: { method: "GET", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance", pathParams: ConnectorParams,
     responses: { 200: governanceResponse, ...knowledgeErrors }, summary: "Inspect personal credential access" },
   createConnectorGrant: { method: "POST", path: "/api/v1/workspaces/:id/connectors/:connectorId/governance/grants", pathParams: ConnectorParams, body: CreateConnectorGrantInput,

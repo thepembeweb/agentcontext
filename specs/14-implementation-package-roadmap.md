@@ -50,7 +50,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M5.6 Agent template library](../docs/milestone-5/m5.06-agent-template-library.md) | M4 acceptance | Versioned templates, inputs and predefined tools | Invalid configuration rejected |
 | [M5.7 No-code Agent Builder](../docs/milestone-5/m5.07-no-code-agent-builder.md) | M5.6 | Guided template configuration and test execution | Nontechnical user creates valid scoped agent |
 | [M5.8 AI-assisted skill authoring](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md) | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
-| M5.9 Connector management extensions | M4 acceptance | Optional Resource Groups and controlled mode migration | Groups never grant; failed migration safe |
+| M5.9 Connector management extensions | M4 acceptance and M5.8 | Workspace Resource Groups, exact destination mappings, transactional activation and attributable recovery | [M5.9 acceptance evidence](../docs/milestone-5/m5.09-connector-management-extensions.md) covers filtered scope, rollback, fresh consent and explicit resumption |
 | M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |
 | M5.11 Integrated showcase | M5.1–M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
 
@@ -70,6 +70,12 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.10 Live Atlassian connectors | M6.2,M6.11 secret foundation | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
 | M6.11 Secrets, triggers and artifacts | M6.2,M6.4,M6.5 for triggers | Secrets Manager foundation first; rotation, EventBridge and S3 | No secrets in outputs; scoped scheduling and artifacts |
 | M6.12 Live integration acceptance | M6.1–M6.11 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
+
+### Durable connector mode migration conformance
+
+M6.1 must condition the workspace mode update on the reviewed source mode and exact dependency revisions. Commit connector and share activation, binding and group replacements, mode, audit and terminal receipt atomically. Persist attempt attribution to the initiating organisation, workspace, principal and authenticated session. After an ambiguous acknowledgement or restart, recovering the same attempt must return its durable outcome idempotently. Failure must roll back safely or enter an explicit paused recovery state that prevents mixed-mode operational access.
+
+M6.12 must exercise those guarantees across process crashes, concurrent confirmation and stale distributed workers. Fence workers against the committed configuration generation and invalidate old credential caches before admitting destination work. Verify that executions, approvals, profile and skill versions, knowledge provenance and artifact bytes and digests retain their immutable historical evidence. [M5.9 offline fixtures and limits](../docs/milestone-5/m5.09-connector-management-extensions.md#independent-review-m59-002)
 
 ## M7 — Production Readiness
 

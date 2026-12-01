@@ -2,7 +2,7 @@ import { golden, jira, required } from "./agent-evaluation-fixture";
 import { trace, trajectory } from "./trace-test-fixture";
 import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
 import { afterEach, expect, it, vi } from "vitest";
-import { fixture, latch, owner, workspace } from "./graph-test-fixture";
+import { setFixtureMode, fixture, latch, owner, workspace } from "./graph-test-fixture";
 import { accept, current } from "./approval-test-fixture";
 import { JiraTaskResultDto } from "@agentcontext/contracts/jira-write";
 import { InMemoryToolResults } from "@agentcontext/adapters-mock/execution";
@@ -642,8 +642,7 @@ it.each(["read connector", "other project", "other workspace", "Independent mode
   const f = await start(), [existing] = (await f.state.toolPolicies.list(owner, workspace, current)).data;
   const { name, subject, tool, agentProfileId, approval, effect, status, expiresAt } = existing!;
   if (fault === "Independent mode") {
-    const ws = await f.state.identity.workspaces.findById(workspace);
-    await f.state.workspaces.update(owner, workspace, { name: ws!.name, description: ws!.description, connectorAccessMode: "independent" });
+    await setFixtureMode(f.state,"independent");
   }
   await expect(f.state.toolPolicies.save(owner, fault === "other workspace" ? "workspace-cloud" : workspace,
     {

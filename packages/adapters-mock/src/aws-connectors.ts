@@ -1,11 +1,28 @@
 import { awsTransitions, awsVisibleResources, type AuditEvent, type AwsConfiguration } from "@agentcontext/domain";
-import type { AwsConnectorRepository, AwsWriteFailure, Clock } from "@agentcontext/ports";
+import { writeMigrationEntry } from "./migration-writes";
+import type { MigrationUndo, AwsConnectorRepository, AwsWriteFailure, Clock } from "@agentcontext/ports";
 import type { SyntheticConnectorScope } from "./tool-connectors";
 
 import { observedClock } from "./observed-clock";
 
 export class InMemoryAwsConnectors implements AwsConnectorRepository {
   private version = 0;
+  private readonly migrationLimits = new Map<string, AwsConfiguration["inventory"]>();
+  activateMigration(records: AwsConfiguration[], register: MigrationUndo) {
+    const prior = this.version;
+    register(() => { this.version = prior; });
+    for (const r of records) {
+      if (!this.records.has(r.id) && r.ownership.type === "workspace") {
+        writeMigrationEntry(register,this.migrationLimits,r.id,r.inventory);
+      }
+      for (const s of r.shares) {
+        const history = this.shareRevisions.get(s.id) ?? [];
+        if (history.at(-1)?.revision !== s.revision) writeMigrationEntry(register,this.shareRevisions,s.id,[...history,s]);
+      }
+      writeMigrationEntry(register,this.records,r.id,r);
+      this.version++;
+    }
+  }
   private readonly records = new Map<string, AwsConfiguration>();
   private readonly shareRevisions = new Map<string, AwsConfiguration["shares"]>();
   readonly clock: Clock;
@@ -50,6 +67,12 @@ export class InMemoryAwsConnectors implements AwsConnectorRepository {
   save(record: AwsConfiguration, expected: number, current: (now: number) => boolean, event: AuditEvent,
     deadlineMs?: number): AwsWriteFailure | null {
     const detached = structuredClone(record);
+    const limit = this.migrationLimits.get(record.id);
+    if (limit) detached.inventory = detached.inventory.flatMap(r => {
+      const allowed = limit.find(t => t.providerResourceId === r.providerResourceId && t.region === r.region);
+      const capabilities = r.capabilities.filter(cap => allowed?.capabilities.includes(cap));
+      return capabilities.length ? [{ ...r, capabilities }] : [];
+    });
     return this.audited(event, () => {
       if (!this.generationCurrent()) return "PREVIOUS_GENERATION";
       const previous = this.records.get(detached.id);

@@ -27,6 +27,7 @@ import { governanceOperations } from "./operations/governance";
 import { knowledgeOperations } from "./operations/knowledge";
 import { sourceOperations } from "./operations/sources";
 import { connectorGovernanceOperations } from "./operations/connector-governance";
+import { connectorManagementOperations } from "./operations/connector-management";
 import { awsOperations } from "./operations/aws-connectors";
 import type { AwsConnectorService } from "@agentcontext/application";
 import { ingestionOperations } from "./operations/ingestion";
@@ -78,7 +79,8 @@ export interface TransportDependencies {
   sources: () => Promise<SourceService>;
   investigationContext: () => Promise<{ service: ExecutionService; artifacts: import("@agentcontext/application").ArtifactService; triggers: import("@agentcontext/application").TriggerService; scouts: import("@agentcontext/application").ScoutService; agentEvaluation: import("@agentcontext/application").AgentEvaluationService; approvals: Pick<import("@agentcontext/application").HumanApprovals, "list" | "detail" | "resolve">; toolPolicies: import("@agentcontext/application").ToolPolicyManagement; management: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService; wake():void; processQueued(): Promise<void> }>;
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
-  awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; authentication: AuthenticationService }>;
+  awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; resourceGroups: import("@agentcontext/application").ResourceGroups;
+    migrations: import("@agentcontext/application").ConnectorMigrations; authentication: AuthenticationService }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
   retrieval: () => Promise<RetrievalService>;
@@ -172,6 +174,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...sourceOperations(deps.sources, deps.authentication),
       ...awsOperations(deps),
       ...connectorGovernanceOperations(deps),
+      ...connectorManagementOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;

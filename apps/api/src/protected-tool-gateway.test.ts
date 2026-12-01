@@ -3,7 +3,7 @@ import { metricsScope } from "@agentcontext/demo-runtime/agent-composition";
 import type { SyntheticConnectorScope } from "@agentcontext/adapters-mock/execution";
 import type { ModelJsonObject } from "@agentcontext/domain";
 import type { ToolGateway, ToolGatewayContext } from "@agentcontext/ports/execution";
-import { fixture, latch, owner, workspace } from "./graph-test-fixture";
+import { setFixtureMode, fixture, latch, owner, workspace } from "./graph-test-fixture";
 
 const tool = { id: "lambda-metrics", version: 1 };
 const admin = { ...owner, principalId: "user-olivia" };
@@ -508,8 +508,7 @@ describe("M3.7 compiled graph and protected Tool Gateway", () => {
         if (stage !== "after-admission") return;
         if (point === "organisation policy") await env.state.governance.updateConnectorPolicy(admin, {
           allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
-        else if (point === "workspace mode") await env.state.workspaces.update(owner, workspace, {
-          name: "Platform", description: "", connectorAccessMode: "managed" });
+        else if (point === "workspace mode") await setFixtureMode(env.state,"managed");
         else {
           const id = env.record.compositionSnapshot.connectorBindings[0]!.connectorId;
           env.replaceScope({ ...metricsScope, connection: point === "personal credential" ? "personal" : "synthetic",

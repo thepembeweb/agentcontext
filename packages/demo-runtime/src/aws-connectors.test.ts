@@ -39,7 +39,12 @@ async function fixture() {
   const create = () => service.create(admin, null, settings);
   const verify = (id: string) => service.operate(admin, null, id, { operation: "verify", expectedRevision: store.get(id)!.accessRevision });
   const change = (id: string, operation: string) => service.operate(admin, null, id, { operation, expectedRevision: store.get(id)!.accessRevision });
-  const independent = () => state.workspaces.update(owner, ws, { name: "Independent operations", description: "", connectorAccessMode: "independent" });
+  const independent = async () => {
+    // These adapter tests exercise independent verification with a pre-existing catalogue.
+    const previous = (await state.identity.workspaces.findById(ws))!;
+    const event = state.audit.createEvent({ ...owner, actorId: owner.principalId, workspaceId: ws, action: "workspace:update", resourceType: "workspace", resourceId: ws, outcome: "success" });
+    expect(await state.identity.commitModeMigration({ ...previous, connectorAccessMode: "independent" },event,() => true,() => {})).toBe(true);
+  };
   return { runtime, state, service, provider, store, delays, timers, tick, firstBackoff, secondBackoff, setTime: (time: number) => { now = time; }, create, verify, change, independent, advance: (ms: number) => { now += ms; } };
 }
 

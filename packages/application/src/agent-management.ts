@@ -708,6 +708,11 @@ export class AgentManagementService {
   async detail(actor: RequestActor, ws: string, id: string) {
     return (await this.assessedDetail(actor, ws, id)).result;
   }
+  async migrationAuthority(actor: RequestActor, ws: string, id: string) {
+    const { result, current } = await this.assessedDetail(actor,ws,id);
+    return result.canEdit && result.versions.some(v => v.id === result.profile.currentVersionId && v.configuration) &&
+      result.readiness.compositionValid && result.readiness.connectorReady ? current : null;
+  }
   async executionAdmission(actor: RequestActor, ws: string, id: string) {
     const {result,current} = await this.assessedDetail(actor, ws, id);
     if (!result.effectiveReadiness.ready) throw unavailable();

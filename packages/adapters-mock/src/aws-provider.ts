@@ -1,5 +1,6 @@
 import { awsAccessProfile, awsLambdaId, awsReadCapabilities, awsRoleArn, type AwsCapability, type AwsConfiguration, type AwsRegion } from "@agentcontext/domain";
-import type { AwsConnectionIdentity, AwsRegionalObservation, AwsVerificationProvider, Clock } from "@agentcontext/ports";
+import { writeMigrationEntry } from "./migration-writes";
+import type { MigrationUndo, AwsConnectionIdentity, AwsRegionalObservation, AwsVerificationProvider, Clock } from "@agentcontext/ports";
 
 export const syntheticCheckoutResource = Object.freeze({ id: awsLambdaId("000000000000", "eu-west-1", "checkout"), region: "eu-west-1" as const });
 
@@ -30,14 +31,19 @@ export class SyntheticAwsProvider implements AwsVerificationProvider {
   }
 
   provision(config: AwsConfiguration) {
+    this.prepareInstallation(config)(() => {});
+  }
+  prepareInstallation(config: AwsConfiguration): (register: MigrationUndo) => void {
     const account = this.accounts.find(id => id === config.accountId);
-    if (!account) return;
-    this.installations.set(config.id, { trustedExternalId: config.externalId, identity: {
+    if (!account) return () => {};
+    const identity: AwsConnectionIdentity = {
       accountId: account, partition: "aws", profile: awsAccessProfile, connectorId: config.id,
       ownership: structuredClone(config.ownership), authentication: config.authentication,
       roleArn: config.authentication === "temporary-session" ? null : awsRoleArn(account, config.id),
       externalIdAccepted: true, expiresAt: config.authentication === "temporary-session" ? this.clock.now().getTime() + 3_600_000 : null
-    } });
+    };
+    const installation = { identity, trustedExternalId: config.externalId };
+    return register => writeMigrationEntry(register,this.installations,config.id,installation);
   }
   async identity(config: AwsConfiguration, signal: AbortSignal): ReturnType<AwsVerificationProvider["identity"]> {
     signal.throwIfAborted();

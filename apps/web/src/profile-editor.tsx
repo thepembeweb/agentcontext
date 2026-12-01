@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
+import { GroupPicker } from "./resource-groups";
 
 export type Catalog = Awaited<ReturnType<AgentContextApiClient["getAgentCatalog"]>>;
 export type Detail = Awaited<ReturnType<AgentContextApiClient["getProfileConfiguration"]>>;
@@ -274,6 +275,11 @@ export function ProfileEditor({
                 ))}
               </select>
             </label>
+            {connector && <GroupPicker key={connector.id} ws={ws} client={client} multiple
+              compatible={choice => choice.member.provider === "aws" && choice.member.connectorId === connector.id &&
+                connector.resources.some(row => row.providerResourceId === choice.member.providerResourceId &&
+                  row.region === choice.member.region && capabilities.every(cap => row.capabilities.some(c => c === cap)))}
+              apply={choices => setResources(choices.map(choice => choice.member.providerResourceId))}/>}
             {connector?.resources.map((r) => (
               <label className="check" key={r.providerResourceId}>
                 <input

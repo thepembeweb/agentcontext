@@ -52,10 +52,64 @@ async function createChunks(document: KnowledgeDocument, revision: DocumentRevis
   return chunks;
 }
 
+import type { MigrationUndo } from "@agentcontext/ports";
+import { writeMigrationEntry } from "./migration-writes";
+
 export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
   private readonly personalInventory = new Map<string, ConnectorResource[]>();
   private readonly credentialExpiry = new Map<string, number>();
   private indexingFailureAfter: number | null = null;
+  private migrationDependencies: (ws: string) => boolean = () => false;
+  registerMigrationDependencies(check: (ws: string) => boolean) { this.migrationDependencies = check; }
+
+  migrationInventory(ws: string) {
+    const shares = [...this.state.connectorShares.values()].filter(s => s.workspaceId === ws && s.status === "active");
+    const connectors = [...this.state.connectors.values()].filter(c => (c.workspaceId === ws && c.status === "active") || shares.some(s => s.connectorId === c.id));
+    const sources = [...this.state.sources.values()].filter(s => s.workspaceId === ws && s.connectorId !== null);
+    return structuredClone({ shares, connectors, sources });
+  }
+  knowledgeWorkActive(ws: string) {
+    return [...this.state.ingestionJobs.values()].some(j => j.workspaceId === ws && (j.status === "queued" || j.status === "running")) ||
+      [...this.state.refineries.values()].some(r => r.session.workspaceId === ws && r.session.status !== "completed" && r.session.status !== "cancelled");
+  }
+  activateKnowledgeMigration(writes: import("@agentcontext/domain").KnowledgeMigrationWrites, lifetime: number, register: MigrationUndo) {
+    for (const c of writes.connectors) {
+      writeMigrationEntry(register,this.state.connectors,c.id,c);
+      if (c.workspaceId) {
+        if (!this.state.policyRestrictedConnectors.has(c.id)) register(() => { this.state.policyRestrictedConnectors.delete(c.id); });
+        this.state.policyRestrictedConnectors.add(c.id);
+        if (c.status === "active") {
+          writeMigrationEntry(register,this.personalInventory,c.id,writes.resources.filter(r => r.connectorId === c.id));
+          writeMigrationEntry(register,this.credentialExpiry,c.id,Date.parse(c.createdAt) + lifetime);
+        }
+      }
+    }
+    for (const i of writes.installations) writeMigrationEntry(register,this.state.connectorInstallations,i.id,i);
+    for (const r of writes.resources) writeMigrationEntry(register,this.state.connectorResources,r.id,r);
+    for (const s of writes.shares) writeMigrationEntry(register,this.state.connectorShares,s.id,s);
+    for (const s of writes.sources) writeMigrationEntry(register,this.state.sources,s.id,s);
+  }
+  commitModeMigration(workspace: Workspace, event: AuditEvent, current: () => boolean, activate: (register: MigrationUndo) => void) {
+    const next = structuredClone(workspace), audit = copyEvent(event);
+    return this.state.write(() => {
+      const old = this.state.workspaces.get(next.id);
+      if (!old || old.status !== "active" || old.connectorAccessMode === next.connectorAccessMode) return false;
+      this.validateAudit(audit, old);
+      if (!current()) return false;
+      const rollback: Array<() => void> = [];
+      const register: MigrationUndo = undo => { rollback.push(undo); };
+      try {
+        activate(register);
+        writeMigrationEntry(register,this.state.workspaces,next.id,next);
+        writeMigrationEntry(register,this.state.auditEvents,audit.id,audit);
+        this.state.accessRevision++;
+        return true;
+      } catch (error) {
+        for (const undo of rollback.reverse()) undo();
+        throw error;
+      }
+    });
+  }
 
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState },
     private readonly agentConnectorVisible?: (workspace: Workspace, id: string) => boolean,
@@ -1217,7 +1271,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       throw new Error("Workspace identity cannot be changed");
     }
     if (workspace.connectorAccessMode !== stored.connectorAccessMode &&
-        ([...this.state.connectors.values()].some((connector) => connector.workspaceId === workspace.id) ||
+        (this.migrationDependencies(workspace.id) || [...this.state.connectors.values()].some((connector) => connector.workspaceId === workspace.id) ||
          [...this.state.connectorShares.values()].some((share) => share.workspaceId === workspace.id))) return "conflict";
     const organisation = this.state.organisations.get(stored.organisationId);
     if (!organisation) return "not_found";

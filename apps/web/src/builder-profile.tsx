@@ -5,6 +5,7 @@ import { Capabilities, DetailField, capability, defaults, modeLabel, samePin, us
 import { keyOf, type Catalog } from "./profile-editor";
 import { useCurrentRead, protectedReadAgeMs } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
+import { GroupPicker } from "./resource-groups";
 import type { PublicationAttempt, useBuilderPublication } from "./builder-publication";
 
 type Props = { client: AgentContextApiClient; ws: string; d: Definition; catalog: Catalog; valid(): boolean;
@@ -115,6 +116,9 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, pu
           {!connectors.length && <small>{aws.isLoading ? "Loading connectors…" : "No eligible connector currently supports these capabilities."}</small>}</label>;
         if (f.type === "lambda-resources") return <fieldset className="card" key={f.key} aria-describedby={!resources.length && connector ? "resource-help" : undefined}><legend>{f.label} {f.required && "(required)"}</legend>
           {!connector && <p>Select an eligible connector first.</p>}
+          {connector && <GroupPicker key={connector.id} ws={ws} client={client} multiple limit={f.maxItems} compatible={r => r.member.provider === "aws" &&
+            r.member.connectorId === connector.id && connector.resources.some(s => s.providerResourceId === r.member.providerResourceId && s.region === r.member.region)}
+            apply={rows => { if (rows.length <= f.maxItems) update({ resourceIds: rows.map(r => r.member.providerResourceId) }); }}/>}
           {connector?.resources.map(r => <label className="check" key={r.providerResourceId}><input type="checkbox"
             checked={resources.includes(r.providerResourceId)} disabled={!resources.includes(r.providerResourceId) && resources.length >= f.maxItems}
             onChange={e => update({ resourceIds:e.target.checked ? [...resources,r.providerResourceId] : resources.filter(id => id !== r.providerResourceId) })}/>

@@ -183,6 +183,7 @@ export interface Authorization {
 }
 
 export type { ConnectorGovernanceDirectory, ConnectorGovernanceMutation } from "./connector-governance";
+export type { MigrationUndo, ResourceGroupRepository } from "./connector-management";
 
 export interface AuthorisationRequest {
   principalId: string;

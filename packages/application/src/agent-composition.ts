@@ -53,6 +53,11 @@ function inScope(scope: SkillScope, workspace: Workspace): boolean {
 export class CompositionValidator {
   constructor(private readonly deps: ValidatorDependencies) {}
 
+  validateMigration(input: AgentComposition, target: Workspace, connectors: CompositionConnectorDirectory, actor: RequestActor) {
+    const staged = new CompositionValidator({ ...this.deps, connectors, workspaces: { findById: async id => id === target.id ? target : this.deps.workspaces.findById(id) } });
+    return staged.validate(input, target.id, actor);
+  }
+
   async validate(input: unknown, workspaceId: string, actor: RequestActor): Promise<AgentComposition> {
     const revision = this.deps.connectors.revision?.();
     const workspace = await this.agentWorkspace(workspaceId, actor);
