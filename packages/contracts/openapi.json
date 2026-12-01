@@ -26274,6 +26274,11 @@
                         "minLength": 1,
                         "maxLength": 128
                       },
+                      "expectedProfileVersionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
                       "idempotencyKey": {
                         "type": "string",
                         "minLength": 1,
@@ -26365,6 +26370,11 @@
                         "minLength": 1,
                         "maxLength": 128
                       },
+                      "expectedProfileVersionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
                       "idempotencyKey": {
                         "type": "string",
                         "minLength": 1,
@@ -26397,6 +26407,11 @@
                     "type": "object",
                     "properties": {
                       "agentProfileId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "expectedProfileVersionId": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 128
@@ -123104,6 +123119,11 @@
                     "minLength": 1,
                     "maxLength": 128
                   },
+                  "expectedProfileVersionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
                   "idempotencyKey": {
                     "type": "string",
                     "minLength": 1,
@@ -124767,6 +124787,11 @@
                 "type": "object",
                 "properties": {
                   "agentProfileId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "expectedProfileVersionId": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128

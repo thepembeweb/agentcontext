@@ -48,7 +48,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M5.4 Artifact framework | M4 acceptance | Immutable versions, provenance, ACL and storage port | Restricted artifact access denied |
 | M5.5 Reports and charts | M5.4 | Structured reports, charts, history and export | Safe rendering and versioned exports |
 | [M5.6 Agent template library](../docs/milestone-5/m5.06-agent-template-library.md) | M4 acceptance | Versioned templates, inputs and predefined tools | Invalid configuration rejected |
-| M5.7 No-code Agent Builder | M5.6 | Guided template configuration and test execution | Nontechnical user creates valid scoped agent |
+| [M5.7 No-code Agent Builder](../docs/milestone-5/m5.07-no-code-agent-builder.md) | M5.6 | Guided template configuration and test execution | Nontechnical user creates valid scoped agent |
 | M5.8 AI-assisted skill authoring | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
 | M5.9 Connector management extensions | M4 acceptance | Optional Resource Groups and controlled mode migration | Groups never grant; failed migration safe |
 | M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |

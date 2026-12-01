@@ -25,6 +25,7 @@ export default function ManagementPages({
   profileId,
   execute,
   openScouts,
+  guided,
   back
 }: {
   client: AgentContextApiClient;
@@ -33,6 +34,7 @@ export default function ManagementPages({
   profileId?: string;
   execute?:(id:string)=>void;
   openScouts?: () => void;
+  guided?(v: import("./builder-fields").Selection): void;
   back?: () => void;
 }) {
   const ws = workspace?.id ?? "",
@@ -374,7 +376,7 @@ export default function ManagementPages({
           <p>Choose a versioned agent type for {workspace.name}.</p>
         </div>
       </div>
-      <TemplateLibrary client={client} ws={ws} catalog={data} openScouts={openScouts}
+      <TemplateLibrary client={client} ws={ws} catalog={data} openScouts={openScouts} guided={guided}
         onDone={id => { setSelected(id); setSuccess("Profile version saved."); }} />
       {data.archetypes.filter(e => e.definition.category === "workflow" && e.template).map(entry =>
         <article className="card" key={keyOf(entry.definition)}><h3>{entry.template!.name}</h3><p>{entry.definition.description}</p>

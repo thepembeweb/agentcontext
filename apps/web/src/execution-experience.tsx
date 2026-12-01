@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AgentContextApiClient } from "@agentcontext/api-client";
 import { JiraTaskRequestDto } from "@agentcontext/contracts/jira-write";
@@ -17,12 +17,13 @@ type Props = {
   profile?: string | undefined;
   manage: (id: string) => void;
 };
-function Composer({
+export function Composer({
   client,
   ws,
   id,
   kind,
   targets,
+  test,
   started
 }: {
   client: AgentContextApiClient;
@@ -30,6 +31,7 @@ function Composer({
   id: string;
   kind: "knowledge" | "investigator" | "workflow";
   targets: { region: string; resource: string }[];
+  test?: { versionId: string; ordinal: number; generation: number; current(): boolean };
   started: (r: RunSummary) => void;
 }) {
   const [question, setQuestion] = useState(""),
@@ -39,10 +41,10 @@ function Composer({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     lock = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
+  const lifetime = useRef(new AbortController());
+  useLayoutEffect(() => {
+    lifetime.current = new AbortController();
+    return () => lifetime.current.abort();
   }, []);
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const examples =
@@ -55,7 +57,7 @@ function Composer({
       : ["Why has duration increased?", "What is the current Lambda configuration?"];
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (lock.current) return;
+    if (lock.current || (test && !test.current())) return;
     const resource = targets.find((r) => JSON.stringify([r.region, r.resource]) === target);
     function utc(value: string | undefined) {
       const time = Date.parse((value ?? "") + "Z");
@@ -76,9 +78,9 @@ function Composer({
               baseline: windowAt(2)
             }
           };
-    const signature = JSON.stringify([ws, id, input]);
+    const signature = JSON.stringify([ws, id, test?.versionId, input]);
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
-    const parsed = RunStartDto.safeParse({ agentProfileId: id, idempotencyKey: attempt.current.key, ...input });
+    const parsed = RunStartDto.safeParse({ agentProfileId: id, idempotencyKey: attempt.current.key, ...(test && { expectedProfileVersionId:test.versionId }), ...input });
     if (!parsed.success) {
       setError(
         "Review the question, resource and UTC windows. Each window needs an increasing start and end within two hours."
@@ -89,13 +91,15 @@ function Composer({
     setBusy(true);
     setError("");
     try {
-      const run = await client.startAgentRun(ws, parsed.data);
-      if (!mounted.current) return;
+      const run = await client.startAgentRun(ws, parsed.data, lifetime.current.signal);
+      if (lifetime.current.signal.aborted) return;
+      if (run.agentProfileId !== id || (test && (!test.current() || run.profileVersion !== test.ordinal || run.simulationGeneration !== test.generation)))
+        throw new Error("Access or profile version changed. Inspect the execution in your workspace history.");
       attempt.current = null;
       setQuestion("");
       started(run);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Submission unavailable. Retry this question to recover the same execution.");
+      if (!lifetime.current.signal.aborted) setError(e instanceof Error ? e.message : "Submission unavailable. Retry this question to recover the same execution.");
     } finally {
       lock.current = false;
       setBusy(false);
@@ -107,7 +111,7 @@ function Composer({
   </form>;
   return (
     <form className="card stack" onSubmit={submit}>
-      <h3>Ask a question</h3>
+      <h3>{test ? "Test your agent" : "Ask a question"}</h3>
       <p>Each question starts a separate execution with its own context and budget.</p>
       <label>
         Question
@@ -179,7 +183,7 @@ function Composer({
         </details>
       )}
       {error && <p role="alert">{error}</p>}
-      <button disabled={busy || !question.trim()}>{busy ? "Submitting…" : "Send question"}</button>
+      <button disabled={busy || !question.trim()}>{busy ? "Submitting…" : test ? "Run test" : "Send question"}</button>
     </form>
   );
 }

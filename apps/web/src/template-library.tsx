@@ -6,9 +6,9 @@ import { lazy } from "react";
 const ScheduleForm = lazy(() => import("./scouts").then(m => ({ default: m.ScheduleForm })));
 import { ErrorMessage } from "./ui";
 
-type Props = { ws: string; client: AgentContextApiClient; catalog: Catalog; onDone(id: string): void; openScouts?: (() => void) | undefined };
+type Props = { ws: string; client: AgentContextApiClient; catalog: Catalog; onDone(id: string): void; guided?: ((v: import("./builder-fields").Selection) => void) | undefined; openScouts?: (() => void) | undefined };
 type Summary = Awaited<ReturnType<AgentContextApiClient["listAgentTemplates"]>>["versions"][number];
-const dependencies = {
+export const dependencies = {
   components: "Required graph, model, tool or skill unavailable",
   "aws-resource": "Requires an eligible AWS Lambda function",
   "knowledge-scope": "Requires an authorised knowledge scope",
@@ -28,6 +28,7 @@ export function TemplateLibrary(props: Props) {
       return <article key={keyOf(v)} className="card"><h3>{v.name}</h3><p>{v.description}</p>
         <p>Version {v.version} · {keyOf(v.archetype)}</p>
         {v.missing.map(d => <p key={d}>{dependencies[d]}</p>)}
+        {props.guided && v.configurable && <button onClick={() => list.isCurrent() && props.guided?.({ id:v.id,version:v.version,generation:list.data!.generation })}>Guided builder for {v.name}</button>}{" "}
         <button className="secondary" onClick={() => select(false)}>Inspect {v.name} v{v.version}</button>{" "}
         {v.configurable && v.kind !== "monitoring" && <button onClick={() => select(true)}>Configure {v.name}</button>}
       </article>;

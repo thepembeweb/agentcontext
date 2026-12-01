@@ -1,33 +1,42 @@
 import { useState } from "react";
+import { keyOf } from "./profile-editor";
+import { samePin, useLatestCheck, type Definition, type ScoutHandoff } from "./builder-fields";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { TriggerScheduleDto, ScoutPolicyDto } from "@agentcontext/contracts";
 import { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/contracts/lambda-scout";
-import { useCurrentRead } from "./current-connector-read";
+import { protectedReadAgeMs, useCurrentRead } from "./current-connector-read";
 import { RunInspector } from "./run-inspector";
 import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined };
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined; handoff?: ScoutHandoff | undefined };
 type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
 type Binding = Options["choices"][number];
 type Inspection = Awaited<ReturnType<AgentContextApiClient["inspectScout"]>>;
 const binding = ({ agentProfileId, agentProfileVersionId, consentIds, selectionRevision }: Binding) =>
-  ({ agentProfileId, agentProfileVersionId, consentIds, selectionRevision });
-const label = (b: Binding) => b.agentProfileVersionId + " · " + b.resource;
+  ({ agentProfileId, agentProfileVersionId, selectionRevision, consentIds });
+const label = (b: Binding) => b.name + " · " + b.resource.split(":").at(-1) + " · " + b.resource.split(":")[3];
 function BindingSelect({ title, choices, value, change }: { title: string; choices: Binding[]; value: string; change(s: string): void }) {
   return <label>{title}<select value={value} onChange={e => change(e.target.value)}>
     <option value="">Select a binding</option>{choices.map(b => <option key={JSON.stringify(b)} value={JSON.stringify(b)}>{label(b)}</option>)}
   </select></label>;
 }
-export function ScheduleForm({ client, ws, row, options, valid, saved, preview }: Pick<Props,"client"|"ws"> & {
-  row?: Row | undefined; options: Options; valid(): boolean; saved(id?: string): void; preview?: { id: string; version: number }
+export function ScheduleForm({ client, ws, row, options, valid, saved, preview, fields, proceed, handoff }: Pick<Props,"client"|"ws"|"handoff"> & {
+  row?: Row | undefined; options: Options; valid(): boolean; saved(id?: string): void; preview?: { id: string; version: number };
+  fields?: Definition["inputs"]; proceed?(value: ScoutHandoff): void
 }) {
-  const [key, select] = useState(""), [signal, metric] = useState<LambdaMonitoring["signal"]>("Duration");
-  const [minutes, lookback] = useState(15), [period, bucket] = useState<LambdaMonitoring["periodSeconds"]>(60);
-  const [kind, schedule] = useState("15"), [time, at] = useState("09:00"), [zone, timezone] = useState("UTC"), [instant, once] = useState("");
-  const [threshold, setThreshold] = useState("1");
-  const [review, setReview] = useState<{ key: string; text: string } | null>(null);
+  const seed = handoff?.preview;
+  const match = seed && options.choices.find(b => b.resource === seed.target.resourceId && JSON.stringify(binding(b)) === JSON.stringify(seed.binding));
+  const initialSchedule = seed?.schedule;
+  const [key, select] = useState(match ? JSON.stringify(match) : ""), [signal, metric] = useState<LambdaMonitoring["signal"]>(seed?.monitoring.signal ?? "Duration");
+  const [minutes, lookback] = useState(seed?.monitoring.lookbackMinutes ?? 15), [period, bucket] = useState<LambdaMonitoring["periodSeconds"]>(seed?.monitoring.periodSeconds ?? 60);
+  const [kind, schedule] = useState(initialSchedule?.kind === "interval" ? String(initialSchedule.minutes) : initialSchedule?.kind ?? "15");
+  const [time, at] = useState(initialSchedule?.kind === "calendar" ? initialSchedule.localTime : "09:00");
+  const [zone, timezone] = useState(initialSchedule?.kind === "calendar" ? initialSchedule.timeZone : "UTC");
+  const [instant, once] = useState(initialSchedule?.kind === "once" ? initialSchedule.at.slice(0,16) : "");
+  const [threshold, setThreshold] = useState(String(seed?.policy.rule.threshold ?? 1));
+  const [review, setReview] = useState<{ key: string; value: ScoutHandoff } | null>(null);
   const choices = options.choices.filter(b => b.agentProfileId === lambdaScoutProfile);
   const selected = choices.find(b => JSON.stringify(b) === key);
   if (key && !selected) select("");
@@ -36,51 +45,73 @@ export function ScheduleForm({ client, ws, row, options, valid, saved, preview }
   const when = TriggerScheduleDto.safeParse(kind === "calendar" ? { kind, localTime: time, timeZone: zone } :
     kind === "once" ? { kind, at: instant + ":00.000Z" } : { kind: "interval", minutes: Number(kind) });
   const reviewKey = JSON.stringify([key, monitoring, when.data, threshold, options.generation]);
-  return <form className="stack card" onSubmit={e => {
+  const labelFor = (type: Definition["inputs"][number]["type"], fallback: string) => {
+    const field = fields?.find(f => f.type === type);
+    return field ? field.label + (field.required ? " (required)" : "") : fallback;
+  };
+  const live = useLatestCheck(() => valid() && !!selected);
+  if (handoff && (options.generation !== handoff.generation || !match)) return <p role="alert">The reviewed binding is unavailable. Return to Agent Builder and review current consent.</p>;
+  return <form className="stack card" onChange={() => setReview(null)} onSubmit={e => {
     e.preventDefault();
     if (!valid() || !selected || !when.success || !validLambdaMonitoring(monitoring)) return;
     const input = { ...binding(selected), schedule: when.data, monitoring };
     void cmd.submit(async abort => {
-      if (preview) {
-        const response = await client.validateAgentTemplate(ws, { generation: options.generation, template: preview,
+      const template = preview ?? handoff?.template;
+      if (template) {
+        const validationSignal = AbortSignal.any([abort,AbortSignal.timeout(protectedReadAgeMs)]);
+        const response = await client.validateAgentTemplate(ws, { generation: options.generation, template,
           inputs: { binding: binding(selected), monitoring, schedule: when.data, policy: {
             metric: signal, unit: lambdaSignal(signal).unit, lookbackMinutes: minutes, baseline: null, minSamples: 1,
             rule: { id: "lambda-rule", kind: "threshold", comparator: "gt", threshold: Number(threshold) }
-          } }, optionalSkills: [], optionalTools: [] }, abort);
-        if (!abort.aborted && response.scout) setReview({ key: reviewKey, text: response.scout.target.resourceId + " · " +
-          response.scout.statistic + " · " + response.scout.policy.unit + " · " + scheduleLabel(response.scout.schedule) });
-      } else if (row) await client.versionTrigger(ws, row.id, { input, expectedRevision: row.revision, generation: row.generation }, abort);
+          } }, optionalSkills: [], optionalTools: [] }, validationSignal);
+        if (validationSignal.aborted || !live() || !response.scout || response.readiness.issues.length || !response.readiness.compositionValid ||
+            response.generation !== options.generation || !samePin(response.template,template)) throw new Error("Review unavailable");
+        if (preview) { setReview({ key: reviewKey, value: { generation:options.generation, template, preview:response.scout } }); return; }
+        if (handoff && JSON.stringify(response.scout) !== JSON.stringify(handoff.preview)) throw new Error("Reviewed monitoring configuration changed");
+      }
+      if (row) await client.versionTrigger(ws, row.id, { input, expectedRevision: row.revision, generation: row.generation }, abort);
       else {
         const created = await client.createTrigger(ws, { input, generation: options.generation }, abort);
         if (!abort.aborted) saved(created.id);
       }
     });
   }}><h2>{preview ? "Review monitoring configuration" : row ? "Replace monitoring schedule" : "New monitoring schedule"}</h2>
+    <fieldset className="stack" disabled={!!handoff || cmd.busy}><legend>Monitoring choices</legend>
+    {(!fields || fields.some(f => f.type === "trigger-binding")) && <fieldset><legend>{labelFor("trigger-binding","Monitoring target")}</legend>
     <BindingSelect title="Scout background binding" choices={choices} value={key} change={select}/>
     {!choices.length && <p>Review an exact Lambda Scout consent in connector governance to enable scheduling.</p>}
-    {selected && <p>Private selection {selected.selectionRevision} · Consent {selected.consentIds.join(", ")}</p>}
+    {selected && <details><summary>Binding details</summary><p>{selected.agentProfileVersionId} · Private selection {selected.selectionRevision} · Consent {selected.consentIds.join(", ")}</p></details>}</fieldset>}
+    {(!fields || fields.some(f => f.type === "lambda-monitoring")) && <fieldset><legend>{labelFor("lambda-monitoring","Monitoring signal and window")}</legend>
     <div className="panel-grid"><label>Monitoring signal<select value={signal} onChange={e => metric(e.target.value as typeof signal)}>
       {lambdaScoutSignals.map(s => <option key={s} value={s}>{s} · {lambdaSignal(s).statistic} · {lambdaSignal(s).unit}</option>)}</select></label>
     <label>Lookback (minutes)<input type="number" required min="1" max="120" value={minutes} onChange={e => lookback(e.target.valueAsNumber)}/></label>
     <label>Period (seconds)<select value={period} onChange={e => bucket(Number(e.target.value) as typeof period)}>
       {[60,300,900].map(n => <option key={n}>{n}</option>)}</select></label>
+    </div>{!validLambdaMonitoring(monitoring) && <p role="alert">Choose a lookback divisible by the period, with at most 24 periods.</p>}</fieldset>}
+    {(!fields || fields.some(f => f.type === "trigger-schedule")) && <fieldset><legend>{labelFor("trigger-schedule","Schedule")}</legend>
     <label>Monitoring interval<select value={kind} onChange={e => schedule(e.target.value)}><option value="15">Every 15 minutes · UTC</option>
-      <option value="60">Every hour · UTC</option><option value="calendar">Daily local time</option><option value="once">One time · UTC</option></select></label></div>
+      <option value="60">Every hour · UTC</option><option value="calendar">Daily local time</option><option value="once">One time · UTC</option></select></label>
     {kind === "calendar" && <><label>Local time<input type="time" value={time} onChange={e => at(e.target.value)} required/></label>
       <label>IANA timezone<input value={zone} onChange={e => timezone(e.target.value)} required/></label></>}
     {kind === "once" && <label>Due at (UTC)<input type="datetime-local" value={instant} onChange={e => once(e.target.value)} required/></label>}
-    {!validLambdaMonitoring(monitoring) && <p>Choose a lookback divisible by the period, with at most 24 periods.</p>}
-    {preview && <label>Threshold ({lambdaSignal(signal).unit})<input type="number" step="any" required value={threshold} onChange={e => setThreshold(e.target.value)} /></label>}
-    {preview && review?.key === reviewKey && selected && <p role="status">Validated monitoring target · {review.text}</p>}
+    </fieldset>}
+    {(preview || handoff) && (!fields || fields.some(f => f.type === "scout-policy")) && <fieldset><legend>{labelFor("scout-policy","Monitoring rule")}</legend><label>Threshold ({lambdaSignal(signal).unit})<input type="number" step="any" required value={threshold} onChange={e => setThreshold(e.target.value)} /></label></fieldset>}
+    </fieldset>
+    {handoff && <p>Creating this schedule activates it. Review and save the monitoring rule before the first occurrence.</p>}
+    {preview && review?.key === reviewKey && selected && <article className="card"><h3>Monitoring preview</h3>
+      <p role="status">Validated monitoring target · {review.value.preview.target.resourceId} · {signal} · {review.value.preview.statistic} · {review.value.preview.policy.unit}</p>
+      <p>{scheduleLabel(review.value.preview.schedule)} · Threshold above {review.value.preview.policy.rule.threshold} {review.value.preview.policy.unit}</p>
+      <details><summary>Component versions</summary>{[review.value.preview.archetype, review.value.preview.graph, ...review.value.preview.tools].map(keyOf).join(" · ")}</details>
+      {proceed && <button type="button" onClick={() => live() && proceed(review.value)}>Continue to Scout scheduling</button>}</article>}
     <button disabled={!selected || !when.success || cmd.busy || !validLambdaMonitoring(monitoring)}>{preview ? "Validate monitoring configuration" : row ? "Save replacement schedule" : "Create schedule"}</button>
     {cmd.error && <p role="alert">{cmd.error}</p>}</form>;
 }
 
-function RuleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client"|"ws"> & {
-  row: Extract<Row,{input: object}>; options: Options; valid(): boolean; saved(): void
+function RuleForm({ client, ws, row, options, valid, saved, initialThreshold }: Pick<Props,"client"|"ws"> & {
+  initialThreshold?: number | undefined; row: Extract<Row,{input: object}>; options: Options; valid(): boolean; saved(): void
 }) {
   const [destination, select] = useState(""), [rule, setRule] = useState<ScoutPolicy["rule"]["kind"]>("threshold");
-  const [op, comparator] = useState<ScoutPolicy["rule"]["comparator"]>("gt"), [limit, threshold] = useState("400"), [base, baseline] = useState("");
+  const [op, comparator] = useState<ScoutPolicy["rule"]["comparator"]>("gt"), [limit, threshold] = useState(String(initialThreshold ?? 400)), [base, baseline] = useState("");
   const m = row.input.monitoring!, unit = lambdaSignal(m.signal).unit;
   const source = options.choices.find(b => b.agentProfileId === row.input.agentProfileId && b.consentIds.every(id => row.input.consentIds.includes(id)));
   const destinations = options.choices.filter(b => b.agentProfileId === "agent-lambda-investigator" && b.resource === source?.resource);
@@ -150,6 +181,7 @@ function MonitoringState({ data, valid, attempts, ...props }: Props & {
 
 export default function Scouts(props: Props) {
   const { client, ws } = props, [id, select] = useState(props.initial ?? ""), [replace, edit] = useState(false);
+  const [fromPreview, setFromPreview] = useState("");
   const attempts = useCaptureAttempts(client, ws, id);
   const list = useCurrentRead(["scout-triggers", ws], true, signal => client.listTriggers(ws,signal));
   const row = list.data?.find(r => r.id === id);
@@ -160,7 +192,7 @@ export default function Scouts(props: Props) {
   const command = useCommand(refresh);
   const valid = () => list.isCurrent() && options.isCurrent();
   const ruleForm = row?.input?.monitoring && options.data && ["active","paused","blocked"].includes(row.status)
-    ? <RuleForm key={id + "/" + row.version + "/" + row.scoutVersion} client={client} ws={ws} row={row} options={options.data}
+    ? <RuleForm key={id + "/" + row.version + "/" + row.scoutVersion} client={client} ws={ws} row={row} options={options.data} initialThreshold={id === fromPreview ? props.handoff?.preview.policy.rule.threshold : undefined}
         valid={() => valid() && (!row.scoutConfigured || observed.isCurrent())} saved={refresh}/>
     : null;
   return <section className="stack"><h1>Lambda Scouts</h1>
@@ -175,8 +207,9 @@ export default function Scouts(props: Props) {
           client.changeTriggerLifecycle(ws,id,{ action, expectedRevision:row.revision, generation:row.generation },signal))}>{action}</button>)}
       {!["completed","cancelled"].includes(row.status) && <button className="quiet" onClick={() => list.isCurrent() && edit(!replace)}>Review replacement schedule</button>}</>}
     {command.error && <p role="alert">{command.error}</p>}</section>
-    {(!id || (row && replace)) && <ScheduleForm key={id + "/" + row?.version} client={client} ws={ws} row={row}
-      options={options.data ?? {generation:0,choices:[]}} valid={valid} saved={refresh}/>}
+    {(!id || (row && replace)) && (!props.handoff || options.data) && <ScheduleForm key={id + "/" + row?.version} client={client} ws={ws} row={row}
+      options={options.data ?? {generation:0,choices:[]}} valid={valid} handoff={!id && !fromPreview ? props.handoff : undefined}
+      saved={created => { if (created && props.handoff) setFromPreview(created); refresh(created); }}/>}
     {ruleForm && (row?.input && row.scoutConfigured
       ? <details key={"rule/" + id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
     {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&

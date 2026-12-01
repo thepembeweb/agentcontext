@@ -413,8 +413,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async startAgentRun(id:string,input:z.infer<typeof RunStartDto>) {
-    const r=await this.client.startAgentRun({params:{id},body:RunStartDto.parse(input)});
+  async startAgentRun(id:string,input:z.infer<typeof RunStartDto>, signal?: AbortSignal) {
+    const r=await this.client.startAgentRun({params:{id},body:RunStartDto.parse(input), ...(signal && { fetchOptions: { signal } })});
     if(r.status!==202) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
@@ -520,8 +520,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async publishAgentProfile(id: string, body: z.infer<typeof apiContract.publishAgentProfile.body>) {
-    const response = await this.client.publishAgentProfile({ params: { id }, body });
+  async publishAgentProfile(id: string, body: z.infer<typeof apiContract.publishAgentProfile.body>, signal?: AbortSignal) {
+    const response = await this.client.publishAgentProfile({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

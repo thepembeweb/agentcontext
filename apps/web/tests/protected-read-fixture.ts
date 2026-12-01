@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "templates" | "templateVersion" | "templateReview" | "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
+type Operation = "publication" | "admission" | "templates" | "templateVersion" | "templateReview" | "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { templates: [], templateVersion: [], templateReview: [], trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { publication: [], admission: [], templates: [], templateVersion: [], templateReview: [], trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { templates: 0, templateVersion: 0, templateReview: 0, trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
+  const calls = { publication: 0, admission: 0, templates: 0, templateVersion: 0, templateReview: 0, trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -38,6 +38,9 @@ export function installProtectedReadBarriers() {
   prototype.listAgentTemplates = function (...args) { return wait("templates",args[1],() => listAgentTemplates.apply(this,args)); };
   prototype.getAgentTemplateVersion = function (...args) { return wait("templateVersion",args[3],() => getAgentTemplateVersion.apply(this,args)); };
   prototype.validateAgentTemplate = function (...args) { return wait("templateReview",args[2],() => validateAgentTemplate.apply(this,args)); };
+  const { publishAgentProfile, startAgentRun } = prototype;
+  prototype.publishAgentProfile = function (...args) { return wait("publication",args[2],() => publishAgentProfile.apply(this,args)); };
+  prototype.startAgentRun = function (...args) { return wait("admission",args[2],() => startAgentRun.apply(this,args)); };
   const version = prototype.readArtifactVersion;
   const download = prototype.exportArtifactVersion;
   prototype.exportArtifactVersion = function (...args) { return wait("export", args[4], () => download.apply(this,args)); };
