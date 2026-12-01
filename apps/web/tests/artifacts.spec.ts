@@ -1,9 +1,87 @@
 import { expect, test } from "@playwright/test";
 import { apiContract } from "@agentcontext/contracts";
 import { durationQuestion, selectAgent, sendQuestion } from "./execution-journeys";
-import { login, loadScenario, navigate } from "./management-journeys";
+import { login, logout, loadScenario, navigate } from "./management-journeys";
 import { request, root } from "./trigger-journeys";
 import type {} from "./protected-read-fixture";
+
+test("fences pending capture across source, workspace, session and generation changes", async ({ page }) => {
+  test.setTimeout(120000);
+  await page.goto("/"); await login(page, "daniel"); await loadScenario(page, "lambda-investigation");
+  try {
+    await page.evaluate(async () => {
+      const path = "/tests/protected-read-fixture.ts";
+      const mod: typeof import("./protected-read-fixture") = await import(path);
+      window.protectedReads = mod.installProtectedReadBarriers();
+    });
+    async function capture(name = "Capture artifact") {
+      const sent = page.waitForResponse(r => r.url().endsWith("/artifacts/capture") && r.request().method() === "POST");
+      await page.getByRole("button", { name, exact: true }).click();
+      const response = await sent;
+      const input = apiContract.captureArtifact.body.parse(response.request().postDataJSON());
+      const receipt = apiContract.captureArtifact.responses[201].parse(await response.json()).data;
+      return { input, receipt };
+    }
+    async function hold(gate: string) {
+      await page.evaluate(id => window.protectedReads.arm("capture", id), gate);
+      const result = await capture();
+      await page.evaluate(id => window.protectedReads.whenEntered(id), gate);
+      await expect(page.getByText("Snapshot saved in Artifacts.")).toHaveCount(0);
+      return result;
+    }
+    async function release(gate: string) {
+      await page.evaluate(id => window.protectedReads.release(id, "success"), gate);
+      await expect.poll(() => page.evaluate(id => window.protectedReads.state(id), gate)).toMatchObject({ completed: true, aborted: true });
+      await expect(page.getByText("Snapshot saved in Artifacts.")).toHaveCount(0);
+    }
+    async function reopen() {
+      await navigate(page, "Executions");
+      await page.locator(".clean-list button").filter({ hasText: "succeeded" }).first().click();
+      await expect(page.getByRole("button", { name: "Capture artifact" })).toBeVisible();
+    }
+    async function counts(ids: string[]) {
+      const list = apiContract.listArtifacts.responses[200].parse((await request(page, root + "/artifacts")).body).data;
+      expect(list.items.map(a => a.id).sort()).toEqual([...ids].sort());
+      for (const id of ids) {
+        const history = await request(page, root + "/artifacts/" + id + "/versions");
+        expect(apiContract.listArtifactVersions.responses[200].parse(history.body).data.map(v => v.version)).toEqual([1]);
+      }
+    }
+    await selectAgent(page, "lambda"); await sendQuestion(page, durationQuestion);
+    const timed = await hold("deadline");
+    await expect.poll(() => page.evaluate(() => window.protectedReads.state("deadline").aborted)).toBe(true);
+    await release("deadline");
+    expect(await capture("Retry capture")).toEqual(timed);
+    await expect(page.getByText("Snapshot saved in Artifacts.")).toBeVisible();
+
+    const first = await hold("source");
+    await sendQuestion(page, "What is the configuration of checkout?");
+    await expect(page.getByRole("region", { name: "Execution interaction" }).getByText("What is the configuration of checkout?", { exact: true })).toBeVisible();
+    await release("source");
+    const second = await hold("workspace");
+    expect(second.input.source).not.toEqual(first.input.source);
+    await counts([first.receipt.artifactId, second.receipt.artifactId]);
+    const workspace = page.getByRole("combobox", { name: "Workspace", exact: true });
+    await workspace.selectOption("workspace-cloud");
+    await release("workspace");
+    await workspace.selectOption("workspace-platform"); await reopen();
+    const afterWorkspace = await hold("session");
+    expect(afterWorkspace.receipt).toEqual(second.receipt);
+    await logout(page); await login(page, "daniel"); await reopen();
+    await release("session");
+    const afterSession = await hold("generation");
+    expect(afterSession.receipt).toEqual(second.receipt);
+    await loadScenario(page, "lambda-investigation");
+    await counts([]);
+    await release("generation");
+    await selectAgent(page, "lambda"); await sendQuestion(page, durationQuestion);
+    const fresh = await capture();
+    expect(fresh.input.generation).toBeGreaterThan(first.input.generation);
+    const keys = [timed, first, second, afterWorkspace, afterSession, fresh].map(c => c.input.idempotencyKey);
+    expect(new Set(keys).size).toBe(keys.length);
+    await counts([fresh.receipt.artifactId]);
+  } finally { await loadScenario(page, "healthy"); }
+});
 
 test("captures actual reports, isolates selected snapshots and withdraws protected evidence", async ({ page }, info) => {
   await page.goto("/"); await login(page, "daniel"); await loadScenario(page, "lambda-investigation");

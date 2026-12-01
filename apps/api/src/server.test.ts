@@ -809,16 +809,18 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("captureArtifact",404,{ ...member,body:JSON.stringify({ ...input,generation:generation+1 }) });
       await check("captureArtifact",404,{ ...other,body });
       const receipt = apiContract.captureArtifact.responses[201].parse(await check("captureArtifact",201,{ ...member,body })).data;
+      expect(await check("captureArtifact",201,{ ...member,body })).toEqual({ data: receipt });
       const route = { ...member, artifactId:receipt.artifactId };
       const exact = apiContract.readArtifactVersion.responses[200].parse(await check("readArtifactVersion",200,route)).data;
       expect(exact.version.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
       expect(exact.provenance.source).toEqual(input.source);
-      await check("inspectArtifact",200,route);
-      await check("listArtifactVersions",200,route);
+      const metadata = apiContract.inspectArtifact.responses[200].parse(await check("inspectArtifact",200,route)).data;
+      expect(apiContract.listArtifactVersions.responses[200].parse(await check("listArtifactVersions",200,route)).data).toEqual([exact.version]);
       for (const name of names.slice(1)) await check(name,404,{ ...route,...other });
       expect(await check("listArtifacts",200,other)).toEqual({ data:{ items:[],next:null } });
       await check("archiveArtifact",403,{ cookie:member.cookie,artifactId:receipt.artifactId,body:"{}" });
-      await check("archiveArtifact",200,{ ...route, body:JSON.stringify({ generation,expectedRevision:1 }) });
+      await check("archiveArtifact",200,{ ...route, body:JSON.stringify({ generation,expectedRevision:metadata.revision }) });
+      await check("captureArtifact",409,{ ...member,body });
       await check("readArtifactVersion",200,route);
       for (const operation of ["listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion"] as const) {
         const response = apiContract[operation].responses[200], parse = response.parse.bind(response);

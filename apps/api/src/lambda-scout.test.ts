@@ -184,6 +184,60 @@ it("keeps a revoked investigation reference out of subsequent Scout captures", a
   expect((await service.history(f.principal,workspace,id,current)).data.map(v => v.version)).toEqual([2]);
 });
 
+it("archives from the latest eligible Scout version when only the newer investigation loses authority", async () => {
+  const f = await monitoring("Errors", -1, true);
+  const { artifacts, artifactRepository, artifactStorage } = f.s;
+  const { data } = await f.s.scouts.inspect(f.principal, workspace, f.trigger.id, current, "current");
+  const report = data.reports![0]!;
+  const source = { kind: "lambda-scout-summary" as const, scoutId: data.definition.id, scoutVersion: data.definition.version,
+    triggerId: f.trigger.id, cadence: report.cadence, start: report.interval.start, end: report.interval.end };
+  const save = (idempotencyKey: string) => artifacts.capture(f.principal, workspace,
+    { source, generation: f.trigger.generation, idempotencyKey }, current);
+  const { artifactId: id } = (await save("before-handoff")).data;
+  const read = (version: number) => artifacts.exact(f.principal, workspace, id, version, current);
+  const first = (await read(1)).data;
+  expect(first.content).toMatchObject({ investigations: [] });
+  await f.tick();
+  await f.s.executionWorker.processNext();
+  expect((await save("after-handoff")).data).toEqual({ artifactId: id, version: 2 });
+  const second = await read(2);
+  expect(second.data.content).toMatchObject({ investigations: [expect.stringMatching(/^insights-/u)] });
+  const originals = artifactRepository.get(id)!.versions;
+  const bytes = async () => Promise.all(originals.map(async v => {
+    const stored = await artifactStorage.read(v);
+    if (stored.status !== "available") throw Error("Expected retained bytes");
+    return stored.text;
+  }));
+  const originalBytes = await bytes();
+  await f.s.connectorGovernance.revoke(f.issuer, workspace, f.connectorId, f.input.consentIds[0]!, f.consent.revision, current);
+  expect(second.current()).toBe(false);
+  await expect(read(2)).rejects.toThrow();
+  expect((await read(1)).data).toEqual(first);
+  const metadata = (await artifacts.inspect(f.principal, workspace, id, current)).data;
+  expect(metadata).toMatchObject({ latestVersion: 1, revision: 2, status: "active" });
+  const archive = (revision: number, generation: number, session = current) =>
+    artifacts.archive(f.principal, workspace, id, revision, generation, session);
+  await expect(archive(1, metadata.generation)).rejects.toThrow("Artifact changed");
+  await expect(archive(metadata.revision, metadata.generation + 1)).rejects.toThrow();
+  await expect(archive(metadata.revision, metadata.generation, () => false)).rejects.toThrow();
+  const deny = await f.s.resourceGrants.add(f.principal, workspace, { resourceType: "artifact", resourceId: id,
+    actions: ["artifact:manage"], effect: "deny", subjectType: "user", subjectId: f.principal.principalId, expiresAt: null });
+  await expect(archive(metadata.revision, metadata.generation)).rejects.toThrow();
+  await f.s.resourceGrants.remove(f.principal, workspace, deny.id);
+  expect((await archive(metadata.revision, metadata.generation)).current()).toBe(true);
+  expect((await artifacts.history(f.principal, workspace, id, current)).data).toEqual([first.version]);
+  await expect(read(2)).rejects.toThrow();
+  expect((await read(1)).data).toEqual(first);
+  await expect(save("after-archive")).rejects.toThrow("Artifact changed");
+  expect(artifactRepository.list(metadata)).toEqual([expect.objectContaining({ id, revision: 3, latestVersion: 2, status: "archived" })]);
+  expect(originals).toHaveLength(2);
+  expect(artifactRepository.get(id)!.versions).toEqual(originals);
+  expect(await bytes()).toEqual(originalBytes);
+  const events = (await f.s.identity.audit.listByOrganisation(metadata.organisationId)).filter(e => e.action === "artifact:archive");
+  expect(events).toEqual([expect.objectContaining({ resourceId: id, actorId: f.principal.principalId, workspaceId: workspace,
+    requestId: f.principal.requestId, metadata: { revisionId: "1", correlationId: report.id.length <= 128 ? report.id : originals[0]!.fingerprint } })]);
+});
+
 it("uses a native read-only graph for the original occurrence even on late dispatch", async () => {
   const f = await monitoring();
   const state = await f.tick(19 * 60000);

@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact";
+type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, triggerList: 0 };
+  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -36,6 +36,8 @@ export function installProtectedReadBarriers() {
   }
   const version = prototype.readArtifactVersion;
   prototype.readArtifactVersion = function (...args) { return wait("artifact", args[3], () => version.apply(this,args)); };
+  const capture = prototype.captureArtifact;
+  prototype.captureArtifact = function (...args) { return wait("capture", args[2], () => capture.apply(this,args)); };
   const search = prototype.searchKnowledge;
   const inspectScout = prototype.inspectScout;
   prototype.inspectScout = function (...args) { return wait("scout",args[2],() => inspectScout.apply(this,args)); };

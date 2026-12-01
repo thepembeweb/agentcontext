@@ -4,7 +4,7 @@ import { TriggerScheduleDto, ScoutPolicyDto } from "@agentcontext/contracts";
 import { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/contracts/lambda-scout";
 import { useCurrentRead } from "./current-connector-read";
 import { RunInspector } from "./run-inspector";
-import { CaptureArtifact } from "./artifact-capture";
+import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
 type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined };
@@ -95,7 +95,9 @@ function RuleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client
     <button disabled={cmd.busy || !source}>Save monitoring rule</button>{cmd.error && <p role="alert">{cmd.error}</p>}</form>;
 }
 
-function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; valid(): boolean }) {
+function MonitoringState({ data, valid, attempts, ...props }: Props & {
+  data: Inspection; valid(): boolean; attempts: ReturnType<typeof useCaptureAttempts>;
+}) {
   const [run, inspect] = useState("");
   const permitted = data.readings.some(r => r.observation.executionId === run) || data.handoffs?.some(h => h.executionId === run);
   const page = useCurrentRead(["scout-execution", props.ws, data.definition.id, String(data.definition.version), run], !!run && !!permitted,
@@ -125,7 +127,7 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
       <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · Scheduled opportunities {r.scheduleHistoryComplete ? "" : "at least "}{r.expected} · Occurrences {r.actualOccurrences} · Retained observations {r.retainedObservations} · Missing {r.missing} · Skipped {r.skipped}</p>
       <p>Measured min {r.minimum ?? "unavailable"} · max {r.maximum ?? "unavailable"} · period total {r.total ?? "unavailable"}</p>
       <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p>
-      {props.mode === "simulated" && <CaptureArtifact client={props.client} ws={props.ws} valid={valid} generation={data.definition.generation}
+      {props.mode === "simulated" && <CaptureArtifact attempts={attempts} client={props.client} ws={props.ws} valid={valid} generation={data.definition.generation}
         source={{ kind: "lambda-scout-summary", scoutId: data.definition.id, triggerId: data.definition.triggerId,
           scoutVersion: data.definition.version, cadence: r.cadence, start: r.interval.start, end: r.interval.end }}/>}
       </details>)}</article>
@@ -135,6 +137,7 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
 
 export default function Scouts(props: Props) {
   const { client, ws } = props, [id, select] = useState(props.initial ?? ""), [replace, edit] = useState(false);
+  const attempts = useCaptureAttempts(client, ws, id);
   const list = useCurrentRead(["scout-triggers", ws], true, signal => client.listTriggers(ws,signal));
   const row = list.data?.find(r => r.id === id);
   const options = useCurrentRead(["scout-options", ws, id, String(row?.version), String(row?.generation)], true, signal => client.getTriggerOptions(ws, signal));
@@ -164,7 +167,7 @@ export default function Scouts(props: Props) {
     {ruleForm && (row?.input && row.scoutConfigured
       ? <details key={"rule/" + id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
     {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&
-      <MonitoringState key={id + "/" + row.scoutVersion} {...props} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
+      <MonitoringState key={id + "/" + row.scoutVersion} {...props} attempts={attempts} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
     {(list.error || options.error || (row?.input && row.scoutVersion && observed.error)) ? <p role="status">Current Scout access unavailable.</p> : null}
   </section>;
 }

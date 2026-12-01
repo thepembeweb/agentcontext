@@ -6,7 +6,7 @@ import { applyPage, finished, type RunTrace } from "./run-events";
 import { ExecutionAccounting } from "./execution-accounting";
 import { RunResult, citations, citationKey } from "./run-result";
 import { useCurrentRead } from "./current-connector-read";
-import { CaptureArtifact } from "./artifact-capture";
+import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
 import { AgentEvaluationPanel } from "./agent-evaluation";
 type Result = Awaited<ReturnType<AgentContextApiClient["runResult"]>>;
 type Content = { question: string; result: Result | null; selected: string | null };
@@ -28,6 +28,7 @@ export function RunInspector({
   evaluate?: ((id:string)=>void) | undefined;
 }) {
   const first = useRef(initial).current;
+  const captureAttempts = useCaptureAttempts(client, ws, first.id);
   const queries = useQueryClient();
   const initialTrace = { run: first, sequence: 0, events: [], truncated: false };
   const [trace, setTrace] = useState<RunTrace>(initialTrace),
@@ -276,7 +277,7 @@ export function RunInspector({
         </details>
       </article>
       {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} />}
-      {result?.kind === "lambda-investigation" && <CaptureArtifact key={first.id} client={client} ws={ws} generation={first.simulationGeneration}
+      {result?.kind === "lambda-investigation" && <CaptureArtifact attempts={captureAttempts} client={client} ws={ws} generation={first.simulationGeneration}
         source={{ kind: "lambda-investigation", executionId: first.id }} valid={() => !!session.current && !session.current.signal.aborted && !paused}/>}
 
       {question && finished(run.status) && evaluate && <button className="secondary" onClick={()=>evaluate(run.id)}>Open execution in Agent Evals</button>}

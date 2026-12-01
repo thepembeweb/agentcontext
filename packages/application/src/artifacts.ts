@@ -1,6 +1,6 @@
 import { artifactLimits, canonicalJson, safeContent, sha256, type Artifact, type ArtifactScope, type ArtifactSource,
   type ArtifactVersion, type ModelJson, type ModelJsonObject, type StoredArtifactVersion } from "@agentcontext/domain";
-import type { ArtifactRepository, ArtifactStorage, AuthorisationService, AuthorisationWriteProof, Clock } from "@agentcontext/ports";
+import type { ArtifactRepository, ArtifactRow, ArtifactStorage, AuthorisationService, AuthorisationWriteProof, Clock } from "@agentcontext/ports";
 import type { AuditInput, AuditService } from "./audit";
 import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
@@ -111,20 +111,26 @@ export class ArtifactService {
     if (!v) throw unavailable();
     return this.eligible(actor, row.artifact, v, await this.access(actor, ws, id, session));
   }
-  private async selection(actor: RequestActor, ws: string, id: string, session: Guard, latestOnly: boolean) {
-    const row = this.owned(actor, ws, id), access = await this.access(actor, ws, id, session);
-    const selected: ArtifactVersion[] = [], guards: Guard[] = [access];
-    for (const v of row.versions.reverse()) {
+  private async eligibleVersions(actor: RequestActor, row: ArtifactRow, access: Guard, latestOnly: boolean) {
+    const selected: StoredArtifactVersion[] = [], guards: Guard[] = [access];
+    for (const v of [...row.versions].reverse()) {
       try {
         const read = await this.eligible(actor, row.artifact, v, access);
-        selected.push(read.data.version);
+        selected.push(v);
         guards.push(read.current);
         if (latestOnly) break;
       } catch (err) { if (!(err instanceof PlatformNotFoundError)) throw err; }
     }
-    const current = () => this.d.repo.revision(id) === row.artifact.revision && guards.every(check => check());
+    const current = () => guards.every(check => check());
     if (!selected.length || !current()) throw unavailable();
-    return { artifact: { ...row.artifact, latestVersion: selected[0]!.version }, selected, current };
+    return { selected, current };
+  }
+  private async selection(actor: RequestActor, ws: string, id: string, session: Guard, latestOnly: boolean) {
+    const row = this.owned(actor, ws, id), access = await this.access(actor, ws, id, session);
+    const eligible = await this.eligibleVersions(actor, row, access, latestOnly);
+    const current = () => this.d.repo.revision(id) === row.artifact.revision && eligible.current();
+    if (!current()) throw unavailable();
+    return { artifact: { ...row.artifact, latestVersion: eligible.selected[0]!.version }, selected: eligible.selected, current };
   }
   async inspect(actor: RequestActor, ws: string, id: string, session: Guard) {
     const { artifact, current } = await this.selection(actor, ws, id, session, true);
@@ -132,7 +138,7 @@ export class ArtifactService {
   }
   async history(actor: RequestActor, ws: string, id: string, session: Guard) {
     const { selected, current } = await this.selection(actor, ws, id, session, false);
-    return { data: selected, current };
+    return { data: selected.map(publicVersion), current };
   }
   async list(actor: RequestActor, ws: string, after: string | undefined, session: Guard) {
     const base = await this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: "artifact:read" });
@@ -157,11 +163,11 @@ export class ArtifactService {
   async archive(actor: RequestActor, ws: string, id: string, revision: number, generation: number, session: Guard) {
     const row = this.owned(actor, ws, id), a = row.artifact;
     if (a.generation !== generation) throw unavailable();
-    const access = await this.access(actor, ws, id, session, true), v = row.versions.at(-1)!;
-    const { current } = await this.eligible(actor, a, v, access);
+    const access = await this.access(actor, ws, id, session, true);
+    const { selected, current } = await this.eligibleVersions(actor, row, access, true);
     if (a.revision !== revision || a.status === "archived") throw conflict();
     const artifact = { ...a, revision: revision + 1, status: "archived" as const, updatedAt: this.d.clock.now().toISOString() };
-    const saved = await this.d.repo.commit({ artifact, expected: revision, events: [this.event(actor, a, "artifact:archive", v)], current });
+    const saved = await this.d.repo.commit({ artifact, expected: revision, events: [this.event(actor, a, "artifact:archive", selected[0]!)], current });
     if (!current() || saved === "unavailable") throw this.diagnostic(actor, ws, "artifact:deny");
     if (saved !== "committed") throw conflict();
     return { data: { changed: true }, current };
