@@ -3,6 +3,7 @@ import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepos
 
 export * from "./trigger";
 export * from "./scout";
+export * from "./artifact";
 export * from "./approval";
 export * from "./agent-evaluation";
 export * from "./tool-policy";

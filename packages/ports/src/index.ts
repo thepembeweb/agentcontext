@@ -6,6 +6,7 @@ import type {
 
 export type * from "./trigger";
 export type * from "./scout";
+export type * from "./artifact";
 export type * from "./approval";
 export type * from "./agent-evaluation";
 export type * from "./tool-policy";

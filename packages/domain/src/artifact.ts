@@ -1,0 +1,23 @@
+import { guardrailLimits } from "./guardrails";
+import type { ModelJsonObject } from "./model-gateway";
+
+export const artifactLimits = { artifacts: 64, versions: 16, contentBytes: guardrailLimits.checkpointBytes,
+  totalBytes: 8 * 1024 * 1024, provenanceBytes: 128_000, keys: 2048, page: 16 } as const;
+export const artifactKinds = ["lambda-investigation", "lambda-scout-summary"] as const;
+export type ArtifactSource =
+  | { kind: "lambda-investigation"; executionId: string }
+  | { kind: "lambda-scout-summary"; triggerId: string; scoutId: string; scoutVersion: number;
+      cadence: "daily" | "weekly"; start: string; end: string };
+export type ArtifactScope = { organisationId: string; workspaceId: string; generation: number; ownerId: string };
+export interface Artifact extends ArtifactScope {
+  id: string; kind: ArtifactSource["kind"]; title: string; latestVersion: number; revision: number;
+  status: "active" | "archived"; createdAt: string; updatedAt: string;
+}
+export interface ArtifactVersion {
+  artifactId: string; version: number; parentVersion: number | null; createdAt: string; createdBy: string;
+  schema: ArtifactSource["kind"]; schemaVersion: 1; digest: string; size: number;
+  mode: "browser-replay" | "simulated-graph"; completeness: string;
+}
+export interface StoredArtifactVersion extends ArtifactVersion {
+  storageRef: string; fingerprint: string; provenance: ModelJsonObject; source: ArtifactSource;
+}

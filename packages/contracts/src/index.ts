@@ -3,6 +3,7 @@ import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./ag
 export * from "./agent-management";
 export * from "./trigger";
 export * from "./scout";
+export * from "./artifact";
 import { ScoutConfiguredDto, ScoutConfigureDto, ScoutInspectionDto } from "./scout";
 import { TriggerIdDto, TriggerDto, TriggerInspectionDto, TriggerCreateDto, TriggerOptionsDto, TriggerVersionInputDto, TriggerLifecycleDto, OccurrenceDto, WebhookEventDto } from "./trigger";
 export * from "./agent-evaluation";
