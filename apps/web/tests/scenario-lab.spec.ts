@@ -84,7 +84,8 @@ test("advances a native Scout through an outage and a fresh authorised observati
     await expect(page.getByRole("heading",{name:"Open episode"})).toBeVisible();
     await capture(page,"scout-observation");
     await page.getByRole("button",{name:"Inspect execution"}).first().click();
-    await expect(page.getByText(/succeeded/i).first()).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Lambda measurement evidence"})).toBeVisible();
+    await capture(page,"execution-evidence");
   } finally {
     await logout(page); await login(page,"olivia"); await lab(page); await replace(page,"healthy");
   }

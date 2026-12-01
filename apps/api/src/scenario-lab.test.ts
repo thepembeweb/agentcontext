@@ -1,5 +1,6 @@
 import { expect,it,vi } from "vitest";
 import { createDemoRuntime, demoOrganisationId, demoScenarios, VirtualClock } from "@agentcontext/demo-runtime";
+import { checkoutConnectorId } from "@agentcontext/demo-runtime/agent-composition";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { LabCommand, type LabChange } from "@agentcontext/contracts";
 import { simulatedGraphHandler } from "./simulated-graph";
@@ -106,6 +107,40 @@ it("admits each due Scout once, deduplicates anomalous windows, and records reco
       expect(scout.episodes[0]).toMatchObject({state:i === 2 ? "recovered" : "open", anomalousCount:Math.min(i + 1, 2)});
     }
     expect(await state.executionRepository.listByWorkspace(workspace)).toHaveLength(3);
+  } finally { await state.stopWorker(); }
+});
+
+it("advances only a currently visible occurrence and preserves a provider fault after consent withdrawal", async () => {
+  const provider = new SyntheticLambdaData();
+  const metrics = vi.spyOn(provider, "metrics");
+  const {runtime, pin, change} = await fixture(provider);
+  await runtime.load("scout-anomaly");
+  const state = runtime.state, daniel = {...owner, principalId:"user-daniel"};
+  try {
+    const [trigger] = (await state.triggers.list(daniel, workspace, allowed)).data;
+    if (!trigger?.input) throw Error("Missing authorised Scout trigger");
+    const next = {operation:"advance-next" as const,workspaceId:workspace,triggerId:trigger.id,expectedTriggerRevision:trigger.revision};
+    const before = runtime.inspect().now;
+    await expect(change({...pin(), ...next})).rejects.toThrow();
+    expect(runtime.inspect().now).toBe(before);
+    await state.users.update(owner, daniel.principalId, {organisationRole:"organisation-owner"});
+    await runtime.manage(daniel,allowed,{...pin(),...next});
+    await state.investigationContext().processQueued();
+    const first = (await state.triggers.history(daniel,workspace,trigger.id,allowed)).data;
+    expect(first).toMatchObject([{triggerId:trigger.id,version:1,dueAt:trigger.nextDue,status:"dispatched"}]);
+    expect(metrics).toHaveBeenCalledOnce();
+    const consentId = trigger.input.consentIds[0]!;
+    const bindings = (await state.connectorGovernance.inspect(owner,workspace,checkoutConnectorId,allowed)).data;
+    const grant = bindings.grants.find(row => row.id === consentId)!;
+    await state.connectorGovernance.revoke(owner,workspace,checkoutConnectorId,consentId,grant.revision,allowed);
+    await change({...pin(),operation:"activate",rule:{id:"metrics-unavailable",remaining:1}});
+    for (let i=0; i<2; i++) {
+      await change({...pin(),operation:"advance",milliseconds:900000});
+      await state.investigationContext().processQueued();
+    }
+    expect(metrics).toHaveBeenCalledOnce();
+    expect(runtime.inspect().activeFaults).toEqual([{id:"metrics-unavailable",remaining:1}]);
+    expect(await state.executionRepository.listByWorkspace(workspace)).toHaveLength(1);
   } finally { await state.stopWorker(); }
 });
 
