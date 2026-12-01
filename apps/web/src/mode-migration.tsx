@@ -72,7 +72,11 @@ export function ModeMigration({client,workspace}: {client: AgentContextApiClient
             "Confirmation provisions a separate workspace credential. Knowledge credentials belong to you. AWS uses a workspace role."}</p>
           <p>Group member action · {plan.groupAction}</p>
           {plan.groups.length > 0 && <ul aria-label="Affected Resource Groups">{plan.groups.map(group =>
-            <li key={group.id}>{group.name} · {group.eligibleMembers} eligible</li>)}</ul>}
+            <li key={group.id}>{group.name} · {group.eligibleMembers} eligible
+              {group.mergedMembers > 0 && ` · ${group.mergedMembers} overlapping reference${group.mergedMembers === 1 ? "" : "s"} will merge`}
+              {group.mappedDestinations.length > 0 && <ul aria-label="Group mapping destinations">{group.mappedDestinations.map(m =>
+                <li key={JSON.stringify(m)}>{m.connectorId} · {m.kind} · {m.providerResourceId} {m.region}</li>)}</ul>}
+            </li>)}</ul>}
           {plan.profiles.length > 0 && <p>New profile versions · {plan.profiles.join(", ")}</p>}
           {plan.sources.length > 0 && <p>Source bindings to replace · {plan.sources.join(", ")}</p>}
           <p>Historical evidence keeps its original authority and may become unavailable. Review personal skill compatibility and obtain fresh delegation or background consent.</p>

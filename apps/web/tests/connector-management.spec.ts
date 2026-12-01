@@ -58,6 +58,51 @@ test("manages cross-connector groups, selects one exact source and reviews both 
     expect(filtered.groups[0]!.members).toHaveLength(0); expect(filtered.choices).toHaveLength(0); await shot(page,"restricted-group");
   } finally { await loadScenario(page,"healthy"); }
 });
+test("reviews the checkout collision and selects a single Managed function after the round trip", async ({page},info) => {
+  await page.goto("/"); await waitForAppReady(page,info.project.name); await login(page,"daniel");
+  await loadScenario(page,"lambda-investigation");
+  try {
+    expect((await request(page,root + "/members",{email:"olivia@example.test",role:"owner"})).status).toBe(201);
+    await logout(page); await login(page,"maya");
+    expect((await request(page,"/api/v1/workspaces/workspace-checkout/members",{email:"olivia@example.test",role:"editor"})).status).toBe(201);
+    await logout(page); await login(page,"olivia"); await select(page,"workspace-platform");
+    const path = root + "/resource-groups";
+    const library = async () => apiContract.resourceLibrary.responses[200].parse((await request(page,path)).body).data;
+    const original = await library();
+    const managed = original.choices.find(row => row.member.providerResourceId.endsWith(":checkout"))!.member;
+    const name = "Checkout round trip", generation = original.generation;
+    expect((await request(page,path,{operation:"create",generation,name,description:"",members:[managed]})).status).toBe(200);
+    await navigate(page,"Workspace settings"); await button(page,"Review connector mode migration").click();
+    await button(page,"Assess migration to independent").click();
+    await button(page,"Confirm reviewed migration").click(); await expect(page.getByText(/Migration completed · audit/)).toBeVisible();
+    const independent = await library(), group = independent.groups[0]!;
+    expect(group).toMatchObject({revision:1,members:[]});
+    const local = independent.choices.find(row => row.member.providerResourceId === managed.providerResourceId)!.member;
+    expect(local.connectorId).not.toBe(managed.connectorId);
+    expect((await request(page,path,{operation:"edit",generation,name,description:"",groupId:group.id,expectedRevision:1,
+      add:[local],remove:[],discardUnavailable:false})).status).toBe(200);
+    await button(page,"Start a new assessment").click(); await page.getByLabel("Group members after migration").selectOption("map");
+    await button(page,"Assess migration to managed").click();
+    const review = page.getByRole("list",{name:"Affected Resource Groups"});
+    await expect(review).toContainText("Checkout round trip · 1 eligible · 1 overlapping reference will merge");
+    const destinations = review.getByRole("list",{name:"Group mapping destinations"}).getByRole("listitem");
+    await expect(destinations).toHaveCount(1); await expect(destinations).toContainText(managed.connectorId);
+    await expect(destinations).toContainText(managed.providerResourceId);
+    await button(page,"Confirm reviewed migration").click(); await expect(page.getByText(/Migration completed · audit/)).toBeVisible();
+    const result = (await library()).groups[0]!;
+    expect(result.revision).toBe(3);
+    expect(result.members.map(row => row.member)).toEqual([managed]);
+    await navigate(page,"Agent Builder"); await button(page,"Choose Lambda Insights v1").click();
+    await page.getByLabel("Profile name").fill("Round trip selection");
+    await button(page,"Continue").click(); await button(page,"Continue").click();
+    await page.getByLabel("Eligible AWS connector").selectOption(managed.connectorId);
+    const picker = page.locator("details").filter({hasText:"Choose from a Resource Group"});
+    await picker.locator("summary").click(); await picker.getByRole("combobox").selectOption({label:name});
+    await expect(picker.getByRole("listitem")).toHaveCount(1);
+    await picker.getByRole("button",{name:"Use these functions"}).click();
+    await expect(page.getByRole("checkbox",{name:/checkout · eu-west-1/})).toBeChecked();
+  } finally { await loadScenario(page,"healthy"); }
+});
 test("recovers a committed migration after a lost acknowledgement and shows the paused job", async ({page},info) => {
   await page.goto("/"); await waitForAppReady(page,info.project.name); await login(page,"daniel");
   await loadScenario(page,"lambda-investigation");

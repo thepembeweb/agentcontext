@@ -1,4 +1,4 @@
-import { groupLimits, memberKey, type AuditEvent, type ConnectorAccessMode, type EligibleMember, type MigrationBlocker,
+import { groupLimits, memberKey, validGroupMembership, type AuditEvent, type ConnectorAccessMode, type EligibleMember, type MigrationBlocker,
   type MigrationMapping, type MigrationPlan, type ResourceGroup, type Workspace } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, OrganisationRepository, ResourceGroupRepository } from "@agentcontext/ports";
 import type { ResourceGroups } from "./resource-groups";
@@ -69,14 +69,22 @@ export class ConnectorMigrations {
     const replacements = new Map(plan.mappings.map(m => [memberKey(m.source), m.destination]));
     const groups = d.records.list(ws).flatMap(g => {
       if (g.status !== "active") return [];
-      const eligibleMembers = g.members.filter(m => replacements.has(memberKey(m))).length;
-      if (!eligibleMembers) return [];
-      plan.groups.push({ id: g.id, name: g.name, eligibleMembers });
-      if (input.groupAction === "retain") return [];
-      return [{ ...g, revision: g.revision + 1, updatedAt: new Date(now).toISOString(), members: g.members.flatMap(m => {
+      if (!validGroupMembership(g.members)) throw stale();
+      const targets = g.members.flatMap(m => replacements.get(memberKey(m)) ?? []);
+      if (!targets.length) return [];
+      const transformed = g.members.flatMap(m => {
         const target = replacements.get(memberKey(m));
-        return !target ? [m] : input.groupAction === "map" ? [target] : [];
-      }) }];
+        if (!target || input.groupAction === "retain") return [m];
+        return input.groupAction === "map" ? [target] : [];
+      });
+      // Map iteration keeps the first position of each exact destination, including retained references.
+      const members = [...new Map(transformed.map(m => [memberKey(m), m])).values()];
+      if (!validGroupMembership(members)) throw stale();
+      const mappedKeys = new Set(targets.map(memberKey));
+      plan.groups.push({ id: g.id, name: g.name, eligibleMembers: targets.length, mergedMembers: transformed.length - members.length,
+        mappedDestinations: input.groupAction === "map" ? members.filter(m => mappedKeys.has(memberKey(m))) : [] });
+      if (input.groupAction === "retain") return [];
+      return [{ ...g, revision: g.revision + 1, updatedAt: new Date(now).toISOString(), members }];
     });
     const reviewCurrent = () => current() && prepared.current() && d.jobs(ws,actor.principalId).stamp === jobs.stamp && d.clock.now().getTime() < plan.expiresAt;
     if (!current()) throw stale();

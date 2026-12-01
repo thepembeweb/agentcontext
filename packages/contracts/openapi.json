@@ -26048,12 +26048,199 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": 0,
                                 "maximum": 64
+                              },
+                              "mappedDestinations": {
+                                "type": "array",
+                                "items": {
+                                  "discriminator": {
+                                    "propertyName": "provider"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "aws"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lambda-function"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "enum": [
+                                            "eu-west-1",
+                                            "us-east-1",
+                                            "us-west-2"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "github"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "repository"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "jira"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "project"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "confluence"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "space",
+                                            "page",
+                                            "page-tree"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxItems": 64
+                              },
+                              "mergedMembers": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 64
                               }
                             },
                             "required": [
                               "id",
                               "name",
-                              "eligibleMembers"
+                              "eligibleMembers",
+                              "mappedDestinations",
+                              "mergedMembers"
                             ],
                             "additionalProperties": false
                           },
@@ -26979,12 +27166,199 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": 0,
                                 "maximum": 64
+                              },
+                              "mappedDestinations": {
+                                "type": "array",
+                                "items": {
+                                  "discriminator": {
+                                    "propertyName": "provider"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "aws"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lambda-function"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "enum": [
+                                            "eu-west-1",
+                                            "us-east-1",
+                                            "us-west-2"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "github"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "repository"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "jira"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "project"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "confluence"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "space",
+                                            "page",
+                                            "page-tree"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxItems": 64
+                              },
+                              "mergedMembers": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 64
                               }
                             },
                             "required": [
                               "id",
                               "name",
-                              "eligibleMembers"
+                              "eligibleMembers",
+                              "mappedDestinations",
+                              "mergedMembers"
                             ],
                             "additionalProperties": false
                           },
@@ -27943,12 +28317,199 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": 0,
                                 "maximum": 64
+                              },
+                              "mappedDestinations": {
+                                "type": "array",
+                                "items": {
+                                  "discriminator": {
+                                    "propertyName": "provider"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "aws"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "lambda-function"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "enum": [
+                                            "eu-west-1",
+                                            "us-east-1",
+                                            "us-west-2"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "github"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "repository"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "jira"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "project"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "connectorId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "providerResourceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200,
+                                          "pattern": "^[A-Za-z0-9_.:/-]+$"
+                                        },
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "confluence"
+                                          ]
+                                        },
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "space",
+                                            "page",
+                                            "page-tree"
+                                          ]
+                                        },
+                                        "region": {
+                                          "type": "string",
+                                          "format": "null",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "connectorId",
+                                        "providerResourceId",
+                                        "provider",
+                                        "kind",
+                                        "region"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxItems": 64
+                              },
+                              "mergedMembers": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 64
                               }
                             },
                             "required": [
                               "id",
                               "name",
-                              "eligibleMembers"
+                              "eligibleMembers",
+                              "mappedDestinations",
+                              "mergedMembers"
                             ],
                             "additionalProperties": false
                           },

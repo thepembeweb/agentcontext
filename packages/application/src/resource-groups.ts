@@ -1,4 +1,4 @@
-import { groupLimits, memberKey, type EligibleMember, type GroupMember, type ResourceGroup } from "@agentcontext/domain";
+import { groupLimits, memberKey, validGroupMembership, type EligibleMember, type GroupMember, type ResourceGroup } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, ResourceGroupRepository, WorkspaceDirectory } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
 import type { AwsConnectorService } from "./aws-connectors";
@@ -84,8 +84,7 @@ export class ResourceGroups {
           [...remove].some(k => !visible.has(k) || !existing.includes(k))) throw new PlatformInvalidInputError("Selection unavailable");
       group.members = [...group.members.filter(m => !remove.has(memberKey(m)) &&
         (input.operation !== "edit" || !input.discardUnavailable || visible.has(memberKey(m)))), ...add];
-      if (group.members.length > groupLimits.members || new Set(group.members.map(memberKey)).size !== group.members.length)
-        throw new PlatformInvalidInputError("Group exceeds membership limits");
+      if (!validGroupMembership(group.members)) throw new PlatformInvalidInputError("Invalid Resource Group membership");
       group.name = input.name; group.description = input.description;
     }
     const event = this.d.audit.createEvent({ ...actor, actorId: actor.principalId, workspaceId: ws, resourceType: "workspace", resourceId: ws,

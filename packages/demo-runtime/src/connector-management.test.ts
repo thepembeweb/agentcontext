@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDemoRuntime, demoOrganisation } from "./index";
 import { GroupChangeInput, GroupMemberDto, MigrationPlanDto, ResourceLibraryDto } from "@agentcontext/contracts";
+import { groupLimits, memberKey, validGroupMembership, type GroupMember } from "@agentcontext/domain";
 
 const admin = { principalId: "user-olivia", organisationId: demoOrganisation.id, requestId: "migration-test" };
 const member = { ...admin, principalId: "user-alex" };
@@ -32,6 +33,106 @@ describe("connector management", () => {
       expect(GroupMemberDto.safeParse({ ...m,...wrong }).success).toBe(false);
     expect(GroupMemberDto.safeParse({ ...m, provider: "confluence", kind: "page", region: null, providerResourceId: "tree:page-1" }).success).toBe(false);
     expect(GroupChangeInput.safeParse({ operation: "create", generation: 1, name: "g", description: "", members: [m,m] }).success).toBe(false);
+  });
+  it("distinguishes same-name functions across regions and same upstream IDs across providers and kinds", () => {
+    const east: GroupMember = { connectorId: "aws", provider: "aws", kind: "lambda-function", region: "us-east-1",
+      providerResourceId: "arn:aws:lambda:us-east-1:000000000000:function:checkout" };
+    const west: GroupMember = { ...east, region: "us-west-2", providerResourceId: east.providerResourceId.replace("us-east-1","us-west-2") };
+    const space: GroupMember = { connectorId: "installation", provider: "confluence", kind: "space", region: null, providerResourceId: "checkout" };
+    const members: GroupMember[] = [east, west, space, { ...space, kind: "page" }, { ...space, provider: "jira", kind: "project" }];
+    expect(members.every(m => m.providerResourceId.split(":").at(-1) === "checkout")).toBe(true);
+    expect(validGroupMembership(members)).toBe(true);
+    expect(new Set(members.map(memberKey)).size).toBe(members.length);
+  });
+  it("keeps matching repository names and upstream IDs distinct on separate connectors through mapping", async () => {
+    const { s, ws, share, library, assess, confirm } = await fixture();
+    await share("github"); await share("github");
+    const { choices, generation } = await library();
+    const [first, second] = choices;
+    expect(second).toMatchObject({ name: first!.name, member: { providerResourceId: first!.member.providerResourceId } });
+    expect(first!.member.connectorId).not.toBe(second!.member.connectorId);
+    const create = { operation: "create" as const, generation, name: "Repositories", description: "", members: [first!.member, first!.member] };
+    await expect(s.resourceGroups.change(admin,ws,create,current)).rejects.toThrow();
+    expect(s.groupRepository.list(ws)).toEqual([]);
+    const group = (await s.resourceGroups.change(admin,ws,{ ...create, members: [first!.member] },current)).data.groups[0]!;
+    const edit = { operation: "edit" as const, generation, groupId: group.id, expectedRevision: 1, name: group.name, description: "",
+      add: [second!.member, second!.member], remove: [], discardUnavailable: false };
+    await expect(s.resourceGroups.change(admin,ws,edit,current)).rejects.toThrow();
+    await expect(s.resourceGroups.change(admin,ws,{ ...edit, add: [first!.member] },current)).rejects.toThrow();
+    expect(s.groupRepository.list(ws)[0]).toMatchObject({ revision: 1, members: [first!.member] });
+    await s.resourceGroups.change(admin,ws,{ ...edit, add: [second!.member] },current);
+    const plan = await assess("independent");
+    const destinations = plan.mappings.map(m => m.destination);
+    expect(new Set(destinations.map(memberKey)).size).toBe(2);
+    expect(plan.groups[0]).toMatchObject({ eligibleMembers: 2, mergedMembers: 0, mappedDestinations: destinations });
+    await confirm(plan);
+    expect(s.groupRepository.list(ws)[0]).toMatchObject({ revision: 3, members: destinations });
+  });
+  it("rejects invalid direct saves and activation batches before writing any group", async () => {
+    const { s, ws, share, library } = await fixture();
+    await share("github");
+    const { choices, generation } = await library(), exact = choices[0]!.member;
+    for (const name of ["First", "Second"]) await s.resourceGroups.change(admin,ws,
+      { operation: "create", generation, name, description: "", members: [exact] },current);
+    const repo = s.groupRepository, before = repo.list(ws), [a,b] = before;
+    const event = s.audit.createEvent({ ...admin, actorId: admin.principalId, workspaceId: ws, resourceId: ws, resourceType: "workspace",
+      action: "resource-group:edit", outcome: "success", metadata: {} });
+    const next = { ...b!, revision: 2 };
+    for (const invalid of [
+      { ...next, members: [exact, exact] }, { ...next, members: [{ ...exact, providerResourceId: "https://unavailable" }] },
+      { ...next, members: Array.from({length:groupLimits.members + 1}, (_,i) => ({ ...exact, connectorId: String(i) })) },
+      { ...next, workspaceId: "other" }, { ...next, organisationId: "other" }, { ...next, revision: 3 },
+      { ...next, id: "forged-create", revision: 1, workspaceId: "other" }
+    ]) {
+      expect(repo.canReplace(invalid,event)).toBe(false);
+      expect(await repo.save(invalid,event,current)).toBe(false);
+      const register = vi.fn();
+      expect(() => repo.activate([{ ...a!, revision: 2 }, invalid],event,register)).toThrow();
+      expect(register).not.toHaveBeenCalled();
+    }
+    expect(repo.canActivate([next,next],event)).toBe(false);
+    expect(repo.canActivate([{ ...next, id: "missing", revision: 1 }],event)).toBe(false);
+    expect(repo.list(ws)).toEqual(before);
+    expect((await s.identity.audit.listByOrganisation(admin.organisationId)).some(e => e.id === event.id)).toBe(false);
+  });
+  it("keeps the newer group revision when confirmation follows an ordinary edit", async () => {
+    const { s, ws, share, library, assess, confirm } = await fixture();
+    await share("github");
+    const { choices, generation } = await library();
+    const group = (await s.resourceGroups.change(admin,ws,{ operation:"create",generation,name:"Reviewed",description:"",
+      members:[choices[0]!.member] },current)).data.groups[0]!;
+    const plan = await assess("independent"), bindings = s.identity.migrationInventory(ws);
+    await s.resourceGroups.change(admin,ws,{ operation:"edit",generation,groupId:group.id,expectedRevision:1,name:"Revised",
+      description:"",add:[],remove:[],discardUnavailable:false },current);
+    await expect(confirm(plan)).rejects.toThrow();
+    expect((await s.migrations.inspect(admin,ws,plan.id,session,current)).data).toMatchObject({ status:"blocked",blockers:["STALE_REVIEW"],groups:[] });
+    expect(s.groupRepository.list(ws)[0]).toMatchObject({ revision:2,name:"Revised",members:[choices[0]!.member] });
+    expect((await s.identity.workspaces.findById(ws))!.connectorAccessMode).toBe("managed");
+    expect(s.identity.migrationInventory(ws)).toEqual(bindings);
+    const events = (await s.identity.audit.listByOrganisation(admin.organisationId)).filter(e => e.metadata.correlationId === plan.id);
+    expect(events.map(e => e.action).sort()).toEqual(["connector-migration:assess","connector-migration:reject"]);
+  });
+  it("rolls back staged bindings and the receipt when group activation rejects duplicate exact members", async () => {
+    const { s, ws, share, library, assess, confirm } = await fixture();
+    await share("github");
+    const { choices, generation } = await library();
+    await s.resourceGroups.change(admin,ws,{ operation:"create",generation,name:"Reviewed",description:"",members:[choices[0]!.member] },current);
+    const plan = await assess("independent"), bindings = s.identity.migrationInventory(ws), groups = s.groupRepository.list(ws);
+    const activate = s.groupRepository.activate.bind(s.groupRepository);
+    vi.spyOn(s.groupRepository,"activate").mockImplementationOnce((replacements,scope,register) => {
+      expect(s.identity.migrationInventory(ws)).not.toEqual(bindings);
+      const next = replacements[0]!;
+      activate([{ ...next, members:[...next.members,...next.members] }],scope,register);
+    });
+    await expect(confirm(plan)).rejects.toThrow("Invalid migration group replacement");
+    expect(s.identity.migrationInventory(ws)).toEqual(bindings);
+    expect((await s.identity.workspaces.findById(ws))!.connectorAccessMode).toBe("managed");
+    expect(s.groupRepository.list(ws)).toEqual(groups);
+    expect((await s.migrations.inspect(admin,ws,plan.id,session,current)).data).toEqual(plan);
+    const commits = async () => (await s.identity.audit.listByOrganisation(admin.organisationId)).filter(e => e.action === "connector-migration:commit");
+    expect(await commits()).toEqual([]);
+    expect((await confirm(plan)).data.status).toBe("completed");
+    expect(await commits()).toHaveLength(1);
   });
   it("filters revoked members and keeps cross-connector changes revisioned and independent of grants", async () => {
     const { s, ws, share, library } = await fixture();

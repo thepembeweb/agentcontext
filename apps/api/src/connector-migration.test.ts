@@ -1,7 +1,85 @@
 import { expect, it } from "vitest";
+import { memberKey, type GroupMember, type MigrationPlan } from "@agentcontext/domain";
 import { setupTrigger, current } from "./trigger-test-fixture";
 import { fixture, latch, owner, workspace, investigator } from "./graph-test-fixture";
 import { alex, privateDraft, proposal } from "./management-test-fixture";
+
+it("maps Independent checkout onto the retained Managed member once", async () => {
+  const f = await fixture({ normalEntry: true, investigation: { question: "What is the configuration of checkout?" } });
+  await f.process();
+  const s = f.state, generation = s.simulationGeneration;
+  const admin = { ...owner, principalId: "user-olivia" };
+  await s.workspaces.addMember(owner, workspace, "olivia@example.test", "owner");
+  await s.workspaces.addMember({ ...owner, principalId: "user-maya" }, "workspace-checkout", "olivia@example.test", "editor");
+  const library = async () => (await s.resourceGroups.library(admin, workspace, current)).data;
+  const assess = async (to: MigrationPlan["to"], groupAction: MigrationPlan["groupAction"]) =>
+    (await s.migrations.assess(admin, workspace, { generation, to, groupAction }, "round-trip", current)).data;
+  const confirm = async (plan: MigrationPlan) => (await s.migrations.decide(admin, workspace, plan.id,
+    { generation, expectedRevision: plan.revision, decision: "confirm" }, "round-trip", current)).data;
+  const stored = () => s.groupRepository.list(workspace);
+  const create = (name: string, members: GroupMember[]) => s.resourceGroups.change(admin, workspace,
+    { operation: "create", generation, name, description: "", members }, current);
+  const edit = (group: ReturnType<typeof stored>[number], add: GroupMember[], remove: GroupMember[] = [], description = group.description) =>
+    s.resourceGroups.change(admin, workspace, { operation: "edit", generation, groupId: group.id, expectedRevision: group.revision,
+      name: group.name, description, discardUnavailable: false, add, remove }, current);
+  const active = async () => (await s.awsConnectors.discover(admin, workspace)).map(c => c.id);
+  const mode = async () => (await s.identity.workspaces.findById(workspace))!.connectorAccessMode;
+  const grants = () => s.identity.grants.listByWorkspace(workspace);
+  const connectorGrants = async (id: string) => (await s.connectorGovernance.inspect(admin, workspace, id, current)).data.grants;
+  const beforeGrants = await grants();
+  const { choices } = await library();
+  const managed = choices.find(r => r.member.providerResourceId.endsWith(":checkout"))!.member;
+  const archive = choices.find(r => r.member.providerResourceId.endsWith(":archive"))!.member;
+  expect(await active()).toEqual([managed.connectorId]);
+  expect(await connectorGrants(managed.connectorId)).toEqual([]);
+  await create("Checkout", [managed]);
+  await create("Archive and checkout", [archive, managed]);
+  expect((await library()).groups[0]!.members.map(r => r.member)).toEqual([managed]);
+  const outbound = await assess("independent", "retain");
+  expect(outbound.status).toBe("ready");
+  expect(outbound.groups[0]).toMatchObject({ eligibleMembers: 1, mergedMembers: 0, mappedDestinations: [] });
+  const first = await confirm(outbound);
+  expect(first.status).toBe("completed");
+  expect(await mode()).toBe("independent");
+  expect(stored()[0]).toMatchObject({ revision: 1, members: [managed] });
+  expect((await library()).groups[0]!.members).toEqual([]);
+  const independent = (await library()).choices.find(r => r.member.providerResourceId === managed.providerResourceId)!.member;
+  expect(independent.connectorId).not.toBe(managed.connectorId);
+  expect(independent).toEqual({ ...managed, connectorId: independent.connectorId });
+  expect(await active()).toEqual([independent.connectorId]);
+  expect(await connectorGrants(independent.connectorId)).toEqual([]);
+  for (const group of stored()) await edit(group, [independent]);
+  expect(stored()[0]).toMatchObject({ revision: 2, members: [managed, independent] });
+  expect((await library()).groups[0]!.members.map(r => r.member)).toEqual([independent]);
+  const reverse = await assess("managed", "map");
+  expect(reverse.status).toBe("ready");
+  expect(reverse.groups.map(g => [g.eligibleMembers, g.mergedMembers, g.mappedDestinations])).toEqual([
+    [1, 1, [managed]], [1, 1, [managed]]
+  ]);
+  expect(reverse.mappings).toContainEqual(expect.objectContaining({ source: independent, destination: managed }));
+  expect(await active()).toEqual([independent.connectorId]);
+  const receipt = await confirm(reverse);
+  expect(receipt.status).toBe("completed");
+  expect(await mode()).toBe("managed");
+  expect(await active()).toEqual([managed.connectorId]);
+  const configurations = s.awsRepository.list(admin.organisationId);
+  expect(configurations.find(c => c.id === independent.connectorId)?.status).toBe("disabled");
+  expect(configurations.find(c => c.id === managed.connectorId)?.shares.find(row => row.workspaceId === workspace)?.status).toBe("active");
+  expect(await connectorGrants(managed.connectorId)).toEqual([]);
+  expect(await grants()).toEqual(beforeGrants);
+  const commits = (await s.identity.audit.listByOrganisation(admin.organisationId)).filter(e => e.action === "connector-migration:commit");
+  expect(commits.map(e => [e.metadata.correlationId, e.id]).sort()).toEqual([[outbound.id, first.auditId], [reverse.id, receipt.auditId]].sort());
+  const [checkout, mixed] = stored();
+  expect(checkout!.members).toEqual(reverse.groups[0]!.mappedDestinations);
+  expect(new Set(checkout!.members.map(memberKey)).size).toBe(checkout!.members.length);
+  expect(checkout!.revision).toBe(3);
+  expect(mixed).toMatchObject({ revision: 3, members: [archive, managed] });
+  expect((await library()).groups[0]!.members.map(r => r.member)).toEqual([managed]);
+  await edit(checkout!, [], [], "Reviewed after migration");
+  expect(stored()[0]).toMatchObject({ revision: 4, description: "Reviewed after migration", members: [managed] });
+  await edit(stored()[0]!, [archive], [managed]);
+  expect(stored()[0]).toMatchObject({ revision: 5, members: [archive] });
+});
 
 it("executes the published exact scope after a Resource Group gains another eligible function", async () => {
   const investigation = {question:"What is the configuration of checkout?"};

@@ -798,8 +798,8 @@ async function buildState(
   const migrations = new ConnectorMigrations({ groups: resourceGroups, records: groupRepository, iam: authorisation, organisations: identity.organisations,
     generation: simulationGeneration, current: authorisationCurrent, generationCurrent, jobs, ids, clock: awsRepository.clock, audit,
     record: (event,check) => identity.commitMonitoringEvents([event],check),
-    commit: (w,event,groups,current,activate) => identity.commitModeMigration(w,event,() => current() && groups.every(g => groupRepository.canReplace(g)),
-      register => { activate(register); groupRepository.activate(groups,register); }),
+    commit: (w,event,groups,current,activate) => identity.commitModeMigration(w,event,() => current() && groupRepository.canActivate(groups,event),
+      register => { activate(register); groupRepository.activate(groups,event,register); }),
     prepare: async input => {
       const ws = input.workspace.id;
       const org = await identity.organisations.findById(input.actor.organisationId);
@@ -837,7 +837,7 @@ async function buildState(
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {
-    resourceGroups, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
+    resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
