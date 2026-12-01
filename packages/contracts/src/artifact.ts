@@ -25,13 +25,13 @@ export const ArtifactVersionDto = z.object({ artifactId: id, version: positive, 
 }).strict() satisfies z.ZodType<ArtifactVersion>;
 const profile = { principalId: id, agentProfileId: id, agentProfileVersionId: id, graph: VersionedReferenceDto, compositionDigest: digest };
 const authority = z.object({ invocationId: digest, connectorId: id, credentialVersion: positive,
-  delegationIds: z.array(id).max(32), consentIds: z.array(id).max(32).optional() }).strict();
+  delegationIds: z.array(id).max(32), consentIds: z.array(id).max(32) }).strict();
 const pointer = KnowledgeCitationDto.pick({ workspaceId: true, collectionId: true, documentId: true, revisionId: true, chunkId: true });
 export const InvestigationProvenanceDto = z.object({ ...profile, source: ArtifactSourceDto.options[0],
   evidence: z.array(InvestigationReportDto.shape.evidence.element.pick({ id: true, invocationId: true, attemptId: true, resultRef: true })).max(16),
   authorities: z.array(authority).max(64), citations: z.array(pointer).max(3) }).strict();
 export const ScoutProvenanceDto = z.object({ ...profile, source: ArtifactSourceDto.options[1], triggerVersion: positive,
-  reportId: LambdaReportDto.shape.id, consentIds: z.array(id).max(32), observations: z.array(z.object({
+  reportId: LambdaReportDto.shape.id, consentIds: z.array(id).max(32), occurrenceIds: z.array(id).max(256), observations: z.array(z.object({
     id: digest, executionId: id, occurrenceId: id, refs: z.array(z.string().max(160)).max(scoutLimits.references)
   }).strict()).max(scoutLimits.observations), episodeIds: z.array(id).max(scoutLimits.observations),
   investigations: LambdaReportDto.shape.investigations }).strict();

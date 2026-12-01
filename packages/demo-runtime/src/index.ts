@@ -1,6 +1,9 @@
 import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
 import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
+import { ArtifactService } from "@agentcontext/application";
+import { InMemoryArtifactRepository, InMemoryArtifactStorage } from "@agentcontext/adapters-mock";
+import { artifactSources } from "./artifact-sources";
 import { isScoutInvestigation, lambdaSignal, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
@@ -322,7 +325,13 @@ async function buildState(
     accounts: identity.accounts, workspaces: identity.workspaces, memberships: identity.memberships,
     organisations: identity.organisations, access: identity.access, transactions: identity, authorisation, hasher: options.hasher, tokens: options.tokens, clock: options.clock, ids, audit
   });
+  const artifactRepository = new InMemoryArtifactRepository((events, apply) => identity.commitMonitoringEvents(events, apply));
+  const artifactStorage = new InMemoryArtifactStorage(generationCurrent);
   const resourceGrants = new ResourceGrantService({
+    hasOwnedArtifact: (ws, id, actor) => {
+      const a = artifactRepository.get(id)?.artifact;
+      return generationCurrent() && a?.workspaceId === ws && a.ownerId === actor.principalId && a.organisationId === actor.organisationId;
+    },
     hasAgentConnector: async (workspaceId, id) => {
       const workspace = await identity.workspaces.findById(workspaceId);
       return !!workspace && compositionConnectors.visible(workspace, id);
@@ -708,6 +717,9 @@ async function buildState(
       return data.observation;
     },
     trace: (e, scoutId, observationId) => recordTrace(traces, e, "committed", { kind: "scout-observation", scoutId, observationId }) });
+  const artifacts = new ArtifactService({ repo: artifactRepository, storage: artifactStorage, iam: authorisation, audit,
+    sources: artifactSources(executionService, scouts, protectedResults, !!(options.executionHandler || options.executionHandlerFactory)),
+    generation: simulationGeneration, current: generationCurrent, clock: awsRepository.clock, proofCurrent: authorisationCurrent });
   const createExecutionWorker = (workerId: string) => new ExecutionWorker({
     traces, workerId, terminalConsumer: e => scouts.terminal(e),
     leaseDurationMs: options.executionLeaseDurationMs ?? 30_000,
@@ -766,13 +778,13 @@ async function buildState(
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {
-    agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
+    artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, triggers, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, artifacts, triggers, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

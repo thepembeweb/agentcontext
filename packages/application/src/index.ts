@@ -5,6 +5,7 @@ import type { RequestActor } from "./workspaces";
 
 export * from "./triggers";
 export * from "./scouts";
+export * from "./artifacts";
 export * from "./trigger-authority";
 export * from "./human-approvals";
 export * from "./agent-evaluation";
