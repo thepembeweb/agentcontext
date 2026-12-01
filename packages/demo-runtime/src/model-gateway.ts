@@ -107,7 +107,7 @@ export function demoModelScenario(name: keyof typeof scenarios, executionId: str
   const profile = compositionSeed.profiles.find((item) => item.id === profileId);
   const version = compositionSeed.versions.find((item) => item.agentProfileId === profileId);
   if (!profile || !version) throw new Error("Missing scripted composition fixture");
-  const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, ...configuration } = version;
+  const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, sourceTemplate: _template, ...configuration } = version;
   const assistantVariant = scenario.profile === "knowledge-structured";
   const modelConfiguration = assistantVariant ? {
     ...configuration.modelConfiguration, outputSchema: { id: "schema-knowledge-response", version: 1 }

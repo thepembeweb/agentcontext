@@ -11,6 +11,7 @@ import { buildServer } from "./server";
 
 type Operation = keyof typeof apiContract;
 interface RequestOptions {
+  templateId?: string;
   artifactId?: string;
   version?: string;
   approvalId?: string;
@@ -124,7 +125,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -146,7 +147,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -374,6 +375,32 @@ for (const mode of ["mock", "simulated"] as const) {
         expect(repository).toHaveBeenCalledTimes(1);
         expect(await check("listToolPolicies", 200, session(await login()))).toEqual({ data: existing ? [existing] : [] });
       } finally { auth.mockRestore(); repository.mockRestore(); }
+    });
+
+    it("discovers exact system templates and publishes a revalidated configuration with provenance", async () => {
+      const login = async (name: string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      const admin = await login("olivia");
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      const user = await login("daniel"), viewer = await login("jordan");
+      await check("listAgentTemplates",401);
+      const library = apiContract.listAgentTemplates.responses[200].parse(await check("listAgentTemplates",200,user)).data;
+      expect(library.versions.map(v => v.id)).toEqual(["lambda-insights","knowledge-assistant","lambda-scout"]);
+      const detail = apiContract.getAgentTemplateVersion.responses[200].parse(await check("getAgentTemplateVersion",200,user)).data;
+      expect(detail.requiredSkills).toEqual([{id:"answer-published-knowledge",version:1}]);
+      await check("getAgentTemplateVersion",404,{...user,version:"2"});
+      const template = { id: detail.id, version: 1 }, inputs = { name: "Template parity", knowledgeScopes: [{ type:"collection",workspaceId:"workspace-checkout",collectionId:"collection-checkout" }] };
+      const q = { template, generation: library.generation, inputs, optionalTools:[], optionalSkills:[] };
+      await check("validateAgentTemplate",403,{cookie:user.cookie,body:JSON.stringify(q)});
+      await check("validateAgentTemplate",403,{...viewer,body:JSON.stringify(q)});
+      await check("validateAgentTemplate",400,{...user,body:JSON.stringify({...q,inputs:{...inputs,graph:"substitute"}})});
+      const validated = apiContract.validateAgentTemplate.responses[200].parse(await check("validateAgentTemplate",200,{...user,body:JSON.stringify(q)})).data;
+      expect(validated.profile?.composition.skills).toEqual(detail.requiredSkills);
+      expect(validated.readiness.issues).toEqual([]);
+      const saved = apiContract.publishAgentProfile.responses[200].parse(await check("publishAgentProfile",200,{...user,body:JSON.stringify({
+        fromTemplate:q,profileId:null,expectedVersionId:null,expectedRevision:0 })})).data;
+      const history = apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,{...user,agentId:saved.id})).data;
+      expect(history.versions).toHaveLength(1);
+      expect(history.versions[0]?.configuration).toMatchObject({sourceTemplate:template, ...validated.profile!.composition});
     });
 
     it("publishes and inspects immutable management resources through authenticated canonical operations", async () => {
@@ -883,6 +910,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
         "listToolPolicies", "listJiraPolicyScopes", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
+        "listAgentTemplates", "getAgentTemplateVersion", "validateAgentTemplate",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "inspectConnectorGovernance", "createConnectorGrant", "revokeConnectorGrant", "revokeConnectorCredential",
         "listIndependentAwsConfigurations", "listManagedAwsConnectors",

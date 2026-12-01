@@ -57,24 +57,24 @@ export const ManagementReadinessDto = z
     )
   })
   .strict();
+export const TemplateDefaultsDto = z
+  .object({
+    name: SkillDefinitionDto.shape.name,
+    requiredTools: z.array(VersionedReferenceDto).max(32),
+    optionalTools: z.array(VersionedReferenceDto).max(32),
+    defaultSkills: z.array(VersionedReferenceDto).max(32),
+    modelConfiguration: ModelConfigurationDto,
+    executionLimits: RequestedExecutionLimitsDto,
+    policyReferences: z.array(PolicyReferenceDto).max(32)
+            })
+  .strict();
 export const AgentCatalogDto = z
   .object({
     archetypes: z.array(
       z
         .object({
           definition: ArchetypeDefinitionDto,
-          template: z
-            .object({
-              name: z.string(),
-              requiredTools: z.array(VersionedReferenceDto),
-              optionalTools: z.array(VersionedReferenceDto),
-              defaultSkills: z.array(VersionedReferenceDto),
-              modelConfiguration: ModelConfigurationDto,
-              executionLimits: RequestedExecutionLimitsDto,
-              policyReferences: z.array(PolicyReferenceDto)
-            })
-            .strict()
-            .nullable()
+          template: TemplateDefaultsDto.nullable()
         })
         .strict()
     ),

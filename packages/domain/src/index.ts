@@ -28,6 +28,7 @@ export * from "./scout";
 export * from "./aws-connector";
 export * from "./agent-composition";
 export * from "./agent-management";
+export * from "./agent-template";
 export * from "./guardrails";
 export * from "./graph-context";
 export * from "./model-gateway";

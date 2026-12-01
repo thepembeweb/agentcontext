@@ -186,6 +186,7 @@ export const AgentProfileDto = workspaceScope.extend({
 }) satisfies z.ZodType<AgentProfile>;
 
 export const AgentProfileVersionDto = composition.extend({
+  sourceTemplate: VersionedReferenceDto.optional(),
   id: identifier,
   agentProfileId: identifier,
   version,

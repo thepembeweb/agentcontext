@@ -1,11 +1,13 @@
 import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
 import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
+import { TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
+import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
 import { InMemoryArtifactRepository, InMemoryArtifactStorage } from "@agentcontext/adapters-mock";
 import { artifactSources } from "./artifact-sources";
 import { serializeReport } from "./report-export";
-import { isScoutInvestigation, lambdaSignal, canonicalJson } from "@agentcontext/domain";
+import { isScoutInvestigation, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
@@ -17,7 +19,7 @@ import { ConnectorGovernance } from "@agentcontext/application";
 import { InMemoryConnectorGovernance, simulatedResources } from "@agentcontext/adapters-mock";
 import { permitsCredential, sourceAuthentication, type CredentialAuthority } from "@agentcontext/domain";
 import { guardrailLimits, safeContent, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
-import { showcaseTemplate, withManagementCatalog } from "./management-catalog";
+import { showcaseTemplate, systemTemplates, withManagementCatalog } from "./management-catalog";
 import { safeCheckpointModelContent } from "./protected-model-history";
 import { validKnowledgeArtifact } from "./knowledge-artifact";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
@@ -88,6 +90,8 @@ import { TraceDetailDto } from "@agentcontext/contracts";
 import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 
 export interface DemoRuntimeOptions {
+  /** System definitions supplied by the runtime composition root. */
+  templates?: import("@agentcontext/domain").TemplateRegistry;
   beforeTraceAppend?: (detail: import("@agentcontext/domain/execution").TraceDetail) => void;
   clock: Clock;
   hasher: PasswordHasher;
@@ -604,7 +608,8 @@ async function buildState(
   if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
     "workspace-platform",jiraReviewPolicy,()=>true);
   initialising = false;
-  const management = new AgentManagementService({ governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
+  const management = new AgentManagementService({ nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
+    templateInput: TemplateConfigurationDto, templatePublication: TemplatePublicationDto, governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,
     current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
@@ -706,8 +711,7 @@ async function buildState(
     policy: (raw, source) => {
       const p = ScoutPolicyDto.safeParse(raw);
       const m = source.input.monitoring;
-      if (m) return p.success && p.data.metric === m.signal && p.data.unit === lambdaSignal(m.signal).unit &&
-        p.data.lookbackMinutes === m.lookbackMinutes && p.data.minSamples <= m.lookbackMinutes * 60 / m.periodSeconds ? p.data : null;
+      if (m) return p.success && compatibleMonitoringPolicy(p.data, m) ? p.data : null;
       return p.success && p.data.metric === "verified-minutes" && p.data.unit === "Minutes" ? p.data : null;
     },
     project: (raw, e, v, window) => {

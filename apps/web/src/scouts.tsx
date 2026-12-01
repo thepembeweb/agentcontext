@@ -20,12 +20,14 @@ function BindingSelect({ title, choices, value, change }: { title: string; choic
     <option value="">Select a binding</option>{choices.map(b => <option key={JSON.stringify(b)} value={JSON.stringify(b)}>{label(b)}</option>)}
   </select></label>;
 }
-function ScheduleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client"|"ws"> & {
-  row?: Row | undefined; options: Options; valid(): boolean; saved(id?: string): void
+export function ScheduleForm({ client, ws, row, options, valid, saved, preview }: Pick<Props,"client"|"ws"> & {
+  row?: Row | undefined; options: Options; valid(): boolean; saved(id?: string): void; preview?: { id: string; version: number }
 }) {
   const [key, select] = useState(""), [signal, metric] = useState<LambdaMonitoring["signal"]>("Duration");
   const [minutes, lookback] = useState(15), [period, bucket] = useState<LambdaMonitoring["periodSeconds"]>(60);
   const [kind, schedule] = useState("15"), [time, at] = useState("09:00"), [zone, timezone] = useState("UTC"), [instant, once] = useState("");
+  const [threshold, setThreshold] = useState("1");
+  const [review, setReview] = useState<{ key: string; text: string } | null>(null);
   const choices = options.choices.filter(b => b.agentProfileId === lambdaScoutProfile);
   const selected = choices.find(b => JSON.stringify(b) === key);
   if (key && !selected) select("");
@@ -33,18 +35,27 @@ function ScheduleForm({ client, ws, row, options, valid, saved }: Pick<Props,"cl
   const monitoring = { signal, lookbackMinutes: minutes, periodSeconds: period };
   const when = TriggerScheduleDto.safeParse(kind === "calendar" ? { kind, localTime: time, timeZone: zone } :
     kind === "once" ? { kind, at: instant + ":00.000Z" } : { kind: "interval", minutes: Number(kind) });
+  const reviewKey = JSON.stringify([key, monitoring, when.data, threshold, options.generation]);
   return <form className="stack card" onSubmit={e => {
     e.preventDefault();
     if (!valid() || !selected || !when.success || !validLambdaMonitoring(monitoring)) return;
     const input = { ...binding(selected), schedule: when.data, monitoring };
     void cmd.submit(async abort => {
-      if (row) await client.versionTrigger(ws, row.id, { input, expectedRevision: row.revision, generation: row.generation }, abort);
+      if (preview) {
+        const response = await client.validateAgentTemplate(ws, { generation: options.generation, template: preview,
+          inputs: { binding: binding(selected), monitoring, schedule: when.data, policy: {
+            metric: signal, unit: lambdaSignal(signal).unit, lookbackMinutes: minutes, baseline: null, minSamples: 1,
+            rule: { id: "lambda-rule", kind: "threshold", comparator: "gt", threshold: Number(threshold) }
+          } }, optionalSkills: [], optionalTools: [] }, abort);
+        if (!abort.aborted && response.scout) setReview({ key: reviewKey, text: response.scout.target.resourceId + " · " +
+          response.scout.statistic + " · " + response.scout.policy.unit + " · " + scheduleLabel(response.scout.schedule) });
+      } else if (row) await client.versionTrigger(ws, row.id, { input, expectedRevision: row.revision, generation: row.generation }, abort);
       else {
         const created = await client.createTrigger(ws, { input, generation: options.generation }, abort);
         if (!abort.aborted) saved(created.id);
       }
     });
-  }}><h2>{row ? "Replace monitoring schedule" : "New monitoring schedule"}</h2>
+  }}><h2>{preview ? "Review monitoring configuration" : row ? "Replace monitoring schedule" : "New monitoring schedule"}</h2>
     <BindingSelect title="Scout background binding" choices={choices} value={key} change={select}/>
     {!choices.length && <p>Review an exact Lambda Scout consent in connector governance to enable scheduling.</p>}
     {selected && <p>Private selection {selected.selectionRevision} · Consent {selected.consentIds.join(", ")}</p>}
@@ -59,7 +70,9 @@ function ScheduleForm({ client, ws, row, options, valid, saved }: Pick<Props,"cl
       <label>IANA timezone<input value={zone} onChange={e => timezone(e.target.value)} required/></label></>}
     {kind === "once" && <label>Due at (UTC)<input type="datetime-local" value={instant} onChange={e => once(e.target.value)} required/></label>}
     {!validLambdaMonitoring(monitoring) && <p>Choose a lookback divisible by the period, with at most 24 periods.</p>}
-    <button disabled={!selected || !when.success || cmd.busy || !validLambdaMonitoring(monitoring)}>{row ? "Save replacement schedule" : "Create schedule"}</button>
+    {preview && <label>Threshold ({lambdaSignal(signal).unit})<input type="number" step="any" required value={threshold} onChange={e => setThreshold(e.target.value)} /></label>}
+    {preview && review?.key === reviewKey && selected && <p role="status">Validated monitoring target · {review.text}</p>}
+    <button disabled={!selected || !when.success || cmd.busy || !validLambdaMonitoring(monitoring)}>{preview ? "Validate monitoring configuration" : row ? "Save replacement schedule" : "Create schedule"}</button>
     {cmd.error && <p role="alert">{cmd.error}</p>}</form>;
 }
 

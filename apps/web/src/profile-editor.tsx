@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { useCurrentRead } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
 
 export type Catalog = Awaited<ReturnType<AgentContextApiClient["getAgentCatalog"]>>;
 export type Detail = Awaited<ReturnType<AgentContextApiClient["getProfileConfiguration"]>>;
-type Proposal = Parameters<AgentContextApiClient["publishAgentProfile"]>[1];
+type Proposal = Parameters<AgentContextApiClient["validateAgentProfile"]>[1];
 type Composition = Proposal["composition"];
 export const keyOf = (r: { id: string; version: number }) => r.id + "@" + r.version;
 type Entry = Catalog["archetypes"][number];
@@ -23,6 +24,7 @@ export function ProfileEditor({
   ws,
   catalog,
   entry,
+  source,
   detail,
   initial,
   onDone,
@@ -32,6 +34,7 @@ export function ProfileEditor({
   ws: string;
   catalog: Catalog;
   entry: Entry;
+  source?: Awaited<ReturnType<AgentContextApiClient["getAgentTemplateVersion"]>>;
   detail?: Detail | undefined;
   initial?: Composition | undefined;
   onDone: (id: string) => void;
@@ -40,7 +43,7 @@ export function ProfileEditor({
   const template = entry.template!;
   const qc = useQueryClient();
   const [name, setName] = useState(detail?.profile.name ?? "");
-  const [description, setDescription] = useState(detail?.profile.description ?? "");
+  const [description, setDescription] = useState(detail?.profile.description ?? source?.inputs.find(f => f.key === "description")?.defaultValue ?? "");
   const [config, setConfig] = useState<Composition>(
     () =>
       initial ?? {
@@ -64,17 +67,8 @@ export function ProfileEditor({
   const model = catalog.models.find(
     (m) => m.providerId === config.modelConfiguration.providerId && m.modelId === config.modelConfiguration.modelId
   );
-  const aws = useQuery({
-    queryKey: ["binding-aws", ws],
-    queryFn: () => client.discoverAwsConnectors(ws),
-    enabled: lambda,
-    refetchInterval: 10000
-  });
-  const scopes = useQuery({
-    queryKey: ["knowledge-options", ws],
-    queryFn: () => client.getBindingOptions(ws),
-    refetchInterval: 10000
-  });
+  const aws = useCurrentRead(["binding-aws", ws], lambda, signal => client.discoverAwsConnectors(ws, signal));
+  const scopes = useCurrentRead(["knowledge-options", ws], true, signal => client.getBindingOptions(ws, signal));
   const [connectorId, setConnector] = useState(initial?.connectorBindings[0]?.connectorId ?? "");
   const [resources, setResources] = useState<string[]>(initial?.connectorBindings[0]?.resourceIds ?? []);
   const connector = aws.isError ? undefined : aws.data?.find((c) => c.id === connectorId);
@@ -111,7 +105,21 @@ export function ProfileEditor({
   const proposal = { ...expected, name, description, composition };
   const [review, setReview] = useState<Awaited<ReturnType<AgentContextApiClient["validateAgentProfile"]>>>();
   const [reviewedInput, setReviewedInput] = useState("");
-  const serial = JSON.stringify(proposal);
+  const templateRequest = source && {
+    template: { id: source.id, version: source.version }, generation: source.generation,
+    inputs: { name, description, maxOutputTokens: config.modelConfiguration.maxOutputTokens, knowledgeScopes: config.knowledgeScopes,
+      ...(lambda && { connectorId, resourceIds: resources }) },
+    optionalTools: config.tools.map(b => b.tool).filter(t => source.optionalTools.some(x => keyOf(x) === keyOf(t))),
+    optionalSkills: config.skills.filter(t => source.optionalSkills.some(x => keyOf(x) === keyOf(t)))
+  };
+  const lifetime = useRef(new AbortController());
+  useLayoutEffect(() => {
+    const current = new AbortController();
+    lifetime.current = current;
+    return () => current.abort();
+  }, []);
+  const serial = JSON.stringify(templateRequest ?? proposal);
+  const latestReview = useRef<string>("");
   const validated = review && reviewedInput === serial;
   const stale =
     !!detail && (detail.revision !== expected.expectedRevision || detail.profile.currentVersionId !== expected.expectedVersionId);
@@ -124,15 +132,21 @@ export function ProfileEditor({
     ]);
   };
   const validate = useMutation({
-    mutationFn: () => client.validateAgentProfile(ws, proposal),
-    onSuccess: (r) => {
-      setReview(r);
-      setReviewedInput(serial);
+    mutationFn: async (submitted: string) => {
+      latestReview.current = submitted;
+      const readiness = templateRequest ? (await client.validateAgentTemplate(ws, templateRequest, lifetime.current.signal)).readiness
+        : await client.validateAgentProfile(ws, proposal);
+      return { readiness, submitted };
+    },
+    onSuccess: ({ readiness, submitted }) => {
+      if (lifetime.current.signal.aborted || submitted !== latestReview.current) return;
+      setReview(readiness);
+      setReviewedInput(submitted);
     },
     onError: reload
   });
   const save = useMutation({
-    mutationFn: () => client.publishAgentProfile(ws, proposal),
+    mutationFn: () => client.publishAgentProfile(ws, templateRequest ? { ...expected, fromTemplate: templateRequest } : proposal),
     onError: async () => {
       setReview(undefined);
       await reload();
@@ -140,7 +154,7 @@ export function ProfileEditor({
     onSuccess: async (p) => {
       await qc.invalidateQueries({ queryKey: ["agents"] });
       await reload();
-      onDone(p.id);
+      if (!lifetime.current.signal.aborted) onDone(p.id);
     }
   });
   const options = (scopes.isError ? [] : (scopes.data ?? [])).filter((o) => !lambda || o.scope.type !== "workspace");
@@ -176,7 +190,7 @@ export function ProfileEditor({
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          validate.mutate();
+          validate.mutate(serial);
         }}
       >
         <fieldset className="card stack">
@@ -196,6 +210,7 @@ export function ProfileEditor({
             <label className="check" key={keyOf(tool)}>
               <input
                 type="checkbox"
+                disabled={!!source && source.requiredTools.some(t => keyOf(t) === keyOf(tool))}
                 checked={config.tools.some((b) => keyOf(b.tool) === keyOf(tool))}
                 onChange={(e) =>
                   update({
@@ -213,6 +228,7 @@ export function ProfileEditor({
           {catalog.skills
             .filter(
               (s) =>
+                (!source || [...source.requiredSkills, ...source.optionalSkills].some(t => keyOf(t) === keyOf(s.definition))) &&
                 s.definition.scope.type !== "user" &&
                 s.definition.status === "active" &&
                 s.definition.tools.every((t) =>
@@ -223,6 +239,7 @@ export function ProfileEditor({
               <label className="check" key={keyOf(s)}>
                 <input
                   type="checkbox"
+                  disabled={!!source && source.requiredSkills.some(t => keyOf(t) === keyOf(s))}
                   checked={config.skills.some((t) => keyOf(t) === keyOf(s))}
                   onChange={(e) =>
                     update({
@@ -335,6 +352,7 @@ export function ProfileEditor({
             <label>
               Reasoning effort
               <select
+                disabled={!!source}
                 value={config.modelConfiguration.reasoningEffort ?? ""}
                 onChange={(e) =>
                   update({
@@ -361,6 +379,7 @@ export function ProfileEditor({
                   <input
                     type="number"
                     min={key === "maxRetries" ? 0 : 1}
+                    disabled={!!source}
                     value={config.executionLimits[k] ?? ""}
                     onChange={(e) =>
                       update({
@@ -435,6 +454,7 @@ export function ProfileEditor({
               .map(([k, v]) => limitLabels[k as keyof typeof limitLabels] + " " + v)
               .join(" · ")}
           </p>
+          {source && <p>Source template · {keyOf(source)}</p>}
           <Readiness value={review} />
           <button disabled={stale || inaccessible || review.issues.length > 0 || save.isPending} onClick={() => save.mutate()}>
             Save profile version

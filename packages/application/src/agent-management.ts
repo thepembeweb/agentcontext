@@ -30,7 +30,17 @@ import type { KnowledgeService } from "./knowledge";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 import type { ExecutionDecoder } from "./execution-service";
 
+import { compatibleMonitoringPolicy, lambdaScoutGraph, lambdaScoutProfile, lambdaSignal, showcaseGraphs, type TemplateConfiguration, type TemplateRegistry, type TemplatePublication, type TemplateVersion } from "@agentcontext/domain";
+import type { TriggerAuthority } from "./trigger-authority";
+import { firstTriggerDue } from "./triggers";
+
 interface Dependencies {
+  templates: TemplateRegistry;
+  generation: number;
+  nativeGraph: boolean;
+  triggerAuthority: TriggerAuthority;
+  templateInput: ExecutionDecoder<TemplateConfiguration>;
+  templatePublication: ExecutionDecoder<TemplatePublication>;
   agents: AgentService;
   repo: ManagementRepository;
   iam: AuthorisationService;
@@ -71,7 +81,7 @@ function parse<T>(codec: ExecutionDecoder<T>, value: unknown) {
   return result.data;
 }
 function compositionOf(v: AgentProfileVersion): AgentComposition {
-  const { id: _id, version: _version, agentProfileId: _profile, createdAt: _at, createdBy: _by, ...composition } = v;
+  const { id: _id, version: _version, agentProfileId: _profile, createdAt: _at, createdBy: _by, sourceTemplate: _template, ...composition } = v;
   return composition;
 }
 
@@ -195,10 +205,13 @@ export class AgentManagementService {
     };
   }
   async catalog(actor: RequestActor, ws: string) {
+    return (await this.catalogRead(actor, ws)).data;
+  }
+  async catalogRead(actor: RequestActor, ws: string) {
     const a = await this.access(actor, ws),
       result = await this.definitions(a);
     a.check();
-    return result;
+    return { data: result, current: a.current };
   }
   private async knowledgeOptions(a: Access, selected?: readonly KnowledgeScope[]) {
     const options: { scope: KnowledgeScope; label: string; searchable: boolean | null }[] = [];
@@ -238,6 +251,9 @@ export class AgentManagementService {
     return options;
   }
   async bindings(actor: RequestActor, ws: string) {
+    return (await this.bindingRead(actor, ws)).data;
+  }
+  async bindingRead(actor: RequestActor, ws: string) {
     const a = await this.access(actor, ws);
     if (
       !(await a.allow("agent:create")) &&
@@ -251,7 +267,7 @@ export class AgentManagementService {
       throw unavailable();
     const result = await this.knowledgeOptions(a);
     a.check();
-    return result;
+    return { data: result, current: a.current };
   }
   private async assess(a: Access, composition: AgentComposition, profileId: string | null, privateAllowed = false) {
     const issues: CompositionIssue[] = [];
@@ -379,23 +395,188 @@ export class AgentManagementService {
       }
     };
   }
-  private async prepare(actor: RequestActor, ws: string, input: unknown) {
-    const a = await this.access(actor, ws),
-      p = parse(this.d.proposal, input);
-    const agent = p.profileId ? await this.d.agents.get(ws, p.profileId, actor) : null;
+  private template(ref: VersionedReference) {
+    const version = this.d.templates.exact(ref);
+    if (!version) throw unavailable();
+    return version;
+  }
+
+  private async templateComponents(version: TemplateVersion, catalog: Awaited<ReturnType<AgentManagementService["definitions"]>>) {
+    const archetype = catalog.archetypes.find(row => same(row.definition, version.archetype))?.definition;
+    const tool = (ref: VersionedReference) => catalog.tools.find(t => same(t.definition, ref) &&
+      t.registered && t.definition.status === "active" && t.definition.sideEffect === "read-only");
+    const skill = (ref: VersionedReference) => catalog.skills.find(s => same(s.definition, ref) &&
+      s.definition.status === "active" && s.definition.scope.type !== "user" && this.d.repo.skillAvailable?.(ref) !== false);
+    const graph = version.kind === "monitoring" ? lambdaScoutGraph : showcaseGraphs[version.kind];
+    const supported = !!archetype && same(archetype.graph, graph) && archetype.status === "active" && await this.d.repo.hasGraph(archetype.graph) &&
+      version.requiredTools.every(tool) && version.defaultSkills.every(ref => {
+        const s = skill(ref)?.definition;
+        return s && s.tools.every(t => version.requiredTools.some(r => same(r,t))) &&
+          (!s.outputSchema || (version.modelConfiguration.outputSchema && same(s.outputSchema, version.modelConfiguration.outputSchema)));
+      }) &&
+      catalog.models.some(m => m.modelId === version.modelConfiguration.modelId && m.providerId === version.modelConfiguration.providerId);
+    return { archetype, tool, skill, supported, mayCreate: catalog.mayCreate };
+  }
+
+  private async describe(a: Access, v: TemplateVersion, catalog: Awaited<ReturnType<AgentManagementService["definitions"]>>) {
+    const parts = await this.templateComponents(v, catalog);
+    const missing: ("components" | "aws-resource" | "knowledge-scope" | "background-binding")[] = [];
+    if (!parts.supported) missing.push("components");
+    if (parts.mayCreate && parts.supported) {
+      if (v.kind === "knowledge" && !(await this.knowledgeOptions(a)).some(o => o.searchable !== false)) missing.push("knowledge-scope");
+      if (v.kind === "investigation") {
+        const caps = [...new Set(v.requiredTools.flatMap(t => parts.tool(t)?.definition.connectorRequirement?.capabilities ?? []))];
+        let eligible = false;
+        for (const connector of await this.d.aws.discover(a.actor, a.ws)) {
+          const row = connector.resources.find(r => caps.every(cap => r.capabilities.some(c => c === cap)));
+          if (!row) continue;
+          const current = await this.d.governance.bindings(a.actor, a.ws, [{ connectorId: connector.id, mode: connector.mode,
+            requiredCapabilities: caps, regions: [row.region], resourceIds: [row.providerResourceId] }]);
+          if (current() && await a.allow("connector:read", resource(a.ws, "connector", connector.id))) {
+            a.documentGuards.push(current);
+            eligible = true;
+            break;
+          }
+        }
+        if (!eligible) missing.push("aws-resource");
+      }
+      if (v.kind === "monitoring") {
+        const options = await this.d.triggerAuthority.options(a.actor, a.ws);
+        a.documentGuards.push(options.current);
+        if (!options.data.some(b => b.agentProfileId === lambdaScoutProfile)) missing.push("background-binding");
+      }
+    }
+    const executionMode = this.d.nativeGraph ? "simulated-graph" as const :
+      v.kind === "monitoring" ? "configuration-only" as const : "browser-replay" as const;
+    const summary = { executionMode, id: v.id, version: v.version, name: v.name, description: v.description, kind: v.kind,
+      archetype: v.archetype, supported: parts.supported, configurable: parts.mayCreate && !missing.length, missing };
+    return { summary, details: { ...summary, generation: this.d.generation, schemaVersion: v.schemaVersion,
+      defaults: parts.supported ? { modelConfiguration: v.modelConfiguration, policyReferences: v.policyReferences, executionLimits: v.executionLimits } : null,
+      graph: parts.archetype?.graph ?? null, inputs: v.inputs, requiredTools: v.requiredTools.filter(parts.tool),
+      optionalTools: v.optionalTools.filter(parts.tool), requiredSkills: v.defaultSkills.filter(parts.skill),
+      optionalSkills: v.optionalSkills.filter(parts.skill) } };
+  }
+
+  async templates(actor: RequestActor, ws: string, session = () => true) {
+    const a = await this.access(actor, ws);
+    await a.require("agent:read");
+    a.documentGuards.push(session);
+    const versions = [], catalog = await this.definitions(a);
+    for (const version of this.d.templates.list()) versions.push((await this.describe(a, version, catalog)).summary);
+    a.check();
+    return { data: { generation: this.d.generation, versions }, current: a.current };
+  }
+
+  async templateVersion(actor: RequestActor, ws: string, ref: VersionedReference, session = () => true) {
+    const a = await this.access(actor, ws);
+    await a.require("agent:read");
+    a.documentGuards.push(session);
+    const { details } = await this.describe(a, this.template(ref), await this.definitions(a));
+    a.check();
+    return { data: details, current: a.current };
+  }
+
+  private async resolveInputs(a: Access, q: TemplateConfiguration) {
+    if (this.d.generation !== q.generation) throw conflict();
+    const v = this.template(q.template), parts = await this.templateComponents(v, await this.definitions(a));
+    if (!parts.supported) throw unavailable();
+    if (Object.keys(q.inputs).some(key => !v.inputs.some(i => i.key === key)))
+      throw new PlatformInvalidInputError("Unknown input for this template version");
+    for (const field of v.inputs) {
+      const value = q.inputs[field.key];
+      if (field.required && (value === undefined || (Array.isArray(value) && !value.length)))
+        throw new PlatformInvalidInputError("Required input missing: " + field.label);
+    }
+    if (!q.optionalTools.every(t => v.optionalTools.some(r => same(r,t)) && parts.tool(t)) ||
+        !q.optionalSkills.every(s => v.optionalSkills.some(r => same(r,s)) && parts.skill(s)))
+      throw new PlatformInvalidInputError("Selected component is unavailable for this template version");
+    return { v, parts };
+  }
+
+  private async resolveProfile(a: Access, q: TemplateConfiguration) {
+    const { v, parts } = await this.resolveInputs(a, q);
+    if (v.kind === "monitoring") throw new PlatformInvalidInputError("Use the Scout trigger configuration workflow");
+    const input = q.inputs;
+    const refTools = [...v.requiredTools, ...v.optionalTools.filter(t => q.optionalTools.some(r => same(r,t)))];
+    const skills = [...v.defaultSkills, ...v.optionalSkills.filter(t => q.optionalSkills.some(r => same(r,t)))];
+    const tokenField = v.inputs.find(i => i.key === "maxOutputTokens");
+    const tokens = input.maxOutputTokens ?? v.modelConfiguration.maxOutputTokens;
+    if (!tokenField || tokens > tokenField.maximum) throw new PlatformInvalidInputError("Output token limit exceeded");
+    const description = v.inputs.find(i => i.key === "description");
+    const connectorBindings: AgentComposition["connectorBindings"][number][] = [];
+    if (v.kind === "investigation") {
+      const connector = (await this.d.aws.discover(a.actor, a.ws)).find(c => c.id === input.connectorId);
+      const ids = input.resourceIds!;
+      const rows = connector?.resources.filter(r => ids.includes(r.providerResourceId)) ?? [];
+      if (!connector || rows.length !== ids.length) throw unavailable();
+      connectorBindings.push({ connectorId: connector.id, mode: connector.mode, resourceIds: ids,
+        regions: [...new Set(rows.map(r => r.region))],
+        requiredCapabilities: [...new Set(refTools.flatMap(t => parts.tool(t)!.definition.connectorRequirement?.capabilities ?? []))] });
+    }
+    return { name: input.name!.trim(), description: input.description ?? description?.defaultValue ?? "",
+      composition: { archetype: v.archetype, skills, tools: refTools.map(tool => parts.tool(tool)!.definition.connectorRequirement
+        ? { tool, connectorId: input.connectorId } : { tool }), modelConfiguration: { ...v.modelConfiguration, maxOutputTokens: tokens },
+        executionLimits: v.executionLimits, policyReferences: v.policyReferences, knowledgeScopes: input.knowledgeScopes ?? [], connectorBindings } };
+  }
+
+  async validateTemplate(actor: RequestActor, ws: string, raw: unknown, session = () => true) {
+    const a = await this.access(actor, ws);
+    a.documentGuards.push(session);
+    await a.require("agent:create");
+    const q = parse(this.d.templateInput, raw);
+    const base = { template: q.template, generation: q.generation };
+    if (this.template(q.template).kind === "monitoring") {
+      const { v } = await this.resolveInputs(a, q);
+      const { binding, monitoring, schedule, policy } = q.inputs;
+      if (!binding || !monitoring || !schedule || !policy || schedule.kind === "webhook" ||
+          !compatibleMonitoringPolicy(policy, monitoring)) throw new PlatformInvalidInputError("Incompatible monitoring schedule or policy");
+      if (binding.agentProfileId !== lambdaScoutProfile) throw unavailable();
+      const input = { ...binding, monitoring, schedule };
+      firstTriggerDue(input, this.d.clock.now().getTime());
+      const pin = await this.d.triggerAuthority.prepare(actor, ws, input, 1);
+      const snapshot = pin.version.composition;
+      if (!same(snapshot.archetype, v.archetype) || snapshot.skills.length ||
+          (await this.d.repo.findProfile(ws, lambdaScoutProfile))?.currentVersionId !== binding.agentProfileVersionId) throw unavailable();
+      a.documentGuards.push(pin.current);
+      const selected = pin.version.bindings[0]!;
+      const scout = { binding, monitoring, schedule, policy, statistic: lambdaSignal(monitoring.signal).statistic,
+        target: { connectorId: selected.connectorId, resourceId: selected.providerResourceId, region: selected.region! },
+        graph: snapshot.graph, archetype: snapshot.archetype, tools: snapshot.tools.map(t => t.tool) };
+      a.check();
+      return { data: { ...base, profile: null, scout, readiness: { compositionState: "valid" as const, compositionValid: true,
+        runtimeAvailable: this.d.nativeGraph, principalEligible: true, connectorReady: true, issues: [] } }, current: a.current };
+    }
+    const resolved = await this.resolveProfile(a, q);
+    const proposal = parse(this.d.proposal, { ...resolved, profileId: null, expectedVersionId: null, expectedRevision: 0 });
+    const { readiness, referencesVisible } = await this.assess(a, proposal.composition, null);
+    a.check();
+    return { data: { ...base, readiness, profile: referencesVisible && !readiness.issues.length ? resolved : null, scout: null }, current: a.current };
+  }
+
+  private async prepare(actor: RequestActor, ws: string, input: unknown, session = () => true) {
+    const a = await this.access(actor, ws);
+    a.documentGuards.push(session);
+    const publication = input && typeof input === "object" && Object.hasOwn(input, "fromTemplate")
+      ? parse(this.d.templatePublication, input) : null;
+    const draft = publication ?? parse(this.d.proposal, input);
+    const { profileId, expectedVersionId, expectedRevision } = draft;
+    const agent = profileId ? await this.d.agents.get(ws, profileId, actor) : null;
     if (agent) await a.require("agent:read", resource(ws, "agent", agent.id));
     await a.require(agent ? "agent:update" : "agent:create", agent ? resource(ws, "agent", agent.id) : undefined);
     const previous = agent && (await this.d.repo.findProfile(ws, agent.id));
     if (
-      (previous?.currentVersionId ?? null) !== p.expectedVersionId ||
-      (agent ? this.d.repo.profileRevision(agent.id) : 0) !== p.expectedRevision
+      (previous?.currentVersionId ?? null) !== expectedVersionId ||
+      (agent ? this.d.repo.profileRevision(agent.id) : 0) !== expectedRevision
     )
       throw conflict();
+    const p = "fromTemplate" in draft
+      ? parse(this.d.proposal, { profileId, expectedVersionId, expectedRevision, ...await this.resolveProfile(a, draft.fromTemplate) })
+      : draft;
     const { readiness } = await this.assess(a, p.composition, p.profileId);
     if (agent && agent.archetype !== p.composition.archetype.id)
       throw new PlatformInvalidInputError("Agent type cannot change");
     a.check();
-    return { a, p, agent, previous, readiness };
+    return { a, p, agent, previous, readiness, sourceTemplate: publication?.fromTemplate.template };
   }
   async validate(actor: RequestActor, ws: string, input: unknown) {
     return (await this.prepare(actor, ws, input)).readiness;
@@ -408,12 +589,16 @@ export class AgentManagementService {
       action,
       resourceType: change.kind === "skill" ? "skill" : "agent",
       resourceId: id,
+      ...(change.kind === "profile" && change.version?.sourceTemplate && { metadata: {
+        templateId: change.version.sourceTemplate.id, templateVersion: change.version.sourceTemplate.version,
+        profileVersionId: change.version.id, profileVersion: change.version.version
+      } }),
       outcome: "success"
     });
     if (!(await this.d.repo.commitManagement({ change, audit, current: a.current }))) throw conflict();
   }
-  async publish(actor: RequestActor, ws: string, input: unknown) {
-    const { a, p, agent, previous, readiness } = await this.prepare(actor, ws, input);
+  async publish(actor: RequestActor, ws: string, input: unknown, session = () => true) {
+    const { a, p, agent, previous, readiness, sourceTemplate } = await this.prepare(actor, ws, input, session);
     if (readiness.issues.length) throw new PlatformInvalidInputError(readiness.issues[0]!.message);
     const id = agent?.id ?? this.d.ids.next("agent"),
       versionId = this.d.ids.next("profile-version");
@@ -421,6 +606,7 @@ export class AgentManagementService {
     const timestamp = this.d.clock.now().toISOString();
     const version: AgentProfileVersion = {
       ...p.composition,
+      ...(sourceTemplate && { sourceTemplate }),
       id: versionId,
       agentProfileId: id,
       version: (last?.version ?? 0) + 1,

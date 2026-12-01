@@ -140,6 +140,7 @@ export interface AgentProfile extends Readonly<Omit<Agent, "archetype">> {
 }
 
 export interface AgentProfileVersion extends AgentComposition {
+  readonly sourceTemplate?: VersionedReference | undefined;
   readonly id: string;
   readonly agentProfileId: AgentProfile["id"];
   readonly version: number;

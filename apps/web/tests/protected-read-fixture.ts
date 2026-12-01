@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
+type Operation = "templates" | "templateVersion" | "templateReview" | "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { templates: [], templateVersion: [], templateReview: [], trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
+  const calls = { templates: 0, templateVersion: 0, templateReview: 0, trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -34,6 +34,10 @@ export function installProtectedReadBarriers() {
     if (outcome === "network") throw new TypeError("Connection interrupted");
     return value;
   }
+  const { listAgentTemplates, getAgentTemplateVersion, validateAgentTemplate } = prototype;
+  prototype.listAgentTemplates = function (...args) { return wait("templates",args[1],() => listAgentTemplates.apply(this,args)); };
+  prototype.getAgentTemplateVersion = function (...args) { return wait("templateVersion",args[3],() => getAgentTemplateVersion.apply(this,args)); };
+  prototype.validateAgentTemplate = function (...args) { return wait("templateReview",args[2],() => validateAgentTemplate.apply(this,args)); };
   const version = prototype.readArtifactVersion;
   const download = prototype.exportArtifactVersion;
   prototype.exportArtifactVersion = function (...args) { return wait("export", args[4], () => download.apply(this,args)); };
@@ -79,6 +83,14 @@ export function installProtectedReadBarriers() {
     return wait("resolution", args[3], () => resolveHumanApproval.apply(this, args));
   };
   return {
+    // A stale discovery entry exercises the real exact-version 404 without adding a production V2.
+    showUnavailableTemplateVersion(id: string, version: number) {
+      const list = prototype.listAgentTemplates;
+      prototype.listAgentTemplates = async function (...args) {
+        const result = await list.apply(this,args), original = result.versions.find(v => v.id === id);
+        return original ? { ...result, versions: [...result.versions, { ...original, version, configurable: false }] } : result;
+      };
+    },
     calls,
     arm(op: Operation, id: string) {
       let release!: (outcome: Outcome) => void;

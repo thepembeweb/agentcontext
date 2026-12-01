@@ -21,6 +21,10 @@ Zod schemas are canonical wire definitions; infer TypeScript types. Use ts-rest 
 | POST | /workspaces/:id/refinements | refinement session |
 | POST | /refinements/:id/answers | interview answer |
 | GET, POST | /workspaces/:id/agents | profiles |
+| GET | /workspaces/:id/agent-templates | Discover registered versions and current configuration dependencies |
+| GET | /workspaces/:id/agent-templates/:templateId/versions/:version | Inspect an exact template under current workspace authority |
+| POST | /workspaces/:id/agent-templates/validate | Validate bounded inputs against an exact template version and simulation generation |
+| POST | /workspaces/:id/agent-profiles | Publish a profile proposal or re-resolve a template request with version and revision checks |
 | GET, PATCH | /agents/:id | profile |
 | GET, POST | /workspaces/:id/skills | skills |
 | GET | /workspaces/:id/tools | tool registry |

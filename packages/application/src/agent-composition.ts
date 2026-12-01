@@ -81,7 +81,7 @@ export class CompositionValidator {
       }]);
     }
 
-    const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, ...input } = version;
+    const { id, agentProfileId, version: ordinal, createdBy: _createdBy, createdAt: _createdAt, sourceTemplate: _template, ...input } = version;
     if (personalSkill) {
       const skill = await this.deps.repository.findSkill(personalSkill);
       if (!skill || !matches(personalSkill, skill) || skill.scope.type !== "user" || skill.scope.ownerId !== actor.principalId ||

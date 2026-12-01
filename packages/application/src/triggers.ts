@@ -21,6 +21,15 @@ const projected = (row: TriggerState) => ({ ...row.definition, input: row.versio
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
 const runId = (o: TriggerOccurrence) => "execution-" + o.id;
 const retryDelayMs = 1000;
+export function firstTriggerDue(input: TriggerInput, now: number) {
+    const period = (input.monitoring?.periodSeconds ?? 60) * 1000;
+    const anchor = input.monitoring && input.schedule.kind === "interval" ? Math.floor(now / period) * period : now;
+    const due = nextTriggerDue(input.schedule, now, anchor);
+    if (input.monitoring && due && Date.parse(due) % period !== 0) throw new PlatformInvalidInputError("Monitoring due time must align with the metric period");
+    if (input.schedule.kind === "once" && !due) throw new PlatformInvalidInputError("One-time triggers require a future instant");
+    return due;
+  }
+
 export class TriggerService {
   private readonly owners = new Map<string, { maintenance: boolean }>();
   private readonly retryAt = new Map<string, number>();
@@ -60,14 +69,6 @@ export class TriggerService {
     if (!await this.d.repo.commit(row, expected, event, () => this.d.current() && current())) throw conflict();
     return event;
   }
-  private firstDue(input: TriggerInput) {
-    const now = this.now().getTime(), period = (input.monitoring?.periodSeconds ?? 60) * 1000;
-    const anchor = input.monitoring && input.schedule.kind === "interval" ? Math.floor(now / period) * period : now;
-    const due = nextTriggerDue(input.schedule, now, anchor);
-    if (input.monitoring && due && Date.parse(due) % period !== 0) throw new PlatformInvalidInputError("Monitoring due time must align with the metric period");
-    if (input.schedule.kind === "once" && !due) throw new PlatformInvalidInputError("One-time triggers require a future instant");
-    return due;
-  }
   private scheduleCurrent({ schedule }: TriggerInput) {
     return schedule.kind !== "once" || Date.parse(schedule.at) > this.now().getTime();
   }
@@ -78,7 +79,7 @@ export class TriggerService {
     const now = this.now().toISOString();
     const row: TriggerState = { definition: { id: this.d.ids.next("trigger") + "-g" + this.d.generation, workspaceId: ws,
       organisationId: actor.organisationId, ownerId: actor.principalId, principalId: actor.principalId, generation: this.d.generation,
-      version: 1, revision: 0, status: "active", reason: null, createdAt: now, updatedAt: now, lastOccurrence: null, nextDue: this.firstDue(input) },
+      version: 1, revision: 0, status: "active", reason: null, createdAt: now, updatedAt: now, lastOccurrence: null, nextDue: firstTriggerDue(input, this.now().getTime()) },
       versions: [pin.version], occurrences: [] };
     await this.save(row, "trigger:create", actor.requestId, () => caller() && pin.current() && this.scheduleCurrent(pin.version.input));
     this.d.wake();
@@ -160,7 +161,7 @@ export class TriggerService {
     if (command === "resume" && !this.scheduleCurrent(previous.input)) {
       throw new PlatformConflictError("One-time schedule has passed. Save a future schedule before resuming.");
     }
-    const nextDue = pin ? this.firstDue(pin.version.input) : null;
+    const nextDue = pin ? firstTriggerDue(pin.version.input, this.now().getTime()) : null;
     for (const o of row.occurrences.filter(o => o.status === "preparing")) {
       const admitted = await this.d.executions.findById(runId(o));
       if (admitted) {

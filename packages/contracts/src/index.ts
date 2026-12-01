@@ -1,6 +1,8 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+export * from "./agent-template";
+import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplatePublicationDto, TemplateValidationDto } from "./agent-template";
 export * from "./trigger";
 export * from "./scout";
 export * from "./artifact";
@@ -877,6 +879,19 @@ const managementContract = c.router({
     method: "PUT", path: "/api/v1/workspaces/:id/tool-policies/:policyId", pathParams: ToolPolicyItemParams, body: ToolPolicyUpdateDto,
     responses: { 200: z.object({ data: ToolPermissionPolicyDto }).strict(), ...knowledgeErrors }, summary: "Replace a workspace tool policy at its expected revision"
   },
+  listAgentTemplates: {
+    method: "GET", path: "/api/v1/workspaces/:id/agent-templates", pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: TemplateListDto }).strict(), ...knowledgeErrors }, summary: "Discover registered template versions"
+  },
+  getAgentTemplateVersion: {
+    method: "GET", path: "/api/v1/workspaces/:id/agent-templates/:templateId/versions/:version",
+    pathParams: WorkspaceParams.extend({ templateId: VersionedReferenceDto.shape.id, version: z.string().regex(/^[1-9][0-9]{0,14}$/u) }).strict(),
+    responses: { 200: z.object({ data: TemplateDetailDto }).strict(), ...knowledgeErrors }, summary: "Inspect an exact agent template version"
+  },
+  validateAgentTemplate: {
+    method: "POST", path: "/api/v1/workspaces/:id/agent-templates/validate", pathParams: WorkspaceParams, body: TemplateConfigurationDto,
+    responses: { 200: z.object({ data: TemplateValidationDto }).strict(), ...knowledgeErrors }, summary: "Resolve template inputs against current workspace authority"
+  },
   getAgentCatalog: {
     method: "GET", path: "/api/v1/workspaces/:id/agent-catalog", pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: AgentCatalogDto }).strict(), ...knowledgeErrors }, summary: "Discover eligible versioned agent definitions"
@@ -894,7 +909,7 @@ const managementContract = c.router({
     responses: { 200: z.object({ data: ManagementReadinessDto }).strict(), ...knowledgeErrors }, summary: "Validate current composition and principal readiness"
   },
   publishAgentProfile: {
-    method: "POST", path: "/api/v1/workspaces/:id/agent-profiles", pathParams: WorkspaceParams, body: ProfileProposalDto,
+    method: "POST", path: "/api/v1/workspaces/:id/agent-profiles", pathParams: WorkspaceParams, body: z.union([TemplatePublicationDto, ProfileProposalDto]),
     responses: { 200: z.object({ data: AgentProfileDto }).strict(), ...knowledgeErrors }, summary: "Publish a complete profile version atomically"
   },
   changeAgentLifecycle: {
