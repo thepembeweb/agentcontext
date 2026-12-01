@@ -93,6 +93,36 @@ describe("connector management", () => {
     expect(snapshots).toEqual(expect.arrayContaining([...snapshot]));
     expect(await s.sources.listSnapshots(admin,ws,original.id)).toHaveLength(1);
   });
+  it("preserves published provenance and withholds original citations after exact destination mapping", async () => {
+    const { runtime, s, ws, assess, confirm } = await fixture();
+    await s.workspaces.addMember(admin,ws,"alex@example.test","owner");
+    const c = await s.sources.createOrganisationConnector(admin,{name:"Architecture",provider:"confluence",configuration:{accountLabel:"demo"}});
+    const page = c.resources.find(r => r.providerResourceId === "page-checkout-architecture")!;
+    await s.sources.saveOrganisationShare(admin,c.id,{workspaceId:ws,status:"active",resourceIds:[page.id],expectedRevision:null});
+    const source = await s.sources.createSource(admin,ws,{name:"Checkout architecture",type:"confluence",connectorId:c.id,
+      configuration:{space:null,pageUrl:null,pageId:page.providerResourceId,includeChildren:false}});
+    const job = (await s.sources.syncSource(admin,ws,source.id)).job!;
+    await runtime.runIngestion(ws,job.id,async () => admin);
+    const session = await runtime.runRefinery(ws,async () => admin,(service,actor) => service.prepareCreate(actor,ws,
+      {ingestionJobId:job.id,title:"Checkout architecture",objective:"Checkout design"}));
+    const generated = await runtime.runRefinery(ws,async () => admin,(service,actor) => service.prepareGenerate(actor,ws,session.session.id,session.version));
+    const reviewed = await s.refinery.review(admin,ws,generated.session.id,generated.version);
+    const collection = await s.knowledge.createCollection(admin,ws,{name:"Architecture",description:"",tags:[],reviewIntervalDays:null});
+    const doc = await s.refinery.convert(admin,ws,reviewed.session.id,{collectionId:collection.id,title:"Checkout architecture",slug:"checkout-architecture",
+      description:"",tags:[],changeSummary:"Publish original architecture",expectedVersion:reviewed.version});
+    const submission = await s.publication.submit(admin,ws,doc.id,doc.currentDraftRevisionId!);
+    const approved = await s.publication.approve(member,ws,submission.id,submission.version);
+    await s.publication.publish(admin,ws,approved.id,approved.version);
+    const revisions = await s.identity.knowledge.listRevisions(ws,doc.id);
+    const hits = await s.retrieval.search(admin,ws,{query:"checkout architecture",strategy:"lexical",topK:10});
+    const hit = hits.find(r => r.documentId === doc.id)!;
+    expect(hit).toBeDefined();
+    const plan = await assess("independent");
+    expect(plan.blockers).toEqual([]); await confirm(plan);
+    expect(await s.identity.knowledge.listRevisions(ws,doc.id)).toEqual(revisions);
+    expect(await s.retrieval.search(admin,ws,{query:"checkout architecture",strategy:"lexical",topK:10})).toEqual([]);
+    await expect(s.retrieval.getCitation(admin,ws,doc.id,hit.revisionId,hit.chunkId)).rejects.toThrow();
+  });
   it("rolls back already-applied knowledge writes and commits only after a clean retry", async () => {
     const { s, ws, share, assess, confirm, library } = await fixture();
     await share("github");

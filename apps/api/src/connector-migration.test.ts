@@ -3,6 +3,31 @@ import { setupTrigger, current } from "./trigger-test-fixture";
 import { fixture, latch, owner, workspace, investigator } from "./graph-test-fixture";
 import { alex, privateDraft, proposal } from "./management-test-fixture";
 
+it("executes the published exact scope after a Resource Group gains another eligible function", async () => {
+  const investigation = {question:"What is the configuration of checkout?"};
+  const f = await fixture({normalEntry:true,investigation});
+  await f.process();
+  const s = f.state, generation = s.simulationGeneration;
+  const library = (await s.resourceGroups.library(owner,workspace,current)).data;
+  const checkout = library.choices.find(r => r.member.providerResourceId.endsWith(":checkout"))!;
+  const other = library.choices.find(r => r.member.providerResourceId.endsWith(":archive"))!;
+  const group = (await s.resourceGroups.change(owner,workspace,{generation,operation:"create",name:"Incident review",description:"",
+    members:[checkout.member]},current)).data.groups[0]!;
+  const input = await proposal(f,"investigator");
+  const configured = {...input,composition:{...input.composition,connectorBindings:input.composition.connectorBindings.map(b => ({
+    ...b,resourceIds:group.members.map(row => row.member.providerResourceId)
+  }))}};
+  const profile = await s.management.publish(owner,workspace,configured);
+  const original = s.compositionRepository.history(profile.id);
+  const updated = (await s.resourceGroups.change(owner,workspace,{generation,operation:"edit",groupId:group.id,expectedRevision:1,name:group.name,
+    description:"",add:[other.member],remove:[],discardUnavailable:false},current)).data.groups[0]!;
+  expect(updated.members).toHaveLength(2);
+  const run = await s.executionService.create(owner,workspace,{agentProfileId:profile.id,investigation});
+  expect(run.compositionSnapshot.connectorBindings[0]!.resourceIds).toEqual([checkout.member.providerResourceId]);
+  expect(await f.process()).toBe("processed");
+  expect((await s.executionRepository.findById(run.id))?.status).toBe("succeeded");
+  expect(s.compositionRepository.history(profile.id)).toEqual(original);
+});
 it("keeps the original mode while a running tool outcome is held", async () => {
   const entered = latch(), release = latch();
   const f = await fixture({normalEntry:true,investigation:{question:"What is the configuration of checkout?"},
