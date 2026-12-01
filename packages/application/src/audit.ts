@@ -4,6 +4,7 @@ import {
 } from "@agentcontext/domain";
 import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import type { ExecutionStatus } from "@agentcontext/domain/execution";
+import type { VersionedReference } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/ports";
 
 export type AuditAction =
@@ -256,6 +257,16 @@ export class AuditService {
       timestamp: this.clock.now().toISOString(),
       metadata
     };
+  }
+
+  async skillVersionEvent(organisationId: string, workspaceId: string, actorId: string, skill: VersionedReference) {
+    const events = await this.repository.listByOrganisation(organisationId);
+    return events.find(e =>
+      e.workspaceId === workspaceId && e.actorId === actorId &&
+      e.action === "skill:version" && e.outcome === "success" &&
+      e.resourceType === "skill" && e.resourceId === skill.id &&
+      e.metadata.skillId === skill.id && e.metadata.skillVersion === skill.version
+    );
   }
 
   async record(input: AuditInput): Promise<void> {

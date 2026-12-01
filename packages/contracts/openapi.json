@@ -43970,6 +43970,56 @@
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
                         },
+                        "requirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "draftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "draftRequirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "validatedDraftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "pendingCorrection": {
+                          "type": "object",
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "enum": [
+                                "objective",
+                                "decision",
+                                "window",
+                                "evidence",
+                                "exceptions",
+                                "output"
+                              ]
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1200
+                            }
+                          },
+                          "required": [
+                            "field",
+                            "text"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
                         "candidate": {
                           "type": "object",
                           "properties": {
@@ -44017,6 +44067,8 @@
                             "validated",
                             "publishing",
                             "unconfirmed",
+                            "superseded",
+                            "unpublished",
                             "published",
                             "cancelled"
                           ]
@@ -44439,6 +44491,11 @@
                         "base",
                         "id",
                         "revision",
+                        "requirementsRevision",
+                        "draftRevision",
+                        "draftRequirementsRevision",
+                        "validatedDraftRevision",
+                        "pendingCorrection",
                         "candidate",
                         "expiresAt",
                         "target",
@@ -44911,6 +44968,56 @@
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
                         },
+                        "requirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "draftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "draftRequirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "validatedDraftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "pendingCorrection": {
+                          "type": "object",
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "enum": [
+                                "objective",
+                                "decision",
+                                "window",
+                                "evidence",
+                                "exceptions",
+                                "output"
+                              ]
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1200
+                            }
+                          },
+                          "required": [
+                            "field",
+                            "text"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
                         "candidate": {
                           "type": "object",
                           "properties": {
@@ -44958,6 +45065,8 @@
                             "validated",
                             "publishing",
                             "unconfirmed",
+                            "superseded",
+                            "unpublished",
                             "published",
                             "cancelled"
                           ]
@@ -45380,6 +45489,11 @@
                         "base",
                         "id",
                         "revision",
+                        "requirementsRevision",
+                        "draftRevision",
+                        "draftRequirementsRevision",
+                        "validatedDraftRevision",
+                        "pendingCorrection",
                         "candidate",
                         "expiresAt",
                         "target",
@@ -45844,6 +45958,51 @@
                           "kind": {
                             "type": "string",
                             "enum": [
+                              "applyCorrection"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "abandonCorrection"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "reconcile"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
                               "confirm"
                             ]
                           }
@@ -46032,6 +46191,56 @@
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
                         },
+                        "requirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "draftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "draftRequirementsRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "validatedDraftRevision": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "nullable": true
+                        },
+                        "pendingCorrection": {
+                          "type": "object",
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "enum": [
+                                "objective",
+                                "decision",
+                                "window",
+                                "evidence",
+                                "exceptions",
+                                "output"
+                              ]
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1200
+                            }
+                          },
+                          "required": [
+                            "field",
+                            "text"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
                         "candidate": {
                           "type": "object",
                           "properties": {
@@ -46079,6 +46288,8 @@
                             "validated",
                             "publishing",
                             "unconfirmed",
+                            "superseded",
+                            "unpublished",
                             "published",
                             "cancelled"
                           ]
@@ -46501,6 +46712,11 @@
                         "base",
                         "id",
                         "revision",
+                        "requirementsRevision",
+                        "draftRevision",
+                        "draftRequirementsRevision",
+                        "validatedDraftRevision",
+                        "pendingCorrection",
                         "candidate",
                         "expiresAt",
                         "target",

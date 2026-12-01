@@ -7,6 +7,7 @@ import {
   type AuthoringAssessment,
   type AuthoringCommand,
   type AuthoringFacts,
+  type AuthoringField,
   type AuthoringKind,
   type AuthoringReply,
   type CompositionSnapshot,
@@ -73,8 +74,15 @@ interface Dependencies {
     ws: string,
     draft: SkillProposal,
     current: () => boolean,
-    id: string
+    id: string,
+    attempt: string
   ): Promise<SkillDefinition>;
+  reconcile(
+    actor: RequestActor,
+    ws: string,
+    candidate: VersionedReference,
+    attempt: string | null
+  ): Promise<"published" | "unconfirmed" | "superseded" | "unpublished">;
 }
 type Status =
   | "collecting"
@@ -84,12 +92,19 @@ type Status =
   | "validated"
   | "publishing"
   | "unconfirmed"
+  | "superseded"
+  | "unpublished"
   | "published"
   | "cancelled";
 interface View extends AuthoringTarget {
   profileName: string;
   id: string;
   revision: number;
+  requirementsRevision: number;
+  draftRevision: number | null;
+  draftRequirementsRevision: number | null;
+  validatedDraftRevision: number | null;
+  pendingCorrection: { field: AuthoringField; text: string } | null;
   candidate: VersionedReference;
   expiresAt: string;
   target: AuthoringKind;
@@ -113,6 +128,7 @@ interface Entry {
   live(): boolean;
   view: View;
   busy: boolean;
+  publicationAttempt: string | null;
 }
 const empty = (): AuthoringAssessment => ({ proposed: {}, question: null, issue: null });
 const conflict = () => new PlatformConflictError("The authoring session changed. Review the current draft.");
@@ -122,6 +138,18 @@ const invalid = (message: string): never => {
 };
 const owner = (actor: RequestActor, ws: string) => JSON.stringify([actor.organisationId, ws, actor.principalId]);
 const same = (a: VersionedReference, b: VersionedReference) => a.id === b.id && a.version === b.version;
+const correctedFacts = (facts: AuthoringFacts, field: AuthoringField, text: string): AuthoringFacts => ({
+  ...(field === "objective" ? {} : facts),
+  [field]: text
+});
+function recordDraft(view: View, draft: SkillProposal) {
+  view.draft = draft;
+  view.draftRevision = view.revision;
+  view.draftRequirementsRevision = view.requirementsRevision;
+  view.validatedDraftRevision = null;
+  view.status = "draft";
+  view.diagnostic = null;
+}
 
 export class SkillAuthoringService {
   private readonly entries = new Map<string, Entry>();
@@ -190,6 +218,11 @@ export class SkillAuthoringService {
       id,
       candidate,
       revision: 0,
+      requirementsRevision: 0,
+      draftRevision: draft ? 0 : null,
+      draftRequirementsRevision: draft ? 0 : null,
+      validatedDraftRevision: null,
+      pendingCorrection: null,
       target: ctx.kind,
       profileName: ctx.profileName,
       tools: ctx.tools,
@@ -207,7 +240,7 @@ export class SkillAuthoringService {
       published: null,
       diagnostic: null
     };
-    const entry = { realm, owner: owner(actor, ws), live: session, busy: false, view };
+    const entry: Entry = { realm, owner: owner(actor, ws), live: session, busy: false, publicationAttempt: null, view };
     this.entries.set(id, entry);
     return this.receipt(entry, ctx.current);
   }
@@ -239,6 +272,8 @@ export class SkillAuthoringService {
       if (view.status === "publishing") throw conflict();
       view.status = "cancelled";
       view.draft = null;
+      view.draftRevision = view.draftRequirementsRevision = view.validatedDraftRevision = null;
+      view.pendingCorrection = null;
       view.history = [];
       view.confirmed = {};
       view.assessment = empty();
@@ -247,45 +282,102 @@ export class SkillAuthoringService {
       this.entries.delete(id);
       return { data, current: session };
     }
-    if (["published", "unconfirmed", "publishing"].includes(view.status)) throw conflict();
+    if (
+      ["published", "superseded", "unpublished", "publishing"].includes(view.status) ||
+      (view.status === "unconfirmed" && cmd.kind !== "reconcile")
+    )
+      throw conflict();
+    if (
+      view.pendingCorrection &&
+      !(
+        cmd.kind === "applyCorrection" ||
+        cmd.kind === "abandonCorrection" ||
+        (cmd.kind === "answer" && cmd.field === view.pendingCorrection.field)
+      )
+    )
+      throw conflict();
     entry.busy = true;
     view.revision++;
     try {
-      if (cmd.kind === "publish") {
-        if (view.status !== "validated" || !view.draft) throw conflict();
+      if (cmd.kind === "reconcile") {
+        // Also fence a submitted HTTP request that has not yet reached this session.
+        if (!["unconfirmed", "validated", "draft"].includes(view.status)) throw conflict();
+        view.status = "unconfirmed";
+        view.validatedDraftRevision = null;
+        const outcome = await this.d.reconcile(actor, ws, view.candidate, entry.publicationAttempt);
+        if (!current()) throw conflict();
+        view.status = outcome;
+        if (outcome === "published") view.published = { ...view.candidate };
+      } else if (cmd.kind === "publish") {
+        if (
+          view.status !== "validated" ||
+          !view.draft ||
+          view.draftRevision === null ||
+          view.validatedDraftRevision !== view.draftRevision ||
+          view.draftRequirementsRevision !== view.requirementsRevision
+        )
+          throw conflict();
         view.status = "draft";
+        view.validatedDraftRevision = null;
         await this.validate(actor, ws, view, ctx);
         if (!current()) throw conflict();
         view.status = "publishing";
+        const attempt = id + ":" + view.revision;
+        entry.publicationAttempt = attempt;
         try {
-          const saved = await this.d.publish(actor, ws, view.draft, current, view.candidate.id);
+          const saved = await this.d.publish(
+            actor,
+            ws,
+            view.draft,
+            () => current() && view.status === "publishing" && entry.publicationAttempt === attempt,
+            view.candidate.id,
+            attempt
+          );
           view.published = { id: saved.id, version: saved.version };
           view.status = "published";
         } catch (error) {
-          view.status =
-            error instanceof Error && error.message === "Skill publication outcome unavailable"
-              ? "unconfirmed"
-              : "draft";
+          view.status = "unconfirmed";
           throw error;
         }
       } else if (cmd.kind === "validate") {
-        if (!view.draft || !["draft", "validated"].includes(view.status)) throw conflict();
+        if (
+          !view.draft ||
+          view.draftRequirementsRevision !== view.requirementsRevision ||
+          !["draft", "validated"].includes(view.status)
+        )
+          throw conflict();
         view.status = "draft";
+        view.validatedDraftRevision = null;
         await this.validate(actor, ws, view, ctx);
         if (!current()) throw conflict();
+        view.validatedDraftRevision = view.draftRevision;
         view.status = "validated";
       } else if (cmd.kind === "edit") {
-        if (!view.draft || !["draft", "validated"].includes(view.status)) throw conflict();
+        if (!view.draft || !["draft", "validated", "confirmed"].includes(view.status)) throw conflict();
         const issue = authoringContentIssue(Object.values(cmd.content).join(" "));
         if (issue) invalid(issue);
-        view.draft = { ...view.draft, ...cmd.content };
-        view.status = "draft";
+        recordDraft(view, { ...view.draft, ...cmd.content });
+      } else if (cmd.kind === "abandonCorrection" || cmd.kind === "applyCorrection") {
+        const pending = view.pendingCorrection;
+        if (!pending) throw conflict();
+        if (cmd.kind === "applyCorrection") {
+          const facts = correctedFacts(view.confirmed, pending.field, pending.text);
+          const issue = capabilityIssue(ctx.kind, Object.values(facts).join(" "), ctx.tools);
+          if (issue || missingRequirement(ctx.kind, facts))
+            invalid(issue ?? "The corrected requirements are incomplete. Revise your answer or retry reassessment.");
+          view.confirmed = facts;
+          view.requirementsRevision = view.revision;
+          view.assessment = empty();
+          view.status = "confirmed";
+        }
+        view.pendingCorrection = null;
         view.diagnostic = null;
       } else if (cmd.kind === "confirm") {
         if (view.status !== "review" || view.assessment.question || view.assessment.issue) throw conflict();
         const confirmed = { ...view.assessment.proposed, ...view.confirmed };
         if (missingRequirement(ctx.kind, confirmed)) invalid("Resolve missing requirements before confirming.");
         view.confirmed = confirmed;
+        view.requirementsRevision = view.revision;
         view.assessment = empty();
         view.status = "confirmed";
       } else {
@@ -312,21 +404,39 @@ export class SkillAuthoringService {
         if (cmd.kind === "answer") {
           const issue = authoringContentIssue(cmd.text);
           if (issue) invalid(issue);
-          if (view.turns >= authoringLimits.turns) invalid("The clarification limit was reached. Start a new session.");
+          if (view.draft) {
+            view.pendingCorrection = { field: cmd.field, text: cmd.text };
+            view.validatedDraftRevision = null;
+            if (view.status === "validated") view.status = "draft";
+            view.diagnostic = "Reassessment incomplete. Retry, apply the correction manually, or abandon it.";
+          }
+          if (view.turns >= authoringLimits.turns) {
+            view.diagnostic =
+              "Clarification limit reached. Apply the correction manually, abandon it, or start a new session.";
+            if (view.pendingCorrection) return this.receipt(entry, current);
+            invalid(view.diagnostic);
+          }
           view.turns++;
           view.history = [...view.history.slice(-5), { prompt, answer: cmd.text }];
-          facts = { ...(cmd.field === "objective" ? {} : facts), [cmd.field]: cmd.text };
+          facts = correctedFacts(facts, cmd.field, cmd.text);
         }
         const issue = capabilityIssue(ctx.kind, Object.values(facts).join(" "), ctx.tools);
         if (issue && !generate) {
           view.confirmed = facts;
+          view.requirementsRevision = view.revision;
+          view.pendingCorrection = null;
           view.assessment = { ...empty(), issue };
           view.status = "collecting";
           view.diagnostic = null;
           return this.receipt(entry, current);
         }
-        if (view.calls >= authoringLimits.calls || view.tokens >= authoringLimits.tokens)
-          invalid("Authoring budget exhausted. Review the captured work or start a new session.");
+        if (view.calls >= authoringLimits.calls || view.tokens >= authoringLimits.tokens) {
+          view.diagnostic = view.draft
+            ? "Authoring budget exhausted. Apply a pending correction manually, review the earlier draft, or start a new session."
+            : "Authoring budget exhausted. Review the captured work or start a new session.";
+          if (view.pendingCorrection) return this.receipt(entry, current);
+          invalid(view.diagnostic);
+        }
         view.calls++;
         const result = await this.d.model(
           { operation: generate ? "generate" : "assess", facts, target: ctx.kind, tools: ctx.tools },
@@ -339,13 +449,12 @@ export class SkillAuthoringService {
         view.accounting.push(result.accounting);
         view.tokens = Math.min(authoringLimits.tokens, view.tokens + result.tokens);
         if (!current()) throw conflict();
-        view.diagnostic = result.diagnostic;
         if (generate && result.reply?.kind === "draft") {
           const { content, tools } = result.reply;
           const issue = capabilityIssue(ctx.kind, Object.values(content).join(" "), ctx.tools);
           if (issue || tools.some((t) => !ctx.tools.some((b) => same(b, t))))
             invalid(issue ?? "The proposed tool version is unavailable.");
-          view.draft = {
+          recordDraft(view, {
             ...content,
             tools,
             outputSchema: ctx.outputSchema,
@@ -353,8 +462,7 @@ export class SkillAuthoringService {
             scope: "user",
             skillId: view.base?.id ?? null,
             expectedVersion: view.base?.version ?? 0
-          };
-          view.status = "draft";
+          });
         } else if (result.reply?.kind === "assessment") {
           const { proposed, question, issue } = result.reply;
           if (
@@ -362,13 +470,17 @@ export class SkillAuthoringService {
           )
             invalid("The proposed clarification is unavailable. Review the task.");
           view.confirmed = facts;
+          view.requirementsRevision = view.revision;
+          view.validatedDraftRevision = null;
+          view.pendingCorrection = null;
+          view.diagnostic = null;
           view.assessment = {
             proposed,
             question,
             issue: capabilityIssue(ctx.kind, Object.values(facts).join(" "), ctx.tools) ?? issue
           };
           view.status = question || view.assessment.issue ? "collecting" : "review";
-        } else if (!view.diagnostic) view.diagnostic = "The scripted response was unavailable. Review your request.";
+        } else view.diagnostic = result.diagnostic ?? "The scripted response was unavailable. Review your request.";
       }
     } finally {
       entry.busy = false;

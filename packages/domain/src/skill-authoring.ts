@@ -27,7 +27,7 @@ export type AuthoringReply =
 
 export type AuthoringCommand =
   | { kind: "answer"; field: AuthoringField; text: string }
-  | { kind: "confirm" | "validate" | "publish" | "discard" }
+  | { kind: "confirm" | "validate" | "publish" | "discard" | "applyCorrection" | "abandonCorrection" | "reconcile" }
   | { kind: "generate"; replace: boolean }
   | { kind: "edit"; content: DraftContent };
 

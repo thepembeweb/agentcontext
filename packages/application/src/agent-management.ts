@@ -149,7 +149,15 @@ export class AgentManagementService {
       clock: d.clock, ids: d.ids, generation: d.generation, model: d.authoringModel, proposal: d.skill,
       context: (actor, ws, target, candidate) => this.authoringContext(actor, ws, target, candidate),
       validate: (snapshot, definition, actor) => d.validator.validatePersonalDraft(snapshot, definition, actor),
-      publish: (actor, ws, draft, current, id) => this.saveSkill(actor, ws, draft, current, id)
+      publish: (actor, ws, draft, current, id, attempt) => this.saveSkill(actor, ws, draft, current, id, attempt),
+      reconcile: async (actor, ws, candidate, attempt) => {
+        const stored = await d.repo.findSkill(candidate);
+        if (!stored) return "unpublished";
+        if (stored.scope.type !== "user" || !this.visibleSkill({ actor, ws }, stored)) return "unconfirmed";
+        const event = await d.audit.skillVersionEvent(actor.organisationId, ws, actor.principalId, candidate);
+        if (!event) return "unconfirmed";
+        return attempt && event.metadata.correlationId === attempt ? "published" : "superseded";
+      }
     });
   }
 
@@ -186,7 +194,7 @@ export class AgentManagementService {
     a.check();
     return a;
   }
-  private visibleSkill(a: Access, skill: SkillDefinition) {
+  private visibleSkill(a: Pick<Access, "actor" | "ws">, skill: SkillDefinition) {
     const s = skill.scope;
     return (
       s.organisationId === a.actor.organisationId &&
@@ -625,7 +633,7 @@ export class AgentManagementService {
   async validate(actor: RequestActor, ws: string, input: unknown) {
     return (await this.prepare(actor, ws, input)).readiness;
   }
-  private async commit(a: Access, change: ManagementChange, action: AuditAction, id: string) {
+  private async commit(a: Access, change: ManagementChange, action: AuditAction, id: string, correlationId?: string) {
     const audit = this.d.audit.createEvent({
       ...a.actor,
       workspaceId: a.ws,
@@ -633,7 +641,8 @@ export class AgentManagementService {
       action,
       resourceType: change.kind === "skill" ? "skill" : "agent",
       resourceId: id,
-      ...(change.kind === "skill" && { metadata: {skillId:id,skillVersion:change.definition.version} }),
+      ...(change.kind === "skill" && { metadata: {skillId:id,skillVersion:change.definition.version,
+        ...(correlationId && { correlationId })} }),
       ...(change.kind === "selection" && { metadata: {profileVersionId:change.expectedVersionId, selectionRevision:change.expectedRevision + 1,
         ...(change.skill && {skillId:change.skill.id, skillVersion:change.skill.version})} }),
       ...(change.kind === "profile" && change.version?.sourceTemplate && { metadata: {
@@ -844,7 +853,7 @@ export class AgentManagementService {
     );
     return profile;
   }
-  async saveSkill(actor: RequestActor, ws: string, input: unknown, current = () => true, reservedId?: string) {
+  async saveSkill(actor: RequestActor, ws: string, input: unknown, current = () => true, reservedId?: string, correlationId?: string) {
     const a = await this.access(actor, ws),
       p = parse(this.d.skill, input);
     a.documentGuards.push(current);
@@ -877,7 +886,7 @@ export class AgentManagementService {
             ? { type: scope, ...ownership, workspaceId: ws }
             : { type: scope, ...ownership, workspaceId: ws, ownerId: actor.principalId }
     };
-    await this.commit(a, { kind: "skill", definition, expectedVersion }, "skill:version", id);
+    await this.commit(a, { kind: "skill", definition, expectedVersion }, "skill:version", id, correlationId);
     return definition;
   }
   async select(

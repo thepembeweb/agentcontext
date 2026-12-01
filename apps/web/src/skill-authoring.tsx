@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { AgentContextApiError, type AgentContextApiClient } from "@agentcontext/api-client";
+import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { authoringLimits } from "@agentcontext/contracts";
 import type {
   AuthoringCommandDto as Command,
   AuthoringSessionDto as Session,
@@ -177,19 +178,17 @@ function SessionReview(props: Props & { pointer: SessionPointer; close(): void }
         props.close();
         return true;
       }
-      if (command.kind === "publish" && response.published && samePin(response.published, v.candidate)) {
+      if (
+        command.kind === "publish" &&
+        response.status === "published" &&
+        response.published &&
+        samePin(response.published, v.candidate)
+      ) {
         pointer.uncertain = false;
         recover(false);
       }
       return true;
     } catch (e) {
-      if (command.kind === "publish" && e instanceof AgentContextApiError && !life.current.signal.aborted) {
-        const latest = await client.getSkillAuthoring(ws, v.id, life.current.signal).catch(() => null);
-        if (latest?.status === "draft" && latest.revision === v.revision + 1 && !life.current.signal.aborted) {
-          pointer.uncertain = false;
-          recover(false);
-        }
-      }
       if (!life.current.signal.aborted) fail(e instanceof Error ? e.message : "The operation could not be confirmed.");
       return false;
     } finally {
@@ -206,9 +205,20 @@ function SessionReview(props: Props & { pointer: SessionPointer; close(): void }
             ? "This authoring session is unavailable. Check your current access or profile version."
             : "Checking authoring access…"}
         </p>
+        {read.error && recovery && (
+          <p>Publication remains unresolved. Review skill history before starting a new revision.</p>
+        )}
         {read.error && <button onClick={props.close}>Return to skills</button>}
       </section>
     );
+  const reviewPublication = recovery || ["publishing", "unconfirmed", "unpublished", "superseded"].includes(v.status);
+  const outcome = v.published
+    ? "This session published the private version."
+    : v.status === "superseded"
+      ? "A different publication committed this version. Review the current skill before starting a revision."
+      : v.status === "unpublished"
+        ? "This attempt did not commit. Review the current skill before starting a new session."
+        : "Publication remains unresolved.";
   return (
     <section className="stack">
       <header>
@@ -222,27 +232,33 @@ function SessionReview(props: Props & { pointer: SessionPointer; close(): void }
       {v.diagnostic && <p role="alert">{v.diagnostic}</p>}
       {pending === "publish" ? (
         <p>Waiting for the publication receipt…</p>
-      ) : recovery || v.status === "unconfirmed" ? (
+      ) : reviewPublication ? (
         <article className="card stack">
           <h3>Review publication outcome</h3>
           <p>
-            {v.published
-              ? "The server recorded a committed private version."
-              : "Publication is unconfirmed. Inspect the exact skill identity and version in Skills."}{" "}
-            · {keyOf(v.candidate)}
+            {outcome} · {keyOf(v.candidate)}
           </p>
           <button onClick={props.library}>Inspect skill history</button>
-          <button
-            disabled={v.status === "publishing"}
-            onClick={() => {
-              if (!read.isCurrent()) return;
-              pointer.uncertain = false;
-              recover(false);
-              if (v.status === "unconfirmed") void act({ kind: "discard" });
-            }}
-          >
-            I have reviewed this attempt
-          </button>
+          {v.published ? (
+            <button
+              onClick={() => {
+                if (read.isCurrent()) {
+                  pointer.uncertain = false;
+                  recover(false);
+                }
+              }}
+            >
+              I have reviewed this attempt
+            </button>
+          ) : ["superseded", "unpublished"].includes(v.status) ? (
+            <button disabled={!!pending} onClick={() => void act({ kind: "discard" })}>
+              Finish publication review
+            </button>
+          ) : (
+            <button disabled={!!pending || v.status === "publishing"} onClick={() => void act({ kind: "reconcile" })}>
+              Check publication outcome
+            </button>
+          )}
         </article>
       ) : (
         <>
@@ -257,7 +273,7 @@ function SessionReview(props: Props & { pointer: SessionPointer; close(): void }
         <button className="secondary" onClick={props.library}>
           Back to skills
         </button>
-        {!(recovery || v.status === "unconfirmed") && (
+        {!reviewPublication && (
           <button className="quiet" disabled={!!pending} onClick={() => void act({ kind: "discard" })}>
             {v.published ? "Finish session" : "Discard session"}
           </button>
@@ -280,15 +296,36 @@ function DraftReview({
     [answer, setAnswer] = useState("");
   const [edits, setEdits] = useState<Extract<Command, { kind: "edit" }>["content"] | null>(null);
   const field = correction ?? v.assessment.question?.field ?? "objective";
-  const reviewable = !!v.draft && ["draft", "validated"].includes(v.status);
+  const reviewable = !!v.draft && !v.pendingCorrection && ["draft", "validated", "confirmed"].includes(v.status);
   const canGenerate = v.status === "confirmed" || reviewable;
   const question = !correction && v.assessment.question;
-  const ask = !!correction || v.status === "collecting";
+  const ask = !!correction || (!v.pendingCorrection && v.status === "collecting");
   const content = edits ?? v.draft;
+  const budgetSpent = v.calls >= authoringLimits.calls || v.tokens >= authoringLimits.tokens;
   return (
     <fieldset className="stack" disabled={!!pending && pending !== "validate"}>
       <legend>Review your task</legend>
       {v.assessment.issue && <p role="alert">{v.assessment.issue}</p>}
+      {v.pendingCorrection && (
+        <article className="card stack">
+          <h3>Pending requirement correction</h3>
+          <p>
+            {labels[v.pendingCorrection.field]} · {v.pendingCorrection.text}
+          </p>
+          <p>
+            The earlier draft is saved. Apply the correction to edit the draft manually, or abandon it to review the
+            earlier requirements.
+          </p>
+          <button
+            disabled={budgetSpent || v.turns >= authoringLimits.turns}
+            onClick={() => void act({ kind: "answer", ...v.pendingCorrection! })}
+          >
+            Retry reassessment
+          </button>
+          <button onClick={() => void act({ kind: "applyCorrection" })}>Apply correction manually</button>
+          <button onClick={() => void act({ kind: "abandonCorrection" })}>Abandon correction</button>
+        </article>
+      )}
       {ask && (
         <form
           className="card stack"
@@ -305,7 +342,13 @@ function DraftReview({
           <h3>{correction ? "Correct a requirement" : question ? "Clarification" : "Describe a task"}</h3>
           <label>
             {question ? question.text : labels[field]}
-            <textarea required maxLength={1200} value={answer} onChange={(e) => setAnswer(e.target.value)} />
+            <textarea
+              aria-label={question ? question.text : labels[field]}
+              required
+              maxLength={1200}
+              value={answer}
+              onChange={(e) => setAnswer(e.target.value)}
+            />
           </label>
           {question && question.suggestion && (
             <button className="quiet" type="button" onClick={() => setAnswer(question.suggestion!)}>
@@ -341,10 +384,10 @@ function DraftReview({
                   {text}{" "}
                   <button
                     className="quiet"
+                    disabled={!!edits || (!!v.pendingCorrection && key !== v.pendingCorrection.field)}
                     onClick={() => {
                       correct(key as Field);
                       setAnswer(text ?? "");
-                      setEdits(null);
                     }}
                   >
                     Correct {labels[key as Field].toLowerCase()}
@@ -355,11 +398,18 @@ function DraftReview({
           </dl>
         </article>
       )}
-      {v.status === "review" && (
+      {v.status === "review" && !v.pendingCorrection && (
         <button onClick={() => void act({ kind: "confirm" })}>Confirm captured requirements</button>
       )}
-      {canGenerate && !correction && !edits && (
+      {budgetSpent && !v.pendingCorrection && (
+        <p>
+          Model budget exhausted.{" "}
+          {v.draft ? "You can review and edit the saved draft." : "Start a new session to generate a draft."}
+        </p>
+      )}
+      {canGenerate && !v.pendingCorrection && !correction && !edits && (
         <button
+          disabled={budgetSpent}
           className={reviewable ? "secondary" : ""}
           onClick={() => {
             if (
@@ -375,6 +425,12 @@ function DraftReview({
       {reviewable && content && (
         <article className="card stack">
           <h3>Skill draft</h3>
+          {v.draftRequirementsRevision !== v.requirementsRevision && (
+            <p>
+              These instructions reflect the earlier requirements. Edit and save them for the corrected requirements, or
+              regenerate the draft.
+            </p>
+          )}
           {(["name", "description", "instructions"] as const).map((k) => (
             <label key={k}>
               {k === "name" ? "Skill name" : k === "description" ? "Description" : "Proposed instructions"}
@@ -423,11 +479,11 @@ function DraftReview({
                   Publish private version
                 </button>
               </>
-            ) : (
+            ) : v.draftRequirementsRevision === v.requirementsRevision ? (
               <button disabled={!!pending} onClick={() => void act({ kind: "validate" })}>
                 Validate draft
               </button>
-            ))}
+            ) : null)}
         </article>
       )}
     </fieldset>

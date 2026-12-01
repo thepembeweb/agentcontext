@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiContract } from "@agentcontext/contracts";
+import { apiContract, authoringLimits, type AuthoringCommandDto, type AuthoringSessionDto } from "@agentcontext/contracts";
 import { configureKnowledge, configureLambda, loadScenario, login, navigate } from "./management-journeys";
 import { durationQuestion, knowledgeQuestion } from "./execution-journeys";
 import { request, root } from "./trigger-journeys";
@@ -21,8 +21,32 @@ async function start(p: Page, lambda: boolean) {
   await p
     .getByLabel("Target agent")
     .selectOption({ label: lambda ? "Checkout latency investigator" : "Reviewed checkout assistant" });
-  await button(p, "Start authoring").click();
+  return openSession(p);
 }
+const authoringPath = root + "/skill-authoring";
+async function openSession(p: Page) {
+  const started = p.waitForResponse((r) => r.url().endsWith(authoringPath) && r.request().method() === "POST");
+  await button(p, "Start authoring").click();
+  return apiContract.startSkillAuthoring.responses[200].parse(await (await started).json()).data;
+}
+async function change(p: Page, s: AuthoringSessionDto, command: AuthoringCommandDto) {
+  const result = await request(p, authoringPath + "/" + s.id, { revision: s.revision, command });
+  expect(result.status).toBe(200);
+  return apiContract.changeSkillAuthoring.responses[200].parse(result.body).data;
+}
+async function prepareLambdaDraft(p: Page) {
+  let s = await start(p, true);
+  s = await change(p, s, {
+    kind: "answer",
+    field: "objective",
+    text: "Review Lambda latency. Inspect error metrics. Prepare a summary."
+  });
+  s = await change(p, s, { kind: "answer", field: "decision", text: "Investigate p95 over 500 milliseconds." });
+  s = await change(p, s, { kind: "answer", field: "window", text: "Look back 60 minutes. Explain missing evidence." });
+  s = await change(p, s, { kind: "confirm" });
+  return change(p, s, { kind: "generate", replace: false });
+}
+
 const catalog = async (p: Page) =>
   apiContract.getAgentCatalog.responses[200].parse((await request(p, root + "/agent-catalog")).body).data.skills;
 const submit = async (p: Page) => button(p, "Submit answer").click();
@@ -155,11 +179,105 @@ test("reconciles a lost skill acknowledgement after navigation", async ({ page }
   await button(page, "Create skill with AI").click();
   await page.evaluate(() => window.protectedReads.release("lost", "network"));
   await expect(page.getByRole("heading", { name: "Review publication outcome" })).toBeVisible();
+  await expect(page.getByText(/This session published the private version/)).toBeVisible();
   expect(await page.evaluate(() => window.protectedReads.calls.authoring)).toBe(1);
   expect(await catalog(page)).toHaveLength(before.length + 1);
   await expect(button(page, "Use this skill with my agent")).toHaveCount(0);
   await button(page, "I have reviewed this attempt").click();
   await expect(button(page, "Use this skill with my agent")).toBeVisible();
+});
+
+test("holds a failed requirement correction across navigation until manual recovery and revalidation", async ({
+  page
+}) => {
+  let s = await prepareLambdaDraft(page);
+  // Spend the real session allowance through the shared operation in both transports.
+  while (s.calls < authoringLimits.calls) s = await change(page, s, { kind: "generate", replace: true });
+  const original = s.draft!.instructions;
+  const before = await catalog(page);
+  await navigate(page, "Skills");
+  await button(page, "Create skill with AI").click();
+  await button(page, "Validate draft").click();
+  await expect(button(page, "Publish private version")).toBeEnabled();
+  await button(page, "Correct decision rule").click();
+  await page.getByLabel("Decision rule", { exact: true }).fill("Investigate p95 over 800 milliseconds.");
+  await submit(page);
+  await expect(page.getByRole("heading", { name: "Pending requirement correction" })).toBeVisible();
+  await navigate(page, "Skills");
+  await button(page, "Create skill with AI").click();
+  await expect(page.getByRole("alert")).toContainText("budget exhausted");
+  await expect(page.getByText("Decision rule · Investigate p95 over 800 milliseconds.")).toBeVisible();
+  await expect(button(page, "Publish private version")).toHaveCount(0);
+  expect(await catalog(page)).toEqual(before);
+  await button(page, "Apply correction manually").click();
+  await expect(page.getByLabel("Proposed instructions")).toHaveValue(original);
+  await expect(button(page, "Validate draft")).toHaveCount(0);
+  const corrected = original.replace("500 milliseconds", "800 milliseconds");
+  await page.getByLabel("Proposed instructions").fill(corrected);
+  await button(page, "Save draft edits").click();
+  await button(page, "Validate draft").click();
+  await button(page, "Publish private version").click();
+  await expect(page.getByRole("heading", { name: "Private version published" })).toBeVisible();
+  const stored = (await catalog(page)).filter((row) => row.definition.id === s.candidate.id);
+  expect(stored.map((row) => [row.definition.version, row.definition.instructions])).toEqual([[1, corrected]]);
+  await expect(button(page, "Use this skill with my agent")).toBeEnabled();
+});
+
+test("reconciles a competing V2 against its transaction after leaving the authoring screen", async ({ page }) => {
+  let initial = await prepareLambdaDraft(page);
+  initial = await change(page, initial, { kind: "validate" });
+  initial = await change(page, initial, { kind: "publish" });
+  await button(page, "Finish session").click();
+  const base = initial.published!;
+  const v1 = (await catalog(page)).find((row) => row.definition.id === base.id)!.definition;
+  const card = page
+    .getByRole("article")
+    .filter({ has: page.getByRole("heading", { name: v1.name + " v1", exact: true }) });
+  await card.getByRole("button", { name: "Revise with AI" }).click();
+  await page.getByLabel("Target agent").selectOption({ label: "Checkout latency investigator" });
+  const b = await openSession(page);
+  const { profileId, versionId, generation } = b;
+  const started = await request(page, authoringPath, { profileId, versionId, generation, base });
+  let a = apiContract.startSkillAuthoring.responses[200].parse(started.body).data;
+  expect(b.candidate).toEqual(a.candidate);
+  const winner = v1.instructions + "\nUse the first reviewed procedure.";
+  const loser = v1.instructions + "\nUse the second reviewed procedure.";
+  a = await change(page, a, {
+    kind: "edit",
+    content: { name: v1.name, description: v1.description, instructions: winner }
+  });
+  a = await change(page, a, { kind: "validate" });
+  await page.getByLabel("Proposed instructions").fill(loser);
+  await button(page, "Save draft edits").click();
+  await button(page, "Validate draft").click();
+  await expect(button(page, "Publish private version")).toBeEnabled();
+  await change(page, a, { kind: "publish" });
+  await button(page, "Publish private version").click();
+  await expect(page.getByRole("heading", { name: "Review publication outcome" })).toBeVisible();
+  await navigate(page, "Skills");
+  await button(page, "Create skill with AI").click();
+  await button(page, "Check publication outcome").click();
+  await expect(page.getByText(/A different publication committed this version/)).toBeVisible();
+  await expect(button(page, "Use this skill with my agent")).toHaveCount(0);
+  await expect(button(page, "Publish private version")).toHaveCount(0);
+  await button(page, "Finish publication review").click();
+  const rows = (await catalog(page)).map((row) => row.definition).filter((d) => d.id === base.id);
+  expect(rows).toHaveLength(2);
+  expect(rows.find((d) => d.version === 1)).toEqual(v1);
+  expect(rows.find((d) => d.version === 2)).toMatchObject({
+    ...v1,
+    version: 2,
+    instructions: winner,
+    createdAt: expect.any(String)
+  });
+  const profile = apiContract.getProfileConfiguration.responses[200].parse(
+    (await request(page, root + "/agents/" + profileId + "/configuration")).body
+  ).data;
+  expect(profile.privateSelection).toBeNull();
+  const history = apiContract.listAgentRuns.responses[200].parse(
+    (await request(page, root + "/agent-executions")).body
+  ).data;
+  expect(history.runs.filter((run) => run.agentProfileId === profileId)).toEqual([]);
 });
 
 test("keeps a local correction when the previous validation acknowledgement arrives", async ({ page }) => {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { authoringFields, authoringLimits } from "@agentcontext/domain";
 import { VersionedReferenceDto } from "./agent-composition";
 import { SkillProposalDto } from "./agent-management";
+export { authoringLimits };
 
 const field = z.enum(authoringFields);
 const text = z.string().trim().min(1).max(1200);
@@ -34,6 +35,9 @@ export const AuthoringChangeDto = z
     revision,
     command: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("answer"), field, text }).strict(),
+      z.object({ kind: z.literal("applyCorrection") }).strict(),
+      z.object({ kind: z.literal("abandonCorrection") }).strict(),
+      z.object({ kind: z.literal("reconcile") }).strict(),
       z.object({ kind: z.literal("confirm") }).strict(),
       z.object({ kind: z.literal("generate"), replace: z.boolean() }).strict(),
       z.object({ kind: z.literal("edit"), content }).strict(),
@@ -46,6 +50,11 @@ export const AuthoringChangeDto = z
 export const AuthoringSessionDto = AuthoringStartDto.extend({
   id,
   revision,
+  requirementsRevision: revision,
+  draftRevision: revision.nullable(),
+  draftRequirementsRevision: revision.nullable(),
+  validatedDraftRevision: revision.nullable(),
+  pendingCorrection: z.object({ field, text }).strict().nullable(),
   candidate: VersionedReferenceDto,
   expiresAt: z.string().datetime(),
   target: z.enum(["investigation", "knowledge"]),
@@ -58,6 +67,8 @@ export const AuthoringSessionDto = AuthoringStartDto.extend({
     "validated",
     "publishing",
     "unconfirmed",
+    "superseded",
+    "unpublished",
     "published",
     "cancelled"
   ]),

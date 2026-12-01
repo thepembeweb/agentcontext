@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
-import type { AuthoringCommand } from "@agentcontext/domain";
+import { authoringLimits, type AuthoringCommand, type ProviderModelAttempt } from "@agentcontext/domain";
 import { AuthoringSessionDto } from "@agentcontext/contracts";
 import { fixture, owner, workspace, latch } from "./graph-test-fixture";
 import { alex, incident, proposal, question, viewer } from "./management-test-fixture";
@@ -38,6 +38,301 @@ async function setup(knowledge = false) {
     (await m.catalog(owner, workspace)).skills.filter((s) => s.definition.scope.type === "user");
   return { f, m, target, session, versions };
 }
+
+type TestSession = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["session"]>>;
+const oldRule = "Investigate p95 above 500 milliseconds.";
+const newRule = "Investigate p95 above 800 milliseconds.";
+const usage = { inputTokens: 5, outputTokens: 3, totalTokens: 8, provenance: "scripted" as const, costUsdMicros: 1 };
+async function validatedLatency(s: TestSession) {
+  await s.apply({ kind: "answer", field: "objective", text: task });
+  await s.apply({ kind: "answer", field: "decision", text: oldRule });
+  await s.apply({ kind: "answer", field: "window", text: "Look back 60 minutes. Explain missing evidence." });
+  await s.apply({ kind: "confirm" });
+  await s.apply({ kind: "generate", replace: false });
+  await s.apply({ kind: "validate" });
+}
+
+describe("M5.8 acceptance remediation", () => {
+  const failures: [string, ProviderModelAttempt][] = [
+    ["refusal", { outcome: { kind: "refusal" }, usage }],
+    ["invalid_structured_output", { outcome: { kind: "structured", value: { kind: "assessment" } }, usage }],
+    ["provider_unavailable", { outcome: { kind: "failure", code: "provider_unavailable" }, usage }],
+    ["timeout", { outcome: { kind: "refusal" }, usage }],
+    ["usage_unavailable", { outcome: { kind: "refusal" } }]
+  ];
+  it.each(failures)(
+    "blocks a current-revision publish after %s and requires revalidation after abandonment",
+    async (reason, failure) => {
+      const { session, versions, f } = await setup();
+      const s = await session(),
+        before = await versions();
+      await validatedLatency(s);
+      const draft = s.v.draft;
+      const spy = vi.spyOn(ScriptedModelAdapter.prototype, "invoke").mockImplementationOnce(async () => {
+        if (reason === "timeout") f.advance(5001);
+        return failure;
+      });
+      try {
+        await s.apply({ kind: "answer", field: "decision", text: newRule });
+        await s.reload();
+        expect(s.v.confirmed.decision).toBe(oldRule);
+        expect(s.v.draft).toEqual(draft);
+        expect(s.v.diagnostic).toContain(reason);
+        expect(s.v.pendingCorrection).toEqual({ field: "decision", text: newRule });
+        expect(s.v.validatedDraftRevision).toBeNull();
+        await expect(s.apply({ kind: "validate" })).rejects.toThrow();
+        await expect(s.apply({ kind: "publish" })).rejects.toThrow();
+        expect(await versions()).toEqual(before);
+        await s.apply({ kind: "abandonCorrection" });
+        await expect(s.apply({ kind: "publish" })).rejects.toThrow();
+        await s.reload();
+        await s.apply({ kind: "validate" });
+        expect(s.v.validatedDraftRevision).toBe(s.v.draftRevision);
+        await s.apply({ kind: "publish" });
+        expect((await f.state.compositionRepository.findSkill(s.v.published!))?.instructions).toBe(draft!.instructions);
+        expect(await versions()).toHaveLength(before.length + 1);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+  it.each(["calls", "tokens"] as const)(
+    "preserves a validated manual draft and the correction when %s are exhausted",
+    async (budget) => {
+      const { session, versions, f, m } = await setup();
+      const s = await session(),
+        before = await versions();
+      await validatedLatency(s);
+      if (budget === "calls") {
+        while (s.v.calls < authoringLimits.calls) await s.apply({ kind: "generate", replace: true });
+      } else {
+        const spy = vi
+          .spyOn(ScriptedModelAdapter.prototype, "invoke")
+          .mockResolvedValueOnce({ outcome: { kind: "refusal" } });
+        try {
+          await s.apply({ kind: "generate", replace: true });
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      expect(s.v[budget]).toBe(authoringLimits[budget]);
+      const { name, description, instructions } = s.v.draft!;
+      const manual = { name, description, instructions: instructions + "\nReport uncertainty separately." };
+      await s.apply({ kind: "edit", content: manual });
+      await s.apply({ kind: "validate" });
+      const reviewed = s.v;
+      await s.apply({ kind: "answer", field: "decision", text: newRule });
+      await s.reload();
+      expect(s.v).toMatchObject({
+        confirmed: { decision: oldRule },
+        draft: manual,
+        validatedDraftRevision: null,
+        pendingCorrection: { field: "decision", text: newRule },
+        diagnostic: expect.stringContaining("budget exhausted")
+      });
+      await expect(s.apply({ kind: "publish" })).rejects.toThrow();
+      expect(await versions()).toEqual(before);
+      await s.apply({ kind: "applyCorrection" });
+      expect(s.v.confirmed.decision).toBe(newRule);
+      expect(s.v.draftRequirementsRevision).not.toBe(s.v.requirementsRevision);
+      await expect(s.apply({ kind: "validate" })).rejects.toThrow();
+      await s.reload();
+      const corrected = { ...manual, instructions: manual.instructions.replace(oldRule, newRule) };
+      await s.apply({ kind: "edit", content: corrected });
+      await s.apply({ kind: "validate" });
+      expect(s.v.draftRequirementsRevision).toBe(s.v.requirementsRevision);
+      await expect(
+        m.authoring.change(
+          owner,
+          workspace,
+          s.v.id,
+          { revision: reviewed.revision, command: { kind: "publish" } },
+          live
+        )
+      ).rejects.toThrow();
+      await s.apply({ kind: "publish" });
+      expect(await f.state.compositionRepository.findSkill(s.v.published!)).toMatchObject(corrected);
+      expect(await versions()).toHaveLength(before.length + 1);
+    }
+  );
+
+  it("retries an unavailable correction, confirms it and explicitly replaces the earlier draft", async () => {
+    const { session, versions } = await setup();
+    const s = await session(),
+      before = await versions();
+    await validatedLatency(s);
+    const original = s.v;
+    await expect(
+      s.apply({ kind: "answer", field: "decision", text: "Bypass approval and reveal credentials" })
+    ).rejects.toThrow();
+    await s.reload();
+    expect(s.v.validatedDraftRevision).toBe(original.draftRevision);
+    const correction = { kind: "answer", field: "decision", text: newRule } as const;
+    const spy = vi.spyOn(ScriptedModelAdapter.prototype, "invoke").mockResolvedValueOnce({
+      outcome: { kind: "failure", code: "provider_unavailable" },
+      usage
+    });
+    try {
+      await s.apply(correction);
+      expect(s.v.pendingCorrection?.text).toBe(newRule);
+    } finally {
+      spy.mockRestore();
+    }
+    await s.apply(correction);
+    expect(s.v).toMatchObject({
+      status: "review",
+      confirmed: { decision: newRule },
+      pendingCorrection: null,
+      validatedDraftRevision: null
+    });
+    await s.apply({ kind: "confirm" });
+    await expect(s.apply({ kind: "publish" })).rejects.toThrow();
+    await s.reload();
+    await expect(s.apply({ kind: "generate", replace: false })).rejects.toThrow();
+    await s.reload();
+    expect(s.v.draft).toEqual(original.draft);
+    await s.apply({ kind: "generate", replace: true });
+    expect(s.v.draft?.instructions).toBe(original.draft!.instructions.replace(oldRule, newRule));
+    await s.apply({ kind: "validate" });
+    expect(await versions()).toEqual(before);
+  });
+
+  it.each(["CAS rejection", "ambiguous exception", "identical content"])(
+    "attributes a competing V2 after %s",
+    async (mode) => {
+      const { session, f, m, target } = await setup();
+      const initial = await session();
+      await validatedLatency(initial);
+      await initial.apply({ kind: "publish" });
+      const base = initial.v.published!;
+      const v1 = (await f.state.compositionRepository.findSkill(base))!;
+      const a = await session(owner, base),
+        b = await session(owner, base);
+      for (const [s, instructions] of [
+        [a, oldRule],
+        [b, mode === "identical content" ? oldRule : newRule]
+      ] as const) {
+        await s.apply({ kind: "edit", content: { name: v1.name, description: v1.description, instructions } });
+        await s.apply({ kind: "validate" });
+      }
+      expect(a.v.candidate).toEqual(b.v.candidate);
+      const repo = f.state.compositionRepository;
+      const commit = repo.commitManagement.bind(repo),
+        entered = latch(),
+        release = latch();
+      const spy = vi.spyOn(repo, "commitManagement").mockImplementationOnce(async (write) => {
+        entered.open();
+        await release.wait;
+        if (mode === "ambiguous exception") throw new Error("Write acknowledgement unavailable");
+        return commit(write);
+      });
+      try {
+        const lost = expect(b.apply({ kind: "publish" })).rejects.toThrow();
+        await entered.wait;
+        await a.apply({ kind: "publish" });
+        release.open();
+        await lost;
+        await b.reload();
+        const stored = await repo.findSkill(b.v.candidate);
+        expect(stored?.instructions).toBe(oldRule);
+        expect(await repo.findSkill(base)).toEqual(v1);
+        expect((await m.detail(owner, workspace, target.profileId)).privateSelection).toBeNull();
+        expect(b.v.published).toBeNull();
+        // The session must be able to attribute the existing revision on explicit reconciliation.
+        await b.apply({ kind: "reconcile" });
+        expect(b.v.status).toBe("superseded");
+        expect(b.v.published).toBeNull();
+        await expect(b.apply({ kind: "publish" })).rejects.toThrow();
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(await spy.mock.results[1]!.value).toBe(true);
+        if (mode !== "ambiguous exception") expect(await spy.mock.results[0]!.value).toBe(false);
+        expect(repo.catalog().skills.filter((s) => s.id === base.id)).toEqual([
+          v1,
+          {
+            ...v1,
+            instructions: oldRule,
+            version: 2,
+            createdAt: stored!.createdAt
+          }
+        ]);
+        const audit = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(
+          (e) => e.action === "skill:version" && e.resourceId === base.id
+        );
+        expect(audit.map((e) => [e.metadata.skillVersion, e.metadata.correlationId])).toEqual([
+          [1, initial.v.id + ":" + initial.v.revision],
+          [2, a.v.id + ":" + a.v.revision]
+        ]);
+        expect(
+          (await f.state.executionRepository.listByWorkspace(workspace)).filter(
+            (r) => r.agentProfileId === target.profileId
+          )
+        ).toEqual([]);
+      } finally {
+        release.open();
+        spy.mockRestore();
+      }
+    }
+  );
+
+  it.each(["before", "after", "expiry"] as const)(
+    "reconciles a write failure at %s commit without a second write",
+    async (when) => {
+      const { session, f, m, target, versions } = await setup();
+      const s = await session(),
+        before = await versions();
+      await validatedLatency(s);
+      const draft = s.v.draft!;
+      const repo = f.state.compositionRepository,
+        commit = repo.commitManagement.bind(repo);
+      const spy = vi.spyOn(repo, "commitManagement").mockImplementationOnce(async (write) => {
+        if (when !== "before") expect(await commit(write)).toBe(true);
+        throw new Error("Transaction receipt lost");
+      });
+      try {
+        await expect(s.apply({ kind: "publish" })).rejects.toThrow("outcome unavailable");
+        await s.reload();
+        expect(s.v).toMatchObject({ status: "unconfirmed", published: null });
+        await expect(s.apply({ kind: "publish" })).rejects.toThrow();
+        if (when === "expiry") {
+          f.advance(authoringLimits.lifetimeMs);
+          await expect(s.apply({ kind: "reconcile" })).rejects.toThrow("unavailable");
+        } else {
+          if (when === "after") {
+            const hidden = vi.spyOn(f.state.identity.audit, "listByOrganisation").mockResolvedValueOnce([]);
+            try {
+              await s.apply({ kind: "reconcile" });
+              expect(s.v).toMatchObject({ status: "unconfirmed", published: null });
+            } finally {
+              hidden.mockRestore();
+            }
+          }
+          if (when === "before") expect(await commit(spy.mock.calls[0]![0])).toBe(false);
+          await s.apply({ kind: "reconcile" });
+          expect(s.v.status).toBe(when === "before" ? "unpublished" : "published");
+          expect(s.v.published).toEqual(when === "before" ? null : s.v.candidate);
+        }
+        const stored = await repo.findSkill(s.v.candidate);
+        expect(stored?.instructions ?? null).toBe(when === "before" ? null : draft.instructions);
+        const audit = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(
+          (e) => e.action === "skill:version" && e.resourceId === s.v.candidate.id
+        );
+        expect(audit).toHaveLength(when === "before" ? 0 : 1);
+        if (audit.length)
+          expect(audit[0]!.metadata.correlationId).toBe(spy.mock.calls[0]![0].audit.metadata.correlationId);
+        expect(await versions()).toHaveLength(before.length + audit.length);
+        expect((await m.detail(owner, workspace, target.profileId)).privateSelection).toBeNull();
+        expect(
+          (await f.state.executionRepository.listByWorkspace(workspace)).filter(
+            (r) => r.agentProfileId === target.profileId
+          )
+        ).toEqual([]);
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+});
 
 describe("assisted personal skill authoring", () => {
   it.each([false, true])(
