@@ -72,7 +72,8 @@ td select { padding: 6px; }
 .markdown-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; }
 .markdown-split textarea { width: 100%; }
 .markdown-preview { min-width: 0; overflow-wrap: anywhere; overflow-x: auto; }
-.markdown-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown-preview pre, [aria-label="Immutable snapshot"] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+[aria-label="Immutable snapshot"] code { overflow-wrap: anywhere; }
 .inline-form { margin: 16px 0; }
 .inline-form label { flex: 1 1 180px; }
 .secondary { background: white; color: #284a87; border-color: #b6c6dc; }

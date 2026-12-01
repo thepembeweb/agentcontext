@@ -4,9 +4,10 @@ import { TriggerScheduleDto, ScoutPolicyDto } from "@agentcontext/contracts";
 import { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/contracts/lambda-scout";
 import { useCurrentRead } from "./current-connector-read";
 import { RunInspector } from "./run-inspector";
+import { CaptureArtifact } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void };
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined };
 type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
 type Binding = Options["choices"][number];
@@ -123,13 +124,17 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
       <p>{r.metric} · {r.unit} · {r.eligible} distinct {r.eligible === 1 ? "window" : "windows"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>
       <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · Scheduled opportunities {r.scheduleHistoryComplete ? "" : "at least "}{r.expected} · Occurrences {r.actualOccurrences} · Retained observations {r.retainedObservations} · Missing {r.missing} · Skipped {r.skipped}</p>
       <p>Measured min {r.minimum ?? "unavailable"} · max {r.maximum ?? "unavailable"} · period total {r.total ?? "unavailable"}</p>
-      <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p></details>)}</article>
+      <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p>
+      {props.mode === "simulated" && <CaptureArtifact client={props.client} ws={props.ws} valid={valid} generation={data.definition.generation}
+        source={{ kind: "lambda-scout-summary", scoutId: data.definition.id, triggerId: data.definition.triggerId,
+          scoutVersion: data.definition.version, cadence: r.cadence, start: r.interval.start, end: r.interval.end }}/>}
+      </details>)}</article>
     {permitted && page.data?.run.id === run && <RunInspector key={run} client={props.client} ws={props.ws} mode={props.mode} initial={page.data.run}/>}
   </div>;
 }
 
 export default function Scouts(props: Props) {
-  const { client, ws } = props, [id, select] = useState(""), [replace, edit] = useState(false);
+  const { client, ws } = props, [id, select] = useState(props.initial ?? ""), [replace, edit] = useState(false);
   const list = useCurrentRead(["scout-triggers", ws], true, signal => client.listTriggers(ws,signal));
   const row = list.data?.find(r => r.id === id);
   const options = useCurrentRead(["scout-options", ws, id, String(row?.version), String(row?.generation)], true, signal => client.getTriggerOptions(ws, signal));

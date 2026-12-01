@@ -16,7 +16,7 @@ export function artifactSources(executions: ExecutionService, scouts: ScoutServi
     const e = read.record, content = InvestigationReportDto.parse(read.content);
     if (content.executionId !== e.id || e.id !== source.executionId || content.id !== e.id + ":report" ||
         content.observedAt !== e.createdAt || content.mode !== (native ? "simulated-graph" : "browser-replay") ||
-        e.agentProfileId !== "agent-lambda-investigator") throw unavailable();
+        e.compositionSnapshot.graph.id !== "graph-investigator" || e.compositionSnapshot.graph.version !== 2) throw unavailable();
     const entries = results.consumed(e);
     for (const link of content.evidence) {
       const entry = entries.find(v => v.invocationId === link.invocationId && v.ref === link.resultRef);

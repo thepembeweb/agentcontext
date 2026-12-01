@@ -17,7 +17,7 @@ export function scheduleLabel(s: Schedule) {
   if (s.kind === "interval") return "Every " + s.minutes + " minutes · UTC";
   return (s.weekday === undefined ? "Daily" : weekdays[s.weekday]) + " at " + s.localTime + " · " + s.timeZone;
 }
-export function useCommand(completed: () => void) {
+export function useCommand(completed: () => void, unavailable = "Request declined. Refresh the current trigger and consent.") {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => active.current?.abort(), []);
@@ -28,7 +28,7 @@ export function useCommand(completed: () => void) {
     try { await operation(controller.signal); }
     catch (err) {
       if (!controller.signal.aborted) setError(err instanceof AgentContextApiError && err.details.code === "CONFLICT"
-        ? err.details.message : "Request declined. Refresh the current trigger and consent.");
+        ? err.details.message : unavailable);
     }
     finally {
       if (!controller.signal.aborted) { active.current = null; setBusy(false); completed(); }
