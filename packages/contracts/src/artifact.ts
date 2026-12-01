@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artifactKinds, artifactLimits, scoutLimits, type Artifact, type ArtifactSource, type ArtifactVersion } from "@agentcontext/domain";
+import { artifactIdPattern, artifactKinds, artifactLimits, fitsUtf8, reportExportBytes, reportFilename, reportFiles, reportFormats, scoutLimits, type Artifact, type ArtifactSource, type ArtifactVersion, type ReportDownload } from "@agentcontext/domain";
 import { TriggerIdDto as id, TriggerRevisionDto } from "./trigger";
 import { VersionedReferenceDto } from "./agent-composition";
 import { ConnectorGrantTargetDto } from "./connector-governance";
@@ -19,6 +19,7 @@ export const ArtifactSourceDto = z.discriminatedUnion("kind", [
 export const ArtifactCaptureDto = z.object({ source: ArtifactSourceDto, idempotencyKey: id, generation: positive }).strict();
 export const ArtifactDto = z.object({ id, organisationId: id, workspaceId: id, generation: positive, ownerId: id,
   kind, title: z.string().min(1).max(100), latestVersion: positive, revision: positive, status: z.enum(["active","archived"]),
+  latestEligibleCapture: time, latestEligibleMode: InvestigationReportDto.shape.mode,
   createdAt: time, updatedAt: time }).strict() satisfies z.ZodType<Artifact>;
 export const ArtifactVersionDto = z.object({ artifactId: id, version: positive, parentVersion: positive.nullable(),
   createdAt: time, createdBy: id, schema: kind, schemaVersion: z.literal(1), digest, size: positive.max(artifactLimits.contentBytes),
@@ -42,3 +43,13 @@ export const ArtifactExactDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("lambda-scout-summary"), version: ArtifactVersionDto, provenance: ScoutProvenanceDto, content: LambdaReportDto }).strict()
 ]);
 export const ArtifactReceiptDto = z.object({ artifactId: id, version: positive }).strict();
+export const ArtifactIdDto = z.string().regex(artifactIdPattern);
+export const ReportExportRequestDto = z.object({ format: z.enum(reportFormats), generation: positive }).strict();
+export const ReportDownloadDto = z.object({
+  artifactId: ArtifactIdDto, version: positive.max(artifactLimits.versions), format: ReportExportRequestDto.shape.format,
+  schemaVersion: z.literal(1), digest, filename: z.string().max(96),
+  mime: z.enum([reportFiles.json.mime, reportFiles.markdown.mime, reportFiles.csv.mime]),
+  text: z.string().min(1).max(reportExportBytes).refine(s => fitsUtf8(s, reportExportBytes))
+}).strict().refine(d => d.filename === reportFilename(d.artifactId, d.version, d.format) &&
+  d.mime === reportFiles[d.format].mime, "Invalid download descriptor") satisfies z.ZodType<ReportDownload>;
+export type ArtifactExact = z.infer<typeof ArtifactExactDto>;

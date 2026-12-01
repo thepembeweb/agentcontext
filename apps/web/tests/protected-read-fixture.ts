@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture";
+type Operation = "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, triggerList: 0 };
+  const calls = { trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -35,6 +35,8 @@ export function installProtectedReadBarriers() {
     return value;
   }
   const version = prototype.readArtifactVersion;
+  const download = prototype.exportArtifactVersion;
+  prototype.exportArtifactVersion = function (...args) { return wait("export", args[4], () => download.apply(this,args)); };
   prototype.readArtifactVersion = function (...args) { return wait("artifact", args[3], () => version.apply(this,args)); };
   const capture = prototype.captureArtifact;
   prototype.captureArtifact = function (...args) { return wait("capture", args[2], () => capture.apply(this,args)); };

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./report-presentation": "./src/report-presentation.ts",
     ".": "./src/index.ts",
     "./openapi": "./src/openapi.ts",
     "./agent-composition": "./src/agent-composition.ts",

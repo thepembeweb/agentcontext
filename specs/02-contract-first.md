@@ -31,6 +31,7 @@ Zod schemas are canonical wire definitions; infer TypeScript types. Use ts-rest 
 | GET, POST | /workspaces/:id/triggers | triggers |
 | GET | /workspaces/:id/artifacts | artifacts |
 | GET | /artifacts/:id | artifact version |
+| POST | /workspaces/:id/artifacts/:artifactId/versions/:version/export | Authorise and audit an exact immutable report download for the requested generation and format |
 | GET, POST | /workspaces/:id/policies | policies |
 | GET | /workspaces/:id/approvals | pending approvals |
 | POST | /approvals/:id/decision | approve/deny |

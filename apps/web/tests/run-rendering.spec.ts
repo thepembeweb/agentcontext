@@ -24,6 +24,9 @@ const resource = {
   resourceId: "arn:aws:lambda:eu-west-1:000000000000:function:checkout"
 };
 test("charts preserve observed zero, gaps, coverage, units and null percentage", async ({ page }) => {
+  const remote: string[] = [];
+  page.on("request", r => { if (r.url().includes("report-image.invalid")) remote.push(r.url()); });
+  const untrusted = '<img src="https://report-image.invalid/label">';
   const links = ["metric"],
     window = { start, end };
   const report = InvestigationReportDto.parse({
@@ -73,7 +76,7 @@ test("charts preserve observed zero, gaps, coverage, units and null percentage",
     charts: [
       {
         id: "latency",
-        title: "Checkout duration",
+        title: untrusted,
         type: "line",
         resource,
         metric: "Duration",
@@ -95,6 +98,9 @@ test("charts preserve observed zero, gaps, coverage, units and null percentage",
   const panel = page.locator("#result-fixture");
   const chart = panel.locator("figure");
   await expect(chart.locator("circle")).toHaveCount(2);
+  await expect(chart.locator("figcaption")).toContainText(untrusted);
+  await expect(chart.locator("img, script, foreignObject")).toHaveCount(0);
+  expect(remote).toEqual([]);
   await expect(chart.locator("g line")).toHaveCount(0);
   await chart.locator("summary").click();
   await expect(chart.getByRole("row").nth(1)).toContainText("0");

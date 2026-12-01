@@ -796,6 +796,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const names = ["listArtifacts","inspectArtifact","listArtifactVersions","readArtifactVersion"] as const;
       for (const name of names) await check(name, 401);
       await check("captureArtifact", 401, { body:"{}" });
+      await check("exportArtifactVersion", 401, { body:"{}" });
       await check("archiveArtifact", 401, { body:"{}" });
       await check("loadDemoScenario", 204, { ...await login("olivia"), id:"lambda-investigation", body:"{}" });
       const member = await login("daniel"), other = await login("alex");
@@ -814,6 +815,16 @@ for (const mode of ["mock", "simulated"] as const) {
       const exact = apiContract.readArtifactVersion.responses[200].parse(await check("readArtifactVersion",200,route)).data;
       expect(exact.version.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
       expect(exact.provenance.source).toEqual(input.source);
+      const downloadRoute = { ...route, body: JSON.stringify({ format: "json", generation }) };
+      const exported = apiContract.exportArtifactVersion.responses[200].parse(await check("exportArtifactVersion",200,downloadRoute)).data;
+      expect(JSON.parse(exported.text)).toMatchObject({ version: 1, digest: exact.version.digest, content: exact.content, provenance: exact.provenance });
+      expect(await check("exportArtifactVersion",200,downloadRoute)).toEqual({ data: exported });
+      await check("exportArtifactVersion",404,{ ...downloadRoute, ...other });
+      await check("exportArtifactVersion",404,{ ...downloadRoute, id:"workspace-cloud" });
+      await check("exportArtifactVersion",400,{ ...downloadRoute, version:"-1" });
+      await check("exportArtifactVersion",400,{ ...downloadRoute, artifactId:"invalid" });
+      await check("exportArtifactVersion",400,{ ...downloadRoute, body:JSON.stringify({ format:"pdf", generation }) });
+      await check("exportArtifactVersion",404,{ ...downloadRoute, body:JSON.stringify({ format:"csv", generation:generation+1 }) });
       const metadata = apiContract.inspectArtifact.responses[200].parse(await check("inspectArtifact",200,route)).data;
       expect(apiContract.listArtifactVersions.responses[200].parse(await check("listArtifactVersions",200,route)).data).toEqual([exact.version]);
       for (const name of names.slice(1)) await check(name,404,{ ...route,...other });
@@ -822,7 +833,8 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("archiveArtifact",200,{ ...route, body:JSON.stringify({ generation,expectedRevision:metadata.revision }) });
       await check("captureArtifact",409,{ ...member,body });
       await check("readArtifactVersion",200,route);
-      for (const operation of ["listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion"] as const) {
+      expect(await check("exportArtifactVersion",200,downloadRoute)).toEqual({ data: exported });
+      for (const operation of ["listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion", "exportArtifactVersion"] as const) {
         const response = apiContract[operation].responses[200], parse = response.parse.bind(response);
         const original = InMemoryExecutionRepository.prototype.protectedResult;
         let allowed = true;
@@ -832,8 +844,9 @@ for (const mode of ["mock", "simulated"] as const) {
           const validated = parse(raw); allowed = false; return validated;
         });
         try {
-          const withheld = await check(operation,404,route);
+          const withheld = await check(operation,404,operation === "exportArtifactVersion" ? downloadRoute : route);
           expect(JSON.stringify(withheld)).not.toContain(receipt.artifactId);
+          expect(JSON.stringify(withheld)).not.toContain(exact.version.digest);
           expect(boundary).toHaveBeenCalledOnce();
         } finally { boundary.mockRestore(); proof.mockRestore(); }
       }
@@ -844,11 +857,12 @@ for (const mode of ["mock", "simulated"] as const) {
       });
       try { await check("readArtifactVersion",401,route); expect(boundary).toHaveBeenCalledOnce(); }
       finally { boundary.mockRestore(); }
+      await check("exportArtifactVersion",401,downloadRoute);
     });
 
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
-        "captureArtifact", "listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion", "archiveArtifact",
+        "captureArtifact", "listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion", "exportArtifactVersion", "archiveArtifact",
         "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
