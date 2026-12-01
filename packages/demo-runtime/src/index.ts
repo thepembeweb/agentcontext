@@ -1,7 +1,9 @@
-import { AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
+import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
 import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
-import { scoutFixtureEvidence } from "./scout-evidence";
+import { isScoutInvestigation, lambdaSignal, canonicalJson } from "@agentcontext/domain";
+import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
+import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
 import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
 import { projectEvaluationTask } from "./agent-evaluation";
@@ -236,6 +238,7 @@ async function buildState(
   for (const agent of scenario === "new-organisation" ? [] : SeededAgents) {
     if (!await identity.seedAgent(AgentDto.parse(agent))) throw new Error("Duplicate demo agent");
   }
+  if (investigation) await identity.seedAgent({ id: "agent-lambda-scout", workspaceId: "workspace-platform", name: "Lambda Scout", archetype: "scout", status: "active" });
   if (jiraScenario) await identity.seedAgent({id:jiraProfile,workspaceId:"workspace-platform",name:"Checkout follow-up",archetype:"workflow",status:"active"});
   if (knowledgeScenario) await identity.seedAgent({id:"agent-knowledge-assistant",workspaceId:"workspace-platform",name:"Knowledge Assistant",archetype:"knowledge",status:"active"});
   for (const collection of scenario === "new-organisation" ? [] : demoKnowledgeCollections) {
@@ -370,7 +373,7 @@ async function buildState(
     } else if (graph.id === "graph-investigator" && graph.version === 2) {
       const parsed = InvestigationInputDto.safeParse(input);
       if (!parsed.success) return null;
-      text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits)[0]!.text);
+      text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits, isScoutInvestigation(e))[0]!.text);
     }
     return text;
   }
@@ -419,6 +422,12 @@ async function buildState(
       }
       if (graph.id === "graph-knowledge" && graph.version === 2) {
         return validKnowledgeArtifact(value,execution,input,protectedResults.consumed(execution),linked,!options.executionHandler && !options.executionHandlerFactory);
+      }
+      if (graph.id === "graph-scout" && graph.version === 2) {
+        const entries = protectedResults.consumed(execution), projected = lambdaScoutEvidence(value, execution, entries);
+        const stored = LambdaMonitoringInputDto.safeParse(input);
+        return !!projected && stored.success && canonicalJson(projected.input) === canonicalJson(stored.data) &&
+          entries.every(({ invocationId, result }) => linked(invocationId, result.attemptId, result.argumentHash));
       }
       if (graph.id !== "graph-investigator" || graph.version !== 2) return false;
       const report = InvestigationReportDto.safeParse(value);
@@ -509,7 +518,18 @@ async function buildState(
       type === "write-reconciliation-unresolved" ? "failure" : "success", effectId);
   }
   const triggerRepository = new InMemoryTriggers((event, apply) => identity.commitTrigger(event, apply));
-  const backgroundVersion = (e: import("@agentcontext/domain/execution").ExecutionRecord) => triggerVersionForExecution(triggerRepository, e);
+  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
+  const backgroundVersion = (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
+    const origin = e.trigger;
+    if (!origin || e.id === "execution-" + origin.occurrenceId) return triggerVersionForExecution(triggerRepository, e);
+    const row = scoutRepository.get("scout-" + origin.triggerId);
+    const h = row?.handoffs?.find(h => h.id === e.id && h.sourceExecutionId === "execution-" + origin.occurrenceId && h.state !== "blocked");
+    const destination = h && row?.destinations?.[h.version];
+    if (!row || !destination || row.definition.principalId !== e.principalId || row.definition.organisationId !== e.organisationId ||
+        row.definition.workspaceId !== e.workspaceId || row.definition.generation !== e.simulationGeneration ||
+        JSON.stringify(e.compositionSnapshot) !== JSON.stringify(destination.composition)) return undefined;
+    return destination;
+  };
   const triggerAuthority = new TriggerAuthority({ agents, iam: authorisation, current: authorisationCurrent,
     repo: compositionRepository, validator: compositionValidator, governance: connectorGovernance, policies,
     memberships: identity.memberships, clock: awsRepository.clock, generation: simulationGeneration, generationCurrent });
@@ -584,6 +604,7 @@ async function buildState(
   const protectedInputKind = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) => {
     if (jira && snapshot.graph.id === "graph-workflow" && snapshot.graph.version === 1) return "jiraTask" as const;
     if (snapshot.graph.version === 2) {
+      if (snapshot.graph.id === "graph-scout") return "monitoring" as const;
       if (snapshot.graph.id === "graph-knowledge") return "knowledgeQuestion" as const;
       if (snapshot.graph.id === "graph-investigator") return "investigation" as const;
     }
@@ -606,7 +627,8 @@ async function buildState(
       const checked = await triggerAuthority.prepare({ organisationId: e.organisationId, principalId: e.principalId, requestId: e.correlationId },
         e.workspaceId, v.input, v.version);
       if (JSON.stringify(v) !== JSON.stringify(checked.version)) throw new Error("Trigger configuration changed");
-      backgroundProofs.set(e.id, checked.current);
+      const source = e.id === "execution-" + e.trigger.occurrenceId ? generationCurrent : await scouts.handoffSourceGuard(e);
+      backgroundProofs.set(e.id, () => checked.current() && source());
     }
     if (protectedInputKind(e.compositionSnapshot)) {
       await protectedResults.refresh(e,options.clock.now().getTime());
@@ -666,16 +688,25 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const scoutRepository = new InMemoryScouts((events, apply) => identity.commitMonitoringEvents(events, apply));
-  const scouts = new ScoutService({ repo: scoutRepository,
+  const scouts: ScoutService = new ScoutService({ repo: scoutRepository, wake: () => pump.wake(),
+    republish: e => executionQueue.enqueue({ executionId: e.id, simulationGeneration: e.simulationGeneration }),
     triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
     results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,
     nativeEvidenceAvailable: !!(options.executionHandlerFactory || options.executionHandler),
-    policy: raw => {
+    policy: (raw, source) => {
       const p = ScoutPolicyDto.safeParse(raw);
+      const m = source.input.monitoring;
+      if (m) return p.success && p.data.metric === m.signal && p.data.unit === lambdaSignal(m.signal).unit &&
+        p.data.lookbackMinutes === m.lookbackMinutes && p.data.minSamples <= m.lookbackMinutes * 60 / m.periodSeconds ? p.data : null;
       return p.success && p.data.metric === "verified-minutes" && p.data.unit === "Minutes" ? p.data : null;
     },
-    project: (raw, e, v, window) => scoutFixtureEvidence(raw, e, v, window, protectedResults.consumed(e)),
+    project: (raw, e, v, window) => {
+      const consumed = protectedResults.consumed(e);
+      if (e.compositionSnapshot.graph.id !== "graph-scout") return scoutFixtureEvidence(raw, e, v, window, consumed);
+      const data = lambdaScoutEvidence(raw, e, consumed);
+      if (!data || data.input.scoutVersion !== v.version || data.input.triggerVersion !== v.triggerVersion) throw new PlatformNotFoundError("Scout evidence unavailable");
+      return data.observation;
+    },
     trace: (e, scoutId, observationId) => recordTrace(traces, e, "committed", { kind: "scout-observation", scoutId, observationId }) });
   const createExecutionWorker = (workerId: string) => new ExecutionWorker({
     traces, workerId, terminalConsumer: e => scouts.terminal(e),
@@ -719,7 +750,12 @@ async function buildState(
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
-  const triggers: TriggerService = new TriggerService({ repo: triggerRepository, auth: triggerAuthority, executions: executionRepository,
+  const triggers: TriggerService = new TriggerService({ repo: triggerRepository,
+    dueReports: (id, version, now, owned) => scouts.dueReports(id, version, now, owned),
+    scoutVersion: (id, triggerVersion) => {
+      const row = scoutRepository.get("scout-" + id), v = row?.versions.at(-1);
+      return row && v && (triggerVersion === undefined || v.triggerVersion === triggerVersion) ? { scoutId: row.definition.id, scoutVersion: v.version } : undefined;
+    }, auth: triggerAuthority, executions: executionRepository,
     service: executionService, queue: executionQueue, clock: awsRepository.clock, ids, audit, generation: simulationGeneration,
     current: generationCurrent, wake: () => pump.wake(), observeDispatch: (e, auditId) => {
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });

@@ -54,6 +54,7 @@ export interface TransportRequest {
 export interface TransportResponse {
   sessionCurrent?: () => boolean;
   disclosureCurrent?: () => boolean;
+  redactBody?: (body: unknown) => unknown;
   policyCurrent?: () => boolean;
   status: number;
   body: unknown;
@@ -119,6 +120,7 @@ export function operationWorkspaceScope(operation: Operation, params: unknown): 
 
 /** Recheck the initiating session synchronously, immediately before serialising mutation receipts. */
 export function discloseResponse(response: TransportResponse, requestId: string): TransportResponse {
+  if (response.redactBody) response = { ...response, body: response.redactBody(response.body) };
   if (response.sessionCurrent && !response.sessionCurrent()) {
     return {status:401, body:ApiError.parse({code:"UNAUTHORIZED",message:"Invalid credentials or session",requestId})};
   }

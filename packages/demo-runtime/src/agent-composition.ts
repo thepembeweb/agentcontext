@@ -171,9 +171,15 @@ export function investigationSeed(): CompositionSeed {
       resourceIds: [checkoutLambda, "arn:aws:lambda:us-east-1:000000000000:function:order-processing",
         "arn:aws:lambda:us-west-2:000000000000:function:archive"], regions: ["eu-west-1","us-east-1","us-west-2"] }],
     executionLimits: { ...base.executionLimits, maxSteps: 12, maxToolInvocations: 8, maxCostUsdMicros: 10000 } };
-  return { ...compositionSeed, archetypes: [...archetypes,archetype], tools: [...tools,search], skills: [...compositionSeed.skills,skill],
-    graphs: [...compositionSeed.graphs,graph], schemas: [...compositionSeed.schemas,publishedInput,publishedOutput,outputSchema],
-    versions: [...compositionSeed.versions,version], profiles: compositionSeed.profiles.map(p => p.id === agentProfileId ?
+  const scoutGraph = { id: "graph-scout", version: 2 };
+  const scoutArchetype = { ...archetypes.find(a => a.id === "scout")!, version: 2, graph: scoutGraph };
+  const scoutVersion = { ...lambdaScoutComposition, agentProfileId: "agent-lambda-scout", id: "agent-lambda-scout-v2", version: 2,
+    createdAt, createdBy, archetype: ref("scout", 2),
+    connectorBindings: version.connectorBindings.map(b => ({ ...b, requiredCapabilities: ["cloudwatch:metrics"] })), tools: [awsToolBinding(ref("lambda-metrics", 2))] };
+  return { ...compositionSeed, archetypes: [...archetypes,archetype,scoutArchetype], tools: [...tools,search], skills: [...compositionSeed.skills,skill],
+    graphs: [...compositionSeed.graphs,graph,scoutGraph], schemas: [...compositionSeed.schemas,publishedInput,publishedOutput,outputSchema],
+    versions: [...compositionSeed.versions,version,scoutVersion], profiles: compositionSeed.profiles.map(p => p.id === scoutVersion.agentProfileId ?
+      { ...p, currentVersionId: scoutVersion.id } : p.id === agentProfileId ?
       { ...p,currentVersionId: version.id } : p) };
 }
 

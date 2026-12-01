@@ -21,7 +21,7 @@ export async function toolContext(run: GraphRun): Promise<ToolGatewayContext> {
   return { access, signal: run.signal, retainLate: run.toolLedger.retainLateEvidence };
 }
 
-async function resolveProposal(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
+export async function executeLedgerTool(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
   const intent = await run.toolLedger.ensureIntent(input);
   if (!("record" in intent)) return rejected(intent.status);
   await barrier?.("after-intent");
@@ -126,7 +126,7 @@ export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: Ru
     const input = { occurrence,
       checkpointId: parentId, tool: call.tool, arguments: call.arguments, resource,
       proposal: { modelCallId: call.modelCallId, proposalId: call.id } };
-    const { value, link } = await resolveProposal(run, gateway, input, barrier, approvals);
+    const { value, link } = await executeLedgerTool(run, gateway, input, barrier, approvals);
     messages.push({ role: "tool", toolCallId: call.id, value });
     links.push(link);
   }

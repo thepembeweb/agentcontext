@@ -1,29 +1,8 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { apiContract } from "@agentcontext/contracts";
 import { loadScenario, login, logout, navigate } from "./management-journeys";
 
-const root = "/api/v1/workspaces/workspace-platform";
-const governance = root + "/connectors/connector-northstar-aws/governance";
-async function request(page: Page, path: string, body?: unknown, csrf = true) {
-  return page.evaluate(async ({ path, body, csrf }) => {
-    const token = document.cookie.split("; ").find(v => v.startsWith("agentcontext_csrf="))?.split("=")[1];
-    const response = await fetch(path, { credentials: "same-origin", method: body === undefined ? "GET" : "POST",
-      headers: { "content-type": "application/json", ...(csrf && token && { "x-csrf-token": token }) },
-      ...(body !== undefined && { body: JSON.stringify(body) }) });
-    return { status: response.status, body: await response.json() as unknown };
-  }, { path, body, csrf });
-}
-async function grantCheckout(page: Page, principalId: string) {
-  let access = apiContract.inspectConnectorGovernance.responses[200].parse((await request(page, governance)).body).data;
-  for (const target of access.targets.filter(t => t.providerResourceId.endsWith(":checkout"))) {
-    const response = await request(page, governance + "/grants", { expectedRevision: access.revision, principalId,
-      authorisation: { kind: "background-consent", agentProfileId: "agent-lambda-investigator", agentProfileVersionId: "agent-lambda-investigator-v2",
-        selectionRevision: 0, delegationId: null }, expiresAt: access.observedAt + 86_400_000, target });
-    expect(response.status).toBe(201);
-    access = apiContract.createConnectorGrant.responses[201].parse(response.body).data;
-  }
-  return access;
-}
+import { root, governance, request, grantCheckout } from "./trigger-journeys";
 test("creates a consent-scoped webhook, deduplicates events and opens protected execution history", async ({ page }, info) => {
   await page.goto("/");
   await login(page, "daniel");

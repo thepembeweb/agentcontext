@@ -15,7 +15,8 @@ export interface TriggerInput {
   agentProfileVersionId: string;
   selectionRevision: number;
   consentIds: string[];
-  investigation: { question: string };
+  investigation?: { question: string } | undefined;
+  monitoring?: import('./lambda-scout').LambdaMonitoring | undefined;
   schedule: TriggerSchedule;
 }
 export interface TriggerConsent extends ConnectorTarget {
@@ -55,6 +56,12 @@ export interface TriggerOccurrence {
   status: typeof occurrenceStatuses[number];
   reason: TriggerDefinition["reason"];
   executionId: string | null;
+}
+/** An active monitoring schedule, committed with the lifecycle change that sets its first due instant. */
+export interface TriggerSchedulePhase {
+  version: number;
+  firstDue: string;
+  closedAt: string | null;
 }
 export function occurrenceKey(t: TriggerDefinition, identity: string) {
   return JSON.stringify([t.organisationId, t.workspaceId, t.generation, t.id, t.version, identity]);

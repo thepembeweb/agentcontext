@@ -25,6 +25,8 @@ export interface ScoutVersion extends ScoutPolicy {
   target: ScoutTarget;
   // Ordinal in the append-only trigger history at configuration commit.
   occurrenceOffset: number;
+  scheduleAnchor?: string | undefined;
+  activatedAt?: string | undefined;
 }
 export interface ScoutDefinition {
   id: string; triggerId: string; organisationId: string; workspaceId: string; ownerId: string; principalId: string;

@@ -32,7 +32,7 @@ export function investigationDecision(request: Pick<ModelRequest, "messages" | "
       switch (c.objective) {
         case "duration": {
           metric("incident", "Duration", c.incident);
-          metric("baseline", "Duration", c.baseline);
+          if (!c.incidentOnly) metric("baseline", "Duration", c.baseline);
           config();
           const baseline = LambdaMetricsV2OutputDto.safeParse(c.values.get("baseline" + i));
           if (primary.success && (value === null || (baseline.success && baseline.data.summary.value !== null && value > baseline.data.summary.value))) logs("initialization");
@@ -51,7 +51,7 @@ export function investigationDecision(request: Pick<ModelRequest, "messages" | "
         case "configuration": config(); break;
       }
     });
-    if (c.objective === "knowledge" || (c.objective === "duration" && c.values.has("incident0"))) {
+    if (!c.incidentOnly && (c.objective === "knowledge" || (c.objective === "duration" && c.values.has("incident0")))) {
       propose("knowledge", "search-published", { query: c.targets.map(r => r.name).join(" ") + " duration runbook" });
     }
   }

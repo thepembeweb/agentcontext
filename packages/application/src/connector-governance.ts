@@ -5,7 +5,7 @@ import type { AuthorisationService, AuthorisationWriteProof, Clock, ConnectorGov
 import type { AuditService } from "./audit";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
-type GrantInput = Pick<ConnectorGrant, "authorisation" | "principalId" | "target" | "expiresAt"> & { expectedRevision: number };
+type GrantInput = Pick<ConnectorGrant, "authorisation" | "principalId" | "target" | "expiresAt"> & { expectedRevision: number; expectedCredentialVersion?: number | undefined };
 type Consent = Extract<ConnectorGrant["authorisation"], { kind: "background-consent" }>;
 type ProfilePin = Pick<Consent, "agentProfileId" | "agentProfileVersionId" | "selectionRevision">;
 type BackgroundPin = ProfilePin & { credentialVersion: number; consentId: string };
@@ -134,6 +134,7 @@ export class ConnectorGovernance {
   async create(actor: RequestActor, ws: string, id: string, request: GrantInput, session: () => boolean) {
     const input = structuredClone(request);
     const ctx = await this.owner(actor, ws, id);
+    if (input.expectedCredentialVersion !== undefined && input.expectedCredentialVersion !== ctx.credential.version) throw stale();
     const recipient = await this.read({ ...actor, principalId: input.principalId }, ws, id);
     const now = this.d.clock.now().getTime(), rules = ctx.policy.restrictions ?? defaultConnectorRestrictions;
     const background = input.authorisation.kind === "background-consent" || input.authorisation.purposes.includes("background");

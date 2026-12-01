@@ -1,4 +1,5 @@
 import { apiContract } from "@agentcontext/contracts";
+import { redactScoutHandoffs } from "@agentcontext/application";
 import { fitsUtf8 } from "@agentcontext/domain";
 import type { Handler, TransportRequest, TransportDependencies } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
@@ -25,7 +26,14 @@ export function triggerOperations(deps: Pick<TransportDependencies, "investigati
       const params = apiContract.inspectScout.pathParams.safeParse(request.params);
       const query = apiContract.inspectScout.query.safeParse(request.query ?? {});
       if (!params.success || !query.success) return invalid();
-      return reply(200, await scouts.inspect(actor, params.data.id, params.data.triggerId, current, query.data.scope), current);
+      const result = await scouts.inspect(actor, params.data.id, params.data.triggerId, current, query.data.scope);
+      return { status: 200, body: { data: result.data }, sessionCurrent: current, disclosureCurrent: result.sourceCurrent,
+        redactBody(body: unknown) {
+          if (!result.unavailable().size) return body;
+          const response = apiContract.inspectScout.responses[200].parse(body);
+          redactScoutHandoffs(response.data, result.unavailable());
+          return response;
+        } };
     },
     listTriggers: async request => {
       const { triggers, actor, current } = await context(request, false);

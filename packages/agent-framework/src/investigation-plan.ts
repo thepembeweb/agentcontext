@@ -21,13 +21,13 @@ function initialContext(messages: readonly ModelMessage[]) {
   const question = messages.find(m => m.role === "user");
   const frame = [...messages].reverse().find(m => m.role === "system");
   if (question?.role !== "user" || frame?.role !== "system") throw new GraphExecutionError("INVALID_GRAPH_STATE");
-  const { scope, observedAt, maxTools, maxSteps } = JSON.parse(frame.text) as {
-    scope: Omit<InvestigationInput, "question">; observedAt: string; maxTools: number; maxSteps: number
+  const { scope, observedAt, maxTools, maxSteps, incidentOnly = false } = JSON.parse(frame.text) as {
+    scope: Omit<InvestigationInput, "question">; observedAt: string; maxTools: number; maxSteps: number; incidentOnly?: boolean
   };
   const input = InvestigationInputDto.parse({ ...scope, question: question.text });
   const objective = investigationObjective(input.question);
   const window = investigationWindows(input, observedAt, objective === "duration");
-  return { input, observedAt, maxTools, maxSteps, objective, ...window, ...assessTarget(input, null),
+  return { input, observedAt, maxTools, maxSteps, objective, incidentOnly, ...window, ...assessTarget(input, null),
     evidenceIds: new Map<string, string>(), values: new Map<string, ModelJson>() };
 }
 type Context = ReturnType<typeof initialContext>;
@@ -50,7 +50,7 @@ function evidenceRole(c: Context, call: ModelToolCall): string {
   if (!c.resolved) return reject();
   if (call.tool.id === "search-published" && call.tool.version === 2) {
     const parsed = PublishedSearchInputDto.safeParse(args);
-    if (!parsed.success || !["knowledge", "duration", "errors", "throttling", "telemetry"].includes(c.objective) ||
+    if (c.incidentOnly || !parsed.success || !["knowledge", "duration", "errors", "throttling", "telemetry"].includes(c.objective) ||
         !c.targets.some(r => hasWord(parsed.data.query, r.name))) return reject();
     const topics: Partial<Record<Context["objective"], RegExp>> = {
       duration: /duration|latency|initialization|cold[- ]start|performance/i,
@@ -81,7 +81,7 @@ function evidenceRole(c: Context, call: ModelToolCall): string {
       const parsed = LambdaMetricsV2InputDto.safeParse(args);
       if (!parsed.success || parsed.data.periodSeconds !== c.periodSeconds) return reject();
       const { metric, statistic, window } = parsed.data;
-      if (metric === "Duration" && statistic === "p95" && c.objective === "duration" && sameWindow(window, c.baseline)) return "baseline" + i;
+      if (!c.incidentOnly && metric === "Duration" && statistic === "p95" && c.objective === "duration" && sameWindow(window, c.baseline)) return "baseline" + i;
       if (!sameWindow(window, c.incident)) return reject();
       if ((c.objective === "duration" && metric === "Duration" && statistic === "p95") ||
           (c.objective === "errors" && metric === "Errors") || (c.objective === "throttling" && metric === "Throttles") ||

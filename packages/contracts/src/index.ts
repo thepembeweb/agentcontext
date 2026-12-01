@@ -8,6 +8,7 @@ import { TriggerIdDto, TriggerDto, TriggerInspectionDto, TriggerCreateDto, Trigg
 export * from "./agent-evaluation";
 import { AgentDatasetInputDto, AgentDatasetDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, AgentEvalRunDto, AgentComparisonDto, AgentComparisonQuery } from "./agent-evaluation";
 import { JiraTaskResultDto } from "./jira-write";
+import { LambdaMonitoringResultDto } from "./lambda-scout";
 import { RunStartDto, RunPageDto, RunSummaryDto, RunInputDto, CursorDto } from "./execution-experience";
 import { TracePageDto, TraceCursorDto } from "./execution-trace";
 export * from "./execution-trace";
@@ -731,6 +732,8 @@ const runsContract = c.router({
     query: z.object({ after: TraceCursorDto.optional() }).strict(), responses: { 200: z.object({ data: TracePageDto }).strict(), ...knowledgeErrors },
     summary: "Read a bounded page of currently authorised execution observations and accounting" },
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
+  getMonitoringResult: { method: "GET", path: runsPath + "/:executionId/monitoring", pathParams: runParams,
+    responses: { 200: z.object({ data: LambdaMonitoringResultDto }).strict(), ...knowledgeErrors }, summary: "Read the protected Lambda observation reference" },
   getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},
   getRunQuestion: {method:"GET",path:runsPath+"/:executionId/question",pathParams:runParams,responses:{200:z.object({data:RunInputDto}).strict(),...knowledgeErrors},summary:"Read the original protected execution input"},
   cancelAgentRun: {method:"POST",path:runsPath+"/:executionId/cancel",pathParams:runParams,body:z.object({}).strict(),responses:{200:z.object({data:RunSummaryDto}).strict(),...knowledgeErrors},summary:"Request cooperative cancellation for this execution"}

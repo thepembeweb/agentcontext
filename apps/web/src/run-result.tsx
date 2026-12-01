@@ -1,9 +1,9 @@
 import type { InvestigationReport } from "@agentcontext/contracts/investigation";
 import type { KnowledgeAnswer } from "@agentcontext/contracts/knowledge-assistant";
-type Result = InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
+type Result = import("@agentcontext/contracts/lambda-scout").LambdaMonitoringResult | InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
 type Citation = KnowledgeAnswer["evidence"][number]["citation"];
 export function citations(result: Result) {
-  if (result.kind === "jira-task") return [];
+  if (result.kind === "jira-task" || result.kind === "lambda-monitoring") return [];
   return result.kind === "knowledge-answer"
     ? result.evidence.map((e) => ({ id: e.id, citation: e.citation }))
     : result.citations.map((e) => ({ id: e.evidence, citation: e.citation }));
@@ -104,6 +104,10 @@ export function RunResult({
   inspect: (id: string) => void;
   citation: Citation | null;
 }) {
+  if (result.kind === "lambda-monitoring") return <article className="card run-result"><h3>Lambda measurement evidence</h3>
+    <p>{result.input.signal} · {result.input.target.resourceId} · {result.input.target.region}</p>
+    <p>{result.input.window.start} – {result.input.window.end} · {result.input.periodSeconds}s periods</p>
+    <p>Metric invocation {result.evidence.invocationId} · Attempt {result.evidence.attemptId}</p></article>;
   if (result.kind === "jira-task") return <article className="card run-result">
     <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> · {result.issue.projectKey} · {result.issue.issueType}</p>
     <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} · {result.issue.createdAt}</p></article>;

@@ -32,3 +32,6 @@ export * from "./guardrails";
 export * from "./graph-context";
 export * from "./model-gateway";
 export * from "./lambda-tools";
+
+export * from "./lambda-scout";
+export * from "./scout-reports";

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { triggerLimits, triggerStatuses, triggerReasons, occurrenceStatuses } from "@agentcontext/domain";
+import { LambdaMonitoringDto } from "./lambda-scout";
 import { InvestigationInputDto } from "./investigation";
 export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const revision = z.number().int().positive().safe();
@@ -14,13 +15,18 @@ export const TriggerScheduleDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("calendar"), timeZone: zone, localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u),
     weekday: z.number().int().min(0).max(6).optional() }).strict()
 ]);
-export const TriggerInputDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
+export const TriggerBindingDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
   selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)
-    .refine(ids => new Set(ids).size === ids.length), schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) }).strict();
+    .refine(ids => new Set(ids).size === ids.length) }).strict();
+const monitoringTrigger = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, monitoring: LambdaMonitoringDto });
+const investigatorTrigger = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) });
+type TriggerRequest = (z.infer<typeof monitoringTrigger> & { investigation?: never }) |
+  (z.infer<typeof investigatorTrigger> & { monitoring?: never });
+export const TriggerInputDto: z.ZodType<TriggerRequest> = z.union([monitoringTrigger, investigatorTrigger]);
 export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
   reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),
-  input: TriggerInputDto }).strict();
+  scoutConfigured: z.boolean().optional(), scoutVersion: z.number().int().nonnegative().optional(), input: TriggerInputDto }).strict();
 export const TriggerInspectionDto = z.union([TriggerDto, TriggerDto.pick({ id: true, revision: true, version: true, generation: true, status: true, reason: true })
   .extend({ input: z.null() })]);
 export const OccurrenceDto = z.object({ id: TriggerIdDto, triggerId: TriggerIdDto, version: revision, dueAt: instant,
@@ -30,6 +36,6 @@ export const WebhookEventDto = z.object({ triggerId: TriggerIdDto, generation: r
 export const TriggerCreateDto = z.object({ generation: revision, input: TriggerInputDto }).strict();
 export const TriggerVersionInputDto = TriggerRevisionDto.extend({ input: TriggerInputDto });
 export const TriggerLifecycleDto = TriggerRevisionDto.extend({ action: z.enum(["pause", "resume", "cancel"]) });
-const option = TriggerInputDto.pick({ agentProfileId: true, agentProfileVersionId: true, selectionRevision: true, consentIds: true })
+const option = TriggerBindingDto
   .extend({ resource: z.string().min(1).max(256), name: z.string().min(1).max(160) });
 export const TriggerOptionsDto = z.object({ generation: revision, choices: z.array(option).max(triggerLimits.definitions) }).strict();
