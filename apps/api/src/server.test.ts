@@ -11,6 +11,8 @@ import { buildServer } from "./server";
 
 type Operation = keyof typeof apiContract;
 interface RequestOptions {
+  artifactId?: string;
+  version?: string;
   approvalId?: string;
   triggerId?: string;
   id?: string;
@@ -122,7 +124,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -144,7 +146,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -789,8 +791,64 @@ for (const mode of ["mock", "simulated"] as const) {
       finally { boundary.mockRestore(); }
     });
 
+    it("enforces artifact permissions and final disclosure for every lifecycle operation", async () => {
+      const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
+      const names = ["listArtifacts","inspectArtifact","listArtifactVersions","readArtifactVersion"] as const;
+      for (const name of names) await check(name, 401);
+      await check("captureArtifact", 401, { body:"{}" });
+      await check("archiveArtifact", 401, { body:"{}" });
+      await check("loadDemoScenario", 204, { ...await login("olivia"), id:"lambda-investigation", body:"{}" });
+      const member = await login("daniel"), other = await login("alex");
+      const { generation } = apiContract.getTriggerOptions.responses[200].parse(await check("getTriggerOptions",200,member)).data;
+      const execution = apiContract.startInvestigation.responses[202].parse(await check("startInvestigation",202,{ ...member,
+        body: JSON.stringify({ agentProfileId:"agent-lambda-investigator", investigation:{ question:"What is the configuration of checkout?" } }) })).data;
+      const input = { generation, source:{ kind:"lambda-investigation", executionId:execution.executionId }, idempotencyKey:"artifact-test" };
+      const body = JSON.stringify(input);
+      await check("captureArtifact",403,{ cookie:member.cookie,body });
+      await check("captureArtifact",400,{ ...member,body:JSON.stringify({ ...input, provenance:{}, content:"untrusted" }) });
+      await check("captureArtifact",404,{ ...member,body:JSON.stringify({ ...input,generation:generation+1 }) });
+      await check("captureArtifact",404,{ ...other,body });
+      const receipt = apiContract.captureArtifact.responses[201].parse(await check("captureArtifact",201,{ ...member,body })).data;
+      expect(await check("captureArtifact",201,{ ...member,body })).toEqual({ data: receipt });
+      const route = { ...member, artifactId:receipt.artifactId };
+      const exact = apiContract.readArtifactVersion.responses[200].parse(await check("readArtifactVersion",200,route)).data;
+      expect(exact.version.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
+      expect(exact.provenance.source).toEqual(input.source);
+      const metadata = apiContract.inspectArtifact.responses[200].parse(await check("inspectArtifact",200,route)).data;
+      expect(apiContract.listArtifactVersions.responses[200].parse(await check("listArtifactVersions",200,route)).data).toEqual([exact.version]);
+      for (const name of names.slice(1)) await check(name,404,{ ...route,...other });
+      expect(await check("listArtifacts",200,other)).toEqual({ data:{ items:[],next:null } });
+      await check("archiveArtifact",403,{ cookie:member.cookie,artifactId:receipt.artifactId,body:"{}" });
+      await check("archiveArtifact",200,{ ...route, body:JSON.stringify({ generation,expectedRevision:metadata.revision }) });
+      await check("captureArtifact",409,{ ...member,body });
+      await check("readArtifactVersion",200,route);
+      for (const operation of ["listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion"] as const) {
+        const response = apiContract[operation].responses[200], parse = response.parse.bind(response);
+        const original = InMemoryExecutionRepository.prototype.protectedResult;
+        let allowed = true;
+        const proof = vi.spyOn(InMemoryExecutionRepository.prototype,"protectedResult").mockImplementation(function (
+          this: InMemoryExecutionRepository, scope, guard) { return allowed ? original.call(this, scope, guard) : null; });
+        const boundary = vi.spyOn(response, "parse").mockImplementationOnce(raw => {
+          const validated = parse(raw); allowed = false; return validated;
+        });
+        try {
+          const withheld = await check(operation,404,route);
+          expect(JSON.stringify(withheld)).not.toContain(receipt.artifactId);
+          expect(boundary).toHaveBeenCalledOnce();
+        } finally { boundary.mockRestore(); proof.mockRestore(); }
+      }
+      // Expire the initiating session after successful response validation, before the actual serializer.
+      const schema = apiContract.readArtifactVersion.responses[200], parse = schema.parse.bind(schema);
+      const boundary = vi.spyOn(schema,"parse").mockImplementationOnce((...args) => {
+        const result = parse(...args); timestamp = new Date(Date.parse(timestamp) + 86400000).toISOString(); return result;
+      });
+      try { await check("readArtifactVersion",401,route); expect(boundary).toHaveBeenCalledOnce(); }
+      finally { boundary.mockRestore(); }
+    });
+
     it("covers every contract operation and verifies health mode", async () => {
       const coverage = [
+        "captureArtifact", "listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion", "archiveArtifact",
         "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",

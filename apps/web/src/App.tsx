@@ -6,6 +6,7 @@ import { ErrorMessage } from "./ui";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 
+const Artifacts = lazy(() => import("./artifacts"));
 const Scouts = lazy(() => import("./scouts"));
 const Triggers = lazy(() => import("./triggers"));
 const AgentEvals = lazy(() => import("./agent-evals"));
@@ -56,7 +57,7 @@ const navigation = [
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts"]);
+  "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -79,7 +80,7 @@ export default function App({ runtimeMode }: AppProps) {
 
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
   const [active, setActive] = useState("Agents");
-  const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined} | null>(null);
+  const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);
   const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const [email, setEmail] = useState("");
@@ -210,8 +211,12 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Governance" && <GovernanceOverview key={workspace?.id} client={client} user={currentUser} workspace={workspace} navigate={setActive} />}
         {!available(active) && <p>This page requires access in the selected workspace.</p>}
         {active === "Agent Evals" && pages["Agent Evals"] && workspace && <AgentEvals key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink.id : undefined} explore={id=>{setRunLink({ws:workspace.id,id});setActive("Trace Explorer");}}/>}
+        {active === "Artifacts" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
+          <Artifacts key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id}
+            source={(id, reportId) => { setRunLink({ ws: workspace.id, id, reportId }); setActive(reportId ? "Scouts" : "Trace Explorer"); }}/> :
+          <p>Select an accessible Agent Workspace.</p>)}
         {active === "Scouts" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
-          <Scouts key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
+          <Scouts reportId={runLink?.ws === workspace.id ? runLink.reportId : undefined} initial={runLink?.ws === workspace.id ? runLink.id : undefined} key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
             trace={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> : <p>Select an accessible Agent Workspace.</p>)}
         {active === "Triggers" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <Triggers key={workspace.id} client={client} ws={workspace.id} openRun={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> :

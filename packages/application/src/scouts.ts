@@ -228,13 +228,50 @@ export class ScoutService {
   }
 
   async inspect(actor: RequestActor, ws: string, triggerId: string, session: () => boolean, scope?: "current") {
+    return this.inspection(actor, ws, triggerId, session, scope);
+  }
+
+  /** Rebuild historical proofs only for the exact configuration and captured dependencies. */
+  async artifactReport(actor: RequestActor, ws: string, source: Extract<import("@agentcontext/domain").ArtifactSource, {kind:"lambda-scout-summary"}>,
+    session: () => boolean, captured?: { observations: { id: string }[]; episodeIds: string[]; investigations: string[] }) {
+    if (!this.d.nativeEvidenceAvailable || source.scoutId !== scoutId(source.triggerId)) throw scoutUnavailable();
+    const read = await this.inspection(actor, ws, source.triggerId, session, "current",
+      captured && { version: source.scoutVersion, observations: new Set(captured.observations.map(o => o.id)),
+        episodes: new Set(captured.episodeIds), investigations: new Set(captured.investigations) });
+    const { definition, versions, readings, episodes, reports, handoffs } = read.data;
+    const version = versions[0]!;
+    const trigger = this.owned(actor, ws, source.triggerId);
+    const pin = trigger.versions.find(t => t.version === version.triggerVersion);
+    if (definition.id !== source.scoutId || version.version !== source.scoutVersion || !pin?.input.monitoring ||
+        (!captured && pin.version !== trigger.definition.version)) throw scoutUnavailable();
+    if (captured) {
+      if (readings.length !== captured.observations.length || episodes.length !== captured.episodeIds.length ||
+          !captured.investigations.every(id => handoffs.some(h => h.executionId === id))) throw scoutUnavailable();
+    }
+    const report = reports?.find(r => r.cadence === source.cadence && r.interval.start === source.start && r.interval.end === source.end);
+    if (!captured && !report) throw scoutUnavailable();
+    const start = Date.parse(source.start), end = Date.parse(source.end);
+    const selectedEpisodes = episodes.filter(e => Date.parse(e.firstDetectedAt) < end && (!e.closedAt || Date.parse(e.closedAt) >= start));
+    const selectedReadings = readings.map(r => r.observation).filter(o =>
+      (Date.parse(o.window.end) > start && Date.parse(o.window.start) < end) ||
+      selectedEpisodes.some(e => o.id === e.openingObservationId || o.id === e.recoveryObservationId ||
+        (o.acceptedAt >= e.firstDetectedAt && o.acceptedAt < source.end && (!e.closedAt || o.acceptedAt <= e.closedAt))));
+    const occurrences = trigger.occurrences.slice(version.occurrenceOffset).filter(o => o.version === pin.version &&
+      Date.parse(o.dueAt) > start && Date.parse(o.dueAt) <= Math.min(end, this.d.clock.now().getTime()));
+    return { report, pin, observations: selectedReadings.map(({ id, occurrenceId, executionId, refs }) => ({ id, occurrenceId, executionId, refs })),
+      episodeIds: selectedEpisodes.map(e => e.id), occurrenceIds: occurrences.map(o => o.id), current: read.current };
+  }
+
+  private async inspection(actor: RequestActor, ws: string, triggerId: string, session: () => boolean, scope?: "current",
+    captured?: { version: number; observations: Set<string>; episodes: Set<string>; investigations: Set<string> }) {
     const trigger = this.owned(actor, ws, triggerId), t = trigger.definition;
     const row = this.d.repo.get(scoutId(triggerId));
     if (!row || !session()) throw scoutUnavailable();
-    const v = row.versions.at(-1)!;
+    const v = captured ? row.versions.find(v => v.version === captured.version) : row.versions.at(-1);
+    if (!v) throw scoutUnavailable();
     const versions = scope === "current" ? [v] : row.versions;
-    const readings = scope === "current" ? row.readings.filter(r => r.observation.version === v.version) : row.readings;
-    const episodes = scope === "current" ? row.episodes.filter(ep => ep.version === v.version) : row.episodes;
+    const readings = scope === "current" ? row.readings.filter(r => r.observation.version === v.version && (!captured || captured.observations.has(r.observation.id))) : row.readings;
+    const episodes = scope === "current" ? row.episodes.filter(ep => ep.version === v.version && (!captured || captured.episodes.has(ep.id))) : row.episodes;
     const episodeIds = new Set(episodes.map(ep => ep.id));
     const intents = row.intents.filter(i => episodeIds.has(i.episodeId));
     const guards = [session, this.d.current];
@@ -260,7 +297,7 @@ export class ScoutService {
       const h = row.handoffs?.find(h => h.episodeId === ep.id), destination = row.destinations?.[ep.version];
       let executionId = null, executionStatus = null;
       let state: "admitted" | "reserved" | "blocked" | "unavailable" = destination ? h?.state ?? "unavailable" : "unavailable";
-      if (h && destination && state !== "blocked") {
+      if (h && destination && state !== "blocked" && (!captured || captured.investigations.has(h.id))) {
         try {
           const authority = await this.authority(actor, ws, destination);
           if (!authority()) throw scoutUnavailable();
@@ -290,7 +327,7 @@ export class ScoutService {
     const status = v.triggerVersion !== t.version ? "configuration-changed" : row.readings.length >= scoutLimits.observations ? "history-full" :
       !this.d.nativeEvidenceAvailable && eligible(t.status) ? "native-evidence-unavailable" : t.status;
     const source = trigger.versions.find(tv => tv.version === v.triggerVersion)!;
-    const reports = source.input.monitoring ? lambdaReports({ scout: row.definition, version: v, schedule: source.input.schedule,
+    const reports = source.input.monitoring && !captured ? lambdaReports({ scout: row.definition, version: v, schedule: source.input.schedule,
       history: trigger.scheduleHistory, now: this.d.clock.now().getTime(), readings: active,
       episodes: episodes.filter(ep => ep.version === v.version), occurrences: trigger.occurrences.slice(v.occurrenceOffset), follow: handoffs }).map(report => ({ ...report, scheduled: row.reportSchedule?.some(s => s.lastPeriodId === report.id) ?? false })) : undefined;
     const unavailable = () => new Set([...followGuards].filter(([, check]) => !check()).map(([id]) => id));

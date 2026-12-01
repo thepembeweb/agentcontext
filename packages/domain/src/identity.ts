@@ -8,7 +8,7 @@ export const WorkspaceStatuses = ["active", "archived"] as const;
 export const WorkspaceRoles = ["owner", "editor", "viewer"] as const;
 export const MembershipStatuses = ["active", "removed"] as const;
 export const ResourceTypes = [
-  "agent", "skill", "tool", "connector", "knowledge-collection",
+  "artifact", "agent", "skill", "tool", "connector", "knowledge-collection",
   "knowledge-document", "quick-note", "knowledge-source"
 ] as const;
 export const GrantSubjects = ["user", "workspace-role"] as const;
@@ -22,12 +22,14 @@ export const Permissions = [
   "workspace:read", "workspace:update", "workspace:archive",
   "workspace:publication-policy:manage",
   "membership:read", "membership:invite", "membership:update", "membership:remove",
+  "artifact:read", "artifact:manage",
   "agent:read", "agent:create", "agent:update", "agent:delete", "agent:execute",
   "knowledge:read", "knowledge:create", "knowledge:update", "knowledge:publish", "knowledge:delete",
   "skill:read", "skill:update", "tool:read", "tool:execute",
   "connector:read", "connector:update", "permission:manage", "audit:read"
 ] as const;
 export const GrantablePermissions = [
+  "artifact:read", "artifact:manage",
   "agent:read", "agent:update", "agent:delete", "agent:execute",
   "knowledge:read", "knowledge:update", "knowledge:publish", "knowledge:delete",
   "skill:read", "skill:update", "tool:read", "tool:execute", "connector:read", "connector:update"
@@ -52,6 +54,7 @@ const knowledgeResourcePermissions: readonly GrantablePermission[] = [
   "knowledge:read", "knowledge:update", "knowledge:publish", "knowledge:delete"
 ];
 export const ResourcePermissionMap: Readonly<Record<ResourceType, readonly GrantablePermission[]>> = {
+  artifact: ["artifact:read", "artifact:manage"],
   agent: ["agent:read", "agent:update", "agent:delete", "agent:execute"],
   skill: ["skill:read", "skill:update"],
   tool: ["tool:read", "tool:execute"],

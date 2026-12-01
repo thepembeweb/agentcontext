@@ -7,11 +7,11 @@ import {
 export const rolePermissions: Readonly<Record<WorkspaceRole, readonly Permission[]>> = {
   owner: Permissions.filter((permission) => !permission.startsWith("organisation:")),
   editor: [
-    "workspace:read", "agent:read", "agent:create", "agent:update", "agent:execute",
+    "workspace:read", "artifact:read", "artifact:manage", "agent:read", "agent:create", "agent:update", "agent:execute",
     "knowledge:read", "knowledge:create", "knowledge:update",
     "skill:read", "skill:update", "tool:read", "tool:execute", "connector:read"
   ],
-  viewer: ["workspace:read", "agent:read", "knowledge:read", "skill:read", "tool:read", "connector:read"]
+  viewer: ["workspace:read", "artifact:read", "agent:read", "knowledge:read", "skill:read", "tool:read", "connector:read"]
 };
 
 export type PermissionScope = "organisation-administration" | "workspace-administration" | "workspace-resource";
@@ -37,6 +37,8 @@ export const permissionScopes: Readonly<Record<Permission, PermissionScope>> = {
   "membership:remove": "workspace-administration",
   "permission:manage": "workspace-resource",
   "audit:read": "workspace-administration",
+  "artifact:read": "workspace-resource",
+  "artifact:manage": "workspace-resource",
   "agent:read": "workspace-resource",
   "agent:create": "workspace-resource",
   "agent:update": "workspace-resource",
@@ -176,7 +178,7 @@ export function evaluateWorkspacePrerequisites(context: PermissionContext): Perm
       membership.userId !== user.id || membership.workspaceId !== workspace.id) {
     return decision(false, "NOT_A_MEMBER");
   }
-  if ((action.startsWith("agent:") && workspace.type !== "agent") ||
+  if (((action.startsWith("agent:") || action.startsWith("artifact:")) && workspace.type !== "agent") ||
       (action.startsWith("knowledge:") && workspace.type !== "knowledge")) {
     return decision(false, "WRONG_WORKSPACE_TYPE");
   }

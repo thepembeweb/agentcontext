@@ -1,4 +1,4 @@
-import { scoutWindow, type LambdaMonitoringInput, guardrailLimits, inspectJson, inspectText, safeContent, type TriggerInput } from "@agentcontext/domain";
+import { canonicalJson, scoutWindow, type LambdaMonitoringInput, guardrailLimits, inspectJson, inspectText, safeContent, type TriggerInput } from "@agentcontext/domain";
 import type { ExecutionCheckpoint, ExecutionRecord } from "@agentcontext/domain/execution";
 import { traceLimits, executionTraceId, cursorSequence, effectiveExecutionLimits, executionBudgetSnapshot } from "@agentcontext/domain/execution";
 import type {
@@ -395,6 +395,18 @@ export class ExecutionService {
     };
     if (!current()) throw new ExecutionNotFoundError();
     return { e, traceId, window, ledger, operations, current };
+  }
+
+  async artifactInvestigation(actor: RequestActor, ws: string, id: string, session: () => boolean) {
+    const result = await this.resultDisclosure(actor, ws, id, "investigation", session);
+    const { e, current, window } = await this.prepareTrace(actor, ws, id, undefined, session);
+    const original = canonicalJson(result.data);
+    const eligible = () => {
+      const retained = this.deps.repository.protectedResult(e, time => session() && current() && result.current(time));
+      return retained !== null && canonicalJson(retained) === original;
+    };
+    if (!eligible()) throw new ExecutionNotFoundError();
+    return { record: e, content: result.data, authorities: window.authorities, current: eligible };
   }
 
   async trajectoryDisclosure(actor: RequestActor, ws: string, id: string, session: () => boolean) {

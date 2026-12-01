@@ -3,6 +3,10 @@ import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./ag
 export * from "./agent-management";
 export * from "./trigger";
 export * from "./scout";
+export * from "./artifact";
+import { ArtifactDto, ArtifactCaptureDto, ArtifactReceiptDto, ArtifactExactDto, ArtifactVersionDto } from "./artifact";
+import { TriggerRevisionDto } from "./trigger";
+import { artifactLimits } from "@agentcontext/domain";
 import { ScoutConfiguredDto, ScoutConfigureDto, ScoutInspectionDto } from "./scout";
 import { TriggerIdDto, TriggerDto, TriggerInspectionDto, TriggerCreateDto, TriggerOptionsDto, TriggerVersionInputDto, TriggerLifecycleDto, OccurrenceDto, WebhookEventDto } from "./trigger";
 export * from "./agent-evaluation";
@@ -149,6 +153,23 @@ const connectorGovernanceContract = c.router({
 
 const triggerParams = WorkspaceParams.extend({ triggerId: TriggerIdDto });
 const mutationReceipt = z.object({ changed: z.literal(true) }).strict();
+const artifactParams = WorkspaceParams.extend({ artifactId: z.string().regex(/^artifact-[a-f0-9]{64}$/u) }).strict();
+const artifactContract = c.router({
+  listArtifacts: { method: "GET", path: "/api/v1/workspaces/:id/artifacts", pathParams: WorkspaceParams,
+    query: z.object({ after: artifactParams.shape.artifactId.optional() }).strict(),
+    responses: { 200: z.object({ data: z.object({ items: z.array(ArtifactDto).max(artifactLimits.page), next: artifactParams.shape.artifactId.nullable() }).strict() }).strict(), ...knowledgeErrors }, summary: "Page through eligible snapshots" },
+  captureArtifact: { method: "POST", path: "/api/v1/workspaces/:id/artifacts/capture", pathParams: WorkspaceParams,
+    body: ArtifactCaptureDto, responses: { 201: z.object({ data: ArtifactReceiptDto }).strict(), ...knowledgeErrors }, summary: "Capture an eligible source version" },
+  inspectArtifact: { method: "GET", path: "/api/v1/workspaces/:id/artifacts/:artifactId", pathParams: artifactParams,
+    responses: { 200: z.object({ data: ArtifactDto }).strict(), ...knowledgeErrors }, summary: "Inspect eligible artifact metadata" },
+  listArtifactVersions: { method: "GET", path: "/api/v1/workspaces/:id/artifacts/:artifactId/versions", pathParams: artifactParams,
+    responses: { 200: z.object({ data: z.array(ArtifactVersionDto).max(artifactLimits.versions) }).strict(), ...knowledgeErrors }, summary: "List eligible immutable versions" },
+  readArtifactVersion: { method: "GET", path: "/api/v1/workspaces/:id/artifacts/:artifactId/versions/:version",
+    pathParams: artifactParams.extend({ version: z.string().regex(/^[1-9][0-9]?$/u) }),
+    responses: { 200: z.object({ data: ArtifactExactDto }).strict(), ...knowledgeErrors }, summary: "Read an exact protected snapshot and its provenance" },
+  archiveArtifact: { method: "POST", path: "/api/v1/workspaces/:id/artifacts/:artifactId/archive", pathParams: artifactParams,
+    body: TriggerRevisionDto, responses: { 200: z.object({ data: mutationReceipt }).strict(), ...knowledgeErrors }, summary: "Archive an owned artifact at a management revision" }
+});
 const triggerContract = c.router({
   configureScout: { method: "POST", path: "/api/v1/workspaces/:id/triggers/:triggerId/scout/versions", pathParams: triggerParams,
     body: ScoutConfigureDto, responses: { 201: z.object({ data: ScoutConfiguredDto }).strict(), ...knowledgeErrors }, summary: "Pin a Scout monitoring configuration" },
@@ -886,7 +907,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...artifactContract,
   ...triggerContract,
   ...agentEvaluationContract,
   ...connectorGovernanceContract,

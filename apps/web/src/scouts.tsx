@@ -4,9 +4,10 @@ import { TriggerScheduleDto, ScoutPolicyDto } from "@agentcontext/contracts";
 import { lambdaScoutProfile, lambdaScoutSignals, lambdaSignal, validLambdaMonitoring, type LambdaMonitoring, type ScoutPolicy } from "@agentcontext/contracts/lambda-scout";
 import { useCurrentRead } from "./current-connector-read";
 import { RunInspector } from "./run-inspector";
+import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void };
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined };
 type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
 type Binding = Options["choices"][number];
@@ -94,7 +95,9 @@ function RuleForm({ client, ws, row, options, valid, saved }: Pick<Props,"client
     <button disabled={cmd.busy || !source}>Save monitoring rule</button>{cmd.error && <p role="alert">{cmd.error}</p>}</form>;
 }
 
-function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; valid(): boolean }) {
+function MonitoringState({ data, valid, attempts, ...props }: Props & {
+  data: Inspection; valid(): boolean; attempts: ReturnType<typeof useCaptureAttempts>;
+}) {
   const [run, inspect] = useState("");
   const permitted = data.readings.some(r => r.observation.executionId === run) || data.handoffs?.some(h => h.executionId === run);
   const page = useCurrentRead(["scout-execution", props.ws, data.definition.id, String(data.definition.version), run], !!run && !!permitted,
@@ -117,19 +120,24 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
         <p>{ep.firstDetectedAt} · {ep.anomalousCount} anomalous observations</p>{intent && <p>Notification intent · {intent.status}</p>}
         <p>Lambda Insights · {h?.state ?? "unavailable"} {h?.executionStatus}</p>{h?.executionId && links(h.executionId)}</section>;
     })}</article>
-    <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id}><summary>
+    <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id} open={props.reportId === r.id || undefined}><summary>
       {r.cadence === "daily" ? "Daily" : "Weekly"} · {r.interval.start.slice(0,10)} · {r.complete ? "Complete" : "Partial"}</summary>
       <p>{r.scheduled ? "Schedule receipt recorded · " : ""}{r.interval.start} – {r.interval.end} · UTC · {r.target.resourceId}</p>
       <p>{r.metric} · {r.unit} · {r.eligible} distinct {r.eligible === 1 ? "window" : "windows"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>
       <p>{r.coveredMinutes} of {r.periodMinutes} minutes covered · Scheduled opportunities {r.scheduleHistoryComplete ? "" : "at least "}{r.expected} · Occurrences {r.actualOccurrences} · Retained observations {r.retainedObservations} · Missing {r.missing} · Skipped {r.skipped}</p>
       <p>Measured min {r.minimum ?? "unavailable"} · max {r.maximum ?? "unavailable"} · period total {r.total ?? "unavailable"}</p>
-      <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p></details>)}</article>
+      <p>{r.opened} opened · {r.recovered} recovered · {r.ongoing} ongoing · {r.investigations.length} eligible investigations</p>
+      {props.mode === "simulated" && <CaptureArtifact attempts={attempts} client={props.client} ws={props.ws} valid={valid} generation={data.definition.generation}
+        source={{ kind: "lambda-scout-summary", scoutId: data.definition.id, triggerId: data.definition.triggerId,
+          scoutVersion: data.definition.version, cadence: r.cadence, start: r.interval.start, end: r.interval.end }}/>}
+      </details>)}</article>
     {permitted && page.data?.run.id === run && <RunInspector key={run} client={props.client} ws={props.ws} mode={props.mode} initial={page.data.run}/>}
   </div>;
 }
 
 export default function Scouts(props: Props) {
-  const { client, ws } = props, [id, select] = useState(""), [replace, edit] = useState(false);
+  const { client, ws } = props, [id, select] = useState(props.initial ?? ""), [replace, edit] = useState(false);
+  const attempts = useCaptureAttempts(client, ws, id);
   const list = useCurrentRead(["scout-triggers", ws], true, signal => client.listTriggers(ws,signal));
   const row = list.data?.find(r => r.id === id);
   const options = useCurrentRead(["scout-options", ws, id, String(row?.version), String(row?.generation)], true, signal => client.getTriggerOptions(ws, signal));
@@ -159,7 +167,7 @@ export default function Scouts(props: Props) {
     {ruleForm && (row?.input && row.scoutConfigured
       ? <details key={"rule/" + id + "/" + row.scoutVersion}><summary>Review replacement monitoring rule</summary>{ruleForm}</details> : ruleForm)}
     {observed.data && row?.input?.monitoring && observed.data.definition.version === row.scoutVersion &&
-      <MonitoringState key={id + "/" + row.scoutVersion} {...props} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
+      <MonitoringState key={id + "/" + row.scoutVersion} {...props} attempts={attempts} data={observed.data} valid={() => list.isCurrent() && observed.isCurrent()}/>}
     {(list.error || options.error || (row?.input && row.scoutVersion && observed.error)) ? <p role="status">Current Scout access unavailable.</p> : null}
   </section>;
 }

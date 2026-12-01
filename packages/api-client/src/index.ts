@@ -208,6 +208,36 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async listArtifacts(id: string, after?: string, signal?: AbortSignal) {
+    const response = await this.client.listArtifacts({ params: { id }, query: { after }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async captureArtifact(id: string, body: z.infer<typeof apiContract.captureArtifact.body>, signal?: AbortSignal) {
+    const response = await this.client.captureArtifact({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectArtifact(id: string, artifactId: string, signal?: AbortSignal) {
+    const response = await this.client.inspectArtifact({ params: { id, artifactId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listArtifactVersions(id: string, artifactId: string, signal?: AbortSignal) {
+    const response = await this.client.listArtifactVersions({ params: { id, artifactId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async readArtifactVersion(id: string, artifactId: string, version: number, signal?: AbortSignal) {
+    const response = await this.client.readArtifactVersion({ params: { id, artifactId, version: String(version) }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async archiveArtifact(id: string, artifactId: string, body: z.infer<typeof apiContract.archiveArtifact.body>, signal?: AbortSignal) {
+    const response = await this.client.archiveArtifact({ params: { id, artifactId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async createTrigger(id: string, body: z.infer<typeof apiContract.createTrigger.body>, signal?: AbortSignal) {
     const response = await this.client.createTrigger({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
