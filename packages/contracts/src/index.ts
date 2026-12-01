@@ -1,6 +1,8 @@
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
+export * from "./skill-authoring";
+import { AuthoringStartDto, AuthoringSessionDto, AuthoringChangeDto } from "./skill-authoring";
 export * from "./agent-template";
 import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplatePublicationDto, TemplateValidationDto } from "./agent-template";
 export * from "./trigger";
@@ -891,6 +893,18 @@ const managementContract = c.router({
   validateAgentTemplate: {
     method: "POST", path: "/api/v1/workspaces/:id/agent-templates/validate", pathParams: WorkspaceParams, body: TemplateConfigurationDto,
     responses: { 200: z.object({ data: TemplateValidationDto }).strict(), ...knowledgeErrors }, summary: "Resolve template inputs against current workspace authority"
+  },
+  startSkillAuthoring: {
+    method: "POST", path: "/api/v1/workspaces/:id/skill-authoring", pathParams: WorkspaceParams, body: AuthoringStartDto,
+    responses: { 200: z.object({ data: AuthoringSessionDto }).strict(), ...knowledgeErrors }, summary: "Start a private design-time authoring session"
+  },
+  getSkillAuthoring: {
+    method: "GET", path: "/api/v1/workspaces/:id/skill-authoring/:sessionId", pathParams: RefineryParams,
+    responses: { 200: z.object({ data: AuthoringSessionDto }).strict(), ...knowledgeErrors }, summary: "Review current private draft and publication receipt"
+  },
+  changeSkillAuthoring: {
+    method: "POST", path: "/api/v1/workspaces/:id/skill-authoring/:sessionId", pathParams: RefineryParams, body: AuthoringChangeDto,
+    responses: { 200: z.object({ data: AuthoringSessionDto }).strict(), ...knowledgeErrors }, summary: "Apply an explicit revision-checked authoring action"
   },
   getAgentCatalog: {
     method: "GET", path: "/api/v1/workspaces/:id/agent-catalog", pathParams: WorkspaceParams,

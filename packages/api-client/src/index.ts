@@ -403,6 +403,21 @@ export class AgentContextApiClient {
     if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
     return apiContract.validateAgentTemplate.responses[200].parse(r.body).data;
   }
+  async startSkillAuthoring(id: string, body: z.infer<typeof apiContract.startSkillAuthoring.body>, signal?: AbortSignal) {
+    const response = await this.client.startSkillAuthoring({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return apiContract.startSkillAuthoring.responses[200].parse(response.body).data;
+  }
+  async getSkillAuthoring(id: string, sessionId: string, signal?: AbortSignal) {
+    const response = await this.client.getSkillAuthoring({ params: { id, sessionId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return apiContract.getSkillAuthoring.responses[200].parse(response.body).data;
+  }
+  async changeSkillAuthoring(id: string, sessionId: string, body: z.infer<typeof apiContract.changeSkillAuthoring.body>, signal?: AbortSignal) {
+    const response = await this.client.changeSkillAuthoring({ params: { id, sessionId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return apiContract.changeSkillAuthoring.responses[200].parse(response.body).data;
+  }
   async getAgentCatalog(id: string, signal?: AbortSignal) {
     const response = await this.client.getAgentCatalog({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

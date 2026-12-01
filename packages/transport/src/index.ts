@@ -92,7 +92,7 @@ export interface TransportDependencies {
 export type Handler = (request: TransportRequest) => Promise<TransportResponse>;
 
 export function operationCoordinatesExecution(operation: Operation): boolean {
-  return operation === "startInvestigation" || operation === "startKnowledgeQuestion" || operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
+  return operation === "changeSkillAuthoring" || operation === "startInvestigation" || operation === "startKnowledgeQuestion" || operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
     operation === "runIngestionJob" || operation === "createRefinementSession" ||
     operation === "answerRefinementQuestion" || operation === "generateRefinementDraft";
 }

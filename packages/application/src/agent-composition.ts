@@ -99,6 +99,16 @@ export class CompositionValidator {
     };
   }
 
+  async validatePersonalDraft(snapshot: CompositionSnapshot, draft: SkillDefinition, actor: RequestActor) {
+    if (draft.scope.type !== "user" || draft.scope.ownerId !== actor.principalId ||
+        (draft.outputSchema && (!snapshot.modelConfiguration.outputSchema || !matches(draft.outputSchema, snapshot.modelConfiguration.outputSchema))))
+      throw new InvalidCompositionError([{code:"incompatible",path:["skills"],message:"Draft is incompatible with the selected profile."}]);
+    const { schemaVersion: _s, organisationId: _o, workspaceId, agentProfileId: _p, agentProfileVersionId: _v,
+      agentProfileVersion: _n, graph: _g, ...composition } = snapshot;
+    const workspace = await this.agentWorkspace(workspaceId, actor);
+    await this.resolve({ ...composition, skills: [...composition.skills, { id: draft.id, version: draft.version }] }, workspace, actor, draft);
+  }
+
   private checkConnectorRevision(composition: AgentComposition, revision: number | undefined) {
     if (composition.connectorBindings.length && revision !== this.deps.connectors.revision?.()) {
       throw new InvalidCompositionError([{ code: "invalid_scope", path: ["connectorBindings"], message: "Connector access changed during validation" }]);
@@ -116,7 +126,7 @@ export class CompositionValidator {
     return workspace;
   }
 
-  private async resolve(input: unknown, workspace: Workspace, actor: RequestActor): Promise<{
+  private async resolve(input: unknown, workspace: Workspace, actor: RequestActor, prospective?: SkillDefinition): Promise<{
     composition: AgentComposition; archetype: ArchetypeDefinition;
   }> {
     const parsed = this.deps.schema.safeParse(input);
@@ -209,9 +219,10 @@ export class CompositionValidator {
     }
 
     for (const [index, ref] of composition.skills.entries()) {
-      const entry = catalogSchemas.skill.safeParse(await repository.findSkill(ref));
+      const candidate = prospective && matches(ref, prospective) ? prospective : undefined;
+      const entry = catalogSchemas.skill.safeParse(candidate ?? await repository.findSkill(ref));
       const path = ["skills", index];
-      if (!entry.success || !matches(ref, entry.data) || entry.data.status !== "active" || repository.skillAvailable?.(ref) === false) {
+      if (!entry.success || !matches(ref, entry.data) || entry.data.status !== "active" || (!candidate && repository.skillAvailable?.(ref) === false)) {
         issue("missing_reference", path, "Requested skill version is unavailable");
         continue;
       }

@@ -1,3 +1,4 @@
+import { createAuthoringModel } from "./skill-authoring";
 import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
 import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
@@ -608,7 +609,7 @@ async function buildState(
   if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
     "workspace-platform",jiraReviewPolicy,()=>true);
   initialising = false;
-  const management = new AgentManagementService({ triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
+  const management = new AgentManagementService({ authoringModel: createAuthoringModel(options.clock, compositionRepository), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
     templateInput: TemplateConfigurationDto, templatePublication: TemplatePublicationDto, governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,

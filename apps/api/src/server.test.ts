@@ -377,6 +377,23 @@ for (const mode of ["mock", "simulated"] as const) {
       } finally { auth.mockRestore(); repository.mockRestore(); }
     });
 
+    it("binds private authoring reads and reviewed mutations to the originating session in both transports",async()=>{
+      const login = async (name: string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      await check("loadDemoScenario",204,{...await login("olivia"),id:"knowledge-assistant",body:"{}"});
+      const user = await login("daniel");
+      const { generation } = apiContract.listAgentTemplates.responses[200].parse(await check("listAgentTemplates",200,user)).data;
+      const body = JSON.stringify({profileId:"agent-knowledge-assistant",versionId:"agent-knowledge-assistant-v2",generation,base:null});
+      await check("startSkillAuthoring",403,{cookie:user.cookie,body});
+      const start = apiContract.startSkillAuthoring.responses[200].parse(await check("startSkillAuthoring",200,{...user,body})).data;
+      await check("getSkillAuthoring",404,{...await login("daniel"),sessionId:start.id});
+      const opts = {...user,sessionId:start.id};
+      const answer = JSON.stringify({revision:0,command:{kind:"answer",field:"objective",text:"Answer questions using published runbooks."}});
+      const changed=apiContract.changeSkillAuthoring.responses[200].parse(await check("changeSkillAuthoring",200,{...opts,body:answer})).data;
+      expect(changed).toMatchObject({calls:1,revision:1,assessment:{question:{field:"exceptions"}}});
+      await check("changeSkillAuthoring",409,{...opts,body:answer});
+      await check("changeSkillAuthoring",400,{...opts,body:JSON.stringify({revision:1,command:{kind:"publish",scope:"organisation"}})});
+      expect(apiContract.getSkillAuthoring.responses[200].parse(await check("getSkillAuthoring",200,opts)).data).toEqual(changed);
+    });
     it("discovers exact system templates and publishes a revalidated configuration with provenance", async () => {
       const login = async (name: string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin = await login("olivia");
@@ -930,6 +947,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listOrganisationConnectors", "createOrganisationConnector", "saveOrganisationConnectorShare",
         "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
         "listToolPolicies", "listJiraPolicyScopes", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
+        "startSkillAuthoring", "getSkillAuthoring", "changeSkillAuthoring",
         "listAgentTemplates", "getAgentTemplateVersion", "validateAgentTemplate",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "inspectConnectorGovernance", "createConnectorGrant", "revokeConnectorGrant", "revokeConnectorCredential",

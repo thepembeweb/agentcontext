@@ -34,7 +34,10 @@ import { compatibleMonitoringPolicy, lambdaScoutGraph, lambdaScoutProfile, lambd
 import type { TriggerAuthority } from "./trigger-authority";
 import { firstTriggerDue } from "./triggers";
 
+import { SkillAuthoringService, type AuthoringModel } from "./skill-authoring";
+
 interface Dependencies {
+  authoringModel: AuthoringModel;
   templates: TemplateRegistry;
   generation: number;
   nativeGraph: boolean;
@@ -140,7 +143,49 @@ class Access {
   }
 }
 export class AgentManagementService {
-  constructor(private readonly d: Dependencies) {}
+  readonly authoring: SkillAuthoringService;
+  constructor(private readonly d: Dependencies) {
+    this.authoring = new SkillAuthoringService({
+      clock: d.clock, ids: d.ids, generation: d.generation, model: d.authoringModel, proposal: d.skill,
+      context: (actor, ws, target, candidate) => this.authoringContext(actor, ws, target, candidate),
+      validate: (snapshot, definition, actor) => d.validator.validatePersonalDraft(snapshot, definition, actor),
+      publish: (actor, ws, draft, current, id, attempt) => this.saveSkill(actor, ws, draft, current, id, attempt),
+      reconcile: async (actor, ws, candidate, attempt) => {
+        const stored = await d.repo.findSkill(candidate);
+        if (!stored) return "unpublished";
+        if (stored.scope.type !== "user" || !this.visibleSkill({ actor, ws }, stored)) return "unconfirmed";
+        const event = await d.audit.skillVersionEvent(actor.organisationId, ws, actor.principalId, candidate);
+        if (!event) return "unconfirmed";
+        return attempt && event.metadata.correlationId === attempt ? "published" : "superseded";
+      }
+    });
+  }
+
+  private async authoringContext(actor: RequestActor, ws: string, target: import("./skill-authoring").AuthoringTarget, candidate: string) {
+    const a = await this.access(actor, ws);
+    await a.require("agent:read", resource(ws,"agent",target.profileId));
+    await a.require("skill:update", resource(ws,"skill",candidate));
+    await a.require("skill:read", resource(ws,"skill",candidate));
+    const profile = await this.d.repo.findProfile(ws,target.profileId);
+    if (!profile || profile.organisationId !== actor.organisationId || profile.status !== "active") throw unavailable();
+    if (target.generation !== this.d.generation || profile.currentVersionId !== target.versionId) throw conflict();
+    const snapshot = await this.d.validator.pin(profile.id,ws,actor,target.versionId);
+    const kind = snapshot.graph.version !== 2 ? null : snapshot.graph.id === showcaseGraphs.investigation.id ? "investigation" as const :
+      snapshot.graph.id === showcaseGraphs.knowledge.id ? "knowledge" as const : null;
+    if (!kind || !snapshot.modelConfiguration.outputSchema) throw new PlatformInvalidInputError("Assisted authoring is unavailable for this agent.");
+    for (const skill of snapshot.skills) await a.require("skill:read", resource(ws,"skill",skill.id));
+    const tools = [];
+    for (const { tool } of snapshot.tools) {
+      await a.require("tool:read", resource(ws,"tool",tool.id));
+      const definition = await this.d.repo.findTool(tool);
+      if (!definition || definition.sideEffect !== "read-only" || !this.d.supports(definition)) throw unavailable();
+      tools.push(tool);
+    }
+    const base = target.base && await this.d.repo.findSkill(target.base);
+    if (target.base && (!base || !this.visibleSkill(a,base) || base.scope.type !== "user")) throw unavailable();
+    a.check();
+    return { kind, profileName:profile.name, snapshot, tools, base, outputSchema: snapshot.modelConfiguration.outputSchema, current: a.current };
+  }
   private async access(actor: RequestActor, ws: string) {
     const a = new Access(actor, ws, this.d);
     await this.d.iam.requireResourceScope({ ...actor, workspaceId: ws, action: "agent:read" });
@@ -149,7 +194,7 @@ export class AgentManagementService {
     a.check();
     return a;
   }
-  private visibleSkill(a: Access, skill: SkillDefinition) {
+  private visibleSkill(a: Pick<Access, "actor" | "ws">, skill: SkillDefinition) {
     const s = skill.scope;
     return (
       s.organisationId === a.actor.organisationId &&
@@ -588,7 +633,7 @@ export class AgentManagementService {
   async validate(actor: RequestActor, ws: string, input: unknown) {
     return (await this.prepare(actor, ws, input)).readiness;
   }
-  private async commit(a: Access, change: ManagementChange, action: AuditAction, id: string) {
+  private async commit(a: Access, change: ManagementChange, action: AuditAction, id: string, correlationId?: string) {
     const audit = this.d.audit.createEvent({
       ...a.actor,
       workspaceId: a.ws,
@@ -596,6 +641,10 @@ export class AgentManagementService {
       action,
       resourceType: change.kind === "skill" ? "skill" : "agent",
       resourceId: id,
+      ...(change.kind === "skill" && { metadata: {skillId:id,skillVersion:change.definition.version,
+        ...(correlationId && { correlationId })} }),
+      ...(change.kind === "selection" && { metadata: {profileVersionId:change.expectedVersionId, selectionRevision:change.expectedRevision + 1,
+        ...(change.skill && {skillId:change.skill.id, skillVersion:change.skill.version})} }),
       ...(change.kind === "profile" && change.version?.sourceTemplate && { metadata: {
         templateId: change.version.sourceTemplate.id, templateVersion: change.version.sourceTemplate.version,
         profileVersionId: change.version.id, profileVersion: change.version.version
@@ -604,6 +653,7 @@ export class AgentManagementService {
     });
     const committed = await this.d.repo.commitManagement({ change, audit, current: a.current }).catch((cause: unknown) => {
       // Only a negative transaction receipt proves rejection. A thrown write may have committed.
+      if (change.kind === "skill") throw new Error("Skill publication outcome unavailable", { cause });
       if (change.kind === "profile" && change.version) throw new Error("Profile publication outcome unavailable", { cause });
       throw cause;
     });
@@ -803,10 +853,11 @@ export class AgentManagementService {
     );
     return profile;
   }
-  async saveSkill(actor: RequestActor, ws: string, input: unknown) {
+  async saveSkill(actor: RequestActor, ws: string, input: unknown, current = () => true, reservedId?: string, correlationId?: string) {
     const a = await this.access(actor, ws),
       p = parse(this.d.skill, input);
-    const id = p.skillId ?? this.d.ids.next("skill");
+    a.documentGuards.push(current);
+    const id = p.skillId ?? reservedId ?? this.d.ids.next("skill");
     await a.require("skill:update", resource(ws, "skill", id));
     if (p.scope === "organisation") await a.require("organisation:skill:manage", undefined, null);
     if (p.skillId) await a.require("skill:read", resource(ws, "skill", id));
@@ -835,16 +886,18 @@ export class AgentManagementService {
             ? { type: scope, ...ownership, workspaceId: ws }
             : { type: scope, ...ownership, workspaceId: ws, ownerId: actor.principalId }
     };
-    await this.commit(a, { kind: "skill", definition, expectedVersion }, "skill:version", id);
+    await this.commit(a, { kind: "skill", definition, expectedVersion }, "skill:version", id, correlationId);
     return definition;
   }
   async select(
     actor: RequestActor,
     ws: string,
     id: string,
-    change: { expectedVersionId: string; expectedRevision: number; skill: VersionedReference | null }
+    change: { expectedVersionId: string; expectedRevision: number; skill: VersionedReference | null },
+    current = () => true
   ) {
     const a = await this.access(actor, ws);
+    a.documentGuards.push(current);
     await this.d.agents.get(ws, id, actor);
     await a.require("agent:read", resource(ws, "agent", id));
     await a.require("agent:execute", resource(ws, "agent", id));

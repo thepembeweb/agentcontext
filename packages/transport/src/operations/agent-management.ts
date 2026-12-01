@@ -5,12 +5,32 @@ import { actor, executionMutationActor, invalid, parseBody } from "../validation
 export function managementOperations(deps: Pick<TransportDependencies, "managementContext">) {
   async function observe(request: TransportRequest) {
     const { service, authentication } = await deps.managementContext();
-    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-    return { service, current, caller: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+    const { user, current, sessionId } = await authentication.observationSession(request.sessionToken ?? "");
+    return { service, current, sessionId, caller: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
   }
   const protectedRead = (result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) =>
     ({ status: 200, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current });
   return {
+    startSkillAuthoring: async request => {
+      const { service, authentication } = await deps.managementContext();
+      const { actor, current, sessionId } = await executionMutationActor(request, authentication);
+      const route = apiContract.startSkillAuthoring, params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return protectedRead(await service.authoring.start(actor, params.data.id, body.data, current, sessionId), current);
+    },
+    getSkillAuthoring: async request => {
+      const { service, caller, current, sessionId } = await observe(request);
+      const params = apiContract.getSkillAuthoring.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return protectedRead(await service.authoring.read(caller, params.data.id, params.data.sessionId, current, sessionId), current);
+    },
+    changeSkillAuthoring: async request => {
+      const { service, authentication } = await deps.managementContext();
+      const { actor, current, sessionId } = await executionMutationActor(request, authentication);
+      const route = apiContract.changeSkillAuthoring, params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return protectedRead(await service.authoring.change(actor, params.data.id, params.data.sessionId, body.data, current, sessionId), current);
+    },
     listAgentTemplates: async request => {
       const { service, caller, current } = await observe(request);
       const params = apiContract.listAgentTemplates.pathParams.safeParse(request.params);
@@ -89,14 +109,15 @@ export function managementOperations(deps: Pick<TransportDependencies, "manageme
     },
     selectPrivateSkill: async (request) => {
       const { service, authentication } = await deps.managementContext();
-      const user = await actor(request, authentication, true);
+      const { actor: user, current } = await executionMutationActor(request, authentication);
       const params = apiContract.selectPrivateSkill.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
       const body = apiContract.selectPrivateSkill.body.safeParse(parseBody(request.body));
       if (!body.success) return invalid();
-      return { status: 200, body: { data: await service.select(user, params.data.id, params.data.agentId, body.data) } };
+      return { status: 200, sessionCurrent: current, body: { data: await service.select(user, params.data.id, params.data.agentId, body.data, current) } };
     }
   } satisfies Record<
+    | "startSkillAuthoring" | "getSkillAuthoring" | "changeSkillAuthoring"
     | "listAgentTemplates" | "getAgentTemplateVersion" | "validateAgentTemplate"
     | "getAgentCatalog"
     | "getBindingOptions"

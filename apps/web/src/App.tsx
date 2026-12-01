@@ -7,6 +7,7 @@ import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
 import { useBuilderPublication } from "./builder-publication";
+const SkillAuthoring = lazy(() => import("./skill-authoring"));
 const AgentBuilder = lazy(() => import("./agent-builder"));
 
 const Artifacts = lazy(() => import("./artifacts"));
@@ -60,7 +61,7 @@ const navigation = [
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts"]);
+  "Skill Authoring", "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -82,6 +83,8 @@ export default function App({ runtimeMode }: AppProps) {
 }
 
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
+  const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
+  const [authoringStart,setAuthoringStart] = useState<{ws:string; base:import("./builder-fields").Pin | null; profile?:string}>();
   const [active, setActive] = useState("Agents");
   const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);
   const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
@@ -211,8 +214,11 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
-        {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} builder={()=>{setTemplate(undefined);setActive("Agent Builder");}} catalog={()=>setActive("Agent Catalog")} />}
-        {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active} guided={v=>{setTemplate({ws:workspace!.id,value:v});setActive("Agent Builder");}} openScouts={()=>setActive("Scouts")}/>}
+        {active === "Agents" && <AgentsPanel author={id=>{setAuthoringStart({ws:workspace!.id,base:null,profile:id});setActive("Skill Authoring");}} key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} builder={()=>{setTemplate(undefined);setActive("Agent Builder");}} catalog={()=>setActive("Agent Catalog")} />}
+        {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active} authorSkill={base => {setAuthoringStart({ws:workspace!.id,base});setActive("Skill Authoring");}} guided={v=>{setTemplate({ws:workspace!.id,value:v});setActive("Agent Builder");}} openScouts={()=>setActive("Scouts")}/>}
+        {active === "Skill Authoring" && workspace?.type === "agent" && workspace.access.canAccessResources &&
+          <SkillAuthoring key={workspace.id} ws={workspace.id} client={client} mode={runtimeMode} pointers={authoring} base={authoringStart?.ws===workspace.id ? authoringStart.base : null} initialProfile={authoringStart?.ws===workspace.id ? authoringStart.profile : undefined}
+            library={()=>{setAuthoringStart(undefined);setActive("Skills");}} />}
         {active === "Agent Builder" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <AgentBuilder key={workspace.id} ws={workspace.id} client={client} mode={runtimeMode} publication={publication} organisationId={currentUser.organisationId} initial={template?.ws === workspace.id ? template.value : undefined}
             workspace={()=>{setLaunch(null);setActive("Agents");}} openProfile={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}
@@ -294,7 +300,7 @@ function DemoPanel({ runtimeMode, owner, busy, reset, load, signOut, client }: {
   </section>;
 }
 
-function AgentsPanel({ client, workspace, catalog, builder, initial,execute }: { builder(): void; initial:string|undefined; execute:(id:string)=>void; catalog:()=>void; client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {
+function AgentsPanel({ client, workspace, catalog, builder, initial,execute,author }: { author(id:string):void; builder(): void; initial:string|undefined; execute:(id:string)=>void; catalog:()=>void; client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {
   const [name, setName] = useState("");
   const [selected,setSelected] = useState(initial??"");
   const [filter,setFilter] = useState("");
@@ -309,7 +315,7 @@ function AgentsPanel({ client, workspace, catalog, builder, initial,execute }: {
     onSuccess: async () => { setName(""); await queryClient.invalidateQueries({ queryKey: ["agents"] }); }
   });
   function submit(event: FormEvent) { event.preventDefault(); create.mutate(); }
-  if (selected) return <ManagementPages page="Agents" execute={execute} profileId={selected} client={client} workspace={workspace} back={()=>setSelected("")}/>;
+  if (selected) return <ManagementPages page="Agents" teachAgent={author} execute={execute} profileId={selected} client={client} workspace={workspace} back={()=>setSelected("")}/>;
   return <section><div className="page-heading"><div><p className="eyebrow">AGENT WORKSPACE</p><h2>Agents</h2><p>Profiles in {workspace?.name ?? "your selected workspace"}.</p></div></div>
     {workspace?.type === "agent" && workspace.access.canAccessResources ? <>
       {agents.data && !agents.isError && <div className="metric-grid"><div className="metric">Accessible profiles<strong>{agents.data.length}</strong></div>

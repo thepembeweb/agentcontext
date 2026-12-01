@@ -31,7 +31,7 @@ export function Composer({
   id: string;
   kind: "knowledge" | "investigator" | "workflow";
   targets: { region: string; resource: string }[];
-  test?: { versionId: string; ordinal: number; generation: number; current(): boolean };
+  test?: { versionId: string; ordinal: number; generation: number; skill?: { id: string; version: number }; current(): boolean };
   started: (r: RunSummary) => void;
 }) {
   const [question, setQuestion] = useState(""),
@@ -78,9 +78,9 @@ export function Composer({
               baseline: windowAt(2)
             }
           };
-    const signature = JSON.stringify([ws, id, test?.versionId, input]);
+    const signature = JSON.stringify([ws, id, test?.versionId, test?.skill, test?.generation, input]);
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
-    const parsed = RunStartDto.safeParse({ agentProfileId: id, idempotencyKey: attempt.current.key, ...(test && { expectedProfileVersionId:test.versionId }), ...input });
+    const parsed = RunStartDto.safeParse({ agentProfileId: id, idempotencyKey: attempt.current.key, ...(test && { expectedProfileVersionId:test.versionId, ...(test.skill && {expectedPersonalSkill:test.skill, expectedGeneration:test.generation}) }), ...input });
     if (!parsed.success) {
       setError(
         "Review the question, resource and UTC windows. Each window needs an increasing start and end within two hours."

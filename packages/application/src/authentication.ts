@@ -102,7 +102,7 @@ export class AuthenticationService {
       return !!accountUser && accountUser.id === user.id && eligible(accountUser, this.deps.organisationId) &&
         (this.deps.generationCurrent?.() ?? true);
     };
-    return { user, current };
+    return { user, current, sessionId: session.id };
   }
 
   async authenticateMutation(token: string, csrfToken: string): Promise<User> {

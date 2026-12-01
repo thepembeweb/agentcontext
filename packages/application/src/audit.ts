@@ -4,6 +4,7 @@ import {
 } from "@agentcontext/domain";
 import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import type { ExecutionStatus } from "@agentcontext/domain/execution";
+import type { VersionedReference } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock, IdGenerator } from "@agentcontext/ports";
 
 export type AuditAction =
@@ -50,6 +51,7 @@ export interface AuditInput {
   outcome: AuditEvent["outcome"];
   requestId: string;
   metadata?: {
+    skillId?: string; skillVersion?: number; selectionRevision?: number;
     templateId?: string; templateVersion?: number; profileVersionId?: string; profileVersion?: number;
     exportFormat?: ReportFormat;
     role?: WorkspaceRole; workspaceType?: WorkspaceType; permission?: Permission; reasonCode?: string;
@@ -203,14 +205,14 @@ export class AuditService {
         metadata[key] = value;
       }
     }
-    for (const key of ["policyEpoch", "policyRevision", "approvalRevision", "templateVersion", "profileVersion"] as const) {
+    for (const key of ["policyEpoch", "policyRevision", "approvalRevision", "skillVersion", "selectionRevision", "templateVersion", "profileVersion"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
         if (!Number.isSafeInteger(value) || value < (key === "policyEpoch" ? 0 : 1)) throw new Error("Invalid policy revision");
         metadata[key] = value;
       }
     }
-    for (const key of ["policyId", "toolId", "requesterId", "templateId", "profileVersionId"] as const) {
+    for (const key of ["policyId", "toolId", "requesterId", "skillId", "templateId", "profileVersionId"] as const) {
       const id = input.metadata?.[key];
       if (id !== undefined) {
         if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) throw new Error("Invalid audit identifier");
@@ -255,6 +257,16 @@ export class AuditService {
       timestamp: this.clock.now().toISOString(),
       metadata
     };
+  }
+
+  async skillVersionEvent(organisationId: string, workspaceId: string, actorId: string, skill: VersionedReference) {
+    const events = await this.repository.listByOrganisation(organisationId);
+    return events.find(e =>
+      e.workspaceId === workspaceId && e.actorId === actorId &&
+      e.action === "skill:version" && e.outcome === "success" &&
+      e.resourceType === "skill" && e.resourceId === skill.id &&
+      e.metadata.skillId === skill.id && e.metadata.skillVersion === skill.version
+    );
   }
 
   async record(input: AuditInput): Promise<void> {
