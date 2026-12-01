@@ -31,6 +31,8 @@ pnpm auth:bootstrap
 pnpm dev:simulated
 ```
 
+Open **Demo environment** as the organisation owner to load a scenario, advance the shared operational clock or inject a bounded synthetic fault. For a native Scout journey and retrieval evaluation, see the [Scenario Lab guide](docs/milestone-5/m5.10-scenario-lab.md).
+
 Real mode is intentionally unavailable:
 
 ```powershell

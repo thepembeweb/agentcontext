@@ -202,7 +202,8 @@ test("reopens current personal details after a slow inventory refresh and clears
       body: JSON.stringify({ email: "olivia@example.test", password: "Synthetic-demo-password-2026!" }) });
     if (!admin.ok) throw new Error("Administrator session unavailable");
     const { data } = await admin.json() as { data: { csrfToken: string } };
-    const reset = await fetch("/api/v1/demo/reset", { method: "POST", headers: { ...headers, "x-csrf-token": data.csrfToken }, body: "{}" });
+    const {data:lab} = await (await fetch("/api/v1/demo/scenarios")).json();
+    const reset = await fetch("/api/v1/demo/reset", { method: "POST", headers: { ...headers, "x-csrf-token": data.csrfToken }, body: JSON.stringify({expectedGeneration:lab.generation,expectedRevision:lab.revision}) });
     if (reset.status !== 204) throw new Error("Simulation reset failed");
   });
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();

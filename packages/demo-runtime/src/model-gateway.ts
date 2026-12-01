@@ -5,7 +5,8 @@ import { KnowledgeDecisionDto } from "@agentcontext/contracts/knowledge-assistan
 import { knowledgeRegistrations } from "./knowledge-tools";
 import { InvestigationDecisionDto, PublishedSearchInputDto, PublishedSearchOutputDto } from "@agentcontext/contracts/investigation";
 import { InMemoryCompositionRepository, ScriptedModelAdapter, type ScriptedModelAssignment } from "@agentcontext/adapters-mock";
-import { DefaultModelGateway } from "@agentcontext/application";
+import type { FaultName } from "@agentcontext/contracts";
+import { DefaultModelGateway, ModelInterrupted } from "@agentcontext/application";
 import { LambdaLibraryAcknowledgementDto } from "@agentcontext/contracts/lambda-tools";
 import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
 import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
@@ -56,13 +57,29 @@ const systemScheduler: ModelScheduler = {
 /** Standalone demo composition root. Every scripted call must be explicitly assigned. */
 export function createScriptedModelGateway(options: {
   clock: Clock; scheduler?: ModelScheduler; catalog?: Pick<CompositionDefinitions, "findModelCapabilities" | "findTool">;
+  consume?: ((id: FaultName) => boolean) | undefined;
   assignments: readonly ScriptedModelAssignment[];
   decide?: (request: import("@agentcontext/domain").ProviderModelRequest) => ProviderModelOutcome;
 }): ModelGateway {
   const scheduler = options.scheduler ?? systemScheduler;
+  const adapter = new ScriptedModelAdapter(options.assignments, scheduler, options.decide);
+  const consume = options.consume;
   return new DefaultModelGateway({
     clock: options.clock, scheduler, catalog: options.catalog ?? createDemoModelCatalog(), schemas: modelFixtureSchemas,
-    providers: new Map([["scripted", new ScriptedModelAdapter(options.assignments, scheduler, options.decide)]]),
+    providers: new Map([["scripted", {
+      estimate: request => adapter.estimate(request),
+      invoke: async (request, control) => {
+        control.signal.throwIfAborted();
+        if (consume?.("model-timeout")) throw new ModelInterrupted("timeout");
+        const usage = { inputTokens:1, outputTokens:0, totalTokens:1, costUsdMicros:0, provenance:"scripted" };
+        if (consume?.("model-unavailable")) return { outcome:{kind:"failure",code:"provider_unavailable"}, usage };
+        if (consume?.("model-refusal")) return { outcome:{kind:"refusal"}, usage };
+        if (consume?.("model-invalid-output")) return { outcome:{kind:"structured",value:{}}, usage };
+        const omitUsage = consume?.("model-missing-usage");
+        const result = await adapter.invoke(request,control);
+        return omitUsage ? {outcome:result.outcome} : result;
+      }
+    }]]),
     codecs: ModelGatewayCodecs
   });
 }

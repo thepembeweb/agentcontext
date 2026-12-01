@@ -1,10 +1,10 @@
 import { streamExecution } from "./execution-stream";
 import Fastify from "fastify";
-import { apiContract, ApiError } from "@agentcontext/contracts";
-import { createDemoRuntime, demoScenarios, SystemClock, type DemoScenarioIdType, type DemoRuntimeOptions } from "@agentcontext/demo-runtime";
-import { discloseResponse, executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies, type Operation } from "@agentcontext/transport";
+import { registerBusinessRoutes, registerDemoRoutes, type Dispatch } from "./routes";
+import { ApiError } from "@agentcontext/contracts";
+import { demoTransportContext, createDemoRuntime, SystemClock, type DemoRuntimeOptions } from "@agentcontext/demo-runtime";
+import { discloseResponse, executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies } from "@agentcontext/transport";
 import type { AccountRecord, Clock } from "@agentcontext/ports";
-import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 import { openIdentityStore } from "./bootstrap";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
 import { simulatedGraphHandler } from "./simulated-graph";
@@ -23,7 +23,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         clock, hasher: demoHasher, tokens: demoTokens,
         ...(options.jiraFaults && { jiraFaults: options.jiraFaults }),
         ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
-        executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals) => simulatedGraphHandler(clock, catalog, tools, undefined, approvals)),
+        executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals, operationalClock, consume) => simulatedGraphHandler(operationalClock, catalog, tools, undefined, approvals, undefined, consume)),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})
@@ -37,58 +37,6 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
   app.addHook("preClose",async()=>{streams.abort();await (await runtime).state.stopWorker();});
   app.addHook("onReady", async () => { await runtime; });
   app.addHook("onClose", async () => { if (identities) await identities.close(); });
-  const deps = {
-    service: async () => (await runtime).state.agentService,
-    clock,
-    mode: "simulated" as const,
-    reset: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
-      const current = await runtime;
-      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
-      await current.reset();
-    },
-    listDemoScenarios: async (actor: { principalId: string; organisationId: string; requestId: string }) => {
-      const current = await runtime;
-      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
-      return { current: current.scenario, scenarios: demoScenarios };
-    },
-    loadDemoScenario: async (actor: { principalId: string; organisationId: string; requestId: string }, id: DemoScenarioIdType) => {
-      const current = await runtime;
-      await current.state.authorisation.require({ ...actor, action: "organisation:workspace:create" });
-      await current.load(id);
-    },
-    authentication: async () => (await runtime).state.authentication,
-    workspaces: async () => (await runtime).state.workspaces,
-    users: async () => (await runtime).state.users,
-    governance: async () => (await runtime).state.governance,
-    grants: async () => (await runtime).state.resourceGrants,
-    knowledge: async () => (await runtime).state.knowledge,
-    publication: async () => (await runtime).state.publication,
-    sources: async () => (await runtime).state.sources,
-    investigationContext: async () => (await runtime).state.investigationContext(),
-    managementContext: async () => {
-      const { management, authentication } = (await runtime).state;
-      return { service: management, authentication };
-    },
-    awsContext: async () => {
-      const { awsConnectors, connectorGovernance, resourceGroups, migrations, authentication } = (await runtime).state;
-      return { service: awsConnectors, governance: connectorGovernance, resourceGroups, migrations, authentication };
-    },
-    ingestion: async () => (await runtime).state.ingestion,
-    refinery: async () => (await runtime).state.refinery,
-    retrieval: async () => (await runtime).state.retrieval,
-    evaluation: async () => (await runtime).state.evaluation,
-    freshness: async () => (await runtime).state.freshness,
-    runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
-      const current = await runtime;
-      return current.runIngestion(workspaceId, id, (state) => authenticate(state.authentication));
-    },
-    runRefinery: async (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
-      prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => {
-      const current = await runtime;
-      return current.runRefinery(workspaceId, (state) => authenticate(state.authentication), prepare);
-    }
-  };
-
   app.removeContentTypeParser("application/json");
   app.removeContentTypeParser("text/plain");
   app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => done(null, body));
@@ -108,12 +56,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
     }));
   });
 
-  for (const operation of Object.keys(apiContract) as Operation[]) {
-    const route = apiContract[operation];
-    app.route({
-      method: route.method,
-      url: route.path,
-      handler: async (request, reply) => {
+  const dispatch: Dispatch = async (operation, request, reply) => {
         const requestData = {
           params: request.params,
           query: request.query,
@@ -127,6 +70,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
           requestId: request.id
         };
         const current = await runtime;
+        const deps = demoTransportContext(current);
         if(operation==="readRunEvents" && request.headers.accept?.includes("text/event-stream")) {
           const resume=request.headers["last-event-id"];
           if(typeof resume==="string" && resume) requestData.query={after:resume};
@@ -139,9 +83,9 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         if (cookies.length > 0) reply.header("set-cookie", cookies);
         reply.header("cache-control", "no-store");
         return reply.status(result.status).send(result.status === 204 ? undefined : result.body);
-      }
-    });
-  }
+  };
+  registerBusinessRoutes(app,dispatch);
+  registerDemoRoutes(app,dispatch);
   return app;
 }
 

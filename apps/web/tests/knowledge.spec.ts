@@ -381,8 +381,8 @@ test("manages collection and document grants from resource access", async ({ pag
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator("summary")).toHaveText("Olivia");
   await page.getByRole("button", { name: "Demo environment" }).click();
-  page.once("dialog", (dialog) => { void dialog.accept(); });
   await page.getByRole("button", { name: "Reset demo" }).click();
+  await page.getByRole("button", { name: "Confirm reset" }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 });
 

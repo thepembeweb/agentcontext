@@ -35,3 +35,7 @@ M3 introduces ModelGateway, worker/queue/checkpoint/lease ports and tool invocat
 ## Conversational Agent Tasks
 See [Agent Tasks and Notifications V1](15-agent-tasks-notifications.md). Eligible agents can create confirmed scheduled, one-time or conditional tasks from chat, using the shared execution runtime and trigger framework. In-app chat and inbox notifications, task lifecycle and management are M5 scope; no M3/M4 expansion.
 M3.11 runs the versioned Knowledge Assistant on the shared compiled graph, with scoped M2 retrieval, exact citation checks, facet-level assessment and fenced protected publication. The implementation document records the input, limits, authority and recovery guarantees. [M3.11 Knowledge Assistant](../docs/milestone-3/m3.11-knowledge-assistant.md)
+
+## M5.10 simulation clock and worker lifetime
+
+Demo controls advance the generation-owned operational clock, tick existing triggers and wake the existing pump. Model and provider attempts still pass through their accepted gateways. Replacement fences the old worker before new requests can resolve its services. Provider effects already issued remain attributable to their original generation. [Scenario Lab lifecycle](../docs/milestone-5/m5.10-scenario-lab.md)

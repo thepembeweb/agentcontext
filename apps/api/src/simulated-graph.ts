@@ -30,7 +30,7 @@ function libraryDemonstration(request: ModelRequest): ProviderModelOutcome | nul
 }
 
 /** Server-only synthetic workload. Each provider assignment is bound to this exact logical request. */
-export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals, barrier?: (stage:string)=>Promise<void>) {
+export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals, barrier?: (stage:string)=>Promise<void>, consume?: (id: import("@agentcontext/contracts").FaultName) => boolean) {
   const model: ModelGateway = { invoke(request, controls) {
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
@@ -52,7 +52,7 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
       {kind:"tool-calls",calls:[{id:"checkout-follow-up", tool:{id:"jira-create-issue",version:1},arguments:{
         projectKey:"CHECKOUT",summary:"Investigate checkout latency",description:"Review the synthetic checkout investigation and verify the latency regression."}}]} :
       {kind:"structured",value:{complete:true}} : investigation ? null : libraryDemonstration(request);
-    const scripted = createScriptedModelGateway({ clock, catalog,
+    const scripted = createScriptedModelGateway({ clock, catalog, consume,
       ...((investigation || knowledge) && { decide: provider => (knowledge ? knowledgeDecision : investigationDecision)({ modelCallId: provider.identity.modelCallId,
         messages: provider.messages, tools: provider.tools.map(t => t.tool) }, canFundNextTurn) }), ...(scheduler && { scheduler }), assignments: [{
       ...assignment, ...(demo && { steps: [{ result: { outcome: demo,

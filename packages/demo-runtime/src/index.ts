@@ -1,7 +1,13 @@
+import { ScenarioControls } from "./scenario-controls";
+import { demoScenarios, scenarioManifest } from "./scenario-manifests";
+import { OperationalClock } from "./virtual-clock";
+import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contracts";
+export { demoTransportContext } from "./transport-context";
+export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
 import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
-import { InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
-import { TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
+import { observedClock, InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
+import { maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
 import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
@@ -42,14 +48,14 @@ import {
 } from "@agentcontext/adapters-mock";
 import {
   HumanApprovals, ToolPolicyEvaluation, ToolPolicyManagement, AgentManagementService, AgentService, AuditService, AuthenticationService, CompositionValidator, GovernanceService, IngestionService, KnowledgeService,
-  PublicationService, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
+  PublicationService, PlatformInvalidInputError, PlatformConflictError, PolicyAuthorisationService, RefineryService, ResourceGrantService, RetrievalService,
   EvaluationService, KnowledgeFreshnessService, SourceService, UserService, WorkspaceService, extractIngestion, type RefineryExecution, type RequestActor
 } from "@agentcontext/application";
 import {
   readScopedPublication, ExecutionCancellationRegistry, ExecutionService, ExecutionWorker
 } from "@agentcontext/application/execution";
 import {
-  NativeApprovalInterruptDto, ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenario, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
+  NativeApprovalInterruptDto, ApprovalBindingDto, ResolveApprovalDto, ToolPermissionPolicyDto, ToolPolicyInputDto, ProfileProposalDto, SkillProposalDto, AgentDto, AuditEventDto, DemoScenarioId, DocumentRevisionDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   OrganisationDto, QuickNoteDto, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto
 } from "@agentcontext/contracts";
 import {
@@ -78,7 +84,8 @@ export * from "./approval-fixtures";
 export * from "./tool-policy-fixtures";
 export * from "./browser-security";
 export * from "./fixtures";
-export { VirtualClock } from "./virtual-clock";
+export { ScenarioControls } from "./scenario-controls";
+export { VirtualClock, OperationalClock } from "./virtual-clock";
 
 export class SystemClock implements Clock {
   now(): Date { return new Date(); }
@@ -99,7 +106,7 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
-  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway, approvals: HumanApprovals) => ExecutionHandler;
+  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway, approvals: HumanApprovals, clock: Clock, consume: (id: FaultName) => boolean) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   jiraFaults?: JiraFaults;
   syntheticMetricsAdapter?: SyntheticMetricsAdapter;
@@ -113,20 +120,6 @@ export interface DemoRuntimeOptions {
 }
 
 export type DemoScenarioIdType = (typeof DemoScenarioId.options)[number];
-export const demoScenarios = [
-  { id: "healthy", name: "Healthy organisation", description: "Explore the seeded organisation and its workspaces." },
-  { id: "new-organisation", name: "New organisation", description: "Start with persistent identities and no workspaces." },
-  { id: "restricted-user", name: "Restricted user", description: "Sign in as Taylor to explore restricted workspace and agent access." },
-  { id: "suspended-account", name: "Suspended account", description: "Try signing in as the suspended demo user." },
-  { id: "temporary-password", name: "Temporary-password login", description: "Sign in as the temporary demo user and replace the password." },
-  { id: "cross-workspace-denial", name: "Cross-workspace denial", description: "Sign in as Jordan and try accessing a workspace without membership." },
-  { id: "explicit-resource-denial", name: "Explicit resource denial", description: "Inspect Taylor's deny grant on Lambda Investigator." },
-  { id:"jira-follow-up",name:"Synthetic Jira follow-up",description:"Independently review a proposed checkout Task in the simulated graph." },
-  { id: "knowledge-assistant", name: "Knowledge Assistant", description: "Ask a question about reviewed checkout and engineering knowledge." },
-  { id: "lambda-investigation", name: "Lambda Insights investigation", description: "Investigate three scoped synthetic Lambda functions and a reviewed checkout runbook." },
-  { id: "indexing-failure", name: "Indexing failure and retry", description: "The next publication indexing attempt fails deterministically and can be retried." }
-].map((scenario) => DemoScenario.parse(scenario));
-
 const fixtureHashCache = new WeakMap<PasswordHasher, Promise<{ users: string[]; dummy: string }>>();
 
 function fixtureHashes(hasher: PasswordHasher): Promise<{ users: string[]; dummy: string }> {
@@ -157,32 +150,46 @@ const defaultExecutionCeilings: RequestedExecutionLimits = {
 };
 
 async function buildState(
-  options: DemoRuntimeOptions,
+  host: DemoRuntimeOptions,
   scenario: DemoScenarioIdType,
   repository: DurableIdentityRepository,
   simulationGeneration: number,
   currentGeneration: () => number
 ) {
-  const knowledgeScenario = scenario === "knowledge-assistant";
-  const jiraScenario = scenario === "jira-follow-up";
-  const investigation = scenario === "lambda-investigation";
-  const snapshot = await repository.load();
-  const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id), (): number => awsRepository.clock.now().getTime());
+  const manifest = scenarioManifest(scenario);
+  const knowledgeScenario = manifest.seed === "knowledge", jiraScenario = manifest.seed === "jira", investigation = manifest.seed === "investigation";
+  const clock = new OperationalClock(host.clock, manifest.initialTime);
+  const options = { ...host, clock };
   let initialising = true;
-  const generationCurrent = () => initialising || simulationGeneration === currentGeneration();
+  const generationCurrent = () => currentGeneration() >= 0 && (initialising || simulationGeneration === currentGeneration());
+  const controls = new ScenarioControls(scenario, simulationGeneration, clock,
+    options.executionHandler || options.executionHandlerFactory ? "simulated" : "mock", generationCurrent);
+  const consume = (id: FaultName) => controls.consume(id);
+  const snapshot = await repository.load();
+  const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id),
+    (): number => awsRepository.clock.now().getTime(), () => consume("indexing-failure"));
   const awsRepository: InMemoryAwsConnectors = new InMemoryAwsConnectors(options.clock, generationCurrent, (event, apply) => identity.commitAwsConnectorEvent(event, apply),
     record => awsProvider.provision(record), () => identity.currentAccessRevision());
-  const awsProvider = new SyntheticAwsProvider(awsRepository.clock);
+  const awsProvider = new SyntheticAwsProvider(awsRepository.clock, undefined, () => consume("verification-failure"));
   const traces = new InMemoryExecutionTraces(options.clock, currentGeneration, detail => TraceDetailDto.safeParse(detail).success, options.beforeTraceAppend);
   const lostBinding = (b: Pick<WriteOperationBinding, "executionId" | "organisationId" | "workspaceId" | "generation">) =>
     traces.markLost({ id: b.executionId, organisationId: b.organisationId, workspaceId: b.workspaceId, simulationGeneration: b.generation }, false);
   const jira = jiraScenario && (options.executionHandlerFactory || options.executionHandler) ? new SyntheticJira({
     organisationId:snapshot.organisation.id, workspaceId:"workspace-platform",generation:simulationGeneration
-  },options.clock,raw=>JiraCreateInputDto.parse(raw),options.jiraFaults,(b,type,effectId)=>writeEvent(b,type,effectId), generationCurrent, lostBinding) : undefined;
+  },options.clock,raw=>JiraCreateInputDto.parse(raw),{
+    beforeMutation() {
+      if (consume("jira-before-write")) throw new Error("Synthetic Jira unavailable");
+      options.jiraFaults?.beforeMutation?.();
+    },
+    async afterMutation(effect) {
+      if (consume("jira-lost-ack")) throw new Error("Synthetic acknowledgement lost");
+      return options.jiraFaults?.afterMutation ? options.jiraFaults.afterMutation(effect) : effect;
+    },
+    lookupUnavailable: () => consume("jira-lookup-unavailable") || !!options.jiraFaults?.lookupUnavailable?.()
+  },(b,type,effectId)=>writeEvent(b,type,effectId), generationCurrent, lostBinding) : undefined;
   const compositionConnectors: ToolConnectorDirectory = new ToolConnectorDirectory({
     get: id => id === jiraConnectorId ? jira?.connector() : awsRepository.scope(id), revision: () => awsRepository.revision() + (jira?.revision() ?? 0)
   }, identity.sources);
-  if (scenario === "indexing-failure") identity.injectIndexingFailureAfter(1);
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
   const audit = new AuditService(identity.audit, options.clock, ids, event => {
@@ -290,7 +297,7 @@ async function buildState(
   const authentication = new AuthenticationService({
     generationCurrent, organisationId: organisation.id, dummyPasswordHash: passwordHashes.dummy, accounts: identity.accounts, sessions: identity.sessions,
     sessionCreation: identity, passwordRotation: identity, hasher: options.hasher, tokens: options.tokens,
-    throttle: new InMemoryLoginThrottle(), audit, clock: options.clock, ids
+    throttle: new InMemoryLoginThrottle(), audit, clock: host.clock, ids
   });
   const credential = async (ws: string, id: string): Promise<CredentialAuthority | null> => {
     const aws = awsRepository.get(id);
@@ -506,7 +513,7 @@ async function buildState(
     await publication.publish(reviewer, workspaceId, approved.id, approved.version);
   }
   if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery,connectorGovernance);
-  const retrieval = new RetrievalService({ chunks: identity.retrieval, publications: identity.publication, knowledge, refinery });
+  const retrieval = new RetrievalService({ chunks: { ...identity.retrieval, listSearchCandidates: ws => consume("retrieval-degradation") ? Promise.resolve([]) : identity.retrieval.listChunks(ws) }, publications: identity.publication, knowledge, refinery });
   const knowledgeDeps: import("@agentcontext/application/execution").PublishedKnowledgeDependencies = {
     knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
     retained:(c,mode) => identity.citationRetained(c,mode)
@@ -560,7 +567,7 @@ async function buildState(
     writeEvent, writeDiagnostic,
     approvals: () => approvals, policies, memberships: identity.memberships, iam: authorisation, proofCurrent: authorisationCurrent, results: protectedResults, catalog: compositionRepository,
     connectors: compositionConnectors, organisations: identity.organisations, workspaces: identity.workspaces,
-    execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, options.syntheticLambdaData ?? new SyntheticLambdaData(), jira);
+    execution: access => executionRepository.resolveToolExecution(access), audit }, metricsAdapter, controls.lambda(options.syntheticLambdaData ?? new SyntheticLambdaData(),options.executionScheduler ?? systemExecutionScheduler), jira);
   const approvalRepository = new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
     { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed }));
   const approvals: HumanApprovals = new HumanApprovals({
@@ -609,8 +616,7 @@ async function buildState(
     audit, ids, clock: options.clock, now: time => policies.now(time), current: authorisationCurrent, generationCurrent, stamp: policyStamp, input: ToolPolicyInputDto });
   if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
     "workspace-platform",jiraReviewPolicy,()=>true);
-  initialising = false;
-  const management = new AgentManagementService({ authoringModel: createAuthoringModel(options.clock, compositionRepository), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
+  const management = new AgentManagementService({ authoringModel: createAuthoringModel(options.clock, compositionRepository, consume), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
     templateInput: TemplateConfigurationDto, templatePublication: TemplatePublicationDto, governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,
@@ -634,7 +640,7 @@ async function buildState(
       default: return undefined;
     }
   });
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals) ??
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals, clock, consume) ??
     replay;
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
     if (e.trigger) {
@@ -705,7 +711,7 @@ async function buildState(
     simulationGeneration: currentGeneration,
     cancellations
   });
-  const scouts: ScoutService = new ScoutService({ repo: scoutRepository, wake: () => pump.wake(),
+  const scouts: ScoutService = new ScoutService({ repo: scoutRepository, wake: () => { if (!initialising) pump.wake(); },
     republish: e => executionQueue.enqueue({ executionId: e.id, simulationGeneration: e.simulationGeneration }),
     triggers: triggerRepository, auth: triggerAuthority, catalog: compositionRepository, executions: executionRepository,
     results: executionService, clock: awsRepository.clock, audit, generation: simulationGeneration, current: generationCurrent,
@@ -762,7 +768,7 @@ async function buildState(
     refinery: identity.refinery, sources, clock: options.clock });
   const users = new UserService({
     accounts: identity.accounts, authorisation, transactions: identity, hasher: options.hasher, tokens: options.tokens,
-    clock: options.clock, audit
+    clock: host.clock, audit
   });
   const governance = new GovernanceService({
     current: proof => generationCurrent() && authorisationCurrent(proof),
@@ -777,7 +783,7 @@ async function buildState(
       return row && v && (triggerVersion === undefined || v.triggerVersion === triggerVersion) ? { scoutId: row.definition.id, scoutVersion: v.version } : undefined;
     }, auth: triggerAuthority, executions: executionRepository,
     service: executionService, queue: executionQueue, clock: awsRepository.clock, ids, audit, generation: simulationGeneration,
-    current: generationCurrent, wake: () => pump.wake(), observeDispatch: (e, auditId) => {
+    current: generationCurrent, wake: () => { if (!initialising) pump.wake(); }, observeDispatch: (e, auditId) => {
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
     } });
   const groupRepository = new InMemoryResourceGroups((event,apply) => identity.commitConnectorGovernance(event,awsRepository.clock,apply));
@@ -817,7 +823,7 @@ async function buildState(
         profileAuthority: id => management.migrationAuthority(input.actor, ws, id),
         hasConsents: id => directory.grants(id).some(g => g.workspaceId === ws && g.revokedAt === null && g.expiresAt > awsRepository.clock.now().getTime()),
         verify: r => {
-          const provider = new SyntheticAwsProvider(awsRepository.clock);
+          const provider = new SyntheticAwsProvider(awsRepository.clock, undefined, () => consume("verification-failure"));
           provider.provision(r);
           installations.push(awsProvider.prepareInstallation(r));
           return awsConnectors.verifyMigration(r,provider,input.current);
@@ -836,7 +842,40 @@ async function buildState(
     const due = [await triggers.tick().catch(() => 1000), await reconciler.tick()].filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
+  if (scenario === "scout-anomaly") {
+    const ws = "workspace-platform", profile = "agent-lambda-scout";
+    const owner = { principalId: "user-daniel", organisationId: organisation.id, requestId: "seed-monitoring-rule" };
+    const issuer = { ...owner, principalId: fallbackOwner.user.id };
+    if (!await identity.memberships.findByWorkspaceAndUser(ws, issuer.principalId))
+      await workspaces.addMember(owner, ws, fallbackOwner.user.email, "editor");
+    const access = (await connectorGovernance.inspect(issuer, ws, checkoutConnectorId, generationCurrent)).data;
+    const target = access.targets.find(t => t.capability === "cloudwatch:metrics" && t.providerResourceId.endsWith(":checkout"));
+    if (!target) throw new PlatformConflictError("Checkout metrics fixture unavailable");
+    const grant = (await connectorGovernance.create(issuer,ws,checkoutConnectorId,{
+      expectedRevision:access.revision,principalId:owner.principalId,target,expiresAt:clock.now().getTime()+7*86400000,
+      authorisation:{kind:"background-consent",agentProfileId:profile,agentProfileVersionId:profile+"-v2",selectionRevision:0,delegationId:null}
+    },generationCurrent)).data.grants.at(-1)!;
+    const trigger = (await triggers.create(owner,ws,{agentProfileId:profile,agentProfileVersionId:profile+"-v2",selectionRevision:0,
+      consentIds:[grant.id],schedule:{kind:"interval",minutes:15},monitoring:{signal:"Duration",periodSeconds:60,lookbackMinutes:15}},generationCurrent)).data;
+    await scouts.configure(owner,ws,trigger.id,{generation:simulationGeneration,triggerVersion:1,expectedVersion:0,
+      policy:{metric:"Duration",unit:"Milliseconds",lookbackMinutes:15,minSamples:1,baseline:null,
+        rule:{id:"checkout-duration",kind:"threshold",comparator:"gt",threshold:400}}},generationCurrent);
+  }
+  if (scenario === "retrieval-regression") {
+    const workspace = "workspace-checkout", principalId = "user-maya";
+    const doc = (await identity.knowledge.listDocuments(workspace)).find(d => d.slug === "checkout-order-flow");
+    if (!doc?.searchableRevisionId) throw new PlatformConflictError("Checkout evaluation reference unavailable");
+    await evaluation.createDataset({organisationId:organisation.id,principalId,requestId:"seed-retrieval-evaluation"},workspace,{
+      name:"Checkout order processing",description:"Known published checkout architecture reference",cases:[{
+        principalId,query:"checkout order processing",relevanceLabels:[{documentId:doc.id,chunkId:null,relevance:3}],
+        expectedCitationRevisionIds:[doc.searchableRevisionId],expectedEvidenceAvailability:"available"
+      }]
+    });
+  }
+  controls.defaults();
+  initialising = false;
   return {
+    controls, clock,
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
@@ -851,7 +890,8 @@ async function buildState(
 
 export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;
 
-export async function createDemoRuntime(options: DemoRuntimeOptions) {
+export async function createDemoRuntime(host: DemoRuntimeOptions) {
+  const options = {...host, clock:observedClock(host.clock)};
   const fixture = demoUsers[0];
   if (!fixture) throw new Error("Missing demo owner");
   const initialOwner = options.bootstrapOwner ?? {
@@ -874,7 +914,23 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
   };
   let scenario: DemoScenarioIdType = "healthy";
   let runtimeGeneration = 1;
-  let state = await buildState(options, scenario, repository, runtimeGeneration, () => runtimeGeneration);
+  async function prepare(id:DemoScenarioIdType, generation:number) {
+    let discarded = false;
+    const current = () => discarded ? -1 : runtimeGeneration;
+    const durable: DurableIdentityRepository = {
+      load: () => repository.load(),
+      save: snapshot => {
+        if (generation !== current()) throw new PlatformConflictError("Retired durable identity write");
+        return repository.save(snapshot);
+      }
+    };
+    try {
+      const candidate = await buildState(options,id,durable,generation,current);
+      return { candidate, discard: () => {discarded = true; void candidate.stopWorker().catch(() => {});} };
+    } catch (error) {discarded = true; throw error;}
+  }
+  let active = await prepare(scenario,runtimeGeneration);
+  let state = active.candidate;
   let exclusiveTail: Promise<void> = Promise.resolve();
   const workspaceTails = new Map<string, Promise<void>>();
   async function run<T>(operation: () => Promise<T>, workspaceId?: string): Promise<T> {
@@ -894,14 +950,73 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
       release();
     }
   }
-  async function load(next: DemoScenarioIdType): Promise<void> {
+  async function replace(next: DemoScenarioIdType, check = () => {}, actor?: RequestActor, operation = "load"): Promise<void> {
     const nextGeneration = runtimeGeneration + 1;
-    const nextState = await buildState(options, next, repository, nextGeneration, () => runtimeGeneration);
+    const nextState = await prepare(next, nextGeneration);
+    try {
+      check();
+      if (actor) {
+        nextState.candidate.controls.record(operation + " " + next);
+        await record(nextState.candidate, actor, operation, next);
+      }
+      check();
+    } catch (error) { nextState.discard(); throw error; }
+    const retired = active;
     runtimeGeneration = nextGeneration;
-    const retired=state;
-    state = nextState;
-    await retired.stopWorker();
+    active = nextState;
+    state = active.candidate;
     scenario = next;
+    // Cancellation and timer retirement happen before stopWorker's first await.
+    retired.discard();
+  }
+  async function record(target: DemoRuntimeState, actor: RequestActor, operation: string, id = scenario) {
+    await target.identity.audit.append(AuditEventDto.parse({
+      id: "demo-control-" + target.simulationGeneration + "-" + target.controls.snapshot().revision, organisationId:actor.organisationId, workspaceId:null, actorId:actor.principalId,
+      action:"demo:" + operation, resourceType:"scenario", resourceId:id, outcome:"success", requestId:actor.requestId,
+      timestamp:target.clock.now().toISOString(), metadata:{generation:target.simulationGeneration,revision:target.controls.snapshot().revision}
+    }));
+  }
+  async function authority(actor: RequestActor, session: () => boolean) {
+    const captured = state;
+    const revision = await captured.authorisation.require({...actor, action:"organisation:workspace:create"});
+    const current = () => session() && captured === state && revision === captured.identity.currentAccessRevision();
+    if (!current()) throw new PlatformConflictError("Simulation authority changed");
+    return current;
+  }
+  const controlRevision = () => state.controls.controlRevision;
+  const inspect = () => ({current:scenario, scenarios:structuredClone(demoScenarios), ...state.controls.snapshot()});
+  async function manage(actor: RequestActor, session: () => boolean, input: LabChange | (ControlVersion & {operation:"load"; id:DemoScenarioIdType}) | (ControlVersion & {operation:"reset"})) {
+    const permitted = await authority(actor,session);
+    const check = () => {
+      if (!permitted()) throw new PlatformConflictError("Simulation authority changed");
+      state.controls.check(input);
+    };
+    check();
+    if (input.operation === "load" || input.operation === "reset") {
+      await replace(input.operation === "load" ? input.id : scenario, check, actor, input.operation);
+    } else if (input.operation === "advance" || input.operation === "advance-next") {
+      let elapsed: number;
+      if (input.operation === "advance-next") {
+        const trigger = await state.triggers.inspect(actor,input.workspaceId,input.triggerId,permitted);
+        const t = trigger.data;
+        check();
+        if (!trigger.current() || !t.input || !t.nextDue || t.status !== "active" || t.revision !== input.expectedTriggerRevision)
+          throw new PlatformConflictError("Scheduled occurrence changed");
+        elapsed = Date.parse(t.nextDue) - state.clock.now().getTime();
+      } else elapsed = input.milliseconds;
+      if (!Number.isSafeInteger(elapsed) || elapsed < 1 || elapsed > maximumAdvanceMs)
+        throw new PlatformInvalidInputError("Choose an interval of one millisecond to one day");
+      state.clock.advance(elapsed);
+      state.controls.record("advanced " + elapsed + " ms");
+      try {
+        await state.triggers.tick();
+        state.controls.record("due schedule check completed");
+      } finally { state.investigationContext().wake(); }
+    } else {
+      state.controls.change(input);
+    }
+    if (input.operation !== "load" && input.operation !== "reset") await record(state,actor,input.operation);
+    return inspect();
   }
   async function runIngestion(workspaceId: string, id: string, authenticate: (state: DemoRuntimeState) => Promise<RequestActor>) {
     let captured: DemoRuntimeState | undefined;
@@ -976,9 +1091,11 @@ export async function createDemoRuntime(options: DemoRuntimeOptions) {
     run,
     runIngestion,
     runRefinery,
-    load,
+    authority, inspect, controlRevision,
+    manage: (...args: Parameters<typeof manage>) => run(() => manage(...args)),
+    load: (next: DemoScenarioIdType) => run(() => replace(next)),
     async reset(): Promise<void> {
-      await load(scenario);
+      await run(() => replace(scenario));
     }
   };
 }

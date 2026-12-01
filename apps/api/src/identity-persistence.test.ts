@@ -170,7 +170,7 @@ describe("file-backed organisation identities", () => {
         payload: { currentPassword: temporary, newPassword: nextPassword } })).statusCode).toBe(200);
       expect((await app.inject({ method: "PATCH", url: "/api/v1/users/user-olivia", headers: afterRestart,
         payload: { status: "suspended" } })).statusCode).toBe(200);
-      expect((await app.inject({ method: "POST", url: "/api/v1/demo/reset", headers: afterRestart, payload: {} })).statusCode).toBe(204);
+      expect((await app.inject({ method: "POST", url: "/api/v1/demo/reset", headers: afterRestart, payload: {expectedGeneration:1,expectedRevision:0} })).statusCode).toBe(204);
       const afterReset = await login(app, "alex@example.test");
       expect((await app.inject({ method: "GET", url: "/api/v1/users", headers: afterReset })).json()).toMatchObject({
         data: expect.arrayContaining([expect.objectContaining({ id: "user-olivia", status: "suspended", organisationRole: "organisation-member" })])

@@ -1,6 +1,7 @@
 import type { Agent, DemoPrincipal } from "@agentcontext/domain";
 import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepository } from "@agentcontext/ports";
 
+export { observedClock } from "./observed-clock";
 export * from "./trigger";
 export * from "./scout";
 export * from "./artifact";

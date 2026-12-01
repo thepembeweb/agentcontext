@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 
-const runtimeMode = import.meta.env.VITE_RUNTIME_MODE === "simulated" ? "simulated" : "mock";
+const runtimeMode = import.meta.env.VITE_RUNTIME_MODE === "mock" ? "mock" : import.meta.env.VITE_RUNTIME_MODE === "simulated" ? "simulated" : "live";
 
 async function bootstrap() {
   if (runtimeMode === "mock") {

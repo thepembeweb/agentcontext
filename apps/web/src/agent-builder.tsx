@@ -11,7 +11,7 @@ import { keyOf } from "./profile-editor";
 import { dependencies } from "./template-library";
 import { useCurrentRead } from "./current-connector-read";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; initial?: Selection | undefined;
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated" | "live"; initial?: Selection | undefined;
   publication: ReturnType<typeof useBuilderPublication>; organisationId: string;
   openProfile(id: string): void; workspace(): void; trace(id: string): void; scheduling(value: ScoutHandoff): void };
 const needs = { knowledge: "Published knowledge", investigation: "Verified AWS Lambda resources", monitoring: "Consent-backed monitoring target" };

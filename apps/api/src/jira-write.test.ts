@@ -53,6 +53,28 @@ async function approve(f: Env) {
   return ref;
 }
 
+it("consumes a lab acknowledgement loss after approval and recovers one issued Jira effect", async () => {
+  const clock = observationClock();
+  const f = await start({scheduler: clock.scheduler});
+  const operator = {...owner, principalId: "user-olivia"};
+  const pin = () => ({expectedGeneration: f.state.simulationGeneration, expectedRevision: f.runtime.controlRevision()});
+  for (const [id, remaining] of [["jira-lost-ack", 1], ["jira-lookup-unavailable", null]] as const) {
+    await f.runtime.manage(operator, current, {...pin(), operation: "activate", rule: {id, remaining}});
+  }
+  const ref = await approve(f);
+  expect(f.state.jira!.counters.entries).toBe(0);
+  expect(f.runtime.inspect().activeFaults).toHaveLength(2);
+  await f.process();
+  expect((await f.inspect())?.terminalOutcome).toMatchObject({code:"TOOL_OUTCOME_UNKNOWN"});
+  expect(f.state.jira!.createdIssues()).toHaveLength(1);
+  expect(f.runtime.inspect().activeFaults).toEqual([{id:"jira-lookup-unavailable", remaining:null}]);
+  await f.runtime.manage(operator, current, {...pin(), operation:"clear-all"});
+  await clock.elapse(f, 25);
+  expect(await late(f, ref.invocationId)).toMatchObject({effect:"completed"});
+  expect(f.state.jira!.counters.entries).toBe(1);
+  expect(f.state.jira!.createdIssues()).toHaveLength(1);
+});
+
 it("discovers exact Jira policy scopes without an existing rule and withdraws them with current authority", async () => {
   const f = await start();
   const service = f.state.toolPolicies;

@@ -178,12 +178,19 @@ for (const mode of ["mock", "simulated"] as const) {
         expect(login.status).toBe(200);
         actual = { ...options, ...session(login) };
       }
+      if (actual?.body === "current-control-pin") actual = { ...actual, body: await controlPin(actual) };
       const response = await send(operation, actual);
       expect(response.status).toBe(expected);
       const schemas: Record<number, { parse: (value: unknown) => unknown }> = apiContract[operation].responses;
       expect(schemas[response.status], `${operation} returned undeclared ${response.status}`).toBeDefined();
       schemas[response.status]?.parse(response.body);
       return response;
+    }
+
+    async function controlPin(options: RequestOptions) {
+      const response = await send("listDemoScenarios", {cookie: options.cookie!});
+      const state = apiContract.listDemoScenarios.responses[200].parse(response.body).data;
+      return JSON.stringify({expectedGeneration:state.generation,expectedRevision:state.revision});
     }
 
     async function check(operation: Operation, expected: number, options?: RequestOptions) {
@@ -380,7 +387,7 @@ for (const mode of ["mock", "simulated"] as const) {
 
     it("binds private authoring reads and reviewed mutations to the originating session in both transports",async()=>{
       const login = async (name: string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
-      await check("loadDemoScenario",204,{...await login("olivia"),id:"knowledge-assistant",body:"{}"});
+      await check("loadDemoScenario",204,{...await login("olivia"),id:"knowledge-assistant",body:"current-control-pin"});
       const user = await login("daniel");
       const { generation } = apiContract.listAgentTemplates.responses[200].parse(await check("listAgentTemplates",200,user)).data;
       const body = JSON.stringify({profileId:"agent-knowledge-assistant",versionId:"agent-knowledge-assistant-v2",generation,base:null});
@@ -398,7 +405,7 @@ for (const mode of ["mock", "simulated"] as const) {
     it("discovers exact system templates and publishes a revalidated configuration with provenance", async () => {
       const login = async (name: string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin = await login("olivia");
-      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"current-control-pin"});
       const user = await login("daniel"), viewer = await login("jordan");
       await check("listAgentTemplates",401);
       const library = apiContract.listAgentTemplates.responses[200].parse(await check("listAgentTemplates",200,user)).data;
@@ -442,7 +449,7 @@ for (const mode of ["mock", "simulated"] as const) {
     it("publishes and inspects immutable management resources through authenticated canonical operations", async () => {
       const login = async (name:string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin=await login("olivia");
-      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"current-control-pin"});
       const user=await login("daniel"),viewer=await login("jordan");
       await check("getAgentCatalog",401);
       const catalog=apiContract.getAgentCatalog.responses[200].parse(await check("getAgentCatalog",200,user)).data;
@@ -482,7 +489,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("startInvestigation",401,{ body: "{}" });
       await check("getInvestigationResult",401);
       const admin = await login("olivia@example.test");
-      await check("loadDemoScenario",204,{ ...admin,id:"lambda-investigation",body:"{}" });
+      await check("loadDemoScenario",204,{ ...admin,id:"lambda-investigation",body:"current-control-pin" });
       const member = await login("daniel@example.test"), other = await login("alex@example.test");
       const investigation = { question: "What does the published checkout runbook recommend?" };
       const start = { agentProfileId:"agent-lambda-investigator",idempotencyKey:"http-report",investigation };
@@ -508,7 +515,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("startKnowledgeQuestion",401,{body:"{}"});
       await check("getKnowledgeAnswer",401);
       const admin = await login("olivia@example.test");
-      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"{}"});
+      await check("loadDemoScenario",204,{...admin,id:"knowledge-assistant",body:"current-control-pin"});
       const member = await login("daniel@example.test"), other = await login("alex@example.test");
       const start = {agentProfileId:"agent-knowledge-assistant",idempotencyKey:"ask-once",knowledgeQuestion:{question:"Which service handles checkout order processing?"}};
       const body = JSON.stringify(start);
@@ -531,7 +538,7 @@ for (const mode of ["mock", "simulated"] as const) {
     it("requires native approval and current requester access for a synthetic Jira result",async()=>{
       const login=async(name:string)=>session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin=await login("olivia");
-      await check("loadDemoScenario",204,{...admin,id:"jira-follow-up",body:"{}"});
+      await check("loadDemoScenario",204,{...admin,id:"jira-follow-up",body:"current-control-pin"});
       const member=await login("daniel"),reviewer=await login("maya"),viewer=await login("jordan");
       const body=JSON.stringify({agentProfileId:"agent-checkout-follow-up",idempotencyKey:"jira-http",
         jiraTask:{question:"Create a follow-up task for the checkout investigation."}});
@@ -561,7 +568,7 @@ for (const mode of ["mock", "simulated"] as const) {
     it.each(["investigation","knowledgeQuestion"] as const)("queues and reopens an authorised %s interaction",async kind=>{
       const login=async(name:string)=>session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
       const admin=await login("olivia");
-      await check("loadDemoScenario",204,{...admin,id:kind==="investigation"?"lambda-investigation":"knowledge-assistant",body:"{}"});
+      await check("loadDemoScenario",204,{...admin,id:kind==="investigation"?"lambda-investigation":"knowledge-assistant",body:"current-control-pin"});
       const member=await login("daniel"),other=await login("alex");
       const question=kind==="investigation"?"Why has checkout Lambda duration increased?":"Which service handles checkout order processing?";
       const input={agentProfileId:kind==="investigation"?"agent-lambda-investigator":"agent-knowledge-assistant",idempotencyKey:"first-ui", [kind]:{question}};
@@ -709,7 +716,7 @@ for (const mode of ["mock", "simulated"] as const) {
     async function configureWebhookScout() {
       const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
       await check("simulateTriggerWebhook", 401, { body: "{}" });
-      await check("loadDemoScenario", 204, { ...await login("olivia"), id: "lambda-investigation", body: "{}" });
+      await check("loadDemoScenario", 204, { ...await login("olivia"), id: "lambda-investigation", body: "current-control-pin" });
       const owner = await login("daniel");
       await check("addMember", 201, { ...owner, body: JSON.stringify({ email: "olivia@example.test", role: "editor" }) });
       const issuer = { ...await login("olivia"), connectorId: "connector-northstar-aws" };
@@ -863,7 +870,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("captureArtifact", 401, { body:"{}" });
       await check("exportArtifactVersion", 401, { body:"{}" });
       await check("archiveArtifact", 401, { body:"{}" });
-      await check("loadDemoScenario", 204, { ...await login("olivia"), id:"lambda-investigation", body:"{}" });
+      await check("loadDemoScenario", 204, { ...await login("olivia"), id:"lambda-investigation", body:"current-control-pin" });
       const member = await login("daniel"), other = await login("alex");
       const { generation } = apiContract.getTriggerOptions.responses[200].parse(await check("getTriggerOptions",200,member)).data;
       const execution = apiContract.startInvestigation.responses[202].parse(await check("startInvestigation",202,{ ...member,
@@ -937,7 +944,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
         "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult","getMonitoringResult",
-        "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "listDemoScenarios", "loadDemoScenario",
+        "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "changeScenarioLab", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
@@ -977,7 +984,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listAgents", 200, { principal: owner });
       await check("getAgent", 200, { principal: owner });
       await check("createAgent", 201, { principal: owner, body: JSON.stringify({ name: "Coverage", archetype: "workflow" }) });
-      await check("resetDemo", 204, { principal: owner, body: "{}" });
+      await check("resetDemo", 204, { principal: owner, body: "current-control-pin" });
       const loginResponse = await checkResponse("login", 200, {
         body: JSON.stringify({ email: "daniel@example.test", password: demoPassword })
       });
@@ -1038,7 +1045,7 @@ for (const mode of ["mock", "simulated"] as const) {
       }) });
       await check("deleteResourceGrant", 204, { ...workspaceOwner, grantId: grant.data.id });
       await check("listDemoScenarios", 200, admin);
-      await check("loadDemoScenario", 204, { ...admin, id: "healthy", body: "{}" });
+      await check("loadDemoScenario", 204, { ...admin, id: "healthy", body: "current-control-pin" });
     }, 30000);
 
     it("manages authorised knowledge drafts with immutable history and conflict detection", async () => {
@@ -1385,7 +1392,7 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ email, password: demoPassword })
       }));
       const admin = await login("olivia@example.test");
-      await check("loadDemoScenario", 204, { ...admin, id: "indexing-failure", body: "{}" });
+      await check("loadDemoScenario", 204, { ...admin, id: "indexing-failure", body: "current-control-pin" });
       const maya = await login("maya@example.test");
       const ctx = { id: "workspace-checkout" };
       const firstDraft = await check("createDocument", 201, { ...maya, ...ctx, body: JSON.stringify({
@@ -1944,7 +1951,7 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("updateSource", 200, { ...sourceCtx, body: JSON.stringify({ ...input, connectorId: replacement.data.id }) });
       expect(await check("syncSource", 200, { ...sourceCtx, body: "{}" }))
         .toMatchObject({ data: { outcome: "created", source: { syncStatus: "succeeded" } } });
-      await check("resetDemo", 204, { principal: "owner", body: "{}" });
+      await check("resetDemo", 204, { principal: "owner", body: "current-control-pin" });
       const newSession = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "maya@example.test", password: demoPassword }) }));
       await check("listSourceSnapshots", 404, { ...newSession, id: "workspace-checkout", sourceId: source.data.id });
     });
@@ -3071,6 +3078,27 @@ for (const mode of ["mock", "simulated"] as const) {
         body: input("user-jordan", "knowledge-document", "document-checkout-architecture") });
     });
 
+    it("requires owner, session, origin, CSRF and current generation for shared lab mutations",async()=>{
+      const login = async (name:string) => session(await checkResponse("login",200,{body:JSON.stringify({email:name+"@example.test",password:demoPassword})}));
+      const admin = await login("olivia"), editor = await login("alex");
+      const read = async()=>apiContract.listDemoScenarios.responses[200].parse(await check("listDemoScenarios",200,admin)).data;
+      const before = await read(), pin = {expectedGeneration:before.generation,expectedRevision:before.revision};
+      const change = (input:object) => JSON.stringify({...pin,...input});
+      for(const input of [{operation:"advance",milliseconds:1},{operation:"clear-all"},{operation:"defaults"},
+          {operation:"activate",rule:{id:"indexing-failure",remaining:1}},{operation:"clear",id:"indexing-failure"}]){
+        await check("changeScenarioLab",403,{...editor,body:change(input)});
+      }
+      const advance = change({operation:"advance",milliseconds:300000});
+      await check("changeScenarioLab",403,{cookie:admin.cookie,body:advance});
+      await check("changeScenarioLab",403,{...admin,body:advance,origin:"https://untrusted.invalid"});
+      await check("changeScenarioLab",400,{...admin,body:change({operation:"advance",milliseconds:-1})});
+      expect(await read()).toEqual(before);
+      const attempted = await Promise.all([send("changeScenarioLab",{...admin,body:advance}),send("changeScenarioLab",{...admin,body:advance})]);
+      expect(attempted.map(r=>r.status).sort()).toEqual([200,409]);
+      expect(Date.parse((await read()).now)-Date.parse(before.now)).toBe(300000);
+      await check("resetDemo",409,{...admin,body:JSON.stringify(pin)});
+    });
+
     it("protects scenario controls and restores the selected scenario deterministically", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, {
         body: JSON.stringify({ email, password: demoPassword })
@@ -3079,7 +3107,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(11);
+      expect(inventory.data.scenarios).toHaveLength(15);
       expect(inventory.data.scenarios.map(s => s.id)).toContain("jira-follow-up");
       expect(inventory.data.scenarios.map(s => s.id)).toContain("lambda-investigation");
       await check("listDemoScenarios", 401);
@@ -3089,18 +3117,18 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("loadDemoScenario", 400, { ...admin, id: "healthy", body: "{" });
       await check("loadDemoScenario", 400, { ...admin, id: "healthy", body: "{\"extra\":true}" });
       await check("loadDemoScenario", 404, { ...admin, id: "unknown", body: "{}" });
-      await check("loadDemoScenario", 204, { ...admin, id: "new-organisation", body: "{}" });
+      await check("loadDemoScenario", 204, { ...admin, id: "new-organisation", body: "current-control-pin" });
       await check("currentUser", 401, admin);
       await check("currentUser", 401, viewer);
       const fresh = await login("olivia@example.test");
       expect(await check("listDemoScenarios", 200, fresh)).toMatchObject({ data: { current: "new-organisation" } });
       expect(await check("listWorkspaces", 200, fresh)).toMatchObject({ data: [] });
       await check("createWorkspace", 201, { ...fresh, body: JSON.stringify({ name: "Transient", type: "agent", description: "" }) });
-      await check("resetDemo", 204, { ...fresh, body: "{}" });
+      await check("resetDemo", 204, { ...fresh, body: "current-control-pin" });
       const reset = await login("olivia@example.test");
       expect(await check("listDemoScenarios", 200, reset)).toMatchObject({ data: { current: "new-organisation" } });
       expect(await check("listWorkspaces", 200, reset)).toMatchObject({ data: [] });
-      await check("loadDemoScenario", 204, { ...reset, id: "healthy", body: "{}" });
+      await check("loadDemoScenario", 204, { ...reset, id: "healthy", body: "current-control-pin" });
       const restored = await login("olivia@example.test");
       expect((await check("listWorkspaces", 200, restored) as { data: unknown[] }).data).toHaveLength(5);
     }, 30000);
@@ -3340,7 +3368,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const first = await check("createAgent", 201, { principal: owner, body }) as { data: { id: string; workspaceId: string } };
       expect(first.data.workspaceId).toBe("workspace-platform");
       expect((await check("listAgents", 200, { principal: owner }) as { data: unknown[] }).data).toHaveLength(initial.data.length + 1);
-      await check("resetDemo", 204, { principal: owner, body: "{}" });
+      await check("resetDemo", 204, { principal: owner, body: "current-control-pin" });
       expect((await check("listAgents", 200, { principal: owner }) as { data: unknown[] }).data).toHaveLength(initial.data.length);
       const second = await check("createAgent", 201, { principal: owner, body }) as { data: { id: string } };
       expect(second.data.id).toBe(first.data.id);

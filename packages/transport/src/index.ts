@@ -10,7 +10,7 @@ export { prepareRunPage } from "./operations/agent-runs";
 import { managementOperations } from "./operations/agent-management";
 import { investigationOperations } from "./operations/investigations";
 import { z } from "zod";
-import { apiContract, ApiError, DemoScenarioId, DemoScenariosResponse, type ApiErrorType } from "@agentcontext/contracts";
+import { apiContract, ApiError, type ControlVersion, type LabChange, type LabSnapshot, type ApiErrorType } from "@agentcontext/contracts";
 import {
   AgentConflictError, AgentNotFoundError, AgentService, AuthenticationError, AuthenticationService, AuthorisationDeniedError,
   AuthorisationStateChangedError, CsrfError, DuplicateAgentError, InvalidAgentError, LoginThrottledError,
@@ -63,12 +63,16 @@ export interface TransportResponse {
   cookies?: { sessionToken: string; csrfToken: string } | { clear: true };
 }
 export interface TransportDependencies {
+  generationCurrent?: () => boolean;
   service: () => Promise<AgentService>;
   clock: Clock;
   mode: "mock" | "simulated";
-  reset: (actor: RequestActor) => Promise<void>;
-  listDemoScenarios: (actor: RequestActor) => Promise<z.infer<typeof DemoScenariosResponse>["data"]>;
-  loadDemoScenario: (actor: RequestActor, id: z.infer<typeof DemoScenarioId>) => Promise<void>;
+  lab: () => Promise<{
+    authority(actor: RequestActor, current: () => boolean): Promise<() => boolean>;
+    inspect(): LabSnapshot;
+    controlRevision(): number;
+    manage(actor: RequestActor, current: () => boolean, input: LabChange | (ControlVersion & ({operation:"load"; id:LabSnapshot["current"]} | {operation:"reset"}))): Promise<LabSnapshot>;
+  }>;
   authentication: () => Promise<AuthenticationService>;
   workspaces: () => Promise<WorkspaceService>;
   users: () => Promise<UserService>;
@@ -94,7 +98,7 @@ export interface TransportDependencies {
 export type Handler = (request: TransportRequest) => Promise<TransportResponse>;
 
 export function operationCoordinatesExecution(operation: Operation): boolean {
-  return operation === "changeSkillAuthoring" || operation === "startInvestigation" || operation === "startKnowledgeQuestion" || operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
+  return operation === "resetDemo" || operation === "loadDemoScenario" || operation === "changeScenarioLab" || operation === "changeSkillAuthoring" || operation === "startInvestigation" || operation === "startKnowledgeQuestion" || operation === "operateManagedAwsConnector" || operation === "operateIndependentAwsConnector" ||
     operation === "runIngestionJob" || operation === "createRefinementSession" ||
     operation === "answerRefinementQuestion" || operation === "generateRefinementDraft";
 }
@@ -153,6 +157,7 @@ export async function executeOperation(operation: Operation, request: TransportR
         request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "Content type must be application/json");
     }
+    if (operation !== "health" && deps.generationCurrent && !deps.generationCurrent()) throw new AuthenticationError();
     const operations = {
       ...runOperations(deps),
       ...triggerOperations(deps),
@@ -178,8 +183,12 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;
-    const response = await operations[operation](request);
+    const response: TransportResponse = await operations[operation](request);
     operationReturned = true;
+    if (deps.generationCurrent && operation !== "loadDemoScenario" && operation !== "resetDemo" && operation !== "health") {
+      const valid = response.sessionCurrent, current = deps.generationCurrent;
+      response.sessionCurrent = () => current() && (valid?.() ?? true);
+    }
     return validate(operation, discloseResponse(response, request.requestId));
   } catch (caught) {
     let status: number;

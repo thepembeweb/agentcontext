@@ -9,7 +9,7 @@ import { RunInspector } from "./run-inspector";
 import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined; handoff?: ScoutHandoff | undefined;
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated" | "live"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined; handoff?: ScoutHandoff | undefined;
   organisationId: string; reviewedSchedules: Map<string, ScoutHandoff> };
 type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type SchedulePin = Pick<Row, "id" | "version" | "generation">;

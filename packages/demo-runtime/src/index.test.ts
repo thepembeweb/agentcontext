@@ -531,7 +531,7 @@ describe("shared demo runtime", () => {
       service.prepareCreate(user, "workspace-checkout", { ingestionJobId: sync.job!.id, title: "Test", objective: "architecture" }));
     await started;
     expect(await runtime.run(async () => "available", "workspace-checkout")).toBe("available");
-    if (action === "reset") await runtime.run(() => runtime.reset());
+    if (action === "reset") await runtime.reset();
     if (action === "revoke") await runtime.run(() => runtime.state.users.revokeSessions({ ...actor, principalId: "user-olivia" }, actor.principalId));
     if (action === "permission") await runtime.run(() => runtime.state.resourceGrants.add(actor, "workspace-checkout", {
       resourceType: "quick-note", resourceId: "note-checkout-retries", subjectType: "user", subjectId: actor.principalId,
@@ -604,7 +604,7 @@ describe("shared demo runtime", () => {
                 resourceType: "quick-note", resourceId: "note-checkout-retries", subjectType: "user", subjectId: actor.principalId,
                 actions: ["knowledge:read"], effect: "deny", expiresAt: null
               }))
-            : runtime.run(() => runtime.reset());
+            : runtime.reset();
       }
       return { ...actor, principalId: user.id };
     });
@@ -654,7 +654,7 @@ describe("shared demo runtime", () => {
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
     const first = runtime.run(async () => { markStarted(); await gate; events.push("workspace done"); }, "workspace-a");
     await started;
-    const reset = runtime.run(async () => { events.push("reset"); await runtime.reset(); });
+    const reset = runtime.reset().then(() => {events.push("reset");});
     const after = runtime.run(async () => {
       events.push("after reset");
       expect(runtime.state).not.toBe(previousState);
@@ -759,7 +759,7 @@ describe("shared demo runtime", () => {
   it("loads each documented scenario and restores its fixture state", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
     const scenarioIds = new Set(demoScenarios.map((scenario) => scenario.id));
-    expect(scenarioIds.size).toBe(11);
+    expect(scenarioIds.size).toBe(15);
     expect(scenarioIds.has("jira-follow-up")).toBe(true);
     for (const scenario of demoScenarios) {
       await runtime.load(scenario.id);

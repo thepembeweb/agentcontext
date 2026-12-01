@@ -1,0 +1,48 @@
+import { PlatformConflictError, type AuthenticationService, type RefineryExecution, type RefineryService, type RequestActor } from "@agentcontext/application";
+import type { createDemoRuntime } from "./index";
+
+/** Bind every service used by a request to the same generation, including work outside the operation tails. */
+export function demoTransportContext(runtime: Awaited<ReturnType<typeof createDemoRuntime>>) {
+  const state = runtime.state;
+  return {
+    service: async () => state.agentService,
+    clock:state.clock, generationCurrent:() => state === runtime.state,
+    mode:state.controls.mode,
+    lab: async () => runtime,
+    authentication: async () => state.authentication,
+    workspaces: async () => state.workspaces,
+    users: async () => state.users,
+    governance: async () => state.governance,
+    grants: async () => state.resourceGrants,
+    knowledge: async () => state.knowledge,
+    publication: async () => state.publication,
+    sources: async () => state.sources,
+    investigationContext: async () => state.investigationContext(),
+    managementContext: async () => {
+      const { management, authentication } = state;
+      return { service: management, authentication };
+    },
+    awsContext: async () => {
+      const { awsConnectors, connectorGovernance, resourceGroups, migrations, authentication } = state;
+      return { service: awsConnectors, governance: connectorGovernance, resourceGroups, migrations, authentication };
+    },
+    ingestion: async () => state.ingestion,
+    refinery: async () => state.refinery,
+    retrieval: async () => state.retrieval,
+    evaluation: async () => state.evaluation,
+    freshness: async () => state.freshness,
+    runIngestion: async (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => {
+      return runtime.runIngestion(workspaceId, id, (active) => {
+        if (active !== state) throw new PlatformConflictError("Simulation changed");
+        return authenticate(active.authentication);
+      });
+    },
+    runRefinery: async (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
+      prepare: (service: RefineryService, actor: RequestActor) => Promise<RefineryExecution>) => {
+      return runtime.runRefinery(workspaceId, (active) => {
+        if (active !== state) throw new PlatformConflictError("Simulation changed");
+        return authenticate(active.authentication);
+      }, prepare);
+    }
+  };
+}

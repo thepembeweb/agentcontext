@@ -1012,19 +1012,25 @@ export class AgentContextApiClient {
     return AgentResponse.parse(response.body).data;
   }
 
-  async reset(): Promise<void> {
-    const response = await this.client.resetDemo({ body: {} });
+  async reset(pin: import("@agentcontext/contracts").ControlVersion): Promise<void> {
+    const response = await this.client.resetDemo({ body: pin });
     if (response.status !== 204) throw new AgentContextApiError(ApiError.parse(response.body));
   }
 
-  async listDemoScenarios() {
-    const response = await this.client.listDemoScenarios();
+  async listDemoScenarios(signal?: AbortSignal) {
+    const response = await this.client.listDemoScenarios({ ...(signal && { fetchOptions:{signal} }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return DemoScenariosResponse.parse(response.body).data;
   }
 
-  async loadDemoScenario(id: string): Promise<void> {
-    const response = await this.client.loadDemoScenario({ params: { id }, body: {} });
+  async changeScenarioLab(body: import("@agentcontext/contracts").LabChange) {
+    const response = await this.client.changeScenarioLab({body});
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return DemoScenariosResponse.parse(response.body).data;
+  }
+
+  async loadDemoScenario(id: string, pin: import("@agentcontext/contracts").ControlVersion): Promise<void> {
+    const response = await this.client.loadDemoScenario({ params: { id }, body: pin });
     if (response.status !== 204) throw new AgentContextApiError(ApiError.parse(response.body));
   }
 }
