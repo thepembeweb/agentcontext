@@ -28,7 +28,13 @@ export default function ScenarioLab({client,workspace,organisationId,userId,repl
       await cache.cancelQueries({queryKey:key});
       if (cmd.operation === "load") { await client.loadDemoScenario(cmd.id,{expectedGeneration:cmd.expectedGeneration,expectedRevision:cmd.expectedRevision}); replaceRealm(); }
       else if (cmd.operation === "reset") { await client.reset({expectedGeneration:cmd.expectedGeneration,expectedRevision:cmd.expectedRevision}); replaceRealm(); }
-      else await client.changeScenarioLab(cmd);
+      else {
+        const receipt = await client.changeScenarioLab(cmd);
+        const operation = cmd.operation === "activate" ? "activate " + cmd.rule.id :
+          cmd.operation === "clear" ? "clear " + cmd.id :
+          cmd.operation === "advance" ? "advance " + cmd.milliseconds + " ms" : cmd.operation;
+        return {operation, generation:receipt.generation, revision:receipt.revision};
+      }
     },
     onSettled: async () => { await cache.invalidateQueries({queryKey:key}); busy.current = false; }
   });
@@ -43,6 +49,8 @@ export default function ScenarioLab({client,workspace,organisationId,userId,repl
   const pin = {expectedGeneration:data?.generation ?? 0,expectedRevision:data?.revision ?? 0};
   const chosenFault = data?.supportedFaults.find(id => id === fault) ?? data?.supportedFaults[0];
   const minutes = Number(custom), count = Number(repetitions);
+  const receipt = mutation.data;
+  const acknowledged = receipt && data && receipt.generation === data.generation && receipt.revision === data.revision;
   function advance(value:number) { send({...pin,operation:"advance",milliseconds:value*60000}); }
   return <section aria-label="Scenario Lab" className="stack">
     <h2>Scenario Lab</h2>
@@ -103,6 +111,7 @@ export default function ScenarioLab({client,workspace,organisationId,userId,repl
       <div className="actions"><button className="secondary" onClick={()=>setResetReview(undefined)}>Cancel</button>
         <button onClick={()=>{setResetReview(undefined);send({...resetReview,operation:"reset"});}}>Confirm reset</button></div>
     </Dialog>}
-    <p role="status">{mutation.isPending?"Applying control…":mutation.isSuccess?"Control request acknowledged.":""}</p>
+    <p role="status">{mutation.isPending ? "Applying control…" : acknowledged &&
+      `Acknowledged ${receipt.operation} · Generation ${receipt.generation} · Revision ${receipt.revision}`}</p>
   </section>;
 }

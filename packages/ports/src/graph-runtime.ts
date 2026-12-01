@@ -21,8 +21,9 @@ export interface ExecutionGraphAccess {
   suspension(): import("@agentcontext/domain").ApprovalSuspension | null;
   protectedInput(): ModelJson | null;
   stageResult(value: ModelJson): void;
-  /** Sample the exclusive UTC deadline and remaining duration at the authoritative fence/IAM check. */
+  /** Sample the exclusive elapsed-clock deadline and remaining duration at the authoritative fence/IAM check. */
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
+  /** First receipt time is on the elapsed clock. nowMs is the operational IAM/policy sample. */
   checkAdmission(receipt: ToolAttemptReceipt, operationKey: string, tool: VersionedReference,
     resource: ToolInvocationInput["resource"], argumentsHash: string): { firstAdmissionMs: number; nowMs: number };
   reconcileWrite?(operation: ConsumedWriteOperation, revision: number, evidence: ToolAttemptOutcome,

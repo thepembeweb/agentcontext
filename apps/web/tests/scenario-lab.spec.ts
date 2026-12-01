@@ -32,6 +32,9 @@ test("controls the shared clock and faults and replaces the signed-in generation
     await capture(page,"loaded");
     await page.getByRole("button",{name:"Advance 5 minutes",exact:true}).click();
     await expect(page.locator("time")).toHaveText("2026-01-15T12:05:00.000Z");
+    const advanced = await snapshot(page);
+    await expect(page.getByRole("status").filter({hasText:"Acknowledged advance 300000 ms"}))
+      .toHaveText(`Acknowledged advance 300000 ms · Generation ${advanced.generation} · Revision ${advanced.revision}`);
     await capture(page,"clock");
     await page.getByLabel("Provider fault").selectOption("model-refusal");
     await page.getByLabel("Matching attempts").selectOption("2");
@@ -110,4 +113,5 @@ test("a delayed fault acknowledgement cannot restore a cleared rule",async({page
   await page.evaluate(()=>window.protectedReads.release("activation","success"));
   await expect(page.getByRole("button",{name:"Activate fault",exact:true})).toBeEnabled();
   await expect(page.getByRole("button",{name:"Clear model-refusal",exact:true})).toHaveCount(0);
+  await expect(page.getByText(/Acknowledged activate model-refusal/)).toHaveCount(0);
 });

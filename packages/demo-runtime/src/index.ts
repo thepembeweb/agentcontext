@@ -106,7 +106,7 @@ export interface DemoRuntimeOptions {
   hasher: PasswordHasher;
   tokens: SessionTokenProvider;
   executionHandler?: ExecutionHandler;
-  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway, approvals: HumanApprovals, clock: Clock, consume: (id: FaultName) => boolean) => ExecutionHandler;
+  executionHandlerFactory?: (catalog: CompositionDefinitions, tools: ToolGateway, approvals: HumanApprovals, elapsedClock: Clock, consume: (id: FaultName) => boolean, scheduler: ModelScheduler) => ExecutionHandler;
   executionScheduler?: ModelScheduler;
   jiraFaults?: JiraFaults;
   syntheticMetricsAdapter?: SyntheticMetricsAdapter;
@@ -457,7 +457,7 @@ async function buildState(
       return report.success && report.data.executionId === execution.id && report.data.observedAt === execution.createdAt &&
         report.data.id === execution.id + ":report";
     },
-    clock: options.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput, modelResult: executionCodecs.modelResult
+    clock: options.clock, elapsedClock: host.clock, ids, generation: currentGeneration, checkpoint: executionCodecs.checkpointInput, modelResult: executionCodecs.modelResult
   });
   const executionQueue = new InMemoryExecutionQueue();
   const cancellations = new ExecutionCancellationRegistry();
@@ -558,7 +558,7 @@ async function buildState(
     memberships: identity.memberships, clock: awsRepository.clock, generation: simulationGeneration, generationCurrent });
   const backgroundProofs = new Map<string, () => boolean>();
   const backgroundCurrent = (e: import("@agentcontext/domain/execution").ExecutionRecord) => !e.trigger || backgroundProofs.get(e.id)?.() === true;
-  const toolGateway = createToolGateway({ traces, backgroundVersion, permitsWriteObservation, governance: connectorGovernance, clock: options.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
+  const toolGateway = createToolGateway({ traces, backgroundVersion, permitsWriteObservation, governance: connectorGovernance, clock: options.clock, elapsedClock: host.clock, scheduler: options.executionScheduler ?? systemExecutionScheduler,
     knowledge: [publishedKnowledgeTool(knowledgeDeps),...knowledgeTools(knowledgeDeps,(execution,pointer) =>
       protectedResults.consumed(execution).some(({ result }) => result.tool.id === knowledgeSearch.tool.id &&
         result.tool.version === knowledgeSearch.tool.version && KnowledgeHitsDto.parse(result.value).hits.some(({ citation }) =>
@@ -571,6 +571,7 @@ async function buildState(
   const approvalRepository = new InMemoryApprovals((event, apply, committed) => identity.commitManagementEvent(event, null, null, apply,
     { timestamp: () => new Date(policies.now(options.clock.now().getTime())).toISOString(), committed }));
   const approvals: HumanApprovals = new HumanApprovals({
+    remainingDuration: e => executionRepository.remainingDuration(e),
     traceLost: lostBinding,
     onConsumptionReplay: (execution, row, receipt) => recordTrace(traces, execution, "historical-replay", { kind: "approval-replay",
       approvalId: row.id, invocationId: receipt.invocationId, attemptId: receipt.attemptId, revision: row.revision }),
@@ -616,7 +617,7 @@ async function buildState(
     audit, ids, clock: options.clock, now: time => policies.now(time), current: authorisationCurrent, generationCurrent, stamp: policyStamp, input: ToolPolicyInputDto });
   if (jira && (await jiraProjects("workspace-platform", jiraConnectorId)).length) await toolPolicies.save({organisationId:organisation.id,principalId:"user-daniel",requestId:"seed-jira-review"},
     "workspace-platform",jiraReviewPolicy,()=>true);
-  const management = new AgentManagementService({ authoringModel: createAuthoringModel(options.clock, compositionRepository, consume), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
+  const management = new AgentManagementService({ authoringModel: createAuthoringModel(host.clock, compositionRepository, consume, options.executionScheduler), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
     templateInput: TemplateConfigurationDto, templatePublication: TemplatePublicationDto, governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
     knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,
@@ -640,7 +641,7 @@ async function buildState(
       default: return undefined;
     }
   });
-  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals, clock, consume) ??
+  const executionHandler = options.executionHandler ?? options.executionHandlerFactory?.(compositionRepository, toolGateway, approvals, host.clock, consume, options.executionScheduler ?? systemExecutionScheduler) ??
     replay;
   const refreshContent = async (e: import("@agentcontext/domain/execution").ExecutionRecord) => {
     if (e.trigger) {
@@ -747,7 +748,7 @@ async function buildState(
     codecs: executionCodecs,
     agents,
     compositions: compositionRepository,
-    clock: options.clock,
+    clock: options.clock, elapsedClock: host.clock,
     scheduler: options.executionScheduler ?? systemExecutionScheduler,
     audit,
     cancellations,

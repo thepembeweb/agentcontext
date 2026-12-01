@@ -13,3 +13,5 @@ Create/update/delete affects subsequent reads across screens; permission denial 
 ## M5.10 Scenario Lab
 
 The versioned registry and generation-local control state live in the demo composition root. Owner mutations compare the current generation and control revision. Four fixed-clock fixtures supplement the existing host-tracking fixtures. Time advances use the existing trigger tick and execution pump. See the [catalogue, fault boundaries and replacement contract](../docs/milestone-5/m5.10-scenario-lab.md).
+
+Scenario time governs observations, schedules, connector grants and review lifetimes. Execution and invocation deadlines and worker leases use the observed host clock. Authentication uses that host clock independently of scenario replacement. A control acknowledgement is visible only with a current protected read of its generation and revision.

@@ -55,6 +55,7 @@ export interface ToolGatewayDependencies {
   readonly workspaces: WorkspaceDirectory;
   readonly results: ToolResultStore;
   readonly clock: Clock;
+  readonly elapsedClock?: Clock;
   readonly scheduler: ModelScheduler;
   readonly audit: AuditService;
   readonly codecs: { definition: Decoder<ToolDefinition>; args: Decoder<ModelJsonObject>; bounded: Decoder<ModelJson> };
@@ -90,7 +91,7 @@ export class ProtectedToolGateway implements ToolGateway {
     this.checkArguments(registration.input,args);
     if (!entry.accepts(args)) throw new ToolGatewayError("INVALID_ARGUMENTS");
     const request = entry.resource(args);
-    const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, context.access.timeAllowance().deadlineMs, context.signal);
+    const deadline = new ModelDeadline(this.deps.elapsedClock ?? this.deps.clock, this.deps.scheduler, context.access.timeAllowance().deadlineMs, context.signal);
     try {
       const allowed = await deadline.run(() => this.authority(execution, def, false, revision));
       const eligible = request.kind === "inventory" ? allowed.eligible() : [];
@@ -120,8 +121,8 @@ export class ProtectedToolGateway implements ToolGateway {
     return parsed.data;
   }
   private now(access: ExecutionGraphAccess) {
-    const { deadlineMs, remainingMs } = access.timeAllowance();
-    return deadlineMs - remainingMs;
+    access.check();
+    return this.deps.clock.now().getTime();
   }
   private async authority(e: ExecutionRecord, def: ToolDefinition, discovery: boolean, version: number, review = false) {
     const { workspaceId, organisationId, principalId } = e;
@@ -318,7 +319,7 @@ export class ProtectedToolGateway implements ToolGateway {
       const admission = () => context.access.checkAdmission(receipt, idempotencyKey, tool, resource, hash);
       const { firstAdmissionMs } = admission();
       const expires = Math.min(context.access.timeAllowance().deadlineMs, firstAdmissionMs + def.timeoutMs);
-      deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, expires, context.signal);
+      deadline = new ModelDeadline(this.deps.elapsedClock ?? this.deps.clock, this.deps.scheduler, expires, context.signal);
       const timer = deadline;
       const allowed = await timer.run(() => this.authority(e, def, false, revision));
       if (resource) allowed.resolve(resource);
@@ -336,7 +337,7 @@ export class ProtectedToolGateway implements ToolGateway {
       const verify = (boundary: PolicyAuditStage, publication?: typeof allowed) => {
         stage = boundary;
         decision = undefined;
-        const timerRemaining = timer.check();
+        timer.check();
         const { nowMs } = admission();
         const permitted = allowed.current(nowMs);
         const connector = "traceAuthority" in allowed && allowed.traceAuthority ? allowed.traceAuthority() : null;
@@ -349,8 +350,7 @@ export class ProtectedToolGateway implements ToolGateway {
         else if (!permitted) observe();
         if (!permitted) throw new ToolGatewayError("TOOL_PERMISSION");
         if (publication && !publication.current(nowMs)) throw new ToolGatewayError("RESULT_ACCESS");
-        const remaining = Math.min(timerRemaining, expires - nowMs);
-        if (remaining <= 0) throw new ToolGatewayError("TOOL_TIMEOUT");
+
         decision = policy(nowMs);
         const evaluated = decision;
         if (boundary === "issue") issueObservation = () => observe(evaluated);
@@ -362,7 +362,7 @@ export class ProtectedToolGateway implements ToolGateway {
           }
           if (boundary === "publication" && !evidenceCurrent?.(nowMs)) throw new ToolGatewayError("RESULT_ACCESS");
         } else this.enforce(decision);
-        return remaining;
+        return timer.check();
       };
       verify("preparation");
       const issue = internal ? () => internal.read(e, args, () => guardrail("knowledge-withheld")) : external && adapterRequest ?

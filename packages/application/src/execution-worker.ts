@@ -131,6 +131,7 @@ export class ExecutionWorker {
     agents: AgentReader;
     compositions: CompositionRepository;
     clock: Clock;
+    elapsedClock?: Clock;
     scheduler: ModelScheduler;
     audit: AuditService;
     cancellations: ExecutionCancellationRegistry;
@@ -234,7 +235,7 @@ export class ExecutionWorker {
     let stopDeadline: (() => void) | undefined;
     try {
       stopMonitor = monitorLease(lease, this.deps.leaseDurationMs, {
-        repository: this.deps.repository, clock: this.deps.clock, scheduler: this.deps.scheduler,
+        repository: this.deps.repository, clock: this.deps.elapsedClock ?? this.deps.clock, scheduler: this.deps.scheduler,
         onLoss: () => controller.abort(leaseLost)
       });
       const latest = await this.deps.repository.findById(execution.id);
@@ -243,7 +244,7 @@ export class ExecutionWorker {
       if (controller.signal.reason === leaseLost || !await this.deps.repository.isLeaseCurrent(lease)) return "recoverable";
       if (latest.cancellationRequestedAt !== null) controller.abort();
       if (controller.signal.aborted) return await this.finish(latest, "cancelled", { status: "cancelled" }, lease);
-      const remaining = this.remainingDuration(latest);
+      const remaining = this.deps.repository.remainingDuration(latest);
       if (remaining <= 0) return await this.finish(latest, "failed", executionFailure("EXECUTION_TIMEOUT"), lease);
       stopDeadline = this.deps.scheduler.schedule(remaining, () => controller.abort(deadlineElapsed));
 
@@ -348,11 +349,6 @@ export class ExecutionWorker {
       version.version === execution.compositionSnapshot.agentProfileVersion;
   }
 
-  private remainingDuration(execution: ExecutionRecord): number {
-    const startedAt = execution.startedAt === null ? Number.NaN : Date.parse(execution.startedAt);
-    const elapsed = this.deps.clock.now().getTime() - startedAt;
-    return Number.isFinite(elapsed) && elapsed >= 0 ? execution.effectiveLimits.maxDurationMs - elapsed : 0;
-  }
 
   private async runHandler(execution: ExecutionRecord, controller: AbortController, proof: AuthorisationWriteProof,
     lease: ExecutionLease, checkpoint: ExecutionCheckpoint | null): Promise<HandlerRace> {
@@ -364,7 +360,7 @@ export class ExecutionWorker {
         if (execution.simulationGeneration !== this.deps.simulationGeneration() || !this.deps.authorisationCurrent(proof)) {
           return { kind: "authorisation-revoked" };
         }
-        if (this.remainingDuration(execution) <= 0) return { kind: "timeout" };
+        if (this.deps.repository.remainingDuration(execution) <= 0) return { kind: "timeout" };
         if (!this.contentCurrent(execution)) return { kind: "result", result: { status: "failed", code: "TOOL_ACCESS_DENIED" } };
         const result = this.deps.codecs.handlerResult.safeParse(await this.deps.handler.execute({
           execution: structuredClone(execution), signal, lease: structuredClone(lease), checkpoint,
@@ -388,7 +384,7 @@ export class ExecutionWorker {
         }));
         return result.success ? { kind: "result", result: result.data } : { kind: "handler-failed" };
       });
-    if (handled?.kind === "result" && this.remainingDuration(execution) <= 0) return { kind: "timeout" };
+    if (handled?.kind === "result" && this.deps.repository.remainingDuration(execution) <= 0) return { kind: "timeout" };
     return handled ?? interruption(signal);
   }
 

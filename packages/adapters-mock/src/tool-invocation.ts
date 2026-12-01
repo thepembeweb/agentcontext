@@ -12,9 +12,9 @@ import type {
 
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 
-type Entry = { record: ToolInvocationRecord; resultRef: string | null; late: Map<string, ToolOutcomeEvidence> };
+type Entry = { firstAdmissionMs?: number; record: ToolInvocationRecord; resultRef: string | null; late: Map<string, ToolOutcomeEvidence> };
 type Accounting = { entries: Map<string, Entry>; attempts: number; retries: number };
-type Advance = { execution: ExecutionRecord; time: number } | { status: ToolInvocationRejection };
+type Advance = { execution: ExecutionRecord; time: number; elapsedAt: number } | { status: ToolInvocationRejection };
 type Abandonment = { record: ToolInvocationRecord } | { status: "invalid_transition" | "revision_exhausted" };
 
 function abandonRunning(record: ToolInvocationRecord, at: string): Abandonment {
@@ -93,7 +93,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
         JSON.stringify(toolResourceMembersKey(entry.record.resource)) !== JSON.stringify(toolResourceMembersKey(resource)) ||
         entry.record.idempotencyKey !== operationKey || !sameFence(authority.fence, receipt.fence) || !sameReceipt(attempt, receipt)) return null;
     if (entry.record.argumentsHash !== hash) throw new ToolGatewayError("ARGUMENT_HASH");
-    return Date.parse(entry.record.attempts[0]!.admittedAt);
+    return entry.firstAdmissionMs ?? null;
   }
 
   canReadResult(scope: CheckpointScope, invocationId: string, resultRef: string, result?: import("@agentcontext/ports/execution").ProtectedToolResult): boolean {
@@ -196,6 +196,7 @@ export class InMemoryToolInvocationRepository implements ToolInvocationRepositor
     const receipt = { invocationId, attemptId: `${invocationId}:a${ordinal}`, ordinal, fence: copyFence(authority.fence) };
     const checked = this.deps.advance(authority);
     if ("status" in checked) return checked;
+    entry.firstAdmissionMs ??= checked.elapsedAt;
     const at = new Date(checked.time).toISOString();
     entry.record = {
       ...record, revision, status: "running", updatedAt: at,

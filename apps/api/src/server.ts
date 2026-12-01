@@ -23,7 +23,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         clock, hasher: demoHasher, tokens: demoTokens,
         ...(options.jiraFaults && { jiraFaults: options.jiraFaults }),
         ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
-        executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals, operationalClock, consume) => simulatedGraphHandler(operationalClock, catalog, tools, undefined, approvals, undefined, consume)),
+        executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals, elapsedClock, consume, scheduler) => simulatedGraphHandler(elapsedClock, catalog, tools, scheduler, approvals, undefined, consume)),
         refineryWorkflow: (transition) => runRefineryGraph(transition, (record) => record.session.status === "awaiting-answer"),
         ...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
         ...(identities ? { identities } : {})

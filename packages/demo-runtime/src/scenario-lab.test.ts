@@ -4,9 +4,32 @@ import { createScriptedModelGateway, demoModelScenario } from "./model-gateway";
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, validateScenarioRegistry } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
+import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
 import type { FaultName } from "@agentcontext/contracts";
 
 const clock = {now:()=>new Date("2026-01-15T12:00:00.000Z")};
+it("uses the elapsed Model Gateway watchdog for a delayed scripted response with retries available", async () => {
+  vi.useFakeTimers();
+  const elapsed = {now:() => new Date()}, operational = new OperationalClock(elapsed, clock.now().toISOString());
+  const {request, assignment} = demoModelScenario("timeout","fixed-execution","turn-1");
+  const invoke = vi.spyOn(ScriptedModelAdapter.prototype,"invoke");
+  try {
+    const pending = createScriptedModelGateway({clock:elapsed,assignments:[assignment]}).invoke(request,
+      {policy:{maxRetries:1},remaining:{}});
+    await vi.advanceTimersByTimeAsync(49);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const signal = invoke.mock.calls[0]![1].signal;
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({outcome:{kind:"failure",code:"timeout"},usageComplete:false,
+      metadata:{latencyMs:50},attempts:[{attempt:1,errorCode:"timeout",latencyMs:50}]});
+    expect(signal.aborted).toBe(true);
+    expect(operational.now()).toEqual(clock.now());
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { invoke.mockRestore(); vi.useRealTimers(); }
+});
 it("rejects incomplete, duplicate and dangling fixture references",()=>{
   expect(()=>validateScenarioRegistry(demoScenarios.slice(1))).toThrow();
   expect(()=>validateScenarioRegistry([...demoScenarios,demoScenarios[0]])).toThrow();

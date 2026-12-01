@@ -83,6 +83,8 @@ export type ExecutionBudgetMutation =
   | "authorisation_denied" | "stale_authorisation" | "revision_exhausted" | "stale_lease";
 
 export interface ExecutionLeaseRepository {
+  /** Elapsed budget remaining since the first successful claim, including recovery and suspension. */
+  remainingDuration(execution: ExecutionRecord): number;
   acquireLease(scope: ExecutionScope, workerId: string, durationMs: number, authorise: ExecutionWriteGuard):
     Promise<{ readonly status: "acquired"; readonly lease: ExecutionLease } |
       { readonly status: "busy" | "unavailable" | "stale_authorisation" | "fence_exhausted" }>;

@@ -12,6 +12,7 @@ import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
 import { KnowledgeResponseDto, LambdaFindingsDto, LambdaMetricsInputDto, SyntheticMetricsOutputDto } from "@agentcontext/contracts/model-gateway-fixtures";
 import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } from "@agentcontext/domain";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
+import { systemExecutionScheduler } from "./execution-runtime";
 import { lambdaToolSchema } from "./lambda-tools";
 import { compositionSeed } from "./agent-composition";
 
@@ -47,13 +48,6 @@ export function createDemoModelCatalog(): InMemoryCompositionRepository {
   return new InMemoryCompositionRepository(compositionSeed);
 }
 
-const systemScheduler: ModelScheduler = {
-  schedule(delayMs, callback) {
-    const timer = setTimeout(callback, delayMs);
-    return () => clearTimeout(timer);
-  }
-};
-
 /** Standalone demo composition root. Every scripted call must be explicitly assigned. */
 export function createScriptedModelGateway(options: {
   clock: Clock; scheduler?: ModelScheduler; catalog?: Pick<CompositionDefinitions, "findModelCapabilities" | "findTool">;
@@ -61,7 +55,7 @@ export function createScriptedModelGateway(options: {
   assignments: readonly ScriptedModelAssignment[];
   decide?: (request: import("@agentcontext/domain").ProviderModelRequest) => ProviderModelOutcome;
 }): ModelGateway {
-  const scheduler = options.scheduler ?? systemScheduler;
+  const scheduler = options.scheduler ?? systemExecutionScheduler;
   const adapter = new ScriptedModelAdapter(options.assignments, scheduler, options.decide);
   const consume = options.consume;
   return new DefaultModelGateway({
