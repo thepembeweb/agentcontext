@@ -13,6 +13,7 @@ response against the schema registered for its actual status.
 | Logout | 204 |
 | List and retrieve agents | 200 |
 | Agent catalog, knowledge options, profile detail, validation, immutable profile/skill publication, lifecycle and personal selection | 200 |
+| Exact template discovery, version inspection, validation and template-based profile publication | 200 |
 | Create agent | 201 |
 | Start a Lambda investigation and retrieve its protected report | 202, 200 |
 | Reset demo | 204 |

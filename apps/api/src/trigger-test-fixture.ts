@@ -1,18 +1,18 @@
 import { expect, vi } from "vitest";
 import { createDemoRuntime, VirtualClock } from "@agentcontext/demo-runtime";
-import { awsAccessProfile, type TriggerSchedule } from "@agentcontext/domain";
+import { awsAccessProfile, type TemplateRegistry, type TriggerSchedule } from "@agentcontext/domain";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { investigator, owner, workspace } from "./graph-test-fixture";
 import { simulatedGraphHandler } from "./simulated-graph";
 
 export const current = () => true;
-async function triggerPlatform() {
+export async function triggerPlatform(templates?: TemplateRegistry) {
   const clock = new VirtualClock(new Date(Date.UTC(2026, 0, 1)));
   const hasher = { hash: async (s: string) => s, verify: async (s: string, h: string) => s === h };
   const provider = new SyntheticLambdaData();
   const barrier = vi.fn(async (_stage: string) => {});
   const configuration = vi.spyOn(provider, "configuration");
-  const runtime = await createDemoRuntime({ clock, hasher, syntheticLambdaData: provider, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
+  const runtime = await createDemoRuntime({ clock, hasher, ...(templates && { templates }), syntheticLambdaData: provider, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
     executionHandlerFactory: (catalog, tools, approvals) => simulatedGraphHandler(clock, catalog, tools, undefined, approvals, barrier) });
   await runtime.load("lambda-investigation");
   return { runtime, clock, provider, barrier, configuration };

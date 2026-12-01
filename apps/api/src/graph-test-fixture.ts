@@ -24,6 +24,7 @@ export function latch() {
 }
 
 export async function fixture(options: {
+  templates?: import("@agentcontext/domain").TemplateRegistry;
   beforeTraceAppend?: import("@agentcontext/demo-runtime").DemoRuntimeOptions["beforeTraceAppend"];
   approvals?: boolean;
   jira?: boolean;
@@ -62,6 +63,7 @@ export async function fixture(options: {
   } };
   const adapter = new SyntheticMetricsAdapter();
   const runtime = await createDemoRuntime({
+    ...(options.templates && { templates: options.templates }),
     syntheticMetricsAdapter: adapter,
     ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
     ...(options.jiraFaults && {jiraFaults:options.jiraFaults}),

@@ -1,22 +1,48 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { Handler, TransportDependencies } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import type { Handler, TransportDependencies, TransportRequest } from "../index";
+import { actor, executionMutationActor, invalid, parseBody } from "../validation";
 
 export function managementOperations(deps: Pick<TransportDependencies, "managementContext">) {
+  async function observe(request: TransportRequest) {
+    const { service, authentication } = await deps.managementContext();
+    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
+    return { service, current, caller: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+  }
+  const protectedRead = (result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) =>
+    ({ status: 200, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current });
   return {
-    getAgentCatalog: async (request) => {
+    listAgentTemplates: async request => {
+      const { service, caller, current } = await observe(request);
+      const params = apiContract.listAgentTemplates.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return protectedRead(await service.templates(caller, params.data.id, current), current);
+    },
+    getAgentTemplateVersion: async request => {
+      const { service, caller, current } = await observe(request);
+      const params = apiContract.getAgentTemplateVersion.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      const { id, templateId, version } = params.data;
+      return protectedRead(await service.templateVersion(caller, id, { id: templateId, version: Number(version) }, current), current);
+    },
+    validateAgentTemplate: async request => {
       const { service, authentication } = await deps.managementContext();
-      const user = await actor(request, authentication, false);
+      const { actor: user, current } = await executionMutationActor(request, authentication);
+      const route = apiContract.validateAgentTemplate, params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      const result = await service.validateTemplate(user, params.data.id, body.data, current);
+      return protectedRead(result, current);
+    },
+    getAgentCatalog: async (request) => {
+      const { service, caller, current } = await observe(request);
       const params = apiContract.getAgentCatalog.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
-      return { status: 200, body: { data: await service.catalog(user, params.data.id) } };
+      return protectedRead(await service.catalogRead(caller, params.data.id), current);
     },
     getBindingOptions: async (request) => {
-      const { service, authentication } = await deps.managementContext();
-      const user = await actor(request, authentication, false);
+      const { service, caller, current } = await observe(request);
       const params = apiContract.getBindingOptions.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
-      return { status: 200, body: { data: await service.bindings(user, params.data.id) } };
+      return protectedRead(await service.bindingRead(caller, params.data.id), current);
     },
     getProfileConfiguration: async (request) => {
       const { service, authentication } = await deps.managementContext();
@@ -36,12 +62,12 @@ export function managementOperations(deps: Pick<TransportDependencies, "manageme
     },
     publishAgentProfile: async (request) => {
       const { service, authentication } = await deps.managementContext();
-      const user = await actor(request, authentication, true);
+      const { actor: user, current } = await executionMutationActor(request, authentication);
       const params = apiContract.publishAgentProfile.pathParams.safeParse(request.params);
       if (!params.success) return invalid();
       const body = apiContract.publishAgentProfile.body.safeParse(parseBody(request.body));
       if (!body.success) return invalid();
-      return { status: 200, body: { data: await service.publish(user, params.data.id, body.data) } };
+      return { status: 200, sessionCurrent: current, body: { data: await service.publish(user, params.data.id, body.data, current) } };
     },
     changeAgentLifecycle: async (request) => {
       const { service, authentication } = await deps.managementContext();
@@ -71,6 +97,7 @@ export function managementOperations(deps: Pick<TransportDependencies, "manageme
       return { status: 200, body: { data: await service.select(user, params.data.id, params.data.agentId, body.data) } };
     }
   } satisfies Record<
+    | "listAgentTemplates" | "getAgentTemplateVersion" | "validateAgentTemplate"
     | "getAgentCatalog"
     | "getBindingOptions"
     | "getProfileConfiguration"

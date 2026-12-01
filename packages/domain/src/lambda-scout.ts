@@ -27,6 +27,11 @@ export function validLambdaMonitoring(m: LambdaMonitoring) {
     Number.isInteger(points) && points <= maxLambdaDatapoints;
 }
 
+export function compatibleMonitoringPolicy(p: import("./scout").ScoutPolicy, m: LambdaMonitoring) {
+  return p.metric === m.signal && p.unit === lambdaSignal(m.signal).unit &&
+    p.lookbackMinutes === m.lookbackMinutes && p.minSamples <= m.lookbackMinutes * 60 / m.periodSeconds;
+}
+
 export function isScoutInvestigation(e: Pick<import("./execution").ExecutionRecord, "id" | "trigger">) {
   return !!e.trigger && /^insights-[a-f0-9]{64}$/u.test(e.id);
 }

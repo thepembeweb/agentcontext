@@ -388,13 +388,28 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorsResponse.parse(response.body).data;
   }
+  async listAgentTemplates(id: string, signal?: AbortSignal) {
+    const r = await this.client.listAgentTemplates({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return apiContract.listAgentTemplates.responses[200].parse(r.body).data;
+  }
+  async getAgentTemplateVersion(id: string, templateId: string, version: number, signal?: AbortSignal) {
+    const r = await this.client.getAgentTemplateVersion({ params: { id, templateId, version: String(version) }, ...(signal && { fetchOptions: { signal } }) });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return apiContract.getAgentTemplateVersion.responses[200].parse(r.body).data;
+  }
+  async validateAgentTemplate(id: string, body: z.infer<typeof apiContract.validateAgentTemplate.body>, signal?: AbortSignal) {
+    const r = await this.client.validateAgentTemplate({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (r.status !== 200) throw new AgentContextApiError(ApiError.parse(r.body));
+    return apiContract.validateAgentTemplate.responses[200].parse(r.body).data;
+  }
   async getAgentCatalog(id: string, signal?: AbortSignal) {
     const response = await this.client.getAgentCatalog({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
-  async getBindingOptions(id: string) {
-    const response = await this.client.getBindingOptions({ params: { id } });
+  async getBindingOptions(id: string, signal?: AbortSignal) {
+    const response = await this.client.getBindingOptions({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

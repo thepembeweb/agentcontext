@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { TemplateLibrary } from "./template-library";
 import { ProfileEditor, Readiness, keyOf, type Catalog, type Detail } from "./profile-editor";
 import { ErrorMessage } from "./ui";
 
@@ -23,6 +24,7 @@ export default function ManagementPages({
   page,
   profileId,
   execute,
+  openScouts,
   back
 }: {
   client: AgentContextApiClient;
@@ -30,6 +32,7 @@ export default function ManagementPages({
   page: string;
   profileId?: string;
   execute?:(id:string)=>void;
+  openScouts?: () => void;
   back?: () => void;
 }) {
   const ws = workspace?.id ?? "",
@@ -287,6 +290,7 @@ export default function ManagementPages({
                   <p>
                     {keyOf(v.configuration.archetype)} · {v.configuration.skills.map(keyOf).join(", ")}
                   </p>
+                  {v.sourceTemplate && <p>Source template · {keyOf(v.sourceTemplate)}</p>}
                   <p>{v.configuration.tools.map((b) => keyOf(b.tool)).join(" · ")}</p>
                   <p>
                     Changed fields ·{" "}
@@ -370,37 +374,11 @@ export default function ManagementPages({
           <p>Choose a versioned agent type for {workspace.name}.</p>
         </div>
       </div>
-      <h3>Available to configure</h3>
-      <div className="panel-grid">
-        {data.archetypes
-          .filter((e) => e.template)
-          .map((e) => (
-            <article className="card" key={keyOf(e.definition)}>
-              <h3>{e.template!.name}</h3>
-              <p>{e.definition.description}</p>
-              <p>
-                {keyOf(e.definition)} · {keyOf(e.definition.graph)}
-              </p>
-              <p>{e.definition.supportedCapabilities.join(" · ")}</p>
-              <p>Required tools · {e.template!.requiredTools.map(keyOf).join(", ")}</p>
-              <p>
-                {e.definition.category === "knowledge"
-                  ? "Requires an authorised knowledge scope."
-                  : "Requires a verified AWS resource. Knowledge and logs are optional."}
-              </p>
-              {data.mayCreate && (
-                <button
-                  onClick={() => {
-                    setSuccess("");
-                    setEdit({ entry: e });
-                  }}
-                >
-                  Configure {e.template!.name}
-                </button>
-              )}
-            </article>
-          ))}
-      </div>
+      <TemplateLibrary client={client} ws={ws} catalog={data} openScouts={openScouts}
+        onDone={id => { setSelected(id); setSuccess("Profile version saved."); }} />
+      {data.archetypes.filter(e => e.definition.category === "workflow" && e.template).map(entry =>
+        <article className="card" key={keyOf(entry.definition)}><h3>{entry.template!.name}</h3><p>{entry.definition.description}</p>
+          {data.mayCreate && <button onClick={() => setEdit({ entry })}>Configure {entry.template!.name}</button>}</article>)}
       <h3>Other definitions</h3>
       <div className="table-wrap">
         <table>
@@ -413,7 +391,7 @@ export default function ManagementPages({
           </thead>
           <tbody>
             {data.archetypes
-              .filter((e) => !e.template)
+              .filter((e) => !e.template && !(e.definition.id === "scout" && e.definition.version === 2))
               .map((e) => (
                 <tr key={keyOf(e.definition)}>
                   <td>
