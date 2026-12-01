@@ -10,6 +10,8 @@ The versioned Lambda Insights simulation, evidence rules and protected report pr
 ## Versioned system templates
 The workspace catalog resolves an exact system template to its pinned archetype, readable tools and shared skills. The template library validates typed inputs against current connector, knowledge and skill authority. Profile publication resolves those inputs again and records the source pin on the immutable version. Lambda Scout previews a consent-backed trigger configuration. Scheduling, policy activation and investigation handoff remain explicit Scout operations. [Template library and builder handoff](../docs/milestone-5/m5.06-agent-template-library.md)
 
+The guided builder uses those same descriptors and services. An interactive test submits the saved profile version as an admission precondition and opens the existing run inspector. [No-Code Agent Builder](../docs/milestone-5/m5.07-no-code-agent-builder.md)
+
 ## Triggers and artifacts
 Scheduled, one-time and webhook trigger contracts; simulated scheduler and explicit webhook test input. Production trigger identity, deduplication and authentication required. Artifacts immutable versions with provenance and ACL; report/chart first, sharing/password/custom domain/slides/analytics later. No executable untrusted HTML. Execution trace is actual graph events, not fabricated history. Model reasoning quality separately evaluated with live models later.
 ## Acceptance

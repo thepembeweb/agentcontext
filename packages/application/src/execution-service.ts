@@ -90,7 +90,7 @@ interface ExecutionServiceDependencies {
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
-    readonly create: ExecutionDecoder<{ agentProfileId: string; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
+    readonly create: ExecutionDecoder<{ agentProfileId: string; expectedProfileVersionId?: string | undefined; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
     readonly checkpointNamespace: ExecutionDecoder<string>;
     readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
@@ -179,7 +179,11 @@ export class ExecutionService {
       throw error;
     }
     const admissionDecision = parsed.decision;
-    const { agentProfileId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
+    const { agentProfileId, expectedProfileVersionId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
+    const checkVersion = (snapshot: ExecutionRecord["compositionSnapshot"]) => {
+      if (expectedProfileVersionId && snapshot.agentProfileVersionId !== expectedProfileVersionId)
+        throw new ExecutionConflictError("The profile version changed. Review the current profile before starting a run.");
+    };
     const simulationGeneration = this.deps.simulationGeneration();
     if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
       throw new Error("Invalid simulated runtime generation");
@@ -197,6 +201,7 @@ export class ExecutionService {
         if(row.agentProfileId!==agentProfileId || kind!==(jiraTask ? "jiraTask" : investigation ? "investigation" : "knowledgeQuestion")) throw new ExecutionConflictError("Execution start key is already in use");
         if(!(await this.contentGuard(actor,row))()) throw new ExecutionNotFoundError();
         this.validSession(session);
+        checkVersion(row.compositionSnapshot);
         if(row.status==="queued") await this.publish(row);
         return row;
       }
@@ -222,6 +227,7 @@ export class ExecutionService {
     }
     if (background && (jiraTask || (!investigation && !background.monitoring) || idempotencyKey || !background.current() ||
         JSON.stringify(compositionSnapshot) !== JSON.stringify(background.version.composition))) throw new ExecutionProfileUnavailableError();
+    checkVersion(compositionSnapshot);
     const connectorCurrent = background?.current ?? await this.deps.connectorGovernance.bindings(actor, workspaceId, compositionSnapshot.connectorBindings);
     if (!connectorCurrent()) throw new ExecutionProfileUnavailableError();
     const kind = this.deps.protectedInputKind?.(compositionSnapshot);
@@ -275,6 +281,7 @@ export class ExecutionService {
     if (typeof created === "object") {
       const existing = this.readRecord(created.existing);
       if (existing.agentProfileId !== agentProfileId || this.deps.protectedInputKind?.(existing.compositionSnapshot) !== kind) throw new ExecutionConflictError("Execution start key is already in use");
+      checkVersion(existing.compositionSnapshot);
       if (existing.status === "queued") await this.publish(existing);
       return existing;
     }

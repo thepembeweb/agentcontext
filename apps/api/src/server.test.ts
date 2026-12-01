@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthenticationService, ConnectorGovernance } from "@agentcontext/application";
+import { AuthenticationService, ConnectorGovernance, PlatformConflictError } from "@agentcontext/application";
 import { InMemoryToolPolicies } from "@agentcontext/adapters-mock";
 import { InMemoryExecutionRepository } from "@agentcontext/adapters-mock/execution";
 import { setupServer } from "msw/node";
@@ -402,6 +402,23 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(history.versions).toHaveLength(1);
       expect(history.versions[0]).toMatchObject({sourceTemplate:template, configuration:validated.profile!.composition});
       expect(history.versions[0]?.configuration).not.toHaveProperty("sourceTemplate");
+      const publish = (name: string) => ({...user, body:JSON.stringify({fromTemplate:{...q,inputs:{...inputs,name}},
+        profileId:null,expectedVersionId:null,expectedRevision:0})});
+      expect(await check("publishAgentProfile",409,publish(inputs.name))).toMatchObject({details:{publicationOutcome:"rejected"}});
+      const before = apiContract.listAgents.responses[200].parse(await check("listAgents",200,user)).data;
+      // The write has returned successfully when transport validates the outgoing receipt.
+      const receipt = vi.spyOn(apiContract.publishAgentProfile.responses[200],"parse").mockImplementationOnce(() => {
+        throw new PlatformConflictError("Receipt unavailable");
+      });
+      try {
+        const error = ApiError.parse(await check("publishAgentProfile",409,publish("Lost publication receipt")));
+        expect(error.details).toBeUndefined();
+      } finally { receipt.mockRestore(); }
+      const after = apiContract.listAgents.responses[200].parse(await check("listAgents",200,user)).data;
+      const added = after.filter(a => !before.some(b => b.id === a.id));
+      expect(added).toHaveLength(1);
+      const committed = apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,{...user,agentId:added[0]!.id})).data;
+      expect(committed.versions).toHaveLength(1);
     });
 
     it("publishes and inspects immutable management resources through authenticated canonical operations", async () => {
@@ -530,17 +547,19 @@ for (const mode of ["mock", "simulated"] as const) {
       const member=await login("daniel"),other=await login("alex");
       const question=kind==="investigation"?"Why has checkout Lambda duration increased?":"Which service handles checkout order processing?";
       const input={agentProfileId:kind==="investigation"?"agent-lambda-investigator":"agent-knowledge-assistant",idempotencyKey:"first-ui", [kind]:{question}};
-      const body=JSON.stringify(input);
+      const body=JSON.stringify({...input,expectedProfileVersionId:input.agentProfileId + "-v2"});
       const priorRuns = await check("listAgentRuns",200,member);
       for (const rejected of ["界".repeat(801), "AC_CANARY_HTTP_INPUT", " ".repeat(4096) + question]) {
         const reply = await check("startAgentRun",400,{...member,body:JSON.stringify({...input,[kind]:{question:rejected}})});
         expect(JSON.stringify(reply)).not.toContain(rejected);
       }
+      await check("startAgentRun",409,{...member,body:JSON.stringify({...input,expectedProfileVersionId:"unreviewed-version"})});
       expect(await check("listAgentRuns",200,member)).toEqual(priorRuns);
       await check("startAgentRun",403,{cookie:member.cookie,body});
       const run=apiContract.startAgentRun.responses[202].parse(await check("startAgentRun",202,{...member,body})).data;
       expect(run.status).toBe("queued");
       const own={...member,executionId:run.id};
+      await check("startAgentRun",409,{...member,body:JSON.stringify({...input,expectedProfileVersionId:"wrong-replay-version"})});
       expect(await check("getRunQuestion",200,own)).toEqual({data:{question}});
       expect(await check("startAgentRun",202,{...member,body})).toMatchObject({data:{id:run.id}});
       await check("startAgentRun",409,{...member,body:JSON.stringify({...input,[kind]:{question:"Different input"}})});

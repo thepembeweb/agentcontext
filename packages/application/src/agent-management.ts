@@ -602,7 +602,12 @@ export class AgentManagementService {
       } }),
       outcome: "success"
     });
-    if (!(await this.d.repo.commitManagement({ change, audit, current: a.current }))) throw conflict();
+    const committed = await this.d.repo.commitManagement({ change, audit, current: a.current }).catch((cause: unknown) => {
+      // Only a negative transaction receipt proves rejection. A thrown write may have committed.
+      if (change.kind === "profile" && change.version) throw new Error("Profile publication outcome unavailable", { cause });
+      throw cause;
+    });
+    if (!committed) throw conflict();
   }
   async publish(actor: RequestActor, ws: string, input: unknown, session = () => true) {
     const { a, p, agent, previous, readiness, sourceTemplate } = await this.prepare(actor, ws, input, session);

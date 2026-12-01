@@ -142,6 +142,7 @@ function validate(operation: Operation, response: TransportResponse): TransportR
 }
 
 export async function executeOperation(operation: Operation, request: TransportRequest, deps: TransportDependencies): Promise<TransportResponse> {
+  let operationReturned = false;
   try {
     if (request.bodyTooLarge || (request.body !== undefined && !fitsUtf8(request.body, MAX_BODY_BYTES))) {
       throw new RequestError(413, "PAYLOAD_TOO_LARGE", "Request body is too large");
@@ -174,7 +175,9 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
       ...refineryOperations(deps.refinery, deps.authentication, deps.runRefinery)
     } satisfies Record<Operation, Handler>;
-    return validate(operation, discloseResponse(await operations[operation](request), request.requestId));
+    const response = await operations[operation](request);
+    operationReturned = true;
+    return validate(operation, discloseResponse(response, request.requestId));
   } catch (caught) {
     let status: number;
     let code: ApiErrorType["code"];
@@ -202,6 +205,8 @@ export async function executeOperation(operation: Operation, request: TransportR
       console.error("Unexpected transport error", request.requestId, caught);
       status = 500; code = "INTERNAL"; message = "Unexpected server error";
     }
-    return validate(operation, { status, body: ApiError.parse({ code, message, requestId: request.requestId }) });
+    const rejected = operation === "publishAgentProfile" && !operationReturned && status < 500;
+    return validate(operation, { status, body: ApiError.parse({ code, message, requestId: request.requestId,
+      ...(rejected && { details: { publicationOutcome: "rejected" } }) }) });
   }
 }
