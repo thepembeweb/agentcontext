@@ -5,7 +5,10 @@ import { request } from "./trigger-journeys";
 
 const lab = (page:Page) => navigate(page,"Demo environment");
 async function capture(page:Page, name:string) {
-  if (process.env.AGENTCONTEXT_LAB_EVIDENCE === "1") await page.screenshot({path:"../../docs/screenshots/m5.10-"+name+".png",fullPage:true});
+  if (process.env.AGENTCONTEXT_LAB_EVIDENCE !== "1") return;
+  const path = "../../docs/screenshots/m5.10-" + name + ".png";
+  if (name === "reset-confirmation") await page.getByRole("dialog").screenshot({path});
+  else await page.screenshot({path,fullPage:true});
 }
 async function replace(page:Page,id?:string) {
   if (id) await page.getByRole("combobox",{name:"Scenario",exact:true}).selectOption(id);

@@ -25,6 +25,8 @@ it("serialises competing controls and reconciles a lost clock acknowledgement fr
   expect(outcomes.filter(o=>o.status==="fulfilled")).toHaveLength(1);
   expect(Date.parse(runtime.inspect().now)-Date.parse(first.now)).toBe(300000);
   await expect(change(cmd)).rejects.toThrow("changed");
+  const audit = await runtime.state.identity.audit.listByOrganisation(owner.organisationId);
+  expect(audit).toEqual(expect.arrayContaining([expect.objectContaining({action:"demo:advance",outcome:"denied",metadata:expect.objectContaining({reasonCode:"STALE_CONTROL"})})]));
   await expect(runtime.manage({...owner,principalId:"user-daniel"},allowed,{...pin(),operation:"clear-all"})).rejects.toThrow();
   expect(runtime.inspect().activeFaults).toEqual(first.activeFaults);
   const competing = {...pin(),operation:"reset" as const};

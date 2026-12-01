@@ -1,4 +1,5 @@
-import { expect,it } from "vitest";
+import { expect,it,vi } from "vitest";
+import { ExecutionPump } from "./execution-pump";
 import { createScriptedModelGateway, demoModelScenario } from "./model-gateway";
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, validateScenarioRegistry } from "./scenario-manifests";
@@ -23,6 +24,21 @@ it("never rolls operational time back, limits advances and fails closed on inval
   expect(()=>ticking.advance(86400001)).toThrow();
   ticking.advance(60000); expect(ticking.now().getTime()).toBe(high+60000);
   time = NaN; expect(ticking.now().getTime()).toBeNaN();
+  expect(() => ticking.advance(1)).toThrow();
+  time = clock.now().getTime(); expect(ticking.now().getTime()).toBeGreaterThanOrEqual(high + 60000);
+});
+it("wakes due work immediately when operational time overtakes a pending host timer",async () => {
+  vi.useFakeTimers();
+  let operational = 0;
+  const tick = vi.fn(async () => null);
+  const pump = new ExecutionPump(() => 0, async () => {}, () => {}, tick, () => operational);
+  try {
+    pump.wake(900000);
+    operational += 900000;
+    pump.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tick).toHaveBeenCalledOnce();
+  } finally { await pump.stop(); vi.useRealTimers(); }
 });
 it.each([
   ["model-timeout","failure","timeout"],["model-unavailable","failure","provider_unavailable"],

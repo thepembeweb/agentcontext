@@ -969,11 +969,13 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
     // Cancellation and timer retirement happen before stopWorker's first await.
     retired.discard();
   }
-  async function record(target: DemoRuntimeState, actor: RequestActor, operation: string, id = scenario) {
+  let auditSequence = 0;
+  async function record(target: DemoRuntimeState, actor: RequestActor, operation: string, id = scenario,
+    reason?: "STALE_CONTROL" | "INVALID_CONTROL") {
     await target.identity.audit.append(AuditEventDto.parse({
-      id: "demo-control-" + target.simulationGeneration + "-" + target.controls.snapshot().revision, organisationId:actor.organisationId, workspaceId:null, actorId:actor.principalId,
-      action:"demo:" + operation, resourceType:"scenario", resourceId:id, outcome:"success", requestId:actor.requestId,
-      timestamp:target.clock.now().toISOString(), metadata:{generation:target.simulationGeneration,revision:target.controls.snapshot().revision}
+      id: "demo-control-" + target.simulationGeneration + "-" + ++auditSequence, organisationId:actor.organisationId, workspaceId:null, actorId:actor.principalId,
+      action:"demo:" + operation, resourceType:"scenario", resourceId:id, outcome:reason ? "denied" : "success", requestId:actor.requestId,
+      timestamp:target.clock.now().toISOString(), metadata:{generation:target.simulationGeneration,revision:target.controls.controlRevision,...(reason && {reasonCode: reason})}
     }));
   }
   async function authority(actor: RequestActor, session: () => boolean) {
@@ -1092,7 +1094,16 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
     runIngestion,
     runRefinery,
     authority, inspect, controlRevision,
-    manage: (...args: Parameters<typeof manage>) => run(() => manage(...args)),
+    manage: (actor: RequestActor, session: () => boolean, input: Parameters<typeof manage>[2]) => run(async () => {
+      try {
+        return await manage(actor, session, input);
+      } catch (error) {
+        const reason = error instanceof PlatformConflictError ? "STALE_CONTROL"
+          : error instanceof PlatformInvalidInputError ? "INVALID_CONTROL" : undefined;
+        if (reason && session()) await record(state, actor, input.operation, scenario, reason);
+        throw error;
+      }
+    }),
     load: (next: DemoScenarioIdType) => run(() => replace(next)),
     async reset(): Promise<void> {
       await run(() => replace(scenario));

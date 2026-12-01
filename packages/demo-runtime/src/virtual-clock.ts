@@ -17,11 +17,16 @@ export class OperationalClock implements Clock {
     return new Date(this.latest);
   }
   advance(ms: number) {
-    const next = this.now().getTime() + ms;
-    if (!Number.isSafeInteger(ms) || ms < 1 || ms > maximumAdvanceMs || !Number.isFinite(new Date(next).getTime()))
-      throw new RangeError("Invalid simulation advance");
-    if (this.manual) this.manual.advance(ms);
-    else this.offset = next - this.source.now().getTime();
+    if (!Number.isSafeInteger(ms) || ms < 1 || ms > maximumAdvanceMs) throw new RangeError("Invalid simulation advance");
+    if (this.manual) {
+      this.manual.advance(ms);
+      return;
+    }
+    const sample = this.source.now().getTime();
+    const next = Math.max(this.latest, sample + this.offset) + ms;
+    if (!Number.isFinite(new Date(next).getTime())) throw new RangeError("Invalid simulation clock");
+    this.offset = next - sample;
+    this.latest = next;
   }
 }
 

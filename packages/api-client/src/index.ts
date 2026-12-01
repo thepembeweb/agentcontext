@@ -66,7 +66,7 @@ export class AgentContextApiClient {
       const parsed = schema.parse(data);
       if (signal.aborted) throw new DOMException("Session changed", "AbortError");
       const changesSession = route.path === apiContract.login.path || route.path === apiContract.logout.path ||
-        route.path === apiContract.changePassword.path || route.path === apiContract.resetDemo.path || route.path === apiContract.loadDemoScenario.path;
+        route.path === apiContract.changePassword.path;
       if (!changesSession && csrf !== sessionMarker()) invalidate();
       if (response.status === 200 && (route.path === apiContract.currentUser.path ||
           route.path === apiContract.login.path || route.path === apiContract.changePassword.path)) {

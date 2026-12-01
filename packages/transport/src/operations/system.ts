@@ -3,6 +3,14 @@ import { PlatformNotFoundError } from "@agentcontext/application";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
 
+function scenarioId(request: TransportRequest) {
+  const params = apiContract.loadDemoScenario.pathParams.safeParse(request.params);
+  if (!params.success) return invalid();
+  const id = DemoScenarioId.safeParse(params.data.id);
+  if (!id.success) throw new PlatformNotFoundError("Demo scenario not found");
+  return id.data;
+}
+
 export function systemOperations(deps: TransportDependencies) {
   async function mutationContext(request: TransportRequest) {
     const { actor, current } = await executionMutationActor(request, await deps.authentication());
@@ -13,18 +21,12 @@ export function systemOperations(deps: TransportDependencies) {
 
   async function replace(request: TransportRequest, operation: "load" | "reset") {
     const { actor, current, lab } = await mutationContext(request);
+    const command = operation === "load" ? { operation, id: scenarioId(request) } as const : { operation } as const;
     const pin = apiContract.resetDemo.body.safeParse(parseBody(request.body));
     if (!pin.success) return invalid();
-    if (operation === "load") {
-      const params = apiContract.loadDemoScenario.pathParams.safeParse(request.params);
-      if (!params.success) return invalid();
-      const id = DemoScenarioId.safeParse(params.data.id);
-      if (!id.success) throw new PlatformNotFoundError("Demo scenario not found");
-      await lab.manage(actor, current, { operation, id: id.data, ...pin.data });
-    } else {
-      await lab.manage(actor, current, { operation, ...pin.data });
-    }
-    return { status: 204, body: null, cookies: { clear: true as const } };
+    await lab.manage(actor, current, { ...command, ...pin.data });
+    // Generation replacement invalidates the session. A late receipt must preserve a newer login cookie.
+    return { status: 204, body: null };
   }
 
   return {

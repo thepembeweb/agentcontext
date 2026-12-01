@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { ScenarioControls } from "./scenario-controls";
+import { describe, expect, it, vi } from "vitest";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import {
   anchoredLambdaWindow, awsLambdaId, lambdaResource, type LambdaMetricQuery, type LambdaWindow
@@ -61,6 +62,29 @@ describe("M3.9 canonical Lambda tool versions and bounds", () => {
 });
 
 describe("synthetic Lambda evidence", () => {
+  it("bounds lab latency, cancels held reads and fences delayed dispatch after replacement", async () => {
+    let current = true;
+    const controls = new ScenarioControls("healthy", 1, {now: () => new Date(observedAt)}, "simulated", () => current);
+    const activate = () => controls.change({operation: "activate", rule: {id:"metrics-latency", remaining:1},
+      expectedGeneration:1, expectedRevision:controls.controlRevision});
+    const cancel = vi.fn();
+    let finish = () => {};
+    const native = new SyntheticLambdaData(), metrics = vi.spyOn(native, "metrics");
+    const wrapped = controls.lambda(native, {schedule(delay, cb) { expect(delay).toBe(100); finish=cb; return cancel; }});
+    const controller = new AbortController();
+    const ctx = {...context("cloudwatch:metrics"), timeoutMs:1000, signal:controller.signal};
+    activate();
+    const held = wrapped.metrics(ctx, query);
+    controller.abort();
+    await expect(held).rejects.toThrow("cancelled");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(controls.snapshot().activeFaults).toEqual([]);
+    activate();
+    const retired = wrapped.metrics({...ctx,signal:new AbortController().signal}, query);
+    current = false; finish();
+    await expect(retired).rejects.toThrow("Retired");
+    expect(metrics).not.toHaveBeenCalled();
+  });
   it("uses one deterministic window distribution for percentiles and respects aligned periods", async () => {
     const request = context("cloudwatch:metrics");
     const metrics = LambdaMetricsPayloadDto.parse(await provider.metrics(request, query));

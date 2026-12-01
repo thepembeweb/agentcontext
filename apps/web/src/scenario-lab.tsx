@@ -62,6 +62,7 @@ export default function ScenarioLab({client,workspace,organisationId,userId,repl
           {scenarios.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
         {selectedScenario && <><p>{selectedScenario.description}</p>
           <p>Journey modes · {selectedScenario.modes.join(", ")} | Manifest v{selectedScenario.version}</p>
+          {!selectedScenario.modes.includes(data.mode) && <p>This journey requires the simulated API for native execution evidence.</p>}
           <p>Fixture personas · {selectedScenario.personas.map(p=>p.replace("user-","")).join(", ")}. {selectedScenario.workspaces.join(", ")}</p>
           <ol>{selectedScenario.steps.map(step=><li key={step}>{step}</li>)}</ol><p>Expected outcome · {selectedScenario.expected}</p>
           <button onClick={()=>{if(window.confirm("Load " + selectedScenario.name + ", restore fixtures and sign out all users?"))
@@ -102,6 +103,6 @@ export default function ScenarioLab({client,workspace,organisationId,userId,repl
       <div className="actions"><button className="secondary" onClick={()=>setResetReview(undefined)}>Cancel</button>
         <button onClick={()=>{setResetReview(undefined);send({...resetReview,operation:"reset"});}}>Confirm reset</button></div>
     </Dialog>}
-    <p role="status">{mutation.isPending?"Applying control…":mutation.isSuccess?"Control state refreshed.":""}</p>
+    <p role="status">{mutation.isPending?"Applying control…":mutation.isSuccess?"Control request acknowledged.":""}</p>
   </section>;
 }
