@@ -38,6 +38,7 @@ interface Dependencies {
   templates: TemplateRegistry;
   generation: number;
   nativeGraph: boolean;
+  triggerClock: Clock;
   triggerAuthority: TriggerAuthority;
   templateInput: ExecutionDecoder<TemplateConfiguration>;
   templatePublication: ExecutionDecoder<TemplatePublication>;
@@ -532,7 +533,7 @@ export class AgentManagementService {
           !compatibleMonitoringPolicy(policy, monitoring)) throw new PlatformInvalidInputError("Incompatible monitoring schedule or policy");
       if (binding.agentProfileId !== lambdaScoutProfile) throw unavailable();
       const input = { ...binding, monitoring, schedule };
-      firstTriggerDue(input, this.d.clock.now().getTime());
+      firstTriggerDue(input, this.d.triggerClock.now().getTime());
       const pin = await this.d.triggerAuthority.prepare(actor, ws, input, 1);
       const snapshot = pin.version.composition;
       if (!same(snapshot.archetype, v.archetype) || snapshot.skills.length ||
@@ -683,12 +684,14 @@ export class AgentManagementService {
           ...checked.readiness,
           principalEligible: profile.status === "active" && checked.readiness.principalEligible
         };
+      const { sourceTemplate, ...configuration } = v;
       versions.push({
+        ...(checked.referencesVisible && sourceTemplate && { sourceTemplate }),
         id: v.id,
         version: v.version,
         createdAt: v.createdAt,
         createdBy: v.createdBy,
-        configuration: checked.referencesVisible ? v : null
+        configuration: checked.referencesVisible ? configuration : null
       });
     }
     const selection = this.d.repo.selection(id, actor.principalId);

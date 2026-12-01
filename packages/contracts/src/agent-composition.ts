@@ -185,14 +185,16 @@ export const AgentProfileDto = workspaceScope.extend({
   }
 }) satisfies z.ZodType<AgentProfile>;
 
-export const AgentProfileVersionDto = composition.extend({
-  sourceTemplate: VersionedReferenceDto.optional(),
+const versionConfiguration = composition.extend({
   id: identifier,
   agentProfileId: identifier,
   version,
   createdBy: identifier,
   createdAt: timestamp
-}).strict().superRefine(validateBudget) satisfies z.ZodType<AgentProfileVersion>;
+}).strict();
+export const ProfileVersionConfigurationDto = versionConfiguration.superRefine(validateBudget);
+export const AgentProfileVersionDto = versionConfiguration.extend({ sourceTemplate: VersionedReferenceDto.optional() })
+  .superRefine(validateBudget) satisfies z.ZodType<AgentProfileVersion>;
 
 export const CompositionSnapshotDto = composition.extend({
   schemaVersion: z.literal(1),

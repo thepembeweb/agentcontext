@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { demoToolPolicies } from "@agentcontext/demo-runtime";
+import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { TemplateConfigurationDto, TemplateVersionDto } from "@agentcontext/contracts";
 import { TemplateRegistry, type TemplateConfiguration } from "@agentcontext/domain";
@@ -17,13 +19,15 @@ async function configuration(f: F, kind: "knowledge" | "investigator"): Promise<
 const create = (fromTemplate: TemplateConfiguration) => ({ fromTemplate, profileId: null, expectedRevision: 0, expectedVersionId: null });
 
 it("runs the pinned Insights graph through its governed tools and audits the immutable source", async () => {
-  const f = await fixture({ investigation: incident, normalEntry: true }), m = f.state.management;
+  const provider = new SyntheticLambdaData(), issued = vi.spyOn(provider, "configuration");
+  const f = await fixture({ investigation: incident, normalEntry: true, lambdaData: provider }), m = f.state.management;
   const q = await configuration(f,"investigator"), review = await m.validateTemplate(owner,workspace,q);
   expect(review.data.profile?.composition.connectorBindings[0]).toMatchObject({resourceIds:q.inputs.resourceIds, regions:["eu-west-1"]});
   expect(review.data.readiness).toMatchObject({issues:[],principalEligible:true,connectorReady:true});
   const profile = await m.publish(owner,workspace,create(q));
   const detail = await m.detail(owner,workspace,profile.id);
-  expect(detail.versions[0]?.configuration).toMatchObject({sourceTemplate:q.template, ...review.data.profile!.composition});
+  expect(detail.versions[0]).toMatchObject({sourceTemplate:q.template, configuration:review.data.profile!.composition});
+  expect(detail.versions[0]?.configuration).not.toHaveProperty("sourceTemplate");
   const audit = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).find(a => a.resourceId === profile.id);
   expect(audit).toMatchObject({action:"agent:create",requestId:owner.requestId,metadata:{templateId:q.template.id,templateVersion:1,profileVersion:1,profileVersionId:profile.currentVersionId}});
   expect(JSON.stringify(audit)).not.toContain(q.inputs.resourceIds![0]);
@@ -32,6 +36,13 @@ it("runs the pinned Insights graph through its governed tools and audits the imm
   expect(run.compositionSnapshot).toMatchObject({graph:{id:"graph-investigator",version:2},agentProfileVersionId:profile.currentVersionId,tools:review.data.profile!.composition.tools});
   expect(await f.process()).toBe("processed");
   expect(InvestigationReportDto.parse(await f.state.executionService.getResult(owner,workspace,run.id)).evidence.length).toBeGreaterThan(0);
+  expect(issued).toHaveBeenCalled();
+  issued.mockClear();
+  await f.state.toolPolicies.save(owner, workspace, { ...demoToolPolicies.reviewConfiguration, agentProfileId: profile.id }, current);
+  const restricted = await f.state.executionService.create(owner, workspace, { agentProfileId: profile.id, investigation: incident });
+  expect(await f.process()).toBe("processed");
+  expect((await f.state.executionRepository.findById(restricted.id))?.terminalOutcome?.code).toBe("TOOL_APPROVAL_REQUIRED");
+  expect(issued).not.toHaveBeenCalled();
 });
 
 it.each(["connector","skill","collection"] as const)("rechecks %s authority before template publication", async kind => {
@@ -92,7 +103,7 @@ it("registers two immutable versions and publishes a reviewed upgrade using the 
   expect(newer.description).toBe("Reviewed second version");
   await expect(m.publish(owner,workspace,update)).rejects.toThrow();
   const versions = (await m.detail(owner,workspace,p.id)).versions;
-  expect(versions.map(v=>v.configuration?.sourceTemplate?.version).sort()).toEqual([1,2]);
+  expect(versions.map(v=>v.sourceTemplate?.version).sort()).toEqual([1,2]);
   expect((await m.validateTemplate(owner,workspace,q)).data.profile?.description).toBe("");
   const broken = structuredClone(v1); broken.requiredTools[0]!.version = 999;
   const incompatible = await fixture({question,templates:new TemplateRegistry([broken],register)});

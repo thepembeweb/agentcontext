@@ -885,7 +885,7 @@ const managementContract = c.router({
   },
   getAgentTemplateVersion: {
     method: "GET", path: "/api/v1/workspaces/:id/agent-templates/:templateId/versions/:version",
-    pathParams: WorkspaceParams.extend({ templateId: VersionedReferenceDto.shape.id, version: z.string().regex(/^[1-9][0-9]{0,14}$/u) }).strict(),
+    pathParams: WorkspaceParams.extend({ templateId: VersionedReferenceDto.shape.id, version: z.string().regex(/^[1-9][0-9]{0,15}$/u).refine(value => Number.isSafeInteger(Number(value))) }).strict(),
     responses: { 200: z.object({ data: TemplateDetailDto }).strict(), ...knowledgeErrors }, summary: "Inspect an exact agent template version"
   },
   validateAgentTemplate: {

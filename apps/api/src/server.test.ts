@@ -400,7 +400,8 @@ for (const mode of ["mock", "simulated"] as const) {
         fromTemplate:q,profileId:null,expectedVersionId:null,expectedRevision:0 })})).data;
       const history = apiContract.getProfileConfiguration.responses[200].parse(await check("getProfileConfiguration",200,{...user,agentId:saved.id})).data;
       expect(history.versions).toHaveLength(1);
-      expect(history.versions[0]?.configuration).toMatchObject({sourceTemplate:template, ...validated.profile!.composition});
+      expect(history.versions[0]).toMatchObject({sourceTemplate:template, configuration:validated.profile!.composition});
+      expect(history.versions[0]?.configuration).not.toHaveProperty("sourceTemplate");
     });
 
     it("publishes and inspects immutable management resources through authenticated canonical operations", async () => {

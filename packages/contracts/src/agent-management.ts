@@ -3,7 +3,7 @@ import {
   AgentCompositionDto,
   AgentArchetype,
   AgentProfileDto,
-  AgentProfileVersionDto,
+  ProfileVersionConfigurationDto,
   AgentStatus,
   ArchetypeDefinitionDto,
   KnowledgeScopeDto,
@@ -116,7 +116,8 @@ export const ProfileDetailDto = z
           version: VersionedReferenceDto.shape.version,
           createdAt: z.string().datetime(),
           createdBy: id,
-          configuration: AgentProfileVersionDto.nullable()
+          sourceTemplate: VersionedReferenceDto.optional(),
+          configuration: ProfileVersionConfigurationDto.nullable()
         })
         .strict()
     ),

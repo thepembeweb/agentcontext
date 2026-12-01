@@ -14,7 +14,6 @@ function composition({
   version: _ordinal,
   createdAt: _at,
   createdBy: _by,
-  sourceTemplate: _template,
   ...value
 }: Version) {
   return value;
@@ -291,7 +290,7 @@ export default function ManagementPages({
                   <p>
                     {keyOf(v.configuration.archetype)} · {v.configuration.skills.map(keyOf).join(", ")}
                   </p>
-                  {v.configuration.sourceTemplate && <p>Source template · {keyOf(v.configuration.sourceTemplate)}</p>}
+                  {v.sourceTemplate && <p>Source template · {keyOf(v.sourceTemplate)}</p>}
                   <p>{v.configuration.tools.map((b) => keyOf(b.tool)).join(" · ")}</p>
                   <p>
                     Changed fields ·{" "}
