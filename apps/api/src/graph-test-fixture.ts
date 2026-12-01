@@ -14,6 +14,14 @@ type Run = Parameters<ExecutionHandler["execute"]>[0];
 type Scenario = Parameters<typeof demoModelScenario>[0];
 export const workspace = "workspace-platform";
 export const owner = { organisationId: demoOrganisation.id, principalId: "user-daniel", requestId: "graph-test" };
+/** Lower-layer withdrawal fixture for legacy dispatch tests, including changes after admission.
+ * Public mode changes with active bindings are independently rejected by the migration tests. */
+export async function setFixtureMode(s: DemoRuntimeState, mode: "managed" | "independent") {
+  const ws = (await s.identity.workspaces.findById(workspace))!;
+  const audit = s.audit.createEvent({ ...owner, actorId: owner.principalId, workspaceId: ws.id, resourceId: ws.id, resourceType: "workspace",
+    action: "workspace:update", outcome: "success", metadata: { previousConnectorAccessMode: ws.connectorAccessMode, connectorAccessMode: mode } });
+  if (!await s.identity.commitModeMigration({ ...ws, connectorAccessMode: mode },audit,() => true,() => {})) throw new Error("Fixture mode unchanged");
+}
 export const investigator = "agent-lambda-investigator";
 export const knowledge = "agent-knowledge-assistant";
 
@@ -90,8 +98,7 @@ export async function fixture(options: {
     await state.identity.seedAgent({ id: knowledge, workspaceId: workspace, name: "Synthetic knowledge fixture", archetype: "knowledge", status: "active" });
   }
   if (options.independent) {
-    const ws = await state.identity.workspaces.findById(workspace);
-    await state.workspaces.update(owner, workspace, { name: ws!.name, description: ws!.description, connectorAccessMode: "independent" });
+    await setFixtureMode(state,"independent");
     const pending = await state.awsConnectors.create(owner, workspace, { name: "Independent checkout", partition: "aws",
       accountId: "000000000000", accessProfile: awsAccessProfile, enabledRegions: ["eu-west-1"], authentication: options.sessionRemainingMs === undefined ? "workspace-role" : "temporary-session" });
     const connectorId = pending.id;

@@ -205,6 +205,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     return copy(this.staged.get(row.id)?.value ?? null);
   }
 
+  hasNonterminalExecution(ws: string) {
+    return [...this.executions.values()].some(e => e.workspaceId === ws && e.simulationGeneration === this.deps.generation() && e.terminalOutcome === null);
+  }
+
   async listByWorkspace(workspaceId: string): Promise<readonly ExecutionRecord[]> {
     return [...this.executions.values()]
       .filter((execution) => execution.workspaceId === workspaceId && execution.simulationGeneration === this.deps.generation())

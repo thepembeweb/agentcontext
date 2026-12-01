@@ -24,6 +24,7 @@ interface RequestOptions {
   collectionId?: string;
   documentId?: string;
   noteId?: string;
+  planId?: string;
   connectorId?: string;
   sourceId?: string;
   jobId?: string;
@@ -125,7 +126,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -147,7 +148,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -221,8 +222,8 @@ for (const mode of ["mock", "simulated"] as const) {
 
     it("withholds expiring delegations and credentials at final disclosure and recovers a fresh projection", async () => {
       const login = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) }));
-      const ws = { ...login, id: "workspace-platform" };
-      await check("updateWorkspace", 200, { ...ws, body: JSON.stringify({ name: "Platform", description: "", connectorAccessMode: "independent" }) });
+      const ws = { ...login, id: "workspace-cloud" };
+      await check("updateWorkspace", 200, { ...ws, body: JSON.stringify({ name: "Cloud Operations", description: "", connectorAccessMode: "independent" }) });
       const created = apiContract.createIndependentAwsConnector.responses[201].parse(await check("createIndependentAwsConnector", 201, {
         ...ws, body: JSON.stringify({ name: "Temporary checkout", partition: "aws", accountId: "000000000000",
           authentication: "temporary-session", enabledRegions: ["eu-west-1"], accessProfile: "lambda-cloudwatch-readonly-v1" })
@@ -680,7 +681,7 @@ for (const mode of ["mock", "simulated"] as const) {
     });
 
     it("configures an Independent synthetic session through the existing authenticated transport", async () => {
-      const ws = session(await send("login", { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) }));
+      const ws = { ...session(await send("login", { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) })), id: "workspace-cloud" };
       const input = { name: "Local synthetic session", accountId: "000000000000", partition: "aws",
         authentication: "temporary-session", enabledRegions: ["eu-west-1"], accessProfile: "lambda-cloudwatch-readonly-v1" };
       await check("createIndependentAwsConnector", 404, { ...ws, body: JSON.stringify(input) });
@@ -690,7 +691,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const connectorId = created.id;
       expect(await check("listIndependentAwsConfigurations", 200, ws)).toMatchObject({ data: [{ id: connectorId, status: "pending_setup" }] });
       expect(await check("inspectIndependentAwsConnector", 200, { ...ws, connectorId })).toMatchObject({ data: { setup: { externalId: null }, authentication: "temporary-session" } });
-      await check("inspectIndependentAwsConnector", 404, { ...ws, connectorId, id: "workspace-cloud" });
+      await check("inspectIndependentAwsConnector", 404, { ...ws, connectorId, id: "workspace-platform" });
       expect(await check("operateIndependentAwsConnector", 200, { ...ws, connectorId,
         body: JSON.stringify({ operation: "verify", expectedRevision: 1 }) })).toMatchObject({ data: { status: "connected" } });
       const route = { ...ws, connectorId };
@@ -948,6 +949,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listHumanApprovals", "getHumanApproval", "resolveHumanApproval",
         "listToolPolicies", "listJiraPolicyScopes", "listToolPolicyLifecycle", "retireToolPolicy", "createToolPolicy", "updateToolPolicy",
         "startSkillAuthoring", "getSkillAuthoring", "changeSkillAuthoring",
+        "resourceLibrary", "changeResourceGroup", "assessMigration", "inspectMigration", "decideMigration",
         "listAgentTemplates", "getAgentTemplateVersion", "validateAgentTemplate",
         "getAgentCatalog", "getBindingOptions", "getProfileConfiguration", "validateAgentProfile", "publishAgentProfile", "changeAgentLifecycle", "publishAgentSkill", "selectPrivateSkill",
         "inspectConnectorGovernance", "createConnectorGrant", "revokeConnectorGrant", "revokeConnectorCredential",
@@ -997,6 +999,14 @@ for (const mode of ["mock", "simulated"] as const) {
       }) as { data: { id: string } };
       const context = { ...admin, id: workspace.data.id };
       await check("getWorkspace", 200, context);
+      const library = apiContract.resourceLibrary.responses[200].parse(await check("resourceLibrary", 200, context)).data;
+      const generation = library.generation;
+      await check("changeResourceGroup", 200, { ...context, body: JSON.stringify({ operation: "create", generation, name: "Coverage", description: "", members: [] }) });
+      const review = apiContract.assessMigration.responses[201].parse(await check("assessMigration", 201, { ...context,
+        body: JSON.stringify({ generation, to: "independent", groupAction: "retain" }) })).data;
+      const attempt = { ...context, planId: review.id };
+      await check("inspectMigration", 200, attempt);
+      await check("decideMigration", 200, { ...attempt, body: JSON.stringify({ generation, expectedRevision: review.revision, decision: "cancel" }) });
       await check("updateWorkspace", 200, { ...context, body: JSON.stringify({ name: "Updated workspace", description: "Updated" }) });
       await check("listMembers", 200, context);
       const added = await check("addMember", 201, { ...context, body: JSON.stringify({ email: "alex@example.test", role: "viewer" }) }) as

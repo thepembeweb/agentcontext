@@ -83,3 +83,9 @@ Block releases on confirmed unauthorized action/disclosure, approval bypass/miss
 Review gaps before M6 live evaluation integration; durable evidence, service identities and calibrated live judges depend on M6; operational release gating belongs in M7 readiness planning. No change to accepted milestone criteria. Acceptance for each extension requires positive and negative fixtures, missing-evidence tests, scoped access/revocation, immutable results, baseline regression and independent review.
 
 References: [16 Evaluations Every AI Agent Needs to Know](https://aiengineeringinsider.substack.com/p/16-evaluations-every-ai-agent-needs) (2026-11-28); [τ-bench](https://arxiv.org/abs/2406.12045) (repeated-trial reliability and final-state verification).
+
+## Connector management authority
+
+Resource Group metadata is workspace-scoped. Member identity and eligible counts derive from current discovery and credential authority. A group edit requires connector management permission and a matching revision. An explicit edit can discard inaccessible references without enumerating them.
+
+Mode migration requires workspace and connector management, plus organisational and affected-resource authority where applicable. Assessments, rejection, cancellation and the atomic mode commit use attributable audit events. The scheduler retains its own pause, version and resume events. Delegations, consents, private selections and historical provenance retain their original pins. [M5.9 governance and evidence](../docs/milestone-5/m5.09-connector-management-extensions.md)

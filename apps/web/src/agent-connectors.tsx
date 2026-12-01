@@ -1,4 +1,5 @@
 import { ConnectorRestrictions } from "./connector-restrictions";
+import { ResourceGroupsPanel } from "./resource-groups";
 import { useCurrentConnectorRead } from "./current-connector-read";
 import { CredentialAccess, useCredentialDisclosure } from "./credential-access";
 import { useState } from "react";
@@ -76,6 +77,7 @@ export default function AgentConnectors({
     <section>
       <h2>AWS connectors</h2>
       {workspace && <p>Workspace access mode · {workspace.connectorAccessMode}</p>}
+      {member && workspace && <ResourceGroupsPanel ws={workspace.id} client={client}/>}
       {orgAdmin && <ConnectorRestrictions client={client}/>}
       <p>Simulated Lambda and CloudWatch access · {awsAccessProfile}</p>
       <div className="actions">

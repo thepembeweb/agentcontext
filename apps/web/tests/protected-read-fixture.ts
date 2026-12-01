@@ -1,6 +1,6 @@
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 
-type Operation = "authoring" | "publication" | "admission" | "templates" | "templateVersion" | "templateReview" | "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
+type Operation = "migrationDecision" | "migrationReview" | "migrationOutcome" | "groupUpdate" | "groupLibrary" | "authoring" | "publication" | "admission" | "templates" | "templateVersion" | "templateReview" | "trace" | "question" | "result" | "evaluation" | "approvalList" | "approvalDetail" | "resolution" | "comparison" | "sourceSearch" | "triggerList" | "scout" | "artifact" | "capture" | "export";
 type Outcome = "success" | "network" | "denied";
 type Gate = {
   notify: () => void;
@@ -12,9 +12,9 @@ type Gate = {
   wait: Promise<Outcome>;
 };
 export function installProtectedReadBarriers() {
-  const queue: Record<Operation, Gate[]> = { authoring: [], publication: [], admission: [], templates: [], templateVersion: [], templateReview: [], trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
+  const queue: Record<Operation, Gate[]> = { migrationDecision: [], migrationReview: [], migrationOutcome: [], groupUpdate: [], groupLibrary: [], authoring: [], publication: [], admission: [], templates: [], templateVersion: [], templateReview: [], trace: [], question: [], result: [], evaluation: [], approvalList: [], approvalDetail: [], resolution: [], comparison: [], sourceSearch: [], scout: [], artifact: [], capture: [], export: [], triggerList: [] };
   const gates = new Map<string, Gate>();
-  const calls = { authoring: 0, publication: 0, admission: 0, templates: 0, templateVersion: 0, templateReview: 0, trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
+  const calls = { migrationDecision: 0, migrationReview: 0, migrationOutcome: 0, groupUpdate: 0, groupLibrary: 0, authoring: 0, publication: 0, admission: 0, templates: 0, templateVersion: 0, templateReview: 0, trace: 0, question: 0, result: 0, evaluation: 0, approvalList: 0, approvalDetail: 0, resolution: 0, comparison: 0, sourceSearch: 0, scout: 0, artifact: 0, capture: 0, export: 0, triggerList: 0 };
   const prototype = AgentContextApiClient.prototype;
   const question = prototype.getRunQuestion,
     result = prototype.runResult;
@@ -43,6 +43,13 @@ export function installProtectedReadBarriers() {
   const { publishAgentProfile, startAgentRun } = prototype;
   prototype.publishAgentProfile = function (...args) { return wait("publication",args[2],() => publishAgentProfile.apply(this,args)); };
   prototype.startAgentRun = function (...args) { return wait("admission",args[2],() => startAgentRun.apply(this,args)); };
+  const decide = prototype.decideMigration, library = prototype.resourceLibrary;
+  prototype.decideMigration = function (...args) { return wait("migrationDecision", args[3], () => decide.apply(this,args)); };
+  prototype.resourceLibrary = function (...args) { return wait("groupLibrary", args[1], () => library.apply(this,args)); };
+  const assess = prototype.assessMigration, outcome = prototype.inspectMigration, groupUpdate = prototype.changeResourceGroup;
+  prototype.assessMigration = function (...args) { return wait("migrationReview", args[2], () => assess.apply(this,args)); };
+  prototype.inspectMigration = function (...args) { return wait("migrationOutcome", args[2], () => outcome.apply(this,args)); };
+  prototype.changeResourceGroup = function (...args) { return wait("groupUpdate", args[2], () => groupUpdate.apply(this,args)); };
   const version = prototype.readArtifactVersion;
   const download = prototype.exportArtifactVersion;
   prototype.exportArtifactVersion = function (...args) { return wait("export", args[4], () => download.apply(this,args)); };

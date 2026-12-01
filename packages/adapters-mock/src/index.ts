@@ -114,4 +114,5 @@ export class SequentialIdGenerator implements IdGenerator {
 }
 
 export { InMemoryConnectorGovernance } from "./connector-governance";
+export { InMemoryResourceGroups } from "./resource-groups";
 export { simulatedResources } from "./knowledge-entitlements";

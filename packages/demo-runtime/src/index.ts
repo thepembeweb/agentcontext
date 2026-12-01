@@ -16,7 +16,8 @@ import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adap
 import { projectEvaluationTask } from "./agent-evaluation";
 import { validApprovalRecord } from "@agentcontext/domain";
 import { recordTrace } from "@agentcontext/ports/execution";
-import { ConnectorGovernance } from "@agentcontext/application";
+import { ConnectorGovernance, ConnectorMigrations, prepareAwsMigration, prepareKnowledgeMigration, ResourceGroups, type PreparedBindings } from "@agentcontext/application";
+import { InMemoryResourceGroups } from "@agentcontext/adapters-mock";
 import { InMemoryConnectorGovernance, simulatedResources } from "@agentcontext/adapters-mock";
 import { permitsCredential, sourceAuthentication, type CredentialAuthority } from "@agentcontext/domain";
 import { guardrailLimits, safeContent, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
@@ -779,13 +780,64 @@ async function buildState(
     current: generationCurrent, wake: () => pump.wake(), observeDispatch: (e, auditId) => {
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
     } });
+  const groupRepository = new InMemoryResourceGroups((event,apply) => identity.commitConnectorGovernance(event,awsRepository.clock,apply));
+  const resourceGroups = new ResourceGroups({ repo: groupRepository, workspaces: identity.workspaces, iam: authorisation, audit, ids, clock: awsRepository.clock,
+    aws: awsConnectors, sources, governance: connectorGovernance, generation: simulationGeneration, current: authorisationCurrent,
+    stamp: () => directory.stamp(), generationCurrent });
+  const jobs = (ws: string, principal: string) => {
+    const definitions = triggerRepository.all().filter(t => t.workspaceId === ws &&
+      triggerRepository.get(t.id)?.versions.at(-1)?.composition.connectorBindings.length);
+    const busy = executionRepository.hasNonterminalExecution(ws) || identity.knowledgeWorkActive(ws) ||
+      approvalRepository.list(organisation.id,ws,simulationGeneration).some(a => a.status === "pending" || a.status === "approved") ||
+      awsRepository.list(organisation.id).some(r => r.status === "verifying" && (r.ownership.type === "workspace" ? r.ownership.workspaceId === ws : r.shares.some(s => s.workspaceId === ws)));
+    const owned = definitions.filter(t => t.ownerId === principal);
+    return { busy, needsPause: owned.some(t => t.status === "active"), paused: owned.some(t => t.status === "paused"),
+      restricted: definitions.some(t => t.status === "active" && t.ownerId !== principal),
+      stamp: JSON.stringify([busy, definitions.map(t => [t.id,t.revision])]) };
+  };
+  const migrations = new ConnectorMigrations({ groups: resourceGroups, records: groupRepository, iam: authorisation, organisations: identity.organisations,
+    generation: simulationGeneration, current: authorisationCurrent, generationCurrent, jobs, ids, clock: awsRepository.clock, audit,
+    record: (event,check) => identity.commitMonitoringEvents([event],check),
+    commit: (w,event,groups,current,activate) => identity.commitModeMigration(w,event,() => current() && groups.every(g => groupRepository.canReplace(g)),
+      register => { activate(register); groupRepository.activate(groups,register); }),
+    prepare: async input => {
+      const ws = input.workspace.id;
+      const org = await identity.organisations.findById(input.actor.organisationId);
+      const denied: PreparedBindings = { mappings: [], profiles: [], sources: [], blockers: ["MANAGEMENT_AUTHORITY"], current: () => true, activate: () => {} };
+      if (!org || (await identity.grants.listByWorkspace(ws)).some(g => g.resourceType === "connector" && g.effect === "deny")) return denied;
+      const otherMembers = (await identity.memberships.listByWorkspace(ws)).some(m => m.status === "active" && m.userId !== input.actor.principalId);
+      if (input.workspace.type === "knowledge") return prepareKnowledgeMigration(input,{ inventory: () => identity.migrationInventory(ws), otherMembers,
+        verify: (provider,kind,id) => simulatedResources[provider].some(row => row.kind === kind && row.providerResourceId === id),
+        sources: identity.sources, ids, clock: awsRepository.clock, policy: org.connectorPolicy, activate: (write,lifetime,register) => identity.activateKnowledgeMigration(write,lifetime,register) });
+      if (jira && ws === "workspace-platform") return { ...denied, blockers: ["UNMAPPED_BINDING"] };
+      const stamp = policyStamp();
+      const installations: Array<ReturnType<SyntheticAwsProvider["prepareInstallation"]>> = [];
+      return prepareAwsMigration(input,{ repository: awsRepository, clock: awsRepository.clock, ids, policy: org.connectorPolicy, validator: compositionValidator, otherMembers,
+        profiles: compositionRepository.migrationProfiles(ws), profileCurrent: () => stamp === policyStamp(),
+        profileAuthority: id => management.migrationAuthority(input.actor, ws, id),
+        hasConsents: id => directory.grants(id).some(g => g.workspaceId === ws && g.revokedAt === null && g.expiresAt > awsRepository.clock.now().getTime()),
+        verify: r => {
+          const provider = new SyntheticAwsProvider(awsRepository.clock);
+          provider.provision(r);
+          installations.push(awsProvider.prepareInstallation(r));
+          return awsConnectors.verifyMigration(r,provider,input.current);
+        },
+        activate: (records,versions,register) => {
+          for (const install of installations) install(register);
+          awsRepository.activateMigration(records,register);
+          compositionRepository.activateProfileVersions(versions,register);
+        } });
+    } });
+  identity.registerMigrationDependencies(ws => groupRepository.list(ws).length > 0 || compositionRepository.migrationProfiles(ws).length > 0 ||
+    jobs(ws,"").busy || triggerRepository.all().some(t => t.workspaceId === ws) || (jira !== undefined && ws === "workspace-platform") ||
+    awsRepository.list(organisation.id).some(r => r.ownership.type === "workspace" ? r.ownership.workspaceId === ws : r.shares.some(s => s.workspaceId === ws)));
   const pump = new ExecutionPump(() => executionQueue.pendingCount(), () => executionWorker.processNext(), () => cancellations.interruptAll(), async () => {
     // Even a failed trigger listing must leave approval maintenance and queued work runnable.
     const due = [await triggers.tick().catch(() => 1000), await reconciler.tick()].filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   return {
-    artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
+    resourceGroups, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,

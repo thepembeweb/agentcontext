@@ -2,7 +2,8 @@ import type {
   AgentProfile, AgentProfileVersion, ArchetypeDefinition, ModelCapabilities, SharedDefinitionScope,
   SkillDefinition, ToolDefinition, VersionedReference
 } from "@agentcontext/domain";
-import type { CompositionRepository } from "@agentcontext/ports";
+import { writeMigrationEntry } from "./migration-writes";
+import type { MigrationUndo, CompositionRepository } from "@agentcontext/ports";
 
 export interface CompositionSeed {
   readonly archetypes: readonly ArchetypeDefinition[];
@@ -84,6 +85,23 @@ export class InMemoryCompositionRepository implements CompositionRepository {
   catalog() {
     return structuredClone({ archetypes: [...this.archetypes.values()], skills: [...this.skills.values()],
       tools: [...this.tools.values()], models: [...this.models.values()] });
+  }
+  migrationProfiles(ws: string) {
+    return [...this.profiles.values()].filter(p => p.workspaceId === ws && p.status !== "disabled").flatMap(p => {
+      const v = p.currentVersionId && this.versions.get(key(p.id, p.currentVersionId));
+      return v && v.connectorBindings.length ? [{ profile: structuredClone(p), version: structuredClone(v) }] : [];
+    });
+  }
+  activateProfileVersions(versions: AgentProfileVersion[], register: MigrationUndo) {
+    const prior = this.revision;
+    register(() => { this.revision = prior; });
+    for (const v of versions) {
+      const profile = this.profiles.get(v.agentProfileId)!;
+      writeMigrationEntry(register,this.versions,key(profile.id,v.id),v);
+      writeMigrationEntry(register,this.profiles,profile.id,{ ...profile, currentVersionId: v.id, updatedAt: v.createdAt });
+      writeMigrationEntry(register,this.profileRevisions,profile.id,this.profileRevision(profile.id) + 1);
+      this.revision++;
+    }
   }
   managementRevision() { return this.revision; }
   profileRevision(id: string) { return this.profileRevisions.get(id) ?? (this.profiles.has(id) ? 1 : 0); }

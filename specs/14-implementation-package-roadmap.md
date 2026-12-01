@@ -50,7 +50,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M5.6 Agent template library](../docs/milestone-5/m5.06-agent-template-library.md) | M4 acceptance | Versioned templates, inputs and predefined tools | Invalid configuration rejected |
 | [M5.7 No-code Agent Builder](../docs/milestone-5/m5.07-no-code-agent-builder.md) | M5.6 | Guided template configuration and test execution | Nontechnical user creates valid scoped agent |
 | [M5.8 AI-assisted skill authoring](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md) | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
-| M5.9 Connector management extensions | M4 acceptance | Optional Resource Groups and controlled mode migration | Groups never grant; failed migration safe |
+| M5.9 Connector management extensions | M4 acceptance and M5.8 | Workspace Resource Groups, exact destination mappings, transactional activation and attributable recovery | [M5.9 acceptance evidence](../docs/milestone-5/m5.09-connector-management-extensions.md) covers filtered scope, rollback, fresh consent and explicit resumption |
 | M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |
 | M5.11 Integrated showcase | M5.1–M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
 

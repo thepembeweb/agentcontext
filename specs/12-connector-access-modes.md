@@ -98,3 +98,9 @@ fixed and is not an entitlement claim about any real installation.
 - Source restrictions survive refinement, publication, retrieval and citation; revocation invalidates access.
 - Both modes use same contracts, services, provider ports and policy checks in browser mock and simulated backend.
 - No real secrets or external network required before M6.
+
+## M5.9 workspace connector management
+
+Workspace Resource Groups hold exact resource identities and resolve through the current connector and credential services. Published profiles persist the explicit selected resources. A knowledge source retains its exact provider selector.
+
+An occupied workspace changes mode through an authenticated, expiring assessment. Preparation verifies the destination and computes immutable profile replacements, live source changes and the reviewed group-member action. Confirmation compares current authority, dependency revisions, work state and simulation generation inside the transaction that activates the mode and bindings. Successful recovery reads the attempt and its audit ID. Old consent and original evidence keep their existing identities. [Implementation, diagrams and acceptance evidence](../docs/milestone-5/m5.09-connector-management-extensions.md)

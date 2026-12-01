@@ -109,3 +109,7 @@ export class AgentService {
 }
 
 export { ConnectorGovernance } from "./connector-governance";
+export { ResourceGroups } from "./resource-groups";
+export * from "./connector-migrations";
+export { prepareKnowledgeMigration } from "./knowledge-migration";
+export { prepareAwsMigration } from "./aws-migration";

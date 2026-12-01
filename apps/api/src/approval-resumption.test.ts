@@ -38,6 +38,23 @@ async function batch(options: Parameters<typeof fixture>[0] = {}) {
   await f.state.toolPolicies.save(owner, workspace, { ...demoToolPolicies.allowMetrics, effect: "approval-required" }, current);
   return f;
 }
+it("fences migration across a pending approval and an approved interrupted execution", async () => {
+  const f = await journey("lambda");
+  const admin = {...owner,principalId:"user-olivia"};
+  await f.state.workspaces.addMember(owner,workspace,"olivia@example.test","owner");
+  const assess = async () => (await f.state.migrations.assess(admin,workspace,{to:"independent",groupAction:"retain",
+    generation:f.state.simulationGeneration},"approval-migration",current)).data;
+  await f.process();
+  const ref = waiting(f);
+  expect((await assess()).blockers).toContain("ACTIVE_WORK");
+  expect(await f.issueCount()).toBe(0); expect(f.config).toHaveBeenCalledTimes(0);
+  await f.state.approvals.resolve(reviewer,workspace,ref.approvalId,accept,current);
+  expect((await assess()).blockers).toContain("ACTIVE_WORK");
+  expect((await f.state.identity.workspaces.findById(workspace))?.connectorAccessMode).toBe("managed");
+  await f.state.reconcileApprovals(); await f.process();
+  expect(await f.issueCount()).toBe(1); expect(f.config).toHaveBeenCalledTimes(1);
+});
+
 type Env = Awaited<ReturnType<typeof fixture>>;
 function waiting(f: Env) {
   const suspended = f.state.executionRepository.waitingApprovals().find(r => r.execution.id === f.record.id);

@@ -32,6 +32,36 @@ async function monitoring(signal: LambdaScoutSignal = "Errors", threshold = 2, h
   return { ...f, tick, configure, trigger, consent, monitorInput: input };
 }
 
+it("resumes a migrated Scout only after fresh background consent, trigger version and reviewed policy", async () => {
+  const f = await monitoring();
+  const { s, principal, issuer, trigger, created } = f;
+  await s.workspaces.changeMemberRole(principal,workspace,(await s.identity.memberships.findByWorkspaceAndUser(workspace,issuer.principalId))!.id,"owner");
+  await s.workspaces.addMember({...principal,principalId:"user-maya"},"workspace-checkout","olivia@example.test","editor");
+  for (const job of [trigger,created]) await s.triggers.change(principal,workspace,job.id,"pause",job.revision,job.generation,current);
+  const generation = trigger.generation;
+  const plan = (await s.migrations.assess(issuer,workspace,{generation,to:"independent",groupAction:"retain"},"migration-scout",current)).data;
+  expect(plan.blockers).toEqual([]);
+  await s.migrations.decide(issuer,workspace,plan.id,{generation,decision:"confirm",expectedRevision:plan.revision},"migration-scout",current);
+  const metrics = vi.spyOn(f.provider,"metrics");
+  f.advance(900000); await s.triggers.tick();
+  expect(await f.rows()).toHaveLength(0); expect(metrics).toHaveBeenCalledTimes(0);
+  const version = s.compositionRepository.history(lambdaScoutProfile)[0]!;
+  const connectorId = version.connectorBindings[0]!.connectorId;
+  const access = (await s.connectorGovernance.inspect(issuer,workspace,connectorId,current)).data;
+  const target = access.targets.find(t => t.providerResourceId.endsWith(":checkout") && t.capability === "cloudwatch:metrics")!;
+  const consent = (await s.connectorGovernance.create(issuer,workspace,connectorId,{expectedRevision:access.revision,principalId:principal.principalId,target,
+    expiresAt:Date.UTC(2026,0,15),authorisation:{kind:"background-consent",agentProfileId:lambdaScoutProfile,agentProfileVersionId:version.id,selectionRevision:0,delegationId:null}},current)).data;
+  const input = {...f.monitorInput,agentProfileVersionId:version.id,consentIds:[consent.grants[0]!.id]};
+  const revision = trigger.revision + 1;
+  await expect(s.triggers.change(principal,workspace,trigger.id,"resume",revision,generation,current)).rejects.toThrow();
+  await s.triggers.change(principal,workspace,trigger.id,"version",revision,generation,current,input);
+  await f.configure(trigger.id,2,1);
+  f.advance(900000); await s.triggers.tick(); expect(metrics).toHaveBeenCalledTimes(0);
+  await s.triggers.change(principal,workspace,trigger.id,"resume",revision+1,generation,current);
+  expect((await f.tick()).latestMeasurement?.complete).toBe(true);
+  expect(metrics).toHaveBeenCalledTimes(1); expect(await f.rows()).toHaveLength(1);
+});
+
 it.each(["pause", "cancel", "version", "contending owner", "reset"] as const)(
   "invalidates held report maintenance across %s and admits only fresh monitoring", async mutation => {
     const f = await monitoring();

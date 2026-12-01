@@ -1,4 +1,5 @@
 import { useCurrentConnectorRead } from "./current-connector-read";
+import { ResourceGroupsPanel, GroupPicker } from "./resource-groups";
 import { CredentialAccess, useCredentialDisclosure, type CredentialDisclosure } from "./credential-access";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -84,6 +85,7 @@ export function SourceManagementPanel({ client, workspace, userId }: {
       {currentWorkspace.data.connectorAccessMode === "independent" && !currentWorkspace.data.access.independentConnectorsAllowed &&
         <p role="status">Independent connectors are blocked by organisation policy.</p>}
       {currentWorkspace.data.connectorAccessMode === "managed" && <p>Managed workspaces use resources explicitly shared by the organisation.</p>}
+      <ResourceGroupsPanel ws={id} client={client}/>
       <h3>Sources</h3>
       {sources.data.length === 0 && <p>No sources configured.</p>}
       <ul>{sources.data.map((source) => <li key={source.id}>
@@ -219,6 +221,7 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const [files, setFiles] = useState(source?.type === "git" ? source.configuration.filePaths.join(", ") : "");
   const [extensions, setExtensions] = useState(source?.type === "git" ? source.configuration.extensions.join(", ") : "");
   const [previewSelection, setPreviewSelection] = useState("");
+  const [groupChoice,setGroupChoice] = useState<{ connectorId: string; providerResourceId: string; kind: string } | null>(null);
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
   const selectedConnector = connectors?.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
@@ -261,6 +264,10 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
     onSuccess: refresh
   });
   if (!connectors) return null;
+  if (groupChoice && groupChoice.connectorId === connectorId && !selectedConnector?.resources.some(r =>
+    r.providerResourceId === groupChoice.providerResourceId && r.kind === groupChoice.kind)) return <p role="status">Group selection unavailable.{" "}
+    <button onClick={() => { setGroupChoice(null); setConnectorId(""); setRepository(""); setPageUrl(""); setPageId(""); setSpace("");
+      setProject(""); setManagedConfluenceResourceId(""); setPreviewSelection(""); }}>Choose another resource</button></p>;
   if (connectorId && type !== "collection" && type !== "quick-notes" && !selectedConnector) {
     return <button onClick={() => { setConnectorId(""); setPreviewSelection(""); }}>Choose an available connector</button>;
   }
@@ -270,6 +277,15 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
     item.provider === (type === "git" ? "github" : type));
   return <form className="card stack" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
     <h4>{source ? `Edit source: ${source.name}` : "Add source"}</h4>
+    {!source && <GroupPicker client={client} ws={workspaceId} compatible={r => r.member.provider !== "aws"} apply={rows => {
+      const m = rows[0]?.member;
+      if (!m || m.provider === "aws") return;
+      setGroupChoice(m); setType(m.provider === "github" ? "git" : m.provider); setConnectorId(m.connectorId);
+      setRepository(m.providerResourceId); setProject(m.providerResourceId); setIssue(""); setJql(""); setPageUrl("");
+      setManagedConfluenceResourceId(m.providerResourceId); setSpace(m.kind === "space" ? m.providerResourceId : "");
+      setPageId(m.kind === "page" ? m.providerResourceId : m.kind === "page-tree" ? m.providerResourceId.slice(5) : "");
+      setChildren(m.kind === "page-tree"); setPreviewSelection("");
+    }}/>}
     <label>Source type<select disabled={!!source} value={type} onChange={(event) => {
       const value = event.target.value;
       if (value === "collection" || value === "quick-notes" || value === "confluence" || value === "jira" || value === "git") setType(value);

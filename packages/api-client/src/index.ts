@@ -585,6 +585,31 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async resourceLibrary(id: string, signal?: AbortSignal) {
+    const response = await this.client.resourceLibrary({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async changeResourceGroup(id: string, body: z.infer<typeof apiContract.changeResourceGroup.body>, signal?: AbortSignal) {
+    const response = await this.client.changeResourceGroup({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async assessMigration(id: string, body: z.infer<typeof apiContract.assessMigration.body>, signal?: AbortSignal) {
+    const response = await this.client.assessMigration({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectMigration(id: string, planId: string, signal?: AbortSignal) {
+    const response = await this.client.inspectMigration({ params: { id, planId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async decideMigration(id: string, planId: string, body: z.infer<typeof apiContract.decideMigration.body>, signal?: AbortSignal) {
+    const response = await this.client.decideMigration({ params: { id, planId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async inspectConnectorGovernance(id: string, connectorId: string, signal?: AbortSignal) {
     const response = await this.client.inspectConnectorGovernance({ params: { id, connectorId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

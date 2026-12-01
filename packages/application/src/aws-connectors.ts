@@ -91,7 +91,7 @@ export class AwsConnectorService {
         ...(share && { connectorShareStatus: share.status, connectorShareRevision: share.revision }) } });
     const error = this.deps.repository.save(record, expected, now => this.deps.current(proof, now), event, deadlineMs);
     if (error) throw new ConnectorWriteConflict(error);
-    return record;
+    return this.deps.repository.get(record.id) ?? record;
   }
   private view(r: AwsConfiguration, policyBlocked = false) {
     const { externalId, stackName, stackRegion, expectedRoleArn, templateVersion, ...rest } = r;
@@ -266,6 +266,13 @@ export class AwsConnectorService {
     this.save(actor, { ...r, updatedAt: now, accessRevision: r.accessRevision + 1, shares: [...r.shares.filter(s => s.id !== share.id), share] },
       r.accessRevision, proof, "connector:share:update", change.status === "revoked" ? "SHARE_REVOKED" : prev ? "SHARE_UPDATED" : "SHARE_CREATED", { share });
     return share;
+  }
+  /** Verify a detached simulated destination. The migration transaction controls activation. */
+  async verifyMigration(record: AwsConfiguration, provider: AwsVerificationDependencies["provider"], current: () => boolean) {
+    const deadline = new ModelDeadline(this.deps.clock, this.deps.scheduler, this.deps.clock.now().getTime() + verificationTimeoutMs, undefined);
+    try {
+      return await verifyAws(record, { ...this.deps, provider }, () => { if (!current()) throw conflict("STALE_AUTHORITY"); }, deadline);
+    } finally { deadline.dispose(); }
   }
   async discover(actor: RequestActor, ws: string): Promise<AwsDiscovery[]> {
     await this.deps.iam.requireResourceScope({ ...actor, workspaceId: ws, action: "connector:read" });

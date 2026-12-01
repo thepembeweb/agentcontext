@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fixture, latch, owner, workspace } from "./graph-test-fixture";
+import { setFixtureMode, fixture, latch, owner, workspace } from "./graph-test-fixture";
 
 const admin = { ...owner, principalId: "user-olivia" };
 const connector = "connector-northstar-aws";
@@ -44,7 +44,7 @@ describe("M3.8 AWS lifecycle through the protected graph", () => {
         if (fault === "resource" || fault === "capability") await remove(env, fault);
         if (fault === "disable") await disable(env);
         if (fault === "policy") await env.state.governance.updateConnectorPolicy(admin, { allowIndependentConnectors: false, expectedAllowIndependentConnectors: true });
-        if (fault === "workspace mode") await env.state.workspaces.update(owner, workspace, { name: "Platform", description: "", connectorAccessMode: "independent" });
+        if (fault === "workspace mode") await setFixtureMode(env.state,"independent");
         if (fault === "pending setup") await env.state.awsConnectors.operate(admin, null, connector, { operation: "configure",
           expectedRevision: env.state.awsRepository.get(connector)!.accessRevision, settings: { name: "Reconfigure", enabledRegions: ["us-east-1"] } });
       } finally { resume.open(); await work; }

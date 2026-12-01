@@ -56,5 +56,9 @@ Interactive and generic execution creation accept an optional `expectedProfileVe
 
 Authoring test runs also supply optional `expectedPersonalSkill` and `expectedGeneration` preconditions on the existing execution endpoint. A mismatch prevents admission. Session routes use CSRF-protected mutations and private, uncached responses in both HTTP transports. [Contracts and publication recovery](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md)
 
+## Resource Group and migration contracts
+
+The workspace connector contract supplies a filtered group library, revisioned group changes, migration assessment, inspection and a conditional decision. Exact member DTOs discriminate provider, kind and region. Mutations require generation and CSRF. Inspection requires the original session and current workspace management authority. Both transports validate the same response and check authority again before disclosure. [M5.9 operations](../docs/milestone-5/m5.09-connector-management-extensions.md#shared-transport-and-limits)
+
 ## Change policy
 Same PR updates schema, client, handlers, fixtures, route and tests. Generate OpenAPI in CI and detect breaking changes. Explicitly track unsupported mode capabilities; no silent success. API client uses TanStack Query with stable query keys, invalidation after mutations and typed error mapping.

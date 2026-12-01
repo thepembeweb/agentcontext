@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { KnowledgeAnswerDto } from "@agentcontext/contracts/knowledge-assistant";
 import { awsAccessProfile } from "@agentcontext/domain";
-import { fixture, owner, workspace } from "./graph-test-fixture";
+import { setFixtureMode, fixture, owner, workspace } from "./graph-test-fixture";
 import { proposal, type F } from "./management-test-fixture";
 
 const ws = "workspace-checkout";
@@ -270,12 +270,7 @@ describe("configured M3 agents across knowledge and connector lifecycles", () =>
     const investigation = { question: "Why has checkout Lambda duration increased?" };
     const f = await fixture({ investigation, normalEntry: true });
     await f.process();
-    const wsMeta = (await f.state.identity.workspaces.findById(workspace))!;
-    await f.state.workspaces.update(owner, workspace, {
-      name: wsMeta.name,
-      description: wsMeta.description,
-      connectorAccessMode: "independent"
-    });
+    await setFixtureMode(f.state,"independent");
     const aws = f.state.awsConnectors;
     const pending = await aws.create(owner, workspace, {
       name: "Independent acceptance",

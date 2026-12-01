@@ -2,7 +2,7 @@ import { expect, vi } from "vitest";
 import { createDemoRuntime, VirtualClock } from "@agentcontext/demo-runtime";
 import { awsAccessProfile, type TemplateRegistry, type TriggerSchedule } from "@agentcontext/domain";
 import { SyntheticLambdaData } from "@agentcontext/adapters-mock/execution";
-import { investigator, owner, workspace } from "./graph-test-fixture";
+import { setFixtureMode, investigator, owner, workspace } from "./graph-test-fixture";
 import { simulatedGraphHandler } from "./simulated-graph";
 
 export const current = () => true;
@@ -30,8 +30,7 @@ export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval
   const profile = (await s.compositionRepository.findProfile(workspace, investigator))!;
   let v = (await s.compositionRepository.findProfileVersion(investigator, profile.currentVersionId!))!;
   if (personal) {
-    const ws = (await s.identity.workspaces.findById(workspace))!;
-    await s.workspaces.update(owner, workspace, { name: ws.name, description: "", connectorAccessMode: "independent" });
+    await setFixtureMode(s,"independent");
     const local = await s.awsConnectors.create(owner, workspace, { name: "Synthetic personal checkout", accountId: "000000000000",
       partition: "aws", authentication: "temporary-session", enabledRegions: ["eu-west-1"], accessProfile: awsAccessProfile });
     await s.awsConnectors.operate(owner, workspace, local.id, { operation: "verify", expectedRevision: local.accessRevision });
