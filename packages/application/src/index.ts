@@ -14,6 +14,7 @@ export * from "./tool-policy-evaluation";
 export * from "./permission-policy";
 export * from "./agent-composition";
 export * from "./agent-management";
+export * from "./skill-authoring";
 export * from "./model-gateway";
 export * from "./audit";
 export * from "./aws-connectors";

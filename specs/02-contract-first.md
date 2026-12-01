@@ -27,6 +27,9 @@ Zod schemas are canonical wire definitions; infer TypeScript types. Use ts-rest 
 | POST | /workspaces/:id/agent-profiles | Publish a profile proposal or re-resolve a template request with version and revision checks |
 | GET, PATCH | /agents/:id | profile |
 | GET, POST | /workspaces/:id/skills | skills |
+| POST | /workspaces/:id/skill-authoring | Open a private session for the current profile version and generation, optionally revising an exact owned skill |
+| GET | /workspaces/:id/skill-authoring/:sessionId | Read the current authorised draft, revision and publication receipt |
+| POST | /workspaces/:id/skill-authoring/:sessionId | Apply one bounded revision-checked answer, confirmation, generation, edit, validation, publication or discard |
 | GET | /workspaces/:id/tools | tool registry |
 | POST | /agent-executions | start execution |
 | GET | /agent-executions/:id | execution state |
@@ -50,6 +53,8 @@ Inventory is a target, not a requirement to implement all routes in milestone 0.
 ## Execution protocol
 POST returns 202 with executionId and status. States queued/running/awaiting_approval/completed/failed/cancelled. SSE event envelope: executionId, sequence, eventId, timestamp, type, payload; discriminated Zod union for node started/finished, tool requested/result, approval required/resolved, output delta, terminal status. Resume via Last-Event-ID or cursor; deduplicate by sequence; authorised replay. Use separate SSE contract and tests if REST tooling cannot express streaming. No raw chain-of-thought or secrets in events.
 Interactive and generic execution creation accept an optional `expectedProfileVersionId`. A mismatched pinned version returns HTTP 409 before enqueue, including on idempotent recovery. Callers that omit the field retain current-version admission. [Builder execution and recovery](../docs/milestone-5/m5.07-no-code-agent-builder.md)
+
+Authoring test runs also supply optional `expectedPersonalSkill` and `expectedGeneration` preconditions on the existing execution endpoint. A mismatch prevents admission. Session routes use CSRF-protected mutations and private, uncached responses in both HTTP transports. [Contracts and publication recovery](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md)
 
 ## Change policy
 Same PR updates schema, client, handlers, fixtures, route and tests. Generate OpenAPI in CI and detect breaking changes. Explicitly track unsupported mode capabilities; no silent success. API client uses TanStack Query with stable query keys, invalidation after mutations and typed error mapping.

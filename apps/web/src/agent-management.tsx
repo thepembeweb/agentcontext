@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { useCurrentRead } from "./current-connector-read";
 import { TemplateLibrary } from "./template-library";
 import { ProfileEditor, Readiness, keyOf, type Catalog, type Detail } from "./profile-editor";
 import { ErrorMessage } from "./ui";
@@ -26,6 +27,8 @@ export default function ManagementPages({
   execute,
   openScouts,
   guided,
+  authorSkill,
+  teachAgent,
   back
 }: {
   client: AgentContextApiClient;
@@ -34,18 +37,23 @@ export default function ManagementPages({
   profileId?: string;
   execute?:(id:string)=>void;
   openScouts?: () => void;
+  teachAgent?(id: string): void;
+  authorSkill?(base: import("./builder-fields").Pin | null): void;
   guided?(v: import("./builder-fields").Selection): void;
   back?: () => void;
 }) {
   const ws = workspace?.id ?? "",
     qc = useQueryClient();
   const allowed = workspace?.type === "agent" && workspace.access.canAccessResources;
-  const catalog = useQuery({
+  const generalCatalog = useQuery({
     queryKey: ["management", ws],
     queryFn: () => client.getAgentCatalog(ws),
-    enabled: !!allowed,
+    enabled: !!allowed && page !== "Skills",
     refetchInterval: 10000
   });
+  const skillCatalog = useCurrentRead(["management", ws, "skill-library"], !!allowed && page === "Skills",
+    signal => client.getAgentCatalog(ws, signal));
+  const catalog = page === "Skills" ? skillCatalog : generalCatalog;
   const [selected, setSelected] = useState<string | null>(profileId ?? null);
   const detail = useQuery({
     queryKey: ["profile-detail", ws, selected],
@@ -178,6 +186,8 @@ export default function ManagementPages({
         <article className="card">
           <h3>Current readiness</h3>
           {execute && d.effectiveReadiness.ready && <button onClick={()=>execute(d.profile.id)}>Execute agent</button>}
+          {teachAgent && data.mayEditSkills && current?.archetype.version === 2 && ["investigator","knowledge"].includes(current.archetype.id) &&
+            <button className="secondary" onClick={() => teachAgent(d.profile.id)}>Teach this agent a task</button>}
           <Readiness value={d.readiness} />
           <p>Effective execution readiness · {d.effectiveReadiness.ready ? "Ready" : "Unavailable"}</p>
           {d.effectiveReadiness.issue && <p role="alert">{d.effectiveReadiness.issue}</p>}
@@ -329,7 +339,7 @@ export default function ManagementPages({
       </section>
     );
   }
-  if (page === "Skills") return <SkillLibrary client={client} ws={ws} catalog={data} refresh={refresh} />;
+  if (page === "Skills") return <SkillLibrary authorSkill={authorSkill} client={client} ws={ws} catalog={data} refresh={refresh} />;
   if (page === "Tools")
     return (
       <section>
@@ -410,6 +420,7 @@ export default function ManagementPages({
   );
 }
 function SkillLibrary({
+  authorSkill,
   client,
   ws,
   catalog,
@@ -418,6 +429,7 @@ function SkillLibrary({
   client: AgentContextApiClient;
   ws: string;
   catalog: Catalog;
+  authorSkill?: ((base: import("./builder-fields").Pin | null) => void) | undefined;
   refresh: () => Promise<void>;
 }) {
   type Draft = Parameters<AgentContextApiClient["publishAgentSkill"]>[1];
@@ -451,6 +463,7 @@ function SkillLibrary({
           <h2>Skills</h2>
           <p>Shared instructions and your personal variants.</p>
         </div>
+        {catalog.mayEditSkills && authorSkill && <button onClick={() => authorSkill(null)}>Create skill with AI</button>}
         {catalog.mayEditSkills && (
           <button
             onClick={() => {
@@ -557,8 +570,11 @@ function SkillLibrary({
             <details>
               <summary>Instructions and requirements</summary>
               <p>{s.instructions}</p>
+              <p>Skill version · {keyOf(s)}</p>
               <p>{s.tools.map(keyOf).join(", ") || "No required tools"}</p>
             </details>
+            {canEdit && s.scope.type === "user" && authorSkill &&
+              <button className="secondary" onClick={() => authorSkill({id:s.id,version:s.version})}>Revise with AI</button>}
             {canEdit && !catalog.skills.some((row) => row.definition.id === s.id && row.definition.version > s.version) && (
               <button
                 className="quiet"

@@ -12,6 +12,10 @@ The workspace catalog resolves an exact system template to its pinned archetype,
 
 The guided builder uses those same descriptors and services. An interactive test submits the saved profile version as an admission precondition and opens the existing run inspector. [No-Code Agent Builder](../docs/milestone-5/m5.07-no-code-agent-builder.md)
 
+## Assisted personal skills
+
+A bounded, authenticated authoring session targets an exact interactive profile version. A scripted Model Gateway call proposes requirements and plain-text skill content without callable tools. Explicit review, deterministic composition validation, personal publication and selection precede any test. Execution admission accepts exact personal-skill and simulation-generation preconditions. [M5.8 implementation and evidence](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md)
+
 ## Triggers and artifacts
 Scheduled, one-time and webhook trigger contracts; simulated scheduler and explicit webhook test input. Production trigger identity, deduplication and authentication required. Artifacts immutable versions with provenance and ACL; report/chart first, sharing/password/custom domain/slides/analytics later. No executable untrusted HTML. Execution trace is actual graph events, not fabricated history. Model reasoning quality separately evaluated with live models later.
 ## Acceptance

@@ -1,3 +1,5 @@
+import { AuthoringReplyDto } from "@agentcontext/contracts";
+import { authoringSchema } from "@agentcontext/domain";
 import { JiraTaskAckDto, JiraCreateInputDto, JiraToolResultDto } from "@agentcontext/contracts/jira-write";
 import { KnowledgeDecisionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeRegistrations } from "./knowledge-tools";
@@ -14,6 +16,7 @@ import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {
   resolve(reference) {
+    if (reference.id === authoringSchema.id && reference.version === authoringSchema.version) return AuthoringReplyDto;
     if (reference.version === 2 && reference.id === "schema-search-published-input") return PublishedSearchInputDto;
     if (reference.version === 2 && reference.id === "schema-search-published-output") return PublishedSearchOutputDto;
     for (const op of knowledgeRegistrations) {

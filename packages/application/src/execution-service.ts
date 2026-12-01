@@ -90,7 +90,7 @@ interface ExecutionServiceDependencies {
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
-    readonly create: ExecutionDecoder<{ agentProfileId: string; expectedProfileVersionId?: string | undefined; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
+    readonly create: ExecutionDecoder<{ agentProfileId: string; expectedProfileVersionId?: string | undefined; expectedPersonalSkill?: import("@agentcontext/domain").VersionedReference | undefined; expectedGeneration?: number | undefined; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
     readonly checkpointNamespace: ExecutionDecoder<string>;
     readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
@@ -179,17 +179,27 @@ export class ExecutionService {
       throw error;
     }
     const admissionDecision = parsed.decision;
-    const { agentProfileId, expectedProfileVersionId, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
+    const { agentProfileId, expectedProfileVersionId, expectedPersonalSkill, expectedGeneration, idempotencyKey, investigation, knowledgeQuestion, jiraTask } = parsed.data;
     const checkVersion = (snapshot: ExecutionRecord["compositionSnapshot"]) => {
+      if (expectedPersonalSkill && !snapshot.skills.some(s => s.id === expectedPersonalSkill.id && s.version === expectedPersonalSkill.version))
+        throw new ExecutionConflictError("The selected personal skill changed. Review the exact version before testing.");
       if (expectedProfileVersionId && snapshot.agentProfileVersionId !== expectedProfileVersionId)
         throw new ExecutionConflictError("The profile version changed. Review the current profile before starting a run.");
     };
     const simulationGeneration = this.deps.simulationGeneration();
+    if (expectedGeneration !== undefined && expectedGeneration !== simulationGeneration)
+      throw new ExecutionConflictError("The simulation changed. Review the current session.");
     if (!Number.isSafeInteger(simulationGeneration) || simulationGeneration < 1) {
       throw new Error("Invalid simulated runtime generation");
     }
     const resource = { id: agentProfileId, workspaceId, type: "agent" as const };
     const initialProof = await this.requireExecution(actor, workspaceId, resource);
+    if (expectedPersonalSkill) {
+      const skill = await this.deps.compositions.findSkill(expectedPersonalSkill);
+      if (skill?.scope.type !== "user" || skill.scope.ownerId !== actor.principalId ||
+          skill.scope.organisationId !== actor.organisationId || skill.scope.workspaceId !== workspaceId)
+        throw new ExecutionConflictError("The reviewed personal skill is unavailable.");
+    }
     const protectedInput = background?.monitoring ?? investigation ?? knowledgeQuestion ?? jiraTask;
     const inputJson = protectedInput === undefined ? undefined : JSON.parse(JSON.stringify(protectedInput));
     if(idempotencyKey && admission) {
@@ -218,6 +228,8 @@ export class ExecutionService {
 
     const profileRevision = this.deps.compositions.profileRevision?.(agentProfileId);
     const selection = this.deps.compositions.selection?.(agentProfileId, actor.principalId);
+    if (expectedPersonalSkill && (selection?.skill?.id !== expectedPersonalSkill.id || selection.skill.version !== expectedPersonalSkill.version))
+      throw new ExecutionConflictError("Your personal selection changed. Review the selected skill before testing.");
     const compositionSnapshot = selection?.skill
       ? await this.deps.validator.pin(agentProfileId, workspaceId, actor, undefined, selection.skill)
       : await this.deps.validator.pin(agentProfileId, workspaceId, actor);

@@ -1,0 +1,189 @@
+import { expect, test, type Page } from "@playwright/test";
+import { apiContract } from "@agentcontext/contracts";
+import { configureKnowledge, configureLambda, loadScenario, login, navigate } from "./management-journeys";
+import { durationQuestion, knowledgeQuestion } from "./execution-journeys";
+import { request, root } from "./trigger-journeys";
+import type {} from "./protected-read-fixture";
+
+const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
+async function shot(p: Page, id: string) {
+  if (process.env.AGENTCONTEXT_AUTHORING_EVIDENCE === "1")
+    await p.locator("main").screenshot({ path: "../../docs/screenshots/m5.08-" + id + ".png" });
+}
+async function start(p: Page, lambda: boolean) {
+  await p.goto("/");
+  await login(p, "daniel");
+  await loadScenario(p, lambda ? "lambda-investigation" : "knowledge-assistant");
+  if (lambda) await configureLambda(p);
+  else await configureKnowledge(p);
+  await navigate(p, "Skills");
+  await button(p, "Create skill with AI").click();
+  await p
+    .getByLabel("Target agent")
+    .selectOption({ label: lambda ? "Checkout latency investigator" : "Reviewed checkout assistant" });
+  await button(p, "Start authoring").click();
+}
+const catalog = async (p: Page) =>
+  apiContract.getAgentCatalog.responses[200].parse((await request(p, root + "/agent-catalog")).body).data.skills;
+const submit = async (p: Page) => button(p, "Submit answer").click();
+test.afterEach(async ({ page }) => {
+  await loadScenario(page, "healthy");
+});
+
+for (const lambda of [true, false])
+  test("authors and tests a private " + (lambda ? "investigation" : "knowledge skill"), async ({ page }, info) => {
+    await start(page, lambda);
+    const before = await catalog(page);
+    const task = lambda
+      ? "Review checkout Lambda latency. Inspect configuration and error metrics. Prepare a summary."
+      : "Answer checkout questions using published runbooks. Include citations. Explain missing or conflicting evidence.";
+    if (lambda) {
+      await page.getByLabel("Task and procedure").fill("Review checkout Lambda logs.");
+      await submit(page);
+      await expect(page.getByRole("alert")).toContainText("lambda-logs");
+      await shot(page, "missing-capability");
+    }
+    await page.getByLabel("Task and procedure").fill(task);
+    if (lambda) await shot(page, "description");
+    await submit(page);
+    if (lambda) {
+      const metric = page.getByLabel("Which latency statistic and threshold define high latency?");
+      await expect(metric).toBeVisible();
+      await shot(page, "clarification");
+      await metric.fill("Investigate p95 above 500 milliseconds.");
+      await submit(page);
+      await page
+        .getByLabel("Which observation window should the investigation cover?")
+        .fill("Look back 60 minutes. Explain missing evidence.");
+      await submit(page);
+    }
+    await expect(button(page, "Confirm captured requirements")).toBeVisible();
+    if (lambda) await shot(page, "requirements");
+    await button(page, "Confirm captured requirements").click();
+    await button(page, "Generate skill draft").click();
+    await expect(page.getByLabel("Proposed instructions")).toHaveValue(
+      new RegExp(lambda ? "500 milliseconds" : "Include citations")
+    );
+    await page.getByText("Required capabilities and contracts").click();
+    if (lambda) await shot(page, "draft");
+    await page.getByLabel("Skill name", { exact: true }).fill("Checkout evidence review");
+    await button(page, "Save draft edits").click();
+    await button(page, "Validate draft").click();
+    await expect(button(page, "Publish private version")).toBeVisible();
+    if (lambda) await shot(page, "validated");
+    expect(await catalog(page)).toHaveLength(before.length);
+    await button(page, "Publish private version").click();
+    await expect(page.getByRole("heading", { name: "Private version published" })).toBeVisible();
+    const skills = await catalog(page),
+      skill = skills.find((s) => s.definition.name === "Checkout evidence review")!.definition;
+    expect(skills).toHaveLength(before.length + 1);
+    expect(skill.scope).toMatchObject({ type: "user", ownerId: "user-daniel" });
+    if (lambda) await shot(page, "published");
+    await button(page, "Use this skill with my agent").click();
+    await expect(button(page, "Test selected skill")).toBeVisible();
+    if (lambda) await shot(page, "selection");
+    await button(page, "Test selected skill").click();
+    await page.getByLabel("Question", { exact: true }).fill(lambda ? durationQuestion : knowledgeQuestion);
+    const started = page.waitForResponse(
+      (r) => r.url().endsWith("/agent-executions") && r.request().method() === "POST"
+    );
+    await button(page, "Run test").click();
+    const admitted = await started;
+    expect(admitted.request().postDataJSON()).toMatchObject({ expectedPersonalSkill: { id: skill.id, version: 1 } });
+    const run = apiContract.startAgentRun.responses[202].parse(await admitted.json()).data;
+    const result = page.locator(".run-result");
+    await expect(result).toContainText(info.project.name === "mock" ? "Browser replay" : "Simulated graph");
+    if (info.project.name === "simulated") {
+      if (lambda) {
+        const report = apiContract.getInvestigationResult.responses[200].parse(
+          (await request(page, root + "/investigations/" + run.id + "/result")).body
+        ).data;
+        expect(report.evidence.some((e) => e.tool.id === "lambda-metrics")).toBe(true);
+        await shot(page, "execution");
+      } else {
+        const answer = apiContract.getKnowledgeAnswer.responses[200].parse(
+          (await request(page, root + "/knowledge-questions/" + run.id + "/result")).body
+        ).data;
+        expect(answer.evidence.length).toBeGreaterThan(0);
+        expect(answer.evidence.every((e) => e.citation.collectionId === "collection-checkout")).toBe(true);
+        await page.getByLabel("Question", { exact: true }).fill("Why was Aerospike selected?");
+        await button(page, "Run test").click();
+        await expect(result).toContainText("The available published evidence did not establish the requested facts.");
+      }
+    }
+    await button(page, "Finish session").click();
+    if (lambda) {
+      const card = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: "Checkout evidence review v1" }) });
+      await card.getByRole("button", { name: "Revise with AI" }).click();
+      await page.getByLabel("Target agent").selectOption({ label: "Checkout latency investigator" });
+      await button(page, "Start authoring").click();
+      await page.getByLabel("Proposed instructions").fill(skill.instructions + " Flag uncertain conclusions.");
+      await button(page, "Save draft edits").click();
+      await button(page, "Validate draft").click();
+      await button(page, "Publish private version").click();
+      await expect(page.getByRole("heading", { name: "Private version published" })).toBeVisible();
+      await button(page, "Finish session").click();
+      await expect(page.getByRole("heading", { name: "Checkout evidence review v2" })).toBeVisible();
+      await shot(page, "versions");
+    }
+  });
+
+test("reconciles a lost skill acknowledgement after navigation", async ({ page }) => {
+  await start(page, false);
+  await page
+    .getByLabel("Task and procedure")
+    .fill("Answer checkout questions with published runbooks. Cite the source and explain missing evidence.");
+  await submit(page);
+  await button(page, "Confirm captured requirements").click();
+  await button(page, "Generate skill draft").click();
+  await button(page, "Validate draft").click();
+  await page.evaluate(async () => {
+    const path = "/tests/protected-read-fixture.ts";
+    const mod: typeof import("./protected-read-fixture") = await import(path);
+    window.protectedReads = mod.installProtectedReadBarriers();
+    window.protectedReads.arm("authoring", "lost");
+  });
+  const before = await catalog(page);
+  await button(page, "Publish private version").evaluate((b) => {
+    (b as HTMLButtonElement).click();
+    (b as HTMLButtonElement).click();
+  });
+  await page.evaluate(() => window.protectedReads.whenEntered("lost"));
+  await navigate(page, "Skills");
+  await button(page, "Create skill with AI").click();
+  await page.evaluate(() => window.protectedReads.release("lost", "network"));
+  await expect(page.getByRole("heading", { name: "Review publication outcome" })).toBeVisible();
+  expect(await page.evaluate(() => window.protectedReads.calls.authoring)).toBe(1);
+  expect(await catalog(page)).toHaveLength(before.length + 1);
+  await expect(button(page, "Use this skill with my agent")).toHaveCount(0);
+  await button(page, "I have reviewed this attempt").click();
+  await expect(button(page, "Use this skill with my agent")).toBeVisible();
+});
+
+test("keeps a local correction when the previous validation acknowledgement arrives", async ({ page }) => {
+  await start(page, false);
+  await page
+    .getByLabel("Task and procedure")
+    .fill("Answer checkout questions with published runbooks. Cite sources and flag missing evidence.");
+  await submit(page);
+  await button(page, "Confirm captured requirements").click();
+  await button(page, "Generate skill draft").click();
+  await page.evaluate(async () => {
+    const path = "/tests/protected-read-fixture.ts";
+    const mod: typeof import("./protected-read-fixture") = await import(path);
+    window.protectedReads = mod.installProtectedReadBarriers();
+    window.protectedReads.arm("authoring", "review");
+  });
+  await button(page, "Validate draft").click();
+  await page.evaluate(() => window.protectedReads.whenEntered("review"));
+  const instructions = page.getByLabel("Proposed instructions");
+  await instructions.fill((await instructions.inputValue()) + " Explain conflicting citations.");
+  await page.evaluate(() => window.protectedReads.release("review", "success"));
+  await expect(button(page, "Publish private version")).toHaveCount(0);
+  await button(page, "Save draft edits").click();
+  await expect(button(page, "Validate draft")).toBeEnabled();
+  await expect(instructions).toHaveValue(/Explain conflicting citations/);
+  await expect(button(page, "Publish private version")).toHaveCount(0);
+});

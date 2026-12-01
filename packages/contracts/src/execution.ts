@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ApprovalSuspensionDto } from "./approval";
 import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/execution";
 import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
-import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
+import { VersionedReferenceDto, CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
 import { ModelLimitsDto } from "./model-gateway";
 export * from "./execution-recovery";
 export * from "./tool-invocation";
@@ -105,7 +105,7 @@ export const ExecutionQueueMessageDto = z.object({
 }).strict();
 
 export const CreateExecutionInputDto = z.object({
-  agentProfileId: identifier, expectedProfileVersionId: identifier.optional(), idempotencyKey: identifier.optional(),
+  agentProfileId: identifier, expectedProfileVersionId: identifier.optional(), expectedPersonalSkill: VersionedReferenceDto.optional(), expectedGeneration: uint.positive().optional(), idempotencyKey: identifier.optional(),
   jiraTask: JiraTaskRequestDto.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional()
 }).strict();
 export type ExecutionRecordDtoType = z.infer<typeof ExecutionRecordDto>;
