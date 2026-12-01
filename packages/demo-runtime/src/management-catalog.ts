@@ -1,6 +1,6 @@
 import type { CompositionSeed } from "@agentcontext/adapters-mock";
 import { TemplateVersionDto } from "@agentcontext/contracts";
-import { TemplateRegistry, type TemplateField, type TemplateVersion, type AgentTemplate, type ArchetypeDefinition, type VersionedReference } from "@agentcontext/domain";
+import { showcaseGraphs, TemplateRegistry, type TemplateField, type TemplateKind, type TemplateVersion, type AgentTemplate, type ArchetypeDefinition, type VersionedReference } from "@agentcontext/domain";
 import { investigationSeed, knowledgeSeed } from "./agent-composition";
 
 const lambda = investigationSeed(),
@@ -19,13 +19,29 @@ export function withManagementCatalog(seed: CompositionSeed): CompositionSeed {
   };
 }
 
-const nameField: TemplateField = { key: "name", type: "string", label: "Profile name", required: true, maxLength: 100 };
-function systemVersion(id: string, kind: TemplateVersion["kind"], name: string, description: string, sourceProfile: string): TemplateVersion {
-  const seed = kind === "knowledge" ? knowledge : lambda;
-  const source = seed.versions.find(v => v.agentProfileId === sourceProfile && v.version === 2);
-  if (!source) throw new Error("Missing template source version");
-  const optional = (t: VersionedReference) => kind === "investigation" && ["lambda-logs","search-published"].includes(t.id);
+function showcase(seed: CompositionSeed, profileId: string, name: string) {
+  const source = seed.versions.find(v => v.agentProfileId === profileId && v.version === 2);
+  if (!source) throw new Error("Missing showcase profile version");
+  return { seed, source, name };
+}
+const showcases = {
+  investigation: showcase(lambda, "agent-lambda-investigator", "Lambda Insights"),
+  knowledge: showcase(knowledge, "agent-knowledge-assistant", "Knowledge Assistant"),
+  monitoring: showcase(lambda, "agent-lambda-scout", "Lambda Scout")
+};
+
+function profileDefaults(kind: TemplateKind): AgentTemplate {
+  const { source, name } = showcases[kind];
+  const optional = (t: VersionedReference) => kind === "investigation" && ["lambda-logs", "search-published"].includes(t.id);
   const tools = source.tools.map(b => b.tool);
+  return { name, requiredTools: tools.filter(t => !optional(t)), optionalTools: tools.filter(optional),
+    defaultSkills: kind === "knowledge" ? source.skills : [], modelConfiguration: source.modelConfiguration,
+    executionLimits: source.executionLimits, policyReferences: source.policyReferences };
+}
+
+const nameField: TemplateField = { key: "name", type: "string", label: "Profile name", required: true, maxLength: 100 };
+function systemVersion(id: string, kind: TemplateKind, description: string): TemplateVersion {
+  const { seed, source } = showcases[kind];
   const inputs: TemplateField[] = kind === "monitoring" ? [
     { key: "binding", type: "trigger-binding", label: "Consent-backed AWS monitoring target", required: true },
     { key: "monitoring", type: "lambda-monitoring", label: "Lambda signal, lookback and period", required: true },
@@ -41,23 +57,22 @@ function systemVersion(id: string, kind: TemplateVersion["kind"], name: string, 
     { key: "connectorId", type: "aws-connector", label: "Eligible AWS connector", required: true },
     { key: "resourceIds", type: "lambda-resources", label: "Lambda functions and their registered regions", required: true, maxItems: 16 }
   );
-  return { id, version: 1, schemaVersion: 1, kind, name, description, archetype: source.archetype, inputs,
-    requiredTools: tools.filter(t => !optional(t)), optionalTools: tools.filter(optional),
-    defaultSkills: kind === "knowledge" ? source.skills : [], optionalSkills: kind === "investigation" ? [...source.skills] : [],
-    modelConfiguration: source.modelConfiguration, executionLimits: source.executionLimits, policyReferences: source.policyReferences };
+  return { ...profileDefaults(kind), id, version: 1, schemaVersion: 1, kind, description, archetype: source.archetype, inputs,
+    optionalSkills: kind === "investigation" ? [...source.skills] : [] };
 }
 export const systemTemplates = new TemplateRegistry([
-  systemVersion("lambda-insights","investigation","Lambda Insights","Investigate Lambda configuration, metrics and optional logs.","agent-lambda-investigator"),
-  systemVersion("knowledge-assistant","knowledge","Knowledge Assistant","Answer questions with citations from authorised published knowledge.","agent-knowledge-assistant"),
-  systemVersion("lambda-scout","monitoring","Lambda Scout","Monitor a Lambda signal and review daily and weekly summaries.","agent-lambda-scout")
+  systemVersion("lambda-insights","investigation","Investigate Lambda configuration, metrics and optional logs."),
+  systemVersion("knowledge-assistant","knowledge","Answer questions with citations from authorised published knowledge."),
+  systemVersion("lambda-scout","monitoring","Monitor a Lambda signal and review daily and weekly summaries.")
 ], v => TemplateVersionDto.parse(v));
 
-// Existing profile management accepts the executable envelope of the pinned archetype.
+// Profile management assesses the executable graph independently of installed template versions.
 export function showcaseTemplate(def: ArchetypeDefinition): AgentTemplate | null {
-  const v = systemTemplates.list().find(row => row.kind !== "monitoring" && row.archetype.id === def.id && row.archetype.version === def.version);
-  if (!v) return null;
-  const original = (v.kind === "knowledge" ? knowledge : lambda).archetypes.find(a => a.id === def.id && a.version === def.version);
-  if (original?.graph.id !== def.graph.id || original.graph.version !== def.graph.version) return null;
-  const { name, requiredTools, optionalTools, defaultSkills, modelConfiguration, executionLimits, policyReferences } = v;
-  return { name, requiredTools, optionalTools, defaultSkills, modelConfiguration, executionLimits, policyReferences };
+  for (const kind of ["investigation", "knowledge"] as const) {
+    const { archetype } = showcases[kind].source;
+    const graph = showcaseGraphs[kind];
+    if (archetype.id === def.id && archetype.version === def.version && graph.id === def.graph.id && graph.version === def.graph.version)
+      return structuredClone(profileDefaults(kind));
+  }
+  return null;
 }

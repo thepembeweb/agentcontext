@@ -67,6 +67,8 @@ interface Dependencies {
 const conflict = () => new PlatformConflictError("Configuration or access changed. Refresh and review your selections.");
 const unavailable = () => new PlatformNotFoundError("Configuration unavailable");
 const same = (a: VersionedReference, b: VersionedReference) => a.id === b.id && a.version === b.version;
+const sameReferences = (actual: readonly VersionedReference[], expected: readonly VersionedReference[]) =>
+  actual.length === expected.length && expected.every(ref => actual.some(row => same(ref, row)));
 const resource = (
   workspaceId: string,
   type: "skill" | "tool" | "agent" | "connector" | "knowledge-collection",
@@ -275,7 +277,7 @@ export class AgentManagementService {
     const issue = (path: string, message: string) => issues.push({ code: "incompatible", path: [path], message });
     const catalog = await this.definitions(a);
     const archetype = catalog.archetypes.find((x) => same(x.definition, composition.archetype));
-    const template = archetype?.template;
+    const runtime = archetype?.template;
     const availableSkills = composition.skills.every((s) =>
       catalog.skills.some((row) => same(row.definition, s) && (privateAllowed || row.definition.scope.type !== "user"))
     );
@@ -340,18 +342,18 @@ export class AgentManagementService {
     const runtimeAvailable =
       !!model?.capabilities.structuredOutput &&
       model.capabilities.toolCalling === true &&
-      !!template &&
-      template.requiredTools.every((t) => composition.tools.some((b) => same(t, b.tool))) &&
+      !!runtime &&
+      runtime.requiredTools.every((t) => composition.tools.some((b) => same(t, b.tool))) &&
       composition.tools.every(
         (b) =>
-          [...template.requiredTools, ...template.optionalTools].some((t) => same(t, b.tool)) &&
+          [...runtime.requiredTools, ...runtime.optionalTools].some((t) => same(t, b.tool)) &&
           catalog.tools.some((t) => same(t.definition, b.tool) && t.registered)
       ) &&
-      composition.modelConfiguration.providerId === template.modelConfiguration.providerId &&
-      composition.modelConfiguration.modelId === template.modelConfiguration.modelId &&
+      composition.modelConfiguration.providerId === runtime.modelConfiguration.providerId &&
+      composition.modelConfiguration.modelId === runtime.modelConfiguration.modelId &&
       !!composition.modelConfiguration.outputSchema &&
-      !!template.modelConfiguration.outputSchema &&
-      same(composition.modelConfiguration.outputSchema, template.modelConfiguration.outputSchema);
+      !!runtime.modelConfiguration.outputSchema &&
+      same(composition.modelConfiguration.outputSchema, runtime.modelConfiguration.outputSchema);
     if (!runtimeAvailable)
       issue("tools", "Select an executable graph, its required registered tools and matching scripted model schema.");
     const count = new Set(composition.knowledgeScopes.map((s) => s.workspaceId)).size;
@@ -406,7 +408,8 @@ export class AgentManagementService {
     const archetype = catalog.archetypes.find(row => same(row.definition, version.archetype))?.definition;
     const tool = (ref: VersionedReference) => catalog.tools.find(t => same(t.definition, ref) &&
       t.registered && t.definition.status === "active" && t.definition.sideEffect === "read-only");
-    const skill = (ref: VersionedReference) => catalog.skills.find(s => same(s.definition, ref) &&
+    // The supported background Scout composition is skill-free.
+    const skill = (ref: VersionedReference) => version.kind === "monitoring" ? undefined : catalog.skills.find(s => same(s.definition, ref) &&
       s.definition.status === "active" && s.definition.scope.type !== "user" && this.d.repo.skillAvailable?.(ref) !== false);
     const graph = version.kind === "monitoring" ? lambdaScoutGraph : showcaseGraphs[version.kind];
     const supported = !!archetype && same(archetype.graph, graph) && archetype.status === "active" && await this.d.repo.hasGraph(archetype.graph) &&
@@ -491,15 +494,14 @@ export class AgentManagementService {
     if (!q.optionalTools.every(t => v.optionalTools.some(r => same(r,t)) && parts.tool(t)) ||
         !q.optionalSkills.every(s => v.optionalSkills.some(r => same(r,s)) && parts.skill(s)))
       throw new PlatformInvalidInputError("Selected component is unavailable for this template version");
-    return { v, parts };
+    const tools = [...v.requiredTools, ...v.optionalTools.filter(t => q.optionalTools.some(r => same(r, t)))];
+    const skills = [...v.defaultSkills, ...v.optionalSkills.filter(s => q.optionalSkills.some(r => same(r, s)))];
+    return { v, input: q.inputs, parts, tools, skills };
   }
 
-  private async resolveProfile(a: Access, q: TemplateConfiguration) {
-    const { v, parts } = await this.resolveInputs(a, q);
+  private async resolveProfile(a: Access, selection: Awaited<ReturnType<AgentManagementService["resolveInputs"]>>) {
+    const { v, input, parts, tools: refTools, skills } = selection;
     if (v.kind === "monitoring") throw new PlatformInvalidInputError("Use the Scout trigger configuration workflow");
-    const input = q.inputs;
-    const refTools = [...v.requiredTools, ...v.optionalTools.filter(t => q.optionalTools.some(r => same(r,t)))];
-    const skills = [...v.defaultSkills, ...v.optionalSkills.filter(t => q.optionalSkills.some(r => same(r,t)))];
     const tokenField = v.inputs.find(i => i.key === "maxOutputTokens");
     const tokens = input.maxOutputTokens ?? v.modelConfiguration.maxOutputTokens;
     if (!tokenField || tokens > tokenField.maximum) throw new PlatformInvalidInputError("Output token limit exceeded");
@@ -525,9 +527,10 @@ export class AgentManagementService {
     a.documentGuards.push(session);
     await a.require("agent:create");
     const q = parse(this.d.templateInput, raw);
+    const selection = await this.resolveInputs(a, q);
     const base = { template: q.template, generation: q.generation };
-    if (this.template(q.template).kind === "monitoring") {
-      const { v } = await this.resolveInputs(a, q);
+    if (selection.v.kind === "monitoring") {
+      const { v, tools, skills } = selection;
       const { binding, monitoring, schedule, policy } = q.inputs;
       if (!binding || !monitoring || !schedule || !policy || schedule.kind === "webhook" ||
           !compatibleMonitoringPolicy(policy, monitoring)) throw new PlatformInvalidInputError("Incompatible monitoring schedule or policy");
@@ -536,18 +539,20 @@ export class AgentManagementService {
       firstTriggerDue(input, this.d.triggerClock.now().getTime());
       const pin = await this.d.triggerAuthority.prepare(actor, ws, input, 1);
       const snapshot = pin.version.composition;
-      if (!same(snapshot.archetype, v.archetype) || snapshot.skills.length ||
+      const pinnedTools = snapshot.tools.map(b => b.tool);
+      if (!same(snapshot.graph, lambdaScoutGraph) || !same(snapshot.archetype, v.archetype) ||
+          !sameReferences(pinnedTools, tools) || !sameReferences(snapshot.skills, skills) ||
           (await this.d.repo.findProfile(ws, lambdaScoutProfile))?.currentVersionId !== binding.agentProfileVersionId) throw unavailable();
       a.documentGuards.push(pin.current);
       const selected = pin.version.bindings[0]!;
       const scout = { binding, monitoring, schedule, policy, statistic: lambdaSignal(monitoring.signal).statistic,
         target: { connectorId: selected.connectorId, resourceId: selected.providerResourceId, region: selected.region! },
-        graph: snapshot.graph, archetype: snapshot.archetype, tools: snapshot.tools.map(t => t.tool) };
+        graph: snapshot.graph, archetype: snapshot.archetype, tools: pinnedTools };
       a.check();
       return { data: { ...base, profile: null, scout, readiness: { compositionState: "valid" as const, compositionValid: true,
         runtimeAvailable: this.d.nativeGraph, principalEligible: true, connectorReady: true, issues: [] } }, current: a.current };
     }
-    const resolved = await this.resolveProfile(a, q);
+    const resolved = await this.resolveProfile(a, selection);
     const proposal = parse(this.d.proposal, { ...resolved, profileId: null, expectedVersionId: null, expectedRevision: 0 });
     const { readiness, referencesVisible } = await this.assess(a, proposal.composition, null);
     a.check();
@@ -571,7 +576,8 @@ export class AgentManagementService {
     )
       throw conflict();
     const p = "fromTemplate" in draft
-      ? parse(this.d.proposal, { profileId, expectedVersionId, expectedRevision, ...await this.resolveProfile(a, draft.fromTemplate) })
+      ? parse(this.d.proposal, { profileId, expectedVersionId, expectedRevision,
+          ...await this.resolveProfile(a, await this.resolveInputs(a, draft.fromTemplate)) })
       : draft;
     const { readiness } = await this.assess(a, p.composition, p.profileId);
     if (agent && agent.archetype !== p.composition.archetype.id)
