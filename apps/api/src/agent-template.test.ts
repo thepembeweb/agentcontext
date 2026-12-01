@@ -41,7 +41,7 @@ it("runs the pinned Insights graph through its governed tools and audits the imm
   await f.state.toolPolicies.save(owner, workspace, { ...demoToolPolicies.reviewConfiguration, agentProfileId: profile.id }, current);
   const restricted = await f.state.executionService.create(owner, workspace, { agentProfileId: profile.id, investigation: incident });
   expect(await f.process()).toBe("processed");
-  expect((await f.state.executionRepository.findById(restricted.id))?.terminalOutcome?.code).toBe("TOOL_APPROVAL_REQUIRED");
+  expect((await f.state.executionRepository.findById(restricted.id))?.terminalOutcome).toMatchObject({status:"failed",code:"TOOL_APPROVAL_REQUIRED"});
   expect(issued).not.toHaveBeenCalled();
 });
 
