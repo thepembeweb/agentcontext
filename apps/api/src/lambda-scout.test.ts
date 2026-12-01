@@ -145,6 +145,12 @@ it("versions a captured report on late evidence and keeps replacement consent in
   expect(original.version.createdAt).not.toBe(latest.version.createdAt);
   expect(original.provenance.observations).toHaveLength(1); expect(latest.provenance.observations).toHaveLength(2);
   expect((await read(1)).data).toEqual(original);
+  const exportJson = async (version: number) => (await service.exportVersion(f.principal,workspace,id,version,"json",f.trigger.generation,current)).data;
+  const firstDownload = await exportJson(1), secondDownload = await exportJson(2);
+  expect(JSON.parse(firstDownload.text)).toMatchObject({ version:1, digest:original.version.digest, content:{retainedObservations:1, missing:1} });
+  expect(JSON.parse(secondDownload.text)).toMatchObject({ version:2, digest:latest.version.digest, content:{retainedObservations:2, missing:0} });
+  expect(firstDownload.digest).not.toBe(secondDownload.digest);
+  expect(await exportJson(1)).toEqual(firstDownload);
   const held = await service.history(f.principal,workspace,id,current);
   expect(held.data.map(v => v.version)).toEqual([2,1]);
   const old = f.consent.grants.at(-1)!;
@@ -163,6 +169,19 @@ it("versions a captured report on late evidence and keeps replacement consent in
   expect((await service.list(f.principal,workspace,undefined,current)).data.items.map(a => a.id)).toEqual([replacement.data.artifactId]);
   expect(f.s.artifactRepository.get(id)?.versions).toHaveLength(2);
   expect(f.s.artifactRepository.get(replacement.data.artifactId)?.versions).toHaveLength(1);
+});
+
+it("exports the retained UTC week with its original unit, partial coverage and unavailable total", async () => {
+  const f = await monitoring(), state = await f.tick();
+  const week = state.reports!.find(r => r.cadence === "weekly" && r.retainedObservations === 1)!;
+  expect(week.interval).toEqual({start:"2025-12-29T00:00:00.000Z",end:"2026-01-05T00:00:00.000Z"});
+  const source = { kind:"lambda-scout-summary" as const, triggerId:f.trigger.id, scoutId:state.definition.id, scoutVersion:1,
+    cadence:week.cadence,start:week.interval.start,end:week.interval.end };
+  const a = f.s.artifacts, g = f.trigger.generation;
+  const { artifactId } = (await a.capture(f.principal,workspace,{source,generation:g,idempotencyKey:"week"},current)).data;
+  const file = (await a.exportVersion(f.principal,workspace,artifactId,1,"json",g,current)).data;
+  expect(JSON.parse(file.text)).toMatchObject({ version:1,observationWindow:week.interval,completeness:"partial",
+    content:{cadence:"weekly",metric:week.metric,unit:week.unit,total:null,coveredMinutes:15,periodMinutes:10080} });
 });
 
 it("keeps a revoked investigation reference out of subsequent Scout captures", async () => {
@@ -223,8 +242,13 @@ it("archives from the latest eligible Scout version when only the newer investig
   const deny = await f.s.resourceGrants.add(f.principal, workspace, { resourceType: "artifact", resourceId: id,
     actions: ["artifact:manage"], effect: "deny", subjectType: "user", subjectId: f.principal.principalId, expiresAt: null });
   await expect(archive(metadata.revision, metadata.generation)).rejects.toThrow();
+  const exportSelected = (version: number) => artifacts.exportVersion(f.principal, workspace, id, version, "json", metadata.generation, current);
+  const download = await exportSelected(1);
+  expect(JSON.parse(download.data.text)).toMatchObject({ version: 1, content: first.content });
+  await expect(exportSelected(2)).rejects.toThrow();
   await f.s.resourceGrants.remove(f.principal, workspace, deny.id);
   expect((await archive(metadata.revision, metadata.generation)).current()).toBe(true);
+  expect((await exportSelected(1)).data).toEqual(download.data);
   expect((await artifacts.history(f.principal, workspace, id, current)).data).toEqual([first.version]);
   await expect(read(2)).rejects.toThrow();
   expect((await read(1)).data).toEqual(first);

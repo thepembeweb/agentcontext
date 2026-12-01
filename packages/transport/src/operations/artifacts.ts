@@ -42,11 +42,17 @@ export function artifactOperations(deps: Pick<TransportDependencies, "investigat
       if (!p.success) return invalid();
       return reply(200, await artifacts.exact(actor, p.data.id, p.data.artifactId, Number(p.data.version), current), current);
     },
+    exportArtifactVersion: async request => {
+      const { artifacts, actor, current } = await context(request, true), route = apiContract.exportArtifactVersion;
+      const p = route.pathParams.safeParse(request.params), b = route.body.safeParse(parseExecutionBody(request.body));
+      if (!p.success || !b.success) return invalid();
+      return reply(200, await artifacts.exportVersion(actor, p.data.id, p.data.artifactId, Number(p.data.version), b.data.format, b.data.generation, current), current);
+    },
     archiveArtifact: async request => {
       const { artifacts, actor, current } = await context(request, true), route = apiContract.archiveArtifact;
       const p = route.pathParams.safeParse(request.params), b = route.body.safeParse(parseExecutionBody(request.body));
       if (!p.success || !b.success) return invalid();
       return reply(200, await artifacts.archive(actor, p.data.id, p.data.artifactId, b.data.expectedRevision, b.data.generation, current), current);
     }
-  } satisfies Record<"listArtifacts" | "captureArtifact" | "inspectArtifact" | "listArtifactVersions" | "readArtifactVersion" | "archiveArtifact", Handler>;
+  } satisfies Record<"listArtifacts" | "captureArtifact" | "inspectArtifact" | "listArtifactVersions" | "readArtifactVersion" | "exportArtifactVersion" | "archiveArtifact", Handler>;
 }

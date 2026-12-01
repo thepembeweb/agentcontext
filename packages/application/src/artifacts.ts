@@ -1,4 +1,4 @@
-import { artifactLimits, canonicalJson, safeContent, sha256, type Artifact, type ArtifactScope, type ArtifactSource,
+import { artifactLimits, canonicalJson, reportFormats, safeContent, sha256, type Artifact, type ArtifactScope, type ArtifactSource, type ReportFormat, type ReportDownload, type AuditEvent,
   type ArtifactVersion, type ModelJson, type ModelJsonObject, type StoredArtifactVersion } from "@agentcontext/domain";
 import type { ArtifactRepository, ArtifactRow, ArtifactStorage, AuthorisationService, AuthorisationWriteProof, Clock } from "@agentcontext/ports";
 import type { AuditInput, AuditService } from "./audit";
@@ -12,6 +12,8 @@ export interface ArtifactSources {
   guard(actor: RequestActor, ws: string, version: StoredArtifactVersion, current: () => boolean): Promise<() => boolean>;
 }
 interface Dependencies {
+  serializeReport(exact: unknown, format: ReportFormat): ReportDownload;
+  auditDisclosure(event: AuditEvent, current: Guard): Promise<boolean>;
   repo: ArtifactRepository; storage: ArtifactStorage; sources: ArtifactSources; iam: AuthorisationService;
   proofCurrent(proof: AuthorisationWriteProof): boolean; generation: number; current(): boolean; clock: Clock; audit: AuditService;
 }
@@ -111,6 +113,20 @@ export class ArtifactService {
     if (!v) throw unavailable();
     return this.eligible(actor, row.artifact, v, await this.access(actor, ws, id, session));
   }
+  async exportVersion(actor: RequestActor, ws: string, id: string, version: number, format: ReportFormat, generation: number, session: Guard) {
+    if (generation !== this.d.generation || !reportFormats.includes(format)) throw unavailable();
+    const read = await this.exact(actor, ws, id, version, session);
+    if (!read.current()) throw this.diagnostic(actor, ws, "artifact:deny");
+    let data: ReportDownload;
+    try { data = this.d.serializeReport(read.data, format); }
+    catch { throw this.diagnostic(actor, ws, "artifact:storage"); }
+    const event = this.d.audit.createEvent({ organisationId: actor.organisationId, workspaceId: ws, actorId: actor.principalId,
+      requestId: actor.requestId, action: "artifact:export", outcome: "success", resourceType: "artifact", resourceId: id,
+      metadata: { revisionId: String(version), exportFormat: format, correlationId: await sha256(actor.requestId) } });
+    const committed = await this.d.auditDisclosure(event, read.current).catch(() => false);
+    if (!committed || !read.current()) throw unavailable();
+    return { data, current: read.current };
+  }
   private async eligibleVersions(actor: RequestActor, row: ArtifactRow, access: Guard, latestOnly: boolean) {
     const selected: StoredArtifactVersion[] = [], guards: Guard[] = [access];
     for (const v of [...row.versions].reverse()) {
@@ -130,7 +146,9 @@ export class ArtifactService {
     const eligible = await this.eligibleVersions(actor, row, access, latestOnly);
     const current = () => this.d.repo.revision(id) === row.artifact.revision && eligible.current();
     if (!current()) throw unavailable();
-    return { artifact: { ...row.artifact, latestVersion: eligible.selected[0]!.version }, selected: eligible.selected, current };
+    const latest = eligible.selected[0]!;
+    return { artifact: { ...row.artifact, latestVersion: latest.version, latestEligibleCapture: latest.createdAt,
+      latestEligibleMode: latest.mode, updatedAt: row.artifact.status === "active" ? latest.createdAt : row.artifact.updatedAt }, selected: eligible.selected, current };
   }
   async inspect(actor: RequestActor, ws: string, id: string, session: Guard) {
     const { artifact, current } = await this.selection(actor, ws, id, session, true);
@@ -145,7 +163,7 @@ export class ArtifactService {
     const membership = () => session() && this.d.current() && base.decision.allowed && this.d.proofCurrent(base);
     if (!membership()) throw this.diagnostic(actor, ws, "artifact:deny");
     const candidates = this.d.repo.list(this.scope(actor, ws)).sort((a,b) => a.id < b.id ? -1 : 1);
-    const items: Artifact[] = [], guards = [membership];
+    const items: Awaited<ReturnType<ArtifactService["inspect"]>>["data"][] = [], guards = [membership];
     let next: string | null = null;
     for (const a of candidates) {
       if (after && a.id <= after) continue;

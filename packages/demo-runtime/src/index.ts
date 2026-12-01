@@ -4,6 +4,7 @@ import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
 import { InMemoryArtifactRepository, InMemoryArtifactStorage } from "@agentcontext/adapters-mock";
 import { artifactSources } from "./artifact-sources";
+import { serializeReport } from "./report-export";
 import { isScoutInvestigation, lambdaSignal, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
@@ -718,6 +719,7 @@ async function buildState(
     },
     trace: (e, scoutId, observationId) => recordTrace(traces, e, "committed", { kind: "scout-observation", scoutId, observationId }) });
   const artifacts = new ArtifactService({ repo: artifactRepository, storage: artifactStorage, iam: authorisation, audit,
+    serializeReport, auditDisclosure: (event, current) => identity.commitMonitoringEvents([event], current),
     sources: artifactSources(executionService, scouts, protectedResults, !!(options.executionHandler || options.executionHandlerFactory)),
     generation: simulationGeneration, current: generationCurrent, clock: awsRepository.clock, proofCurrent: authorisationCurrent });
   const createExecutionWorker = (workerId: string) => new ExecutionWorker({

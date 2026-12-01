@@ -3,7 +3,7 @@ import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import { ToolInvocationIdDto, ToolAttemptIdDto } from "./execution-recovery";
 import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
-  safeContent, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
+  safeContent, reportFormats, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
   Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
@@ -125,7 +125,7 @@ const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metada
   policyStage, policyReason: z.enum(toolPolicyReasons), policyEvaluatedAt: auditCount, operationKey: ToolInvocationIdDto, approvalId: auditId,
   effectId: z.string().regex(/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u), invocationId: ToolInvocationIdDto, attemptId: ToolAttemptIdDto,
   toolVersion: auditRevision, policyEpoch: auditCount, policyRevision: auditRevision, policyId: auditId, policyEffect: z.enum(toolPolicyEffects), toolId: auditId,
-  guardrailVersion: z.literal(1), evaluatorVersion: z.union([z.literal(1), z.literal(2)])
+  exportFormat: z.enum(reportFormats), guardrailVersion: z.literal(1), evaluatorVersion: z.union([z.literal(1), z.literal(2)])
 }).partial().strict().refine(value => safeContent(value, 4096), "Invalid audit metadata")
   .transform(value => Object.fromEntries(Object.entries(value).filter((pair): pair is [string, string | number | boolean] => pair[1] !== undefined)));
 

@@ -10,6 +10,8 @@ The versioned Lambda Insights simulation, evidence rules and protected report pr
 ## Triggers and artifacts
 Scheduled, one-time and webhook trigger contracts; simulated scheduler and explicit webhook test input. Production trigger identity, deduplication and authentication required. Artifacts immutable versions with provenance and ACL; report/chart first, sharing/password/custom domain/slides/analytics later. No executable untrusted HTML. Execution trace is actual graph events, not fabricated history. Model reasoning quality separately evaluated with live models later.
 ## Acceptance
+Saved investigation and monitoring reports use the immutable artifact version as their presentation and export source. Each disclosure requires continuing authority for its captured evidence. The file contracts, chart rules and acceptance journeys are specified in [M5.5 Reports and Charts](../docs/milestone-5/m5.05-reports-and-charts.md).
+
 Same graph compiled in both server modes; scripted model emits real tool calls; conditional branch, failure/retry, approval interrupt/resume and denied write covered by tests; no duplicate side effect after resume; evidence and trace linked to execution.
 
 ## AWS connector integration

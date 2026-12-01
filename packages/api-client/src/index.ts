@@ -233,6 +233,11 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async exportArtifactVersion(id: string, artifactId: string, version: number, body: z.infer<typeof apiContract.exportArtifactVersion.body>, signal?: AbortSignal) {
+    const response = await this.client.exportArtifactVersion({ params: { id, artifactId, version: String(version) }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async archiveArtifact(id: string, artifactId: string, body: z.infer<typeof apiContract.archiveArtifact.body>, signal?: AbortSignal) {
     const response = await this.client.archiveArtifact({ params: { id, artifactId }, body, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

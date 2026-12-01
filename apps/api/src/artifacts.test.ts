@@ -49,6 +49,38 @@ it("captures the actual native report once, with exact provenance, without execu
   await service.archive(f.actor, workspace, id, 1, f.input.generation, () => true);
   await expect(f.capture()).rejects.toThrow();
   expect((await service.exact(f.actor, workspace, id, 1, () => true)).data.content).toEqual(report);
+  const modelCalls = f.requests.length;
+  for (const format of ["json", "markdown", "csv"] as const) {
+    const download = await service.exportVersion(f.actor, workspace, id, 1, format, f.input.generation, () => true);
+    expect(download.current()).toBe(true);
+    expect(download.data.text).toContain(exact.version.digest);
+    expect(download.data.text).toContain(exact.content.charts[0]!.points[0]!.start);
+    expect(download.data.text).toContain(exact.content.citations[0]!.citation.chunkId);
+    expect(download.data.text).not.toContain("storageRef");
+  }
+  expect(f.requests).toHaveLength(modelCalls); expect(f.providerCounts()).toEqual(before);
+  expect(f.state.artifactRepository.get(id)?.versions).toHaveLength(1);
+  const exports = (await f.state.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "artifact:export");
+  expect(exports.map(e => e.metadata.exportFormat).sort()).toEqual(["csv", "json", "markdown"]);
+  const correlation = await sha256(f.actor.requestId);
+  expect(exports.every(e => e.resourceId === id && e.metadata.correlationId === correlation && e.metadata.revisionId === "1")).toBe(true);
+});
+it.each(["reset", "revocation", "audit failure"] as const)("withholds the prepared download on %s before audited disclosure", async fault => {
+  const f = await investigation(), s = f.state, id = (await f.capture()).data.artifactId;
+  const original = s.identity.commitMonitoringEvents.bind(s.identity);
+  const entered = latch(), release = latch();
+  vi.spyOn(s.identity,"commitMonitoringEvents").mockImplementationOnce(async (events, apply) => {
+    entered.open(); await release.wait;
+    if (fault === "audit failure") throw Error("Audit offline");
+    return original(events, apply);
+  });
+  const attempt = s.artifacts.exportVersion(f.actor, workspace, id, 1, "csv", f.input.generation, () => true);
+  await entered.wait;
+  if (fault === "reset") await f.runtime.reset();
+  if (fault === "revocation") await s.resourceGrants.add(owner,workspace,{resourceType:"artifact",resourceId:id,actions:["artifact:read"],
+    subjectType:"user",subjectId:f.actor.principalId,effect:"deny",expiresAt:null});
+  release.open(); await expect(attempt).rejects.toThrow("Artifact unavailable");
+  expect((await s.identity.audit.listByOrganisation(owner.organisationId)).filter(e => e.action === "artifact:export")).toEqual([]);
 });
 it.each(["storage", "metadata", "pointer", "audit", "acknowledgement"] as const)("recovers a capture interrupted at %s", async fault => {
   const f = await investigation(), s = f.state;
@@ -106,6 +138,11 @@ it("withholds substituted source data, damaged storage, explicit artifact denies
   await expect(read()).rejects.toThrow();
   vi.spyOn(s.artifactStorage,"read").mockResolvedValueOnce({status:"unavailable"}).mockResolvedValueOnce({status:"integrity"});
   await expect(read()).rejects.toThrow(); await expect(read()).rejects.toThrow();
+  const download = () => s.artifacts.exportVersion(f.actor,workspace,id,1,"json",f.input.generation,() => true);
+  for (const status of ["unavailable","integrity"] as const) {
+    vi.mocked(s.artifactStorage.read).mockResolvedValueOnce({ status });
+    await expect(download()).rejects.toThrow();
+  }
   const original = s.executionRepository.protectedResult.bind(s.executionRepository);
   for (const value of [{bad:"shape"}, {summary:"AC_CANARY_PRIVATE_EVIDENCE"}]) {
     vi.spyOn(s.executionRepository,"protectedResult").mockImplementationOnce(() => value as Record<string,string>);
@@ -126,6 +163,7 @@ it("withholds substituted source data, damaged storage, explicit artifact denies
   const deny = await s.resourceGrants.add(owner,workspace,{ resourceType:"artifact",resourceId:id,actions:["artifact:read"],subjectType:"user",
     subjectId:f.actor.principalId,effect:"deny",expiresAt:null });
   expect(held.current()).toBe(false);
+  await expect(download()).rejects.toThrow();
   await expect(f.capture()).rejects.toThrow(); await expect(read()).rejects.toThrow();
   await s.resourceGrants.remove(owner,workspace,deny.id);
   const heldAgain = await read(), citation = report.content.citations[0]!.citation;

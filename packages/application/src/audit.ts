@@ -1,5 +1,5 @@
 import {
-  safeContent, toolPolicyEffects, toolPolicyReasons, type ToolPolicyDecision, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
+  safeContent, reportFormats, type ReportFormat, toolPolicyEffects, toolPolicyReasons, type ToolPolicyDecision, type ToolPolicyEffect, ConnectorAccessModes, OrganisationRoles, Permissions, PublicationPolicies, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type AuditEvent, type ConnectorAccessMode, type OrganisationRole, type Permission, type PublicationPolicy, type UserStatus, type WorkspaceRole, type WorkspaceType
 } from "@agentcontext/domain";
 import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
@@ -28,7 +28,7 @@ export type AuditAction =
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
   | `scout:${"configure" | "observe" | "open" | "recover" | "report" | "handoff" | "intent" | "deny"}`
   | `trigger:${"create" | "version" | "pause" | "resume" | "cancel" | "due" | "dispatch" | "duplicate" | "blocked" | "skip"}`
-  | `artifact:${"create" | "version" | "duplicate" | "archive" | "deny" | "storage"}`
+  | `artifact:${"create" | "version" | "duplicate" | "archive" | "export" | "deny" | "storage"}`
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`
   | "tool-policy:retire" | "tool-policy:create" | "tool-policy:update" | "tool-policy:disable" | "tool-policy:enable"
@@ -50,6 +50,7 @@ export interface AuditInput {
   outcome: AuditEvent["outcome"];
   requestId: string;
   metadata?: {
+    exportFormat?: ReportFormat;
     role?: WorkspaceRole; workspaceType?: WorkspaceType; permission?: Permission; reasonCode?: string;
     previousConnectorAccessMode?: ConnectorAccessMode; connectorAccessMode?: ConnectorAccessMode;
     previousAllowIndependentConnectors?: boolean; allowIndependentConnectors?: boolean;
@@ -78,6 +79,10 @@ export class AuditService {
   createEvent(input: AuditInput): AuditEvent {
     if (!input.organisationId || !input.requestId) throw new Error("Audit context is required");
     const metadata: AuditEvent["metadata"] = {};
+    if (input.metadata?.exportFormat !== undefined) {
+      if (!reportFormats.includes(input.metadata.exportFormat)) throw new Error("Invalid report format");
+      metadata.exportFormat = input.metadata.exportFormat;
+    }
     if (input.metadata?.role !== undefined) {
       if (!WorkspaceRoles.some((role) => role === input.metadata?.role)) throw new Error("Invalid audit role");
       metadata.role = input.metadata.role;

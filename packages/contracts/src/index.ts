@@ -4,7 +4,7 @@ export * from "./agent-management";
 export * from "./trigger";
 export * from "./scout";
 export * from "./artifact";
-import { ArtifactDto, ArtifactCaptureDto, ArtifactReceiptDto, ArtifactExactDto, ArtifactVersionDto } from "./artifact";
+import { ArtifactDto, ArtifactCaptureDto, ArtifactReceiptDto, ArtifactExactDto, ArtifactVersionDto, ArtifactIdDto, ReportExportRequestDto, ReportDownloadDto } from "./artifact";
 import { TriggerRevisionDto } from "./trigger";
 import { artifactLimits } from "@agentcontext/domain";
 import { ScoutConfiguredDto, ScoutConfigureDto, ScoutInspectionDto } from "./scout";
@@ -153,7 +153,8 @@ const connectorGovernanceContract = c.router({
 
 const triggerParams = WorkspaceParams.extend({ triggerId: TriggerIdDto });
 const mutationReceipt = z.object({ changed: z.literal(true) }).strict();
-const artifactParams = WorkspaceParams.extend({ artifactId: z.string().regex(/^artifact-[a-f0-9]{64}$/u) }).strict();
+const artifactParams = WorkspaceParams.extend({ artifactId: ArtifactIdDto }).strict();
+const exactArtifactParams = artifactParams.extend({ version: z.string().regex(/^[1-9][0-9]?$/u) });
 const artifactContract = c.router({
   listArtifacts: { method: "GET", path: "/api/v1/workspaces/:id/artifacts", pathParams: WorkspaceParams,
     query: z.object({ after: artifactParams.shape.artifactId.optional() }).strict(),
@@ -165,8 +166,11 @@ const artifactContract = c.router({
   listArtifactVersions: { method: "GET", path: "/api/v1/workspaces/:id/artifacts/:artifactId/versions", pathParams: artifactParams,
     responses: { 200: z.object({ data: z.array(ArtifactVersionDto).max(artifactLimits.versions) }).strict(), ...knowledgeErrors }, summary: "List eligible immutable versions" },
   readArtifactVersion: { method: "GET", path: "/api/v1/workspaces/:id/artifacts/:artifactId/versions/:version",
-    pathParams: artifactParams.extend({ version: z.string().regex(/^[1-9][0-9]?$/u) }),
+    pathParams: exactArtifactParams,
     responses: { 200: z.object({ data: ArtifactExactDto }).strict(), ...knowledgeErrors }, summary: "Read an exact protected snapshot and its provenance" },
+  exportArtifactVersion: { method: "POST", path: "/api/v1/workspaces/:id/artifacts/:artifactId/versions/:version/export",
+    pathParams: exactArtifactParams, body: ReportExportRequestDto,
+    responses: { 200: z.object({ data: ReportDownloadDto }).strict(), ...knowledgeErrors }, summary: "Prepare an audited download of the exact eligible report version" },
   archiveArtifact: { method: "POST", path: "/api/v1/workspaces/:id/artifacts/:artifactId/archive", pathParams: artifactParams,
     body: TriggerRevisionDto, responses: { 200: z.object({ data: mutationReceipt }).strict(), ...knowledgeErrors }, summary: "Archive an owned artifact at a management revision" }
 });

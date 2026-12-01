@@ -1,3 +1,5 @@
+import { EvidenceChart } from "./report-view";
+import { investigationChart } from "@agentcontext/contracts/report-presentation";
 import type { InvestigationReport } from "@agentcontext/contracts/investigation";
 import type { KnowledgeAnswer } from "@agentcontext/contracts/knowledge-assistant";
 type Result = import("@agentcontext/contracts/lambda-scout").LambdaMonitoringResult | InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
@@ -26,75 +28,6 @@ function Items({ title, items }: { title: string; items: readonly string[] }) {
     )
   );
 }
-function MetricChart({ chart }: { chart: InvestigationReport["charts"][number] }) {
-  const values = chart.points.flatMap((p) => (p.value === null ? [] : [p.value]));
-  const min = Math.min(0, ...values),
-    max = Math.max(1, ...values);
-  const x = (i: number) => 35 + (590 * i) / Math.max(1, chart.points.length - 1);
-  const y = (v: number) => 125 - (110 * (v - min)) / (max - min);
-  return (
-    <figure className="run-chart">
-      <figcaption>
-        <strong>{chart.title}</strong> · {chart.statistic} · {chart.unit}
-      </figcaption>
-      <p>
-        {chart.resource.name} · {chart.resource.region} · {chart.metric} · {chart.periodSeconds}s buckets
-      </p>
-      <svg role="img" aria-label={chart.title + " in " + chart.unit} viewBox="0 0 650 145">
-        <text x="0" y="18">
-          {max}
-        </text>
-        <text x="0" y="126">
-          {min}
-        </text>
-        <line x1="35" x2="625" y1="125" y2="125" stroke="currentColor" />
-        {chart.points.map((p, i) => {
-          const prev = chart.points[i - 1];
-          return p.value === null ? null : (
-            <g key={p.start}>
-              {prev && prev.value !== null && (
-                <line x1={x(i - 1)} y1={y(prev.value)} x2={x(i)} y2={y(p.value)} stroke="#1d65a8" strokeWidth="2" />
-              )}
-              <circle cx={x(i)} cy={y(p.value)} r="3" fill="#1d65a8">
-                <title>
-                  {p.start} · {p.value} {chart.unit}
-                </title>
-              </circle>
-            </g>
-          );
-        })}
-      </svg>
-      <p>
-        {chart.window.start} – {chart.window.end} UTC · {chart.coverage.complete ? "Complete" : "Partial"} coverage (
-        {chart.coverage.observedMinutes}/{chart.coverage.expectedMinutes} minutes)
-      </p>
-      <details>
-        <summary>Chart data and evidence</summary>
-        <p>{chart.evidence.join(", ")}</p>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">UTC bucket</th>
-              <th scope="col">
-                {chart.statistic} ({chart.unit})
-              </th>
-              <th scope="col">Observed minutes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {chart.points.map((p) => (
-              <tr key={p.start}>
-                <td>{p.start}</td>
-                <td>{p.value ?? "Missing"}</td>
-                <td>{p.observedMinutes}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </details>
-    </figure>
-  );
-}
 export function RunResult({
   result,
   inspect,
@@ -105,17 +38,17 @@ export function RunResult({
   citation: Citation | null;
 }) {
   if (result.kind === "lambda-monitoring") return <article className="card run-result"><h3>Lambda measurement evidence</h3>
-    <p>{result.input.signal} · {result.input.target.resourceId} · {result.input.target.region}</p>
-    <p>{result.input.window.start} – {result.input.window.end} · {result.input.periodSeconds}s periods</p>
-    <p>Metric invocation {result.evidence.invocationId} · Attempt {result.evidence.attemptId}</p></article>;
+    <p>{result.input.signal} Â· {result.input.target.resourceId} Â· {result.input.target.region}</p>
+    <p>{result.input.window.start} â€“ {result.input.window.end} Â· {result.input.periodSeconds}s periods</p>
+    <p>Metric invocation {result.evidence.invocationId} Â· Attempt {result.evidence.attemptId}</p></article>;
   if (result.kind === "jira-task") return <article className="card run-result">
-    <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> · {result.issue.projectKey} · {result.issue.issueType}</p>
-    <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} · {result.issue.createdAt}</p></article>;
+    <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> Â· {result.issue.projectKey} Â· {result.issue.issueType}</p>
+    <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} Â· {result.issue.createdAt}</p></article>;
   return (
     <article className="card run-result">
       <h3>{result.kind === "knowledge-answer" ? "Knowledge answer" : "Investigation report"}</h3>
       <p>
-        {result.status} · {result.mode === "browser-replay" ? "Browser replay" : "Simulated graph"}
+        {result.status} Â· {result.mode === "browser-replay" ? "Browser replay" : "Simulated graph"}
       </p>
       {result.kind === "knowledge-answer" ? (
         <>
@@ -124,7 +57,7 @@ export function RunResult({
           {result.facets.map((f) => (
             <section key={f.facet}>
               <h4>
-                {f.facet} · {f.state}
+                {f.facet} Â· {f.state}
               </h4>
               {result.claims
                 .filter((c) => c.facet === f.facet)
@@ -140,7 +73,7 @@ export function RunResult({
             </section>
           ))}
           <p>
-            {result.retrieval.searches} searches · {result.retrieval.exactReads} exact reads · {result.retrieval.completion}
+            {result.retrieval.searches} searches Â· {result.retrieval.exactReads} exact reads Â· {result.retrieval.completion}
           </p>
         </>
       ) : (
@@ -149,7 +82,7 @@ export function RunResult({
           <p>Observed at {result.observedAt}</p>
           {result.resources.map((r) => (
             <p key={r.resourceId}>
-              {r.name} · {r.region}
+              {r.name} Â· {r.region}
             </p>
           ))}
           {[
@@ -160,7 +93,7 @@ export function RunResult({
               typeof w === "object" &&
               w && (
                 <p key={String(label)}>
-                  {String(label)} · {w.start} – {w.end} UTC
+                  {String(label)} Â· {w.start} â€“ {w.end} UTC
                 </p>
               )
           )}
@@ -170,13 +103,13 @@ export function RunResult({
           />
           {result.comparisons.map((c, i) => (
             <p key={i}>
-              {c.metric} {c.statistic} · Baseline {c.baseline} {c.unit} · Incident {c.incident} {c.unit} · Change {c.change}{" "}
-              {c.unit} ({c.percentChange === null ? "percentage unavailable" : c.percentChange + "%"}) ·{" "}
+              {c.metric} {c.statistic} Â· Baseline {c.baseline} {c.unit} Â· Incident {c.incident} {c.unit} Â· Change {c.change}{" "}
+              {c.unit} ({c.percentChange === null ? "percentage unavailable" : c.percentChange + "%"}) Â·{" "}
               {c.evidence.join(", ")}
             </p>
           ))}
           {result.charts.map((c) => (
-            <MetricChart key={c.id} chart={c} />
+            <EvidenceChart key={c.id} chart={investigationChart(c)} />
           ))}
           <Items title="Hypotheses" items={result.hypotheses.map((h) => h.text + " (" + h.evidence.join(", ") + ")")} />
           <Items title="Recommendations" items={result.recommendations} />
@@ -186,11 +119,11 @@ export function RunResult({
               <ul>
                 {result.evidence.map((e) => (
                   <li key={e.id}>
-                    {e.id} · {e.tool.id} v{e.tool.version} · {e.resource?.name} {e.resource?.region} {e.dataset}
+                    {e.id} Â· {e.tool.id} v{e.tool.version} Â· {e.resource?.name} {e.resource?.region} {e.dataset}
                     {e.window && (
                       <>
                         {" "}
-                        · {e.window.start} – {e.window.end} UTC
+                        Â· {e.window.start} â€“ {e.window.end} UTC
                       </>
                     )}
                   </li>
@@ -213,11 +146,11 @@ export function RunResult({
             {citation.workspaceId} / {citation.collectionId} / {citation.documentId}
           </p>
           <p>
-            Revision {citation.revisionId} · Chunk {citation.chunkId}
+            Revision {citation.revisionId} Â· Chunk {citation.chunkId}
           </p>
           <p>{citation.headingPath.join(" / ")}</p>
           <blockquote>{citation.excerpt}</blockquote>
-          <p>{citation.provenance.map((p) => p.type + " · " + p.referenceId).join(", ")}</p>
+          <p>{citation.provenance.map((p) => p.type + " Â· " + p.referenceId).join(", ")}</p>
         </section>
       )}
     </article>
