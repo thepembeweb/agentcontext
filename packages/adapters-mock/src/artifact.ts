@@ -1,5 +1,5 @@
 import { artifactLimits, safeContent, sha256, type Artifact, type ArtifactScope, type AuditEvent } from "@agentcontext/domain";
-import type { ArtifactOutcome, ArtifactRepository, ArtifactRow, ArtifactStorage, ContentIdentity } from "@agentcontext/ports";
+import type { ArtifactContentRead, ArtifactOutcome, ArtifactRepository, ArtifactRow, ArtifactStorage, ContentIdentity, PublishArtifactContent } from "@agentcontext/ports";
 
 const sameScope = (a: ArtifactScope, b: ArtifactScope) => a.organisationId === b.organisationId &&
   a.workspaceId === b.workspaceId && a.ownerId === b.ownerId && a.generation === b.generation;
@@ -11,27 +11,34 @@ export class InMemoryArtifactStorage implements ArtifactStorage {
   private bytes = 0;
   constructor(private readonly generationCurrent: () => boolean) {}
 
-  async prepare(ref: ContentIdentity, text: string): Promise<() => ArtifactOutcome> {
+  async prepare(ref: ContentIdentity, text: string): Promise<PublishArtifactContent> {
     const r = { ...ref };
     if (!validRef(r) || text.length > artifactLimits.contentBytes || r.size !== new TextEncoder().encode(text).length ||
         r.size > artifactLimits.contentBytes || await sha256(text) !== r.digest) return () => "integrity";
     try { if (!safeContent(JSON.parse(text), artifactLimits.contentBytes)) return () => "integrity"; }
     catch { return () => "integrity"; }
-    return () => {
+    return publishMetadata => {
       if (!this.generationCurrent()) return "unavailable";
       if (this.blobs.has(r.storageRef)) return "conflict";
       if (this.bytes + r.size > artifactLimits.totalBytes) return "full";
       this.blobs.set(r.storageRef, text);
-      this.bytes += r.size;
-      return "committed";
+      let published = false;
+      try {
+        published = publishMetadata();
+        if (!published) return "unavailable";
+        this.bytes += r.size;
+        return "committed";
+      } finally {
+        if (!published) this.blobs.delete(r.storageRef);
+      }
     };
   }
-  async read(r: ContentIdentity) {
+  async read(r: ContentIdentity): Promise<ArtifactContentRead> {
     const text = this.blobs.get(r.storageRef);
-    if (!this.generationCurrent() || !validRef(r) || text === undefined || new TextEncoder().encode(text).length !== r.size ||
-        await sha256(text) !== r.digest) return null;
+    if (!this.generationCurrent() || text === undefined) return { status: "unavailable" };
+    if (!validRef(r) || new TextEncoder().encode(text).length !== r.size || await sha256(text) !== r.digest) return { status: "integrity" };
     const current = () => this.generationCurrent() && this.blobs.get(r.storageRef) === text;
-    return current() ? { text, current } : null;
+    return current() ? { status: "available", text, current } : { status: "unavailable" };
   }
 }
 
@@ -40,6 +47,7 @@ export class InMemoryArtifactRepository implements ArtifactRepository {
   private readonly keys = new Map<string, string>();
   constructor(private readonly audited: (events: AuditEvent[], apply: () => boolean) => Promise<boolean>) {}
   get(id: string) { return structuredClone(this.rows.get(id) ?? null); }
+  revision(id: string) { return this.rows.get(id)?.artifact.revision; }
   list(scope: ArtifactScope): Artifact[] {
     return [...this.rows.values()].map(r => r.artifact).filter(a => sameScope(a, scope)).map(a => ({ ...a }));
   }
@@ -69,11 +77,16 @@ export class InMemoryArtifactRepository implements ArtifactRepository {
       }
       // Preallocate everything that can fail before publishing bytes, version pointer, key and validated audits.
       const next = { artifact, versions: version ? [...versions, version] : versions };
+      const publishMetadata = () => {
+        if (!input.current()) return false;
+        this.rows.set(artifact.id, next);
+        if (key) this.keys.set(key.id, key.fingerprint);
+        return true;
+      };
       if (!input.current()) return false;
-      if (version && (outcome = input.publish!()) !== "committed") return false;
-      this.rows.set(artifact.id, next);
-      if (key) this.keys.set(key.id, key.fingerprint);
-      return true;
+      if (!version) return publishMetadata();
+      outcome = input.publish!(publishMetadata);
+      return outcome === "committed";
     });
     return ok ? "committed" : outcome;
   }

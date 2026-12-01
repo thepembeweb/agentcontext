@@ -3,8 +3,13 @@ import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
 import { useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; source(id: string, scout: boolean): void };
+type Props = { client: AgentContextApiClient; ws: string; source(id: string, reportId?: string): void };
 type Metadata = Awaited<ReturnType<AgentContextApiClient["inspectArtifact"]>>;
+function OriginalReport({ client, ws, source, triggerId, reportId, valid }: Props & { triggerId: string; reportId: string; valid(): boolean }) {
+  const live = useCurrentRead(["artifact-source-report", ws, triggerId, reportId], true, signal => client.inspectScout(ws, triggerId, signal, "current"));
+  if (!live.data?.reports?.some(report => report.id === reportId)) return null;
+  return <button className="quiet" onClick={() => valid() && live.isCurrent() && source(triggerId, reportId)}>Open source report</button>;
+}
 function Snapshot({ client, ws, source, artifact, version }: Props & { artifact: Metadata; version: number }) {
   const read = useCurrentRead(["artifact-content", ws, String(artifact.generation), artifact.id, String(version)], true,
     signal => client.readArtifactVersion(ws, artifact.id, version, signal));
@@ -16,14 +21,14 @@ function Snapshot({ client, ws, source, artifact, version }: Props & { artifact:
     <p>Captured {v.version.createdAt} by {v.version.createdBy}</p>
     <h3>Source provenance</h3><p>{p.agentProfileVersionId} · {p.graph.id} v{p.graph.version}</p>
     {v.kind === "lambda-investigation" ? <>
-      <p>Execution {v.provenance.source.executionId}</p><p>{v.provenance.evidence.length} evidence references · {v.provenance.citations.length} knowledge citations</p>
-      <button className="quiet" onClick={() => read.isCurrent() && source(v.provenance.source.executionId, false)}>Open source execution</button>
+      <p>Execution {v.provenance.source.executionId}</p><p>Evidence references · {v.provenance.evidence.length} · Knowledge citations · {v.provenance.citations.length}</p>
+      <button className="quiet" onClick={() => read.isCurrent() && source(v.provenance.source.executionId)}>Open source execution</button>
       <h3>Investigation summary</h3><p>{v.content.question}</p><p>{v.content.summary}</p>
     </> : <>
       <p>{v.provenance.source.scoutId} v{v.provenance.source.scoutVersion} · Trigger v{v.provenance.triggerVersion}</p>
       <p>{v.content.interval.start} – {v.content.interval.end} · {v.content.target.resourceId}</p>
-      <button className="quiet" onClick={() => read.isCurrent() && source(v.provenance.source.triggerId, true)}>Open source Scout</button>
-      <h3>Operational summary</h3><p>{v.content.metric} ({v.content.unit}) · {v.content.retainedObservations} observations · {v.content.coveredMinutes} minutes covered</p>
+      <OriginalReport client={client} ws={ws} source={source} triggerId={v.provenance.source.triggerId} reportId={v.provenance.reportId} valid={read.isCurrent}/>
+      <h3>Operational summary</h3><p>{v.content.metric} ({v.content.unit}) · Observations {v.content.retainedObservations} · {v.content.coveredMinutes} minutes covered</p>
     </>}
     <details><summary>Exact source references and digest</summary><code>{v.version.digest}</code><pre>{JSON.stringify(p, null, 2)}</pre></details>
     <details><summary>Structured content</summary><pre>{JSON.stringify(v.content, null, 2)}</pre></details>

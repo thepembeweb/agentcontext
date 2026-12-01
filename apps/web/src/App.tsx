@@ -80,7 +80,7 @@ export default function App({ runtimeMode }: AppProps) {
 
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
   const [active, setActive] = useState("Agents");
-  const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined} | null>(null);
+  const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);
   const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const [email, setEmail] = useState("");
@@ -213,10 +213,10 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Agent Evals" && pages["Agent Evals"] && workspace && <AgentEvals key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink.id : undefined} explore={id=>{setRunLink({ws:workspace.id,id});setActive("Trace Explorer");}}/>}
         {active === "Artifacts" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <Artifacts key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id}
-            source={(id, scout) => { setRunLink({ ws: workspace.id, id }); setActive(scout ? "Scouts" : "Trace Explorer"); }}/> :
+            source={(id, reportId) => { setRunLink({ ws: workspace.id, id, reportId }); setActive(reportId ? "Scouts" : "Trace Explorer"); }}/> :
           <p>Select an accessible Agent Workspace.</p>)}
         {active === "Scouts" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
-          <Scouts initial={runLink?.ws === workspace.id ? runLink.id : undefined} key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
+          <Scouts reportId={runLink?.ws === workspace.id ? runLink.reportId : undefined} initial={runLink?.ws === workspace.id ? runLink.id : undefined} key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
             trace={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> : <p>Select an accessible Agent Workspace.</p>)}
         {active === "Triggers" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <Triggers key={workspace.id} client={client} ws={workspace.id} openRun={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> :

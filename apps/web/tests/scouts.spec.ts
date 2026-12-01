@@ -37,11 +37,20 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
     await page.getByRole("button",{name:"Save monitoring rule"}).click();
     expect(apiContract.configureScout.responses[201].parse(await (await saved).json()).data.version).toBe(1);
     await expect(page.getByRole("heading",{name:"Monitoring state"})).toBeVisible();
+    let dailyArtifact: string | undefined;
     if (info.project.name === "mock") {
       await expect(page.getByText(/Browser mock · Native Lambda/)).toBeVisible();
       await expect(page.getByText("No observations.",{exact:true})).toBeVisible();
       await expect(page.getByText("Review replacement monitoring rule",{exact:true})).toHaveCount(1);
     } else {
+      const triggerId = await page.getByLabel("Monitoring schedule").inputValue();
+      const observed = apiContract.inspectScout.responses[200].parse((await request(page,root + "/triggers/" + triggerId + "/scout?scope=current")).body).data;
+      const empty = observed.reports![0]!;
+      expect(empty.retainedObservations).toBe(0);
+      const capture = await request(page,root + "/artifacts/capture",{ generation:observed.definition.generation,idempotencyKey:"before-due",
+        source:{ kind:"lambda-scout-summary",triggerId,scoutId:observed.definition.id,scoutVersion:observed.definition.version,
+          cadence:empty.cadence,start:empty.interval.start,end:empty.interval.end } });
+      dailyArtifact = apiContract.captureArtifact.responses[201].parse(capture.body).data.artifactId;
       await expect(page.getByRole("heading",{name:"Open episode"})).toBeVisible({timeout:100000});
       await expect(page.getByText("Notification intent · pending",{exact:true})).toBeVisible();
       await expect(page.getByText("Review replacement monitoring rule",{exact:true})).toHaveCount(0);
@@ -49,6 +58,9 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
       await page.locator("details").filter({has:page.locator("summary",{hasText:/Daily ·/})}).first().locator("summary").click();
       await expect(page.locator("details[open]").getByText(/1 distinct window · 1 complete/)).toBeVisible();
       await expect(page.locator("details[open]").getByText(/Scheduled opportunities 1 · Occurrences 1 · Retained observations 1/)).toBeVisible();
+      const saved = page.waitForResponse(r => r.url().endsWith("/artifacts/capture") && r.request().method() === "POST");
+      await page.locator("details[open]").getByRole("button",{name:"Capture artifact"}).click();
+      expect(apiContract.captureArtifact.responses[201].parse(await (await saved).json()).data).toEqual({artifactId:dailyArtifact,version:2});
     }
     const screenshot = process.env.AGENTCONTEXT_SCOUT_EVIDENCE === "1"
       ? "../../docs/screenshots/m5.03-" + info.project.name + "-scout.png" : info.outputPath("lambda-scout.png");
@@ -58,6 +70,23 @@ test("configures a protected Lambda Scout and inspects its monitoring, handoff a
       await expect(page.getByRole("heading",{name:"Lambda measurement evidence"})).toBeVisible();
       await page.getByRole("button",{name:"View trace"}).first().click();
       await expect(page.getByRole("heading",{name:/Trace Explorer/i}).first()).toBeVisible();
+      await navigate(page,"Artifacts");
+      await page.getByRole("button",{name:/Lambda Scout daily summary/}).click();
+      const snapshot = page.getByRole("article",{name:"Immutable snapshot"});
+      await expect(snapshot).toContainText("Observations 1");
+      await page.evaluate(async () => {
+        const path = "/tests/protected-read-fixture.ts";
+        const mod: typeof import("./protected-read-fixture") = await import(path);
+        window.protectedReads = mod.installProtectedReadBarriers(); window.protectedReads.arm("artifact","v2");
+      });
+      await page.evaluate(() => window.protectedReads.whenEntered("v2"));
+      await page.getByLabel("Artifact version").selectOption("1");
+      await expect(snapshot).toContainText("Observations 0");
+      await page.evaluate(() => window.protectedReads.release("v2","success"));
+      await expect.poll(() => page.evaluate(() => window.protectedReads.state("v2"))).toMatchObject({aborted:true,completed:true});
+      await expect(snapshot).toContainText("Observations 0");
+      await snapshot.getByRole("button",{name:"Open source report"}).click();
+      await expect(page.locator("details[open]").getByText(/Retained observations 1/)).toBeVisible();
     }
   } finally { await loadScenario(page,"healthy"); }
 });

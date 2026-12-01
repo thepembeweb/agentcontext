@@ -31,11 +31,11 @@ const grant: ResourceGrant = {
 
 describe("workspace permission policy", () => {
   const editor = [
-    "workspace:read", "agent:read", "agent:create", "agent:update", "agent:execute",
+    "workspace:read", "artifact:read", "artifact:manage", "agent:read", "agent:create", "agent:update", "agent:execute",
     "knowledge:read", "knowledge:create", "knowledge:update",
     "skill:read", "skill:update", "tool:read", "tool:execute", "connector:read"
   ];
-  const viewer = ["workspace:read", "agent:read", "knowledge:read", "skill:read", "tool:read", "connector:read"];
+  const viewer = ["workspace:read", "artifact:read", "agent:read", "knowledge:read", "skill:read", "tool:read", "connector:read"];
   it.each(Permissions)("evaluates %s for each workspace role", (action) => {
     const ws = { ...workspace, type: action.startsWith("knowledge:") ? "knowledge" as const : "agent" as const };
     const { resource: _resource, ...workspaceContext } = context;

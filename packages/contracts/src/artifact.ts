@@ -2,6 +2,7 @@ import { z } from "zod";
 import { artifactKinds, artifactLimits, scoutLimits, type Artifact, type ArtifactSource, type ArtifactVersion } from "@agentcontext/domain";
 import { TriggerIdDto as id, TriggerRevisionDto } from "./trigger";
 import { VersionedReferenceDto } from "./agent-composition";
+import { ConnectorGrantTargetDto } from "./connector-governance";
 import { InvestigationReportDto } from "./investigation";
 import { LambdaReportDto } from "./scout";
 import { KnowledgeCitationDto } from "./knowledge-resources";
@@ -31,7 +32,8 @@ export const InvestigationProvenanceDto = z.object({ ...profile, source: Artifac
   evidence: z.array(InvestigationReportDto.shape.evidence.element.pick({ id: true, invocationId: true, attemptId: true, resultRef: true })).max(16),
   authorities: z.array(authority).max(64), citations: z.array(pointer).max(3) }).strict();
 export const ScoutProvenanceDto = z.object({ ...profile, source: ArtifactSourceDto.options[1], triggerVersion: positive,
-  reportId: LambdaReportDto.shape.id, consentIds: z.array(id).max(32), occurrenceIds: z.array(id).max(256), observations: z.array(z.object({
+  reportId: LambdaReportDto.shape.id, bindings: z.array(ConnectorGrantTargetDto.extend({ connectorId: id, consentId: id,
+    credentialVersion: positive, delegationId: id.nullable() })).min(1).max(32), occurrenceIds: z.array(id).max(256), observations: z.array(z.object({
     id: digest, executionId: id, occurrenceId: id, refs: z.array(z.string().max(160)).max(scoutLimits.references)
   }).strict()).max(scoutLimits.observations), episodeIds: z.array(id).max(scoutLimits.observations),
   investigations: LambdaReportDto.shape.investigations }).strict();

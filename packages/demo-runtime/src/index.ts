@@ -328,9 +328,9 @@ async function buildState(
   const artifactRepository = new InMemoryArtifactRepository((events, apply) => identity.commitMonitoringEvents(events, apply));
   const artifactStorage = new InMemoryArtifactStorage(generationCurrent);
   const resourceGrants = new ResourceGrantService({
-    hasOwnedArtifact: (ws, id, actor) => {
+    hasArtifact: (ws, id, actor) => {
       const a = artifactRepository.get(id)?.artifact;
-      return generationCurrent() && a?.workspaceId === ws && a.ownerId === actor.principalId && a.organisationId === actor.organisationId;
+      return generationCurrent() && a?.workspaceId === ws && a.organisationId === actor.organisationId;
     },
     hasAgentConnector: async (workspaceId, id) => {
       const workspace = await identity.workspaces.findById(workspaceId);

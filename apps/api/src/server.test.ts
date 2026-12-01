@@ -820,6 +820,21 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("archiveArtifact",403,{ cookie:member.cookie,artifactId:receipt.artifactId,body:"{}" });
       await check("archiveArtifact",200,{ ...route, body:JSON.stringify({ generation,expectedRevision:1 }) });
       await check("readArtifactVersion",200,route);
+      for (const operation of ["listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion"] as const) {
+        const response = apiContract[operation].responses[200], parse = response.parse.bind(response);
+        const original = InMemoryExecutionRepository.prototype.protectedResult;
+        let allowed = true;
+        const proof = vi.spyOn(InMemoryExecutionRepository.prototype,"protectedResult").mockImplementation(function (
+          this: InMemoryExecutionRepository, scope, guard) { return allowed ? original.call(this, scope, guard) : null; });
+        const boundary = vi.spyOn(response, "parse").mockImplementationOnce(raw => {
+          const validated = parse(raw); allowed = false; return validated;
+        });
+        try {
+          const withheld = await check(operation,404,route);
+          expect(JSON.stringify(withheld)).not.toContain(receipt.artifactId);
+          expect(boundary).toHaveBeenCalledOnce();
+        } finally { boundary.mockRestore(); proof.mockRestore(); }
+      }
       // Expire the initiating session after successful response validation, before the actual serializer.
       const schema = apiContract.readArtifactVersion.responses[200], parse = schema.parse.bind(schema);
       const boundary = vi.spyOn(schema,"parse").mockImplementationOnce((...args) => {

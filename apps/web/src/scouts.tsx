@@ -7,7 +7,7 @@ import { RunInspector } from "./run-inspector";
 import { CaptureArtifact } from "./artifact-capture";
 import { scheduleLabel, useCommand } from "./triggers";
 
-type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined };
+type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; trace(id: string): void; initial?: string | undefined; reportId?: string | undefined };
 type Row = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
 type Binding = Options["choices"][number];
@@ -118,7 +118,7 @@ function MonitoringState({ data, valid, ...props }: Props & { data: Inspection; 
         <p>{ep.firstDetectedAt} · {ep.anomalousCount} anomalous observations</p>{intent && <p>Notification intent · {intent.status}</p>}
         <p>Lambda Insights · {h?.state ?? "unavailable"} {h?.executionStatus}</p>{h?.executionId && links(h.executionId)}</section>;
     })}</article>
-    <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id}><summary>
+    <article className="card"><h2>Operational summaries</h2>{data.reports?.map(r => <details key={r.id} open={props.reportId === r.id || undefined}><summary>
       {r.cadence === "daily" ? "Daily" : "Weekly"} · {r.interval.start.slice(0,10)} · {r.complete ? "Complete" : "Partial"}</summary>
       <p>{r.scheduled ? "Schedule receipt recorded · " : ""}{r.interval.start} – {r.interval.end} · UTC · {r.target.resourceId}</p>
       <p>{r.metric} · {r.unit} · {r.eligible} distinct {r.eligible === 1 ? "window" : "windows"} · {r.completeObservations} complete · {r.incompleteObservations} incomplete · {r.indeterminate} indeterminate</p>

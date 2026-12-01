@@ -44,7 +44,7 @@ export function artifactSources(executions: ExecutionService, scouts: ScoutServi
       const read = await scouts.artifactReport(actor, ws, source, session);
       const content = LambdaReportDto.parse(read.report);
       const provenance = ScoutProvenanceDto.parse({ ...await profile(actor.principalId, read.pin.composition), source,
-        reportId: content.id, triggerVersion: read.pin.version, consentIds: read.pin.input.consentIds, occurrenceIds: read.occurrenceIds,
+        reportId: content.id, triggerVersion: read.pin.version, bindings: read.pin.bindings, occurrenceIds: read.occurrenceIds,
         observations: read.observations, episodeIds: read.episodeIds, investigations: content.investigations });
       return { content, provenance, mode: "simulated-graph", completeness: content.complete ? "complete" : "partial", current: read.current };
     },
@@ -59,7 +59,7 @@ export function artifactSources(executions: ExecutionService, scouts: ScoutServi
       if (canonicalJson(source) !== canonicalJson(p.source) || p.principalId !== actor.principalId) throw unavailable();
       const read = await scouts.artifactReport(actor, ws, source, session, p);
       if (read.pin.version !== p.triggerVersion || (await profile(actor.principalId, read.pin.composition)).compositionDigest !== p.compositionDigest ||
-          canonicalJson(read.pin.input.consentIds) !== canonicalJson(p.consentIds) ||
+          canonicalJson(read.pin.bindings.map(b => ({ ...b }))) !== canonicalJson(p.bindings) ||
           canonicalJson(read.observations) !== canonicalJson(p.observations)) throw unavailable();
       return read.current;
     }

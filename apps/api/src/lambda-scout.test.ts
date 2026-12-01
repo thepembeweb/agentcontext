@@ -121,6 +121,69 @@ it("counts only active phases after configuration and revises the same period on
   expect(replacement.reports![0]).toMatchObject({expected:1, actualOccurrences:1, eligible:1, missing:0, coveredMinutes:15});
 });
 
+it("versions a captured report on late evidence and keeps replacement consent independent of historical versions", async () => {
+  const f = await monitoring(), service = f.s.artifacts;
+  const first = await f.tick();
+  const report = first.reports![0]!;
+  const source = { kind:"lambda-scout-summary" as const, triggerId:f.trigger.id, scoutId:first.definition.id, scoutVersion:1,
+    cadence: report.cadence, start: report.interval.start, end: report.interval.end };
+  const capture = (key: string, selected = source) => service.capture(f.principal, workspace,
+    { source:selected, generation:f.trigger.generation, idempotencyKey:key }, current);
+  f.advance(900000); await f.s.triggers.tick();
+  const pending = (await f.s.scouts.inspect(f.principal, workspace, f.trigger.id,current)).data.reports![0]!;
+  const v1 = (await capture("initial")).data, id = v1.artifactId;
+  const read = (n: number) => service.exact(f.principal,workspace,id,n,current);
+  const original = (await read(1)).data;
+  expect(original.content).toEqual(pending);
+  f.advance(1000); await f.s.executionWorker.processNext();
+  await expect(capture("initial")).rejects.toThrow();
+  const [v2, replay] = await Promise.all([capture("late"),capture("concurrent")]);
+  expect(v2.data).toEqual({ artifactId:id, version:2 }); expect(replay.data).toEqual(v2.data);
+  const latest = (await read(2)).data;
+  expect(latest.content).toMatchObject({ id:report.id, retainedObservations:2,missing:0 });
+  expect(original.content).toMatchObject({ id:report.id, retainedObservations:1,missing:1 });
+  expect(original.version.createdAt).not.toBe(latest.version.createdAt);
+  expect(original.provenance.observations).toHaveLength(1); expect(latest.provenance.observations).toHaveLength(2);
+  expect((await read(1)).data).toEqual(original);
+  const held = await service.history(f.principal,workspace,id,current);
+  expect(held.data.map(v => v.version)).toEqual([2,1]);
+  const old = f.consent.grants.at(-1)!;
+  const { data:revoked } = await f.s.connectorGovernance.revoke(f.issuer,workspace,f.connectorId,old.id,f.consent.revision,current);
+  expect(held.current()).toBe(false); await expect(read(1)).rejects.toThrow();
+  const { data:fresh } = await f.s.connectorGovernance.create(f.issuer,workspace,f.connectorId,{ expectedRevision:revoked.revision,
+    target:old.target,principalId:f.principal.principalId,authorisation:old.authorisation,expiresAt:old.expiresAt },current);
+  const t = (await f.s.triggers.inspect(f.principal,workspace,f.trigger.id,current)).data;
+  await f.s.triggers.change(f.principal,workspace,t.id,"version",t.revision,t.generation,current,
+    { ...f.monitorInput,consentIds:[fresh.grants.at(-1)!.id] });
+  await f.configure(t.id,2,1); await f.tick();
+  const replacement = await capture("replacement",{ ...source,scoutVersion:2 });
+  expect(replacement.data.artifactId).not.toBe(id);
+  expect(replacement.data.version).toBe(1);
+  await expect(read(2)).rejects.toThrow();
+  expect((await service.list(f.principal,workspace,undefined,current)).data.items.map(a => a.id)).toEqual([replacement.data.artifactId]);
+  expect(f.s.artifactRepository.get(id)?.versions).toHaveLength(2);
+  expect(f.s.artifactRepository.get(replacement.data.artifactId)?.versions).toHaveLength(1);
+});
+
+it("keeps a revoked investigation reference out of subsequent Scout captures", async () => {
+  const f = await monitoring("Errors", -1, true);
+  const first = await f.tick(); await f.s.executionWorker.processNext();
+  const r = first.reports![0]!, service = f.s.artifacts;
+  const source = { kind:"lambda-scout-summary" as const,scoutId:first.definition.id,scoutVersion:1,triggerId:f.trigger.id,
+    cadence:r.cadence,start:r.interval.start,end:r.interval.end };
+  const save = (key: string) => service.capture(f.principal,workspace,{source,generation:f.trigger.generation,idempotencyKey:key},current);
+  const id = (await save("with-reference")).data.artifactId;
+  const read = (v: number) => service.exact(f.principal,workspace,id,v,current);
+  const held = await read(1);
+  expect(held.data.content).toMatchObject({ investigations:[expect.stringMatching(/^insights-/u)] });
+  await f.s.connectorGovernance.revoke(f.issuer,workspace,f.connectorId,f.input.consentIds[0]!,f.consent.revision,current);
+  expect(held.current()).toBe(false);
+  await expect(read(1)).rejects.toThrow();
+  expect((await save("without-reference")).data).toEqual({artifactId:id,version:2});
+  expect((await read(2)).data.content).toMatchObject({investigations:[],retainedObservations:1});
+  expect((await service.history(f.principal,workspace,id,current)).data.map(v => v.version)).toEqual([2]);
+});
+
 it("uses a native read-only graph for the original occurrence even on late dispatch", async () => {
   const f = await monitoring();
   const state = await f.tick(19 * 60000);

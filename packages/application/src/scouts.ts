@@ -236,7 +236,8 @@ export class ScoutService {
     session: () => boolean, captured?: { observations: { id: string }[]; episodeIds: string[]; investigations: string[] }) {
     if (!this.d.nativeEvidenceAvailable || source.scoutId !== scoutId(source.triggerId)) throw scoutUnavailable();
     const read = await this.inspection(actor, ws, source.triggerId, session, "current",
-      captured && { version: source.scoutVersion, observations: new Set(captured.observations.map(o => o.id)), episodes: new Set(captured.episodeIds) });
+      captured && { version: source.scoutVersion, observations: new Set(captured.observations.map(o => o.id)),
+        episodes: new Set(captured.episodeIds), investigations: new Set(captured.investigations) });
     const { definition, versions, readings, episodes, reports, handoffs } = read.data;
     const version = versions[0]!;
     const trigger = this.owned(actor, ws, source.triggerId);
@@ -262,7 +263,7 @@ export class ScoutService {
   }
 
   private async inspection(actor: RequestActor, ws: string, triggerId: string, session: () => boolean, scope?: "current",
-    captured?: { version: number; observations: Set<string>; episodes: Set<string> }) {
+    captured?: { version: number; observations: Set<string>; episodes: Set<string>; investigations: Set<string> }) {
     const trigger = this.owned(actor, ws, triggerId), t = trigger.definition;
     const row = this.d.repo.get(scoutId(triggerId));
     if (!row || !session()) throw scoutUnavailable();
@@ -296,7 +297,7 @@ export class ScoutService {
       const h = row.handoffs?.find(h => h.episodeId === ep.id), destination = row.destinations?.[ep.version];
       let executionId = null, executionStatus = null;
       let state: "admitted" | "reserved" | "blocked" | "unavailable" = destination ? h?.state ?? "unavailable" : "unavailable";
-      if (h && destination && state !== "blocked") {
+      if (h && destination && state !== "blocked" && (!captured || captured.investigations.has(h.id))) {
         try {
           const authority = await this.authority(actor, ws, destination);
           if (!authority()) throw scoutUnavailable();

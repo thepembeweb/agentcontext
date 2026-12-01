@@ -54,7 +54,7 @@ export class ArtifactService {
       metadata: { revisionId: String(v.version), correlationId: sourceId.length <= 128 ? sourceId : v.fingerprint } });
   }
   async capture(actor: RequestActor, ws: string, input: { source: ArtifactSource; idempotencyKey: string; generation: number }, session: Guard) {
-    const scope = this.scope(actor, ws), source = input.source;
+    const scope = this.scope(actor, ws), source = structuredClone(input.source);
     if (input.generation !== scope.generation || !session() || !this.d.current()) throw this.diagnostic(actor, ws, "artifact:deny");
     const id = await artifactId(scope, source);
     const access = await this.access(actor, ws, id, session, true);
@@ -78,13 +78,14 @@ export class ArtifactService {
       const artifact: Artifact = prior && existing ? prior : { ...scope, id, kind: source.kind, status: "active",
         title: source.kind === "lambda-investigation" ? "Lambda Insights investigation" : "Lambda Scout " + source.cadence + " summary",
         revision: (prior?.revision ?? 0) + 1, latestVersion: number, createdAt: prior?.createdAt ?? at, updatedAt: at };
-      const retained = existing ? await this.d.storage.read(existing) : null;
-      if (existing && (!retained || retained.text !== text)) throw this.diagnostic(actor, ws, "artifact:storage");
+      const storageFailure = () => { throw this.diagnostic(actor, ws, "artifact:storage"); };
+      const retained = existing ? await this.d.storage.read(existing).catch(storageFailure) : null;
+      if (existing && (retained?.status !== "available" || retained.text !== text)) throw this.diagnostic(actor, ws, "artifact:storage");
       const events = (prior ? [] : [this.event(actor, artifact, "artifact:create", version)])
         .concat(this.event(actor, artifact, existing ? "artifact:duplicate" : "artifact:version", version));
       const saved = await this.d.repo.commit({ artifact, expected: prior?.revision ?? 0, key, events,
-        current: () => current() && (!existing || retained?.current() === true),
-        ...(!existing && { version, publish: await this.d.storage.prepare(version, text) }) });
+        current: () => current() && (!existing || (retained?.status === "available" && retained.current())),
+        ...(!existing && { version, publish: await this.d.storage.prepare(version, text).catch(storageFailure) }) }).catch(storageFailure);
       if (saved === "stale") continue;
       if (saved === "integrity") throw this.diagnostic(actor, ws, "artifact:storage");
       if (saved === "unavailable" || !current()) throw this.diagnostic(actor, ws, "artifact:deny");
@@ -99,8 +100,8 @@ export class ArtifactService {
         await artifactId(this.scope(actor, ws), v.source) !== a.id || v.fingerprint !== await fingerprint(a.id, v.digest, v.provenance))
       throw this.diagnostic(actor, ws, "artifact:storage");
     const proof = await this.d.sources.guard(actor, ws, v, access).catch(() => { throw this.diagnostic(actor, ws, "artifact:deny"); });
-    const blob = await this.d.storage.read(v);
-    if (!blob) throw this.diagnostic(actor, ws, "artifact:storage");
+    const blob = await this.d.storage.read(v).catch(() => { throw this.diagnostic(actor, ws, "artifact:storage"); });
+    if (blob.status !== "available") throw this.diagnostic(actor, ws, "artifact:storage");
     const current = () => access() && proof() && blob.current();
     if (!current()) throw this.diagnostic(actor, ws, "artifact:deny");
     return { data: { kind: a.kind, version: publicVersion(v), provenance: v.provenance, content: JSON.parse(blob.text) as ModelJson }, current };
@@ -121,7 +122,7 @@ export class ArtifactService {
         if (latestOnly) break;
       } catch (err) { if (!(err instanceof PlatformNotFoundError)) throw err; }
     }
-    const current = () => this.d.repo.get(id)?.artifact.revision === row.artifact.revision && guards.every(check => check());
+    const current = () => this.d.repo.revision(id) === row.artifact.revision && guards.every(check => check());
     if (!selected.length || !current()) throw unavailable();
     return { artifact: { ...row.artifact, latestVersion: selected[0]!.version }, selected, current };
   }
