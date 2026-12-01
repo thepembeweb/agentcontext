@@ -213,6 +213,87 @@ it("previews an exact Scout target and rejects incompatible units without schedu
 });
 
 const logs = { id: "lambda-logs", version: 1 };
+it.each(["save", "reset during handoff", "revoke before creation", "revoke before policy", "failed policy commit"] as const)(
+  "enforces the reviewed Scout activation boundary with a virtual clock: %s", async scenario => {
+    const { f, m, q, consent, before, effects } = await scoutFixture();
+    const { s, principal } = f;
+    const metrics = vi.spyOn(f.provider, "metrics"), logs = vi.spyOn(f.provider, "logs");
+    const policy = q.inputs.policy!;
+    const request = { ...q, inputs: { ...q.inputs, monitoring: { ...q.inputs.monitoring!, signal: "Errors" },
+      policy: { ...policy, metric: "Errors", unit: "Count", rule: { ...policy.rule, id: "lambda-rule", threshold: 7 } } } };
+    const preview = (await m.validateTemplate(principal, workspace, request)).data.scout!;
+    expect(await effects()).toEqual(before);
+    const { binding, schedule, monitoring } = preview;
+    const createSchedule = () => s.triggers.create(principal, workspace, { ...binding, schedule, monitoring }, current, q.generation);
+    const revoke = () => s.connectorGovernance.revoke(f.issuer, workspace, f.connectorId, binding.consentIds[0]!, consent.data.revision, current);
+    const tick = async () => {
+      f.advance(900000);
+      await s.triggers.tick();
+      await s.executionWorker.processNext();
+    };
+    const noDispatch = async () => {
+      expect(await f.rows()).toHaveLength(0);
+      expect(f.enqueue).not.toHaveBeenCalled();
+      expect(metrics).not.toHaveBeenCalled();
+      expect(logs).not.toHaveBeenCalled();
+      expect(f.configuration).not.toHaveBeenCalled();
+    };
+    await noDispatch();
+    if (scenario === "reset during handoff") {
+      await f.runtime.load("lambda-investigation");
+      const fresh = f.runtime.state;
+      await fresh.stopWorker();
+      await expect(fresh.management.validateTemplate(principal, workspace, request)).rejects.toThrow();
+      await expect(fresh.triggers.create(principal, workspace, { ...binding, schedule, monitoring }, current, q.generation)).rejects.toThrow();
+      expect((await fresh.triggers.list(principal, workspace, current)).data).toEqual([]);
+      expect(await fresh.executionRepository.listByWorkspace(workspace)).toEqual([]);
+      await noDispatch();
+      return;
+    }
+    if (scenario === "revoke before creation") {
+      await revoke();
+      await expect(createSchedule()).rejects.toThrow();
+      expect((await effects()).triggers).toHaveLength(before.triggers.length);
+      await tick(); await noDispatch();
+      return;
+    }
+    const { data: trigger } = await createSchedule();
+    expect((await effects()).triggers).toHaveLength(before.triggers.length + 1);
+    const inspect = async () => (await s.triggers.inspect(principal, workspace, trigger.id, current)).data;
+    const state = () => s.scoutRepository.get("scout-" + trigger.id);
+    const configure = () => s.scouts.configure(principal, workspace, trigger.id, { generation: q.generation,
+      triggerVersion: trigger.version, expectedVersion: 0, policy: preview.policy }, current);
+    expect(await inspect()).toMatchObject({ status: "active", scoutConfigured: false, scoutVersion: 0 });
+    expect(state()).toBeNull();
+    if (scenario !== "save") {
+      if (scenario === "revoke before policy") await revoke();
+      else vi.spyOn(s.scoutRepository, "commit").mockResolvedValueOnce("unavailable");
+      await expect(configure()).rejects.toThrow();
+    }
+    await tick(); await noDispatch();
+    const blocked = await inspect();
+    expect(blocked).toMatchObject({ status: "blocked", reason: "AUTHORITY_UNAVAILABLE" });
+    expect(state()).toBeNull();
+    if (scenario !== "save") return;
+    expect((await s.triggers.history(principal, workspace, trigger.id, current)).data).toMatchObject([
+      { status: "blocked", executionId: null }
+    ]);
+    await configure();
+    expect(state()?.versions).toMatchObject([{ ...preview.policy, target: preview.target, triggerVersion: trigger.version }]);
+    expect(state()?.destinations).toBeUndefined();
+    await tick(); await noDispatch();
+    expect(await inspect()).toMatchObject({ status: "blocked", scoutConfigured: true, scoutVersion: 1 });
+    await s.triggers.change(principal, workspace, trigger.id, "resume", blocked.revision, q.generation, current);
+    await tick();
+    expect((await inspect()).status).toBe("active");
+    expect(await f.rows()).toHaveLength(1);
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+    expect(metrics).toHaveBeenCalledTimes(1);
+    expect(logs).not.toHaveBeenCalled();
+    expect(f.configuration).not.toHaveBeenCalled();
+    expect(state()?.readings).toHaveLength(1);
+  });
+
 const latencySkill = { id: "investigate-lambda-latency", version: 3 };
 it.each([
   { label: "wrong metrics version", fields: { requiredTools: [{ ...lambdaScoutTool, version: 1 }] } },

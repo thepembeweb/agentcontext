@@ -6,6 +6,7 @@ import { ErrorMessage } from "./ui";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
+import { useBuilderPublication } from "./builder-publication";
 const AgentBuilder = lazy(() => import("./agent-builder"));
 
 const Artifacts = lazy(() => import("./artifacts"));
@@ -86,6 +87,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
   const [template, setTemplate] = useState<{ ws: string; value: Selection }>();
   const [scout, setScout] = useState<{ ws: string; value: ScoutHandoff }>();
+  const [reviewedSchedules] = useState(() => new Map<string, ScoutHandoff>());
   const [workspaceId, setWorkspaceId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -118,6 +120,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   });
   const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === workspaceId)
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
+  const publication = useBuilderPublication(user.data?.organisationId, selectedWorkspace?.id);
   const signOut = () => logout.mutate();
 
   if (user.isLoading) return <main className="auth-page">
@@ -211,7 +214,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Agents" && <AgentsPanel key={workspace?.id} client={client} workspace={workspace} initial={launch?.ws===workspace?.id?launch?.id:undefined} execute={id=>{setLaunch({ws:workspace!.id,id});setActive("My Agents");}} builder={()=>{setTemplate(undefined);setActive("Agent Builder");}} catalog={()=>setActive("Agent Catalog")} />}
         {["Agent Catalog","Skills","Tools"].includes(active) && <ManagementPages key={active+workspace?.id} client={client} workspace={workspace} page={active} guided={v=>{setTemplate({ws:workspace!.id,value:v});setActive("Agent Builder");}} openScouts={()=>setActive("Scouts")}/>}
         {active === "Agent Builder" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
-          <AgentBuilder key={workspace.id} ws={workspace.id} client={client} mode={runtimeMode} initial={template?.ws === workspace.id ? template.value : undefined}
+          <AgentBuilder key={workspace.id} ws={workspace.id} client={client} mode={runtimeMode} publication={publication} organisationId={currentUser.organisationId} initial={template?.ws === workspace.id ? template.value : undefined}
             workspace={()=>{setLaunch(null);setActive("Agents");}} openProfile={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}
             trace={id=>{setRunLink({ws:workspace.id,id});setActive("Trace Explorer");}}
             scheduling={value=>{setScout({ws:workspace.id,value});setRunLink(null);setActive("Scouts");}}/> : <p>Select an accessible Agent Workspace.</p>)}
@@ -225,7 +228,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
             source={(id, reportId) => { setRunLink({ ws: workspace.id, id, reportId }); setActive(reportId ? "Scouts" : "Trace Explorer"); }}/> :
           <p>Select an accessible Agent Workspace.</p>)}
         {active === "Scouts" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
-          <Scouts handoff={scout?.ws === workspace.id ? scout.value : undefined} reportId={runLink?.ws === workspace.id ? runLink.reportId : undefined} initial={runLink?.ws === workspace.id ? runLink.id : undefined} key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
+          <Scouts reviewedSchedules={reviewedSchedules} organisationId={currentUser.organisationId} handoff={scout?.ws === workspace.id ? scout.value : undefined} reportId={runLink?.ws === workspace.id ? runLink.reportId : undefined} initial={runLink?.ws === workspace.id ? runLink.id : undefined} key={currentUser.id + "/" + workspace.id} client={client} ws={workspace.id} mode={runtimeMode}
             trace={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> : <p>Select an accessible Agent Workspace.</p>)}
         {active === "Triggers" && (workspace?.type === "agent" && workspace.access.canAccessResources ?
           <Triggers key={workspace.id} client={client} ws={workspace.id} openRun={id => { setRunLink({ ws: workspace.id, id }); setActive("Trace Explorer"); }}/> :

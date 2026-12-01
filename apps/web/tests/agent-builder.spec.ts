@@ -140,24 +140,68 @@ test("invalidates a held validation and reconciles one ambiguous creation",async
   await expect(create(page)).toBeDisabled();
   await page.evaluate(() => window.protectedReads.release("lost","network"));
   await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
+  await shot(page,"recovery");
   await expect(create(page)).toHaveCount(0);
   await click(page,"Inspect workspace agents");
   const fresh = (await agents(page)).filter(a => !before.some(b => b.id === a.id));
   expect(fresh).toHaveLength(1);
   expect((await detail(page,fresh[0]!.id)).versions).toHaveLength(1);
   expect(await page.evaluate(() => window.protectedReads.calls.publication)).toBe(1);
+  await navigate(page,"Agent Builder");
+  await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
+  await expect(create(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.protectedReads.calls.publication)).toBe(1);
+  await click(page,"I have reconciled this attempt. Start a new creation");
+  await configure(page); await validate(page); await create(page).click();
+  await expect(page.getByRole("heading",{name:"Agent created"})).toBeVisible();
+  const added = (await agents(page)).filter(a => !before.some(b => b.id === a.id));
+  expect(added).toHaveLength(2);
+  for (const profile of added) expect((await detail(page,profile.id)).versions).toHaveLength(1);
+  expect(await page.evaluate(() => window.protectedReads.calls.publication)).toBe(2);
+  await navigate(page,"Agents"); await navigate(page,"Agent Builder");
+  await expect(page.getByRole("heading",{name:"Create an agent"})).toBeVisible();
 });
 
-test("discards a publication acknowledgement after switching workspaces",async ({page}) => {
+test("keeps a pending publication in its workspace and fences the late acknowledgement",async ({page}) => {
   await start(page); await configure(page); await validate(page);
   await page.evaluate(() => window.protectedReads.arm("publication","late"));
   await create(page).click();
   await page.evaluate(() => window.protectedReads.whenEntered("late"));
+  await navigate(page,"Agents"); await navigate(page,"Agent Builder");
+  await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
   await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-cloud");
   await page.evaluate(() => window.protectedReads.release("late","success"));
   await expect(page.getByRole("heading",{name:"Create an agent"})).toBeVisible();
   await expect(page.getByRole("button",{name:"Test agent"})).toHaveCount(0);
   expect(await page.evaluate(() => window.protectedReads.state("late").aborted)).toBe(true);
+  await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption("workspace-platform");
+  await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
+  expect(await page.evaluate(() => window.protectedReads.calls.publication)).toBe(1);
+});
+
+test("requires fresh validation after a rejected transaction and treats a post-commit denial as uncertain",async ({page}) => {
+  await start(page); await configure(page);
+  const validation = page.waitForResponse(r => r.url().endsWith("/agent-templates/validate") && r.status() === 200);
+  await validate(page);
+  const fromTemplate = apiContract.validateAgentTemplate.body.parse((await validation).request().postDataJSON());
+  const before = await agents(page);
+  expect((await request(page,root + "/agent-profiles",{fromTemplate,profileId:null,expectedVersionId:null,expectedRevision:0})).status).toBe(200);
+  const rejected = page.waitForResponse(r => r.url().endsWith("/agent-profiles") && r.status() === 409);
+  await create(page).click();
+  expect((await (await rejected).json()).details).toEqual({publicationOutcome:"rejected"});
+  await expect(create(page)).toBeDisabled();
+  const added = async () => (await agents(page)).filter(p => !before.some(b => b.id === p.id));
+  expect(await added()).toHaveLength(1);
+  await click(page,"Back"); await click(page,"Back"); await click(page,"Back");
+  await page.getByLabel("Profile name").fill("Reviewed second assistant");
+  await click(page,"Continue"); await click(page,"Continue"); await click(page,"Continue"); await validate(page);
+  await page.evaluate(() => window.protectedReads.arm("publication","late-denial"));
+  await create(page).click(); await page.evaluate(() => window.protectedReads.whenEntered("late-denial"));
+  await page.evaluate(() => window.protectedReads.release("late-denial","denied"));
+  await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
+  expect(await added()).toHaveLength(2);
+  for (const p of await added()) expect((await detail(page,p.id)).versions).toHaveLength(1);
+  expect(await page.evaluate(() => window.protectedReads.calls.publication)).toBe(2);
 });
 
 test("requires current version review after another publication and fences a held test receipt", async ({page}) => {
@@ -241,7 +285,9 @@ test("discards a held creation across logout and a generation reset",async ({pag
   await page.evaluate(() => window.protectedReads.arm("publication","previous-session"));
   await create(page).click();
   await page.evaluate(() => window.protectedReads.whenEntered("previous-session"));
-  await logout(page); await login(page,"daniel"); await loadScenario(page,"lambda-investigation");
+  await logout(page); await login(page,"daniel"); await navigate(page,"Agent Builder");
+  await expect(page.getByRole("heading",{name:"Create an agent"})).toBeVisible();
+  await loadScenario(page,"lambda-investigation");
   await navigate(page,"Agent Builder");
   await page.evaluate(() => window.protectedReads.release("previous-session","success"));
   await expect(page.getByRole("button",{name:"Choose Lambda Insights v1"})).toBeVisible();
@@ -249,7 +295,7 @@ test("discards a held creation across logout and a generation reset",async ({pag
   await expect(page.getByRole("heading",{name:"Agent created"})).toHaveCount(0);
 });
 
-test("previews an exact Scout binding and hands off its reviewed schedule",async ({page}) => {
+async function chooseScout(page: Page) {
   await start(page,true);
   expect((await request(page,root + "/members",{email:"olivia@example.test",role:"editor"})).status).toBe(201);
   await logout(page); await login(page,"olivia");
@@ -259,10 +305,17 @@ test("previews an exact Scout binding and hands off its reviewed schedule",async
     expiresAt:access.observedAt + 86400000,authorisation:{kind:"background-consent",agentProfileId:"agent-lambda-scout",
       agentProfileVersionId:"agent-lambda-scout-v2",selectionRevision:0,delegationId:null}})).status).toBe(201);
   await logout(page); await login(page,"daniel"); await navigate(page,"Agent Builder");
+}
+
+test("previews an exact Scout binding and hands off its reviewed schedule",async ({page}) => {
+  await chooseScout(page);
   const before = await request(page,root + "/triggers"), history = await runs(page), profiles = await agents(page);
   await click(page,"Choose Lambda Scout v1"); await page.getByLabel("Scout background binding").selectOption({index:1});
   await page.getByLabel("Monitoring signal").selectOption("Errors"); await page.getByLabel("Threshold (Count)").fill("7");
+  const validated = page.waitForResponse(r => r.url().endsWith("/agent-templates/validate") && r.status() === 200);
   await click(page,"Validate monitoring configuration");
+  const review = apiContract.validateAgentTemplate.responses[200].parse(await (await validated).json()).data;
+  const preview = review.scout!;
   await expect(page.getByRole("status").filter({hasText:"Validated monitoring target"})).toContainText("Sum · Count");
   await page.getByText("Component versions").click();
   await expect(page.locator("details[open]")).toContainText("graph-scout@2");
@@ -273,5 +326,45 @@ test("previews an exact Scout binding and hands off its reviewed schedule",async
   await expect(page.getByLabel("Threshold (Count)")).toHaveValue("7");
   await click(page,"Create schedule"); await expect(page.getByRole("heading",{name:"Review monitoring rule"})).toBeVisible();
   await expect(page.getByLabel("Threshold (Count)")).toHaveValue("7");
+  const id = await page.getByLabel("Monitoring schedule",{exact:true}).inputValue();
+  const triggers = apiContract.listTriggers.responses[200].parse((await request(page,root + "/triggers")).body).data;
+  expect(triggers).toHaveLength(apiContract.listTriggers.responses[200].parse(before.body).data.length + 1);
+  expect(triggers.find(t => t.id === id)).toMatchObject({generation:review.generation,version:1,status:"active",scoutVersion:0,scoutConfigured:false,
+    input:{...preview.binding,monitoring:preview.monitoring,schedule:preview.schedule}});
+  await navigate(page,"Agents"); await navigate(page,"Scouts");
+  await page.getByLabel("Monitoring schedule",{exact:true}).selectOption(id);
+  await expect(page.getByRole("status").filter({hasText:"Monitoring incomplete"})).toBeVisible();
+  await expect(page.getByLabel("Threshold (Count)")).toHaveValue("7");
+  await expect(page.getByLabel("Threshold (Count)")).toBeDisabled();
   await expect(page.getByLabel("Optional Insights background binding")).toHaveValue("");
+  await shot(page,"incomplete-scout");
+  const published = page.waitForResponse(r => r.url().endsWith("/scout/versions") && r.request().method() === "POST");
+  await click(page,"Save monitoring rule");
+  const response = await published;
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON()).toEqual({generation:review.generation,triggerVersion:1,expectedVersion:0,policy:preview.policy});
+  await expect(page.getByRole("heading",{name:"Monitoring state"})).toBeVisible();
+  const scout = apiContract.inspectScout.responses[200].parse((await request(page,root + "/triggers/" + id + "/scout")).body).data;
+  expect(scout.versions).toMatchObject([{...preview.policy,target:preview.target,agentProfileVersionId:preview.binding.agentProfileVersionId}]);
+  expect(scout.readings).toHaveLength(0); expect(await runs(page)).toEqual(history);
+});
+
+test("retires a held Scout handoff when the simulation generation changes",async ({page}) => {
+  await chooseScout(page);
+  await click(page,"Choose Lambda Scout v1"); await page.getByLabel("Scout background binding").selectOption({index:1});
+  await page.getByLabel("Threshold (Milliseconds)").fill("7");
+  await click(page,"Validate monitoring configuration"); await click(page,"Continue to Scout scheduling");
+  const options = async () => apiContract.getTriggerOptions.responses[200].parse((await request(page,root + "/triggers/options")).body).data;
+  const old = await options();
+  await page.evaluate(() => window.protectedReads.arm("templateReview","retired-scout"));
+  await click(page,"Create schedule");
+  await page.evaluate(() => window.protectedReads.whenEntered("retired-scout"));
+  await loadScenario(page,"lambda-investigation");
+  expect((await options()).generation).toBeGreaterThan(old.generation);
+  await page.evaluate(() => window.protectedReads.release("retired-scout","success"));
+  expect(await page.evaluate(() => window.protectedReads.state("retired-scout").aborted)).toBe(true);
+  await navigate(page,"Scouts");
+  await expect(page.getByLabel("Scout background binding")).toHaveValue("");
+  expect(apiContract.listTriggers.responses[200].parse((await request(page,root + "/triggers")).body).data).toHaveLength(0);
+  expect(await runs(page)).toHaveLength(0);
 });

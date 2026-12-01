@@ -5,22 +5,23 @@ import { Capabilities, DetailField, capability, defaults, modeLabel, samePin, us
 import { keyOf, type Catalog } from "./profile-editor";
 import { useCurrentRead, protectedReadAgeMs } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
+import type { PublicationAttempt, useBuilderPublication } from "./builder-publication";
 
 type Props = { client: AgentContextApiClient; ws: string; d: Definition; catalog: Catalog; valid(): boolean;
-  back(): void; onSaved(receipt: Receipt): void; onUncertain(): void };
+  back(): void; onSaved(receipt: Receipt): void; publication: ReturnType<typeof useBuilderPublication>; organisationId: string };
 const steps = ["Agent details", "Capabilities", "Access scope", "Review and create"];
 const functionName = (id: string) => id.split(":").at(-1);
 const includesScope = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, onUncertain }: Props) {
+export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, publication, organisationId }: Props) {
   const [request, setRequest] = useState(() => defaults(d)), [step, setStep] = useState(0);
   const [review, setReview] = useState<Validation | null>(null), [error, setError] = useState("");
   const [phase, setPhase] = useState<"idle" | "checking" | "saving">("idle");
   const active = useRef<AbortController | null>(null);
-  const pendingPublication = useRef(false);
+  const pendingPublication = useRef<PublicationAttempt | null>(null);
   useLayoutEffect(() => () => {
     active.current?.abort();
-    if (pendingPublication.current) onUncertain();
+    if (pendingPublication.current) publication.settle(pendingPublication.current, true);
   }, []);
 
   const { inputs } = request;
@@ -67,15 +68,18 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, on
     if (active.current || !current() || (publish && !approved)) return;
     const controller = new AbortController();
     active.current = controller;
-    pendingPublication.current = publish;
+    const attempt = publish ? { ...request.template, generation: d.generation } : null;
+    pendingPublication.current = attempt;
+    if (attempt) publication.begin(attempt);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(publish ? 15000 : protectedReadAgeMs)]);
     setPhase(publish ? "saving" : "checking"); setError(""); setReview(publish ? review : null);
     try {
-      if (publish) {
+      if (attempt) {
         const profile = await client.publishAgentProfile(ws,{ fromTemplate:request, profileId:null, expectedVersionId:null, expectedRevision:0 },signal);
         if (controller.signal.aborted) return;
-        if (!current() || signal.aborted || profile.workspaceId !== ws || !profile.currentVersionId)
+        if (!current() || signal.aborted || profile.workspaceId !== ws || profile.organisationId !== organisationId || !profile.currentVersionId)
           throw new Error("Receipt unavailable");
+        publication.settle(attempt, false);
         onSaved({ profileId:profile.id, versionId:profile.currentVersionId, template:request.template, generation:d.generation });
       } else {
         const result = await client.validateAgentTemplate(ws,request,signal);
@@ -87,11 +91,12 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, on
     } catch (err) {
       if (controller.signal.aborted) return;
       setReview(null);
-      const declined = err instanceof AgentContextApiError && ["BAD_REQUEST","FORBIDDEN","CONFLICT","NOT_FOUND"].includes(err.details.code);
-      if (publish && !declined) onUncertain();
+      const declined = !signal.aborted && err instanceof AgentContextApiError &&
+        (!attempt || err.details.details?.publicationOutcome === "rejected");
+      if (attempt) publication.settle(attempt, !declined);
       setPhase("idle");
       setError(declined ? err.details.message : publish ? "" : "Validation unavailable. Review your access and try again.");
-    } finally { if (active.current === controller) { active.current = null; pendingPublication.current = false; } }
+    } finally { if (active.current === controller) { active.current = null; pendingPublication.current = null; } }
   }
   const frozen = phase === "saving";
   return <section className="stack"><h2>{d.name} · Version {d.version}</h2>

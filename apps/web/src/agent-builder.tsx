@@ -4,6 +4,7 @@ import type { RunSummary } from "@agentcontext/contracts";
 import { Composer } from "./execution-experience";
 import { RunInspector } from "./run-inspector";
 import { ProfileWizard } from "./builder-profile";
+import type { useBuilderPublication } from "./builder-publication";
 import { fieldTypes, modeLabel, samePin, useLatestCheck, type Receipt, type ScoutHandoff, type Selection } from "./builder-fields";
 import { ScheduleForm } from "./scouts";
 import { keyOf } from "./profile-editor";
@@ -11,13 +12,14 @@ import { dependencies } from "./template-library";
 import { useCurrentRead } from "./current-connector-read";
 
 type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; initial?: Selection | undefined;
+  publication: ReturnType<typeof useBuilderPublication>; organisationId: string;
   openProfile(id: string): void; workspace(): void; trace(id: string): void; scheduling(value: ScoutHandoff): void };
 const needs = { knowledge: "Published knowledge", investigation: "Verified AWS Lambda resources", monitoring: "Consent-backed monitoring target" };
 export default function AgentBuilder(props: Props) {
   const { client, ws } = props;
   const list = useCurrentRead(["builder-versions",ws],true,signal => client.listAgentTemplates(ws,signal));
   const [choice, select] = useState<Selection | null>(props.initial ?? null);
-  const [uncertain, setUncertain] = useState<number>();
+  const { unresolved } = props.publication;
   const [saved, setSaved] = useState<Receipt | null>(null);
   const generation = list.data?.generation;
   const offered = list.data?.versions.find(v => choice && samePin(v,choice) && v.configurable && v.supported);
@@ -28,12 +30,15 @@ export default function AgentBuilder(props: Props) {
   if (saved && generation && saved.generation !== generation) setSaved(null);
   const valid = useLatestCheck(() => list.isCurrent() && !!offered && choice?.generation === generation);
   if (!list.data) return <p role="status">{list.error ? "Template discovery is unavailable. Check your workspace access." : "Checking workspace access…"}</p>;
-  if (generation === uncertain) return <article className="card stack"><h2>Creation unconfirmed</h2>
-    <p role="alert">The profile may already exist. Check its version history and template in this workspace before starting another creation. Names can be reused.</p>
-    <button onClick={props.workspace}>Inspect workspace agents</button></article>;
+  if (unresolved && unresolved.generation === generation) return <article className="card stack"><h2>Creation unconfirmed</h2>
+    <p role="alert">The profile may already exist. Inspect workspace agents and their version histories for {unresolved.id} v{unresolved.version} before starting another creation.</p>
+    <button onClick={props.workspace}>Inspect workspace agents</button>
+    <button className="secondary" onClick={() => {
+      if (list.isCurrent()) { select(null); props.publication.settle(unresolved, false); }
+    }}>I have reconciled this attempt. Start a new creation</button></article>;
   if (saved && saved.generation === generation) return <CreatedAgent {...props} saved={saved}/>;
   if (choice && offered) return <SelectedTemplate key={JSON.stringify(choice)} {...props} choice={choice} valid={valid}
-    back={() => select(null)} saved={setSaved} uncertain={() => setUncertain(choice.generation)}/>;
+    back={() => select(null)} saved={setSaved}/>;
   const groups = new Map<string, typeof list.data.versions>();
   for (const v of list.data.versions) groups.set(v.id, [...(groups.get(v.id) ?? []), v]);
   return <section className="stack"><header><h2>Create an agent</h2><p aria-label="Builder progress">Step 1 · Choose a template</p></header>
@@ -46,7 +51,7 @@ export default function AgentBuilder(props: Props) {
       </section>)}</article>)}</div></section>;
 }
 
-function SelectedTemplate(props: Props & { choice: Selection; valid(): boolean; back(): void; saved(r: Receipt): void; uncertain(): void }) {
+function SelectedTemplate(props: Props & { choice: Selection; valid(): boolean; back(): void; saved(r: Receipt): void }) {
   const { client, ws, choice } = props;
   const detail = useCurrentRead(["builder-definition",ws,String(choice.generation),keyOf(choice)],true,
     signal => client.getAgentTemplateVersion(ws,choice.id,choice.version,signal));
@@ -69,7 +74,7 @@ function SelectedTemplate(props: Props & { choice: Selection; valid(): boolean; 
     <ScheduleForm client={client} ws={ws} options={options.data!} valid={valid} saved={() => {}} fields={d.inputs}
       preview={{id:d.id,version:d.version}} proceed={props.scheduling}/></section>;
   return <ProfileWizard client={client} ws={ws} d={d} catalog={catalog.data!} valid={valid} back={props.back}
-    onSaved={props.saved} onUncertain={props.uncertain}/>;
+    onSaved={props.saved} publication={props.publication} organisationId={props.organisationId}/>;
 }
 
 function CreatedAgent({ client, ws, mode, saved, openProfile, workspace, trace }: Props & { saved: Receipt }) {
