@@ -141,10 +141,9 @@ scenario("K: revocation already holding the shared write fence wins against conf
     locked(); await resume;
   });
   await entered;
-  const competing = f.confirm(f.second);
+  const denied = expect(f.confirm(f.second)).rejects.toMatchObject({ code: "not_found" });
   release();
-  await revoke;
-  await expect(competing).rejects.toMatchObject({ code: "not_found" });
+  await Promise.all([revoke, denied]);
   await f.counts(false);
 });
 scenario("two clients updating one expected group revision produce one new immutable version",async f => {
