@@ -145,7 +145,7 @@ export class ExecutionService {
   /** Internal scheduler entry. Identity and input come exclusively from the committed trigger configuration. */
   admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
     o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean,
-    scout?: { scoutId: string; scoutVersion: number }) {
+    scout?: { scoutId: string; scoutVersion: number }, requestedLimits?: import("@agentcontext/domain").RequestedExecutionLimits) {
     if (t.generation !== this.deps.simulationGeneration() || t.id !== o.triggerId || t.version !== v.version ||
         o.version !== v.version || t.ownerId !== t.principalId || !current()) throw new ExecutionProfileUnavailableError();
     const binding = v.bindings[0];
@@ -154,7 +154,7 @@ export class ExecutionService {
       target: { connectorId: binding.connectorId, region: binding.region, resourceId: binding.providerResourceId } } : undefined;
     return this.admit({ organisationId: t.organisationId, principalId: t.principalId, requestId: o.id }, t.workspaceId,
       triggerExecutionInput(v.input), undefined, undefined,
-      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring });
+      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring, requestedLimits });
   }
 
   admitScoutInvestigation(intent: import("@agentcontext/domain").ScoutInvestigationIntent, destination: import("@agentcontext/domain").TriggerVersion,
@@ -171,7 +171,8 @@ export class ExecutionService {
 
   private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
-      monitoring?: LambdaMonitoringInput | undefined; executionId: string; version: import("@agentcontext/domain").TriggerVersion; current(): boolean }): Promise<ExecutionRecord> {
+      monitoring?: LambdaMonitoringInput | undefined; executionId: string; version: import("@agentcontext/domain").TriggerVersion;
+      requestedLimits?: import("@agentcontext/domain").RequestedExecutionLimits | undefined; current(): boolean }): Promise<ExecutionRecord> {
     let parsed;
     try { parsed = this.admissionInput(input); }
     catch (error) {
@@ -251,7 +252,8 @@ export class ExecutionService {
     const now = this.deps.clock.now();
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
-    const effectiveLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
+    const profileLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
+    const effectiveLimits = background?.requestedLimits ? effectiveExecutionLimits(background.requestedLimits, profileLimits) : profileLimits;
     const execution = this.readRecord({
       id: background?.executionId ?? this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
       ...(background && { trigger: background.origin }),
@@ -609,23 +611,36 @@ export class ExecutionService {
   }
 
   async cancel(actor: RequestActor, workspaceId: string, executionId: string, session?: ExecutionWriteGuard): Promise<ExecutionRecord> {
-    let execution = await this.deps.repository.findById(executionId);
+    const execution = await this.deps.repository.findById(executionId);
     if (!execution || execution.workspaceId !== workspaceId || execution.organisationId !== actor.organisationId) {
       throw new ExecutionNotFoundError();
     }
-    const resource = { id: execution.agentProfileId, workspaceId, type: "agent" as const };
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    return this.requestCancellation(execution, actor.principalId, actor.requestId, async () => {
       this.validSession(session);
+      const resource = { id: execution.agentProfileId, workspaceId, type: "agent" as const };
       const proof = await this.requireExecution(actor, workspaceId, resource);
+      return time => this.validSession(session, time) && this.deps.authorisationCurrent(proof, time);
+    });
+  }
+
+  /** The task scheduler has already committed a cancellation intent for this exact occurrence. */
+  cancelTaskExecution(execution: ExecutionRecord, current: () => boolean) {
+    if (!execution.trigger || !current()) throw new ExecutionNotFoundError();
+    return this.requestCancellation(execution, execution.principalId, execution.correlationId, () => current);
+  }
+
+  private async requestCancellation(execution: ExecutionRecord, actorId: string, requestId: string,
+    prepare: () => ExecutionWriteGuard | Promise<ExecutionWriteGuard>): Promise<ExecutionRecord> {
+    const { id: executionId, workspaceId, organisationId } = execution;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const current = await prepare();
       const now = this.deps.clock.now();
       if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
       const simulationGeneration = execution.simulationGeneration;
       const result = await this.deps.repository.requestCancellation({
         executionId, simulationGeneration,
         expectedRevision: execution.revision, requestedAt: now.toISOString(),
-        authorise: (commitTime) => this.validSession(session,commitTime) && this.deps.simulationGeneration() === simulationGeneration &&
-          this.deps.authorisationCurrent(proof, commitTime)
+        authorise: (commitTime) => current(commitTime) && this.deps.simulationGeneration() === simulationGeneration
       });
       assertTerminalInvocationClassification(result);
       if (result.status === "updated" || result.status === "unchanged") {
@@ -637,12 +652,12 @@ export class ExecutionService {
           await this.deps.audit.record({
             organisationId: result.execution.organisationId,
             workspaceId,
-            actorId: actor.principalId,
+            actorId,
             action: "execution:cancel",
             resourceType: "execution",
             resourceId: executionId,
             outcome: "success",
-            requestId: actor.requestId,
+            requestId,
             metadata: {
               executionStatus: result.execution.status,
               correlationId: result.execution.correlationId
@@ -653,7 +668,8 @@ export class ExecutionService {
       }
       if (result.status === "stale") {
         const latest = await this.deps.repository.findById(executionId);
-        if (!latest || latest.workspaceId !== workspaceId || latest.organisationId !== actor.organisationId) {
+        if (!latest || latest.workspaceId !== workspaceId || latest.organisationId !== organisationId ||
+            latest.simulationGeneration !== simulationGeneration) {
           throw new ExecutionNotFoundError();
         }
         execution = latest;

@@ -1,0 +1,175 @@
+import { inspectJson, taskLimits, taskVersionId, type AgentTask, type AgentTaskConfiguration, type AgentTaskVersion, type TaskRun } from "@agentcontext/domain";
+import type { TriggerRepository, TriggerState } from "@agentcontext/ports";
+import type { ExecutionDecoder, ExecutionService } from "./execution-service";
+import { firstTriggerDue, type TaskPrecondition, type TriggerService } from "./triggers";
+import type { TriggerAuthority } from "./trigger-authority";
+import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+
+type Current = () => boolean;
+const unavailable = () => new PlatformNotFoundError("Task unavailable");
+type Command = TaskPrecondition & ({ action: "pause" | "resume" | "cancel" } | { action: "version"; confirmed: true; configuration: unknown });
+
+function taskOf(row: TriggerState): AgentTask {
+  const t = row.definition, task = row.task!;
+  return {
+    id: task.id, organisationId: t.organisationId, workspaceId: t.workspaceId, ownerId: t.ownerId,
+    executionPrincipalId: t.principalId, triggerId: t.id, currentVersionId: taskVersionId(task.id, t.version),
+    generation: t.generation, revision: t.revision, status: task.draft ? "draft" : t.status,
+    reason: t.reason ?? (task.unfulfilled ? "ONE_TIME_UNFULFILLED" : null),
+    createdAt: t.createdAt, updatedAt: t.updatedAt, nextRunAt: t.nextDue, lastRunAt: task.runs.at(-1)?.createdAt ?? null
+  };
+}
+
+function versionOf(row: TriggerState, ordinal: number): AgentTaskVersion {
+  const task = row.task!, t = row.definition;
+  return {
+    id: taskVersionId(task.id, ordinal), taskId: task.id, ordinal, triggerId: t.id, triggerVersion: ordinal,
+    ...task.versions[ordinal - 1]!, composition: row.versions[ordinal - 1]!.composition, createdBy: t.ownerId
+  };
+}
+
+export class AgentTasks {
+  constructor(private readonly d: {
+    repo: TriggerRepository; triggers: TriggerService; auth: TriggerAuthority; executions: ExecutionService;
+    configuration: ExecutionDecoder<AgentTaskConfiguration>; generation: number; current: Current; now(): number;
+    minimumIntervalMinutes?: number;
+  }) {}
+
+  private generation(expected: number) {
+    if (expected !== this.d.generation || !this.d.current()) throw new PlatformConflictError("Task environment changed");
+  }
+
+  private configuration(value: unknown) {
+    const parsed = this.d.configuration.safeParse(value);
+    if (!parsed.success || inspectJson(value, 8_192, { content: true, optionalFields: true }) !== "allow")
+      throw new PlatformInvalidInputError("Invalid task configuration");
+    const { trigger, name, instructions } = parsed.data;
+    if ([name, instructions, trigger.investigation.question].some(text => /https?:\/\/|javascript:|```|<script\b/iu.test(text)))
+      throw new PlatformInvalidInputError("Task text must use plain instructions and reviewed resource bindings");
+    const minimum = Math.max(taskLimits.minimumIntervalMinutes, this.d.minimumIntervalMinutes ?? 0);
+    if (trigger.schedule.kind === "interval" && trigger.schedule.minutes < minimum)
+      throw new PlatformInvalidInputError("Task interval is below the minimum");
+    this.d.executions.validateTriggerInput(trigger);
+    return parsed.data;
+  }
+
+  private async workspace(actor: RequestActor, ws: string, caller: Current) {
+    const access = await this.d.auth.access(actor, ws);
+    const current = () => caller() && this.d.current() && access();
+    if (!current()) throw unavailable();
+    return current;
+  }
+
+  private owned(actor: RequestActor, ws: string, id: string) {
+    const row = this.d.repo.task(id), t = row?.definition;
+    if (!row || !t || t.organisationId !== actor.organisationId || t.workspaceId !== ws ||
+        t.ownerId !== actor.principalId || t.generation !== this.d.generation || !this.d.current()) throw unavailable();
+    return row;
+  }
+
+  private async pin(actor: RequestActor, row: TriggerState, ordinal: number) {
+    const version = row.versions[ordinal - 1]!;
+    const proof = await this.d.auth.prepare(actor, row.definition.workspaceId, version.input, ordinal);
+    if (JSON.stringify(proof.version) !== JSON.stringify(version) || !proof.current()) throw unavailable();
+    return proof.current;
+  }
+
+  async review(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown }, caller: Current) {
+    this.generation(input.generation);
+    const configuration = this.configuration(input.configuration);
+    const pin = await this.d.auth.prepare(actor, ws, configuration.trigger, 1, true);
+    const nextRunAt = firstTriggerDue(configuration.trigger, this.d.now());
+    const current = () => caller() && this.d.current() && pin.current();
+    if (!current()) throw unavailable();
+    return { data: { nextRunAt, composition: pin.version.composition }, current };
+  }
+
+  async create(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown; operationId: string;
+    confirmed: true; activate: boolean }, caller: Current) {
+    this.generation(input.generation);
+    if (input.confirmed !== true || !/^[A-Za-z0-9_-]{1,128}$/u.test(input.operationId)) throw new PlatformInvalidInputError("Task confirmation required");
+    const configuration = this.configuration(input.configuration);
+    const access = await this.workspace(actor, ws, caller);
+    const row = await this.d.triggers.createForTask(actor, ws, configuration, input.operationId, input.generation, input.activate, access);
+    const pin = await this.pin(actor, row, 1);
+    const task = taskOf(row);
+    return { data: { task, versionId: taskVersionId(task.id, 1) }, current: () => access() && pin() };
+  }
+
+  async inspect(actor: RequestActor, ws: string, id: string, caller: Current) {
+    const access = await this.workspace(actor, ws, caller);
+    const row = this.owned(actor, ws, id);
+    const pin = await this.pin(actor, row, row.definition.version).catch(() => null);
+    const current = () => access() && (pin?.() ?? true) && this.d.repo.task(id)?.definition.revision === row.definition.revision;
+    if (!current()) throw unavailable();
+    return { data: { ...taskOf(row), version: pin ? versionOf(row, row.definition.version) : null }, current };
+  }
+
+  async list(actor: RequestActor, ws: string, caller: Current) {
+    const access = await this.workspace(actor, ws, caller);
+    const rows = this.d.repo.taskSummaries().filter(({ definition: t }) =>
+      t.workspaceId === ws && t.organisationId === actor.organisationId && t.ownerId === actor.principalId);
+    const found = await Promise.all(rows.map(r => this.inspect(actor, ws, r.id, caller)));
+    return { data: found.map(r => r.data), current: () => access() && found.every(r => r.current()) };
+  }
+
+  async versions(actor: RequestActor, ws: string, id: string, caller: Current) {
+    const access = await this.workspace(actor, ws, caller);
+    const row = this.owned(actor, ws, id);
+    const visible = await Promise.all(row.versions.map(async v => ({
+      version: versionOf(row, v.version), pin: await this.pin(actor, row, v.version).catch(() => null)
+    })));
+    const found = visible.filter(v => v.pin?.());
+    return { data: found.map(v => v.version), current: () => access() && found.every(v => v.pin!()) };
+  }
+
+  async change(actor: RequestActor, ws: string, id: string, command: Command, caller: Current) {
+    this.generation(command.generation);
+    if (command.action === "version" && command.confirmed !== true) throw new PlatformInvalidInputError("Task confirmation required");
+    this.owned(actor, ws, id);
+    const current = await this.workspace(actor, ws, caller);
+    const configuration = command.action === "version" ? this.configuration(command.configuration) : undefined;
+    await this.d.triggers.changeForTask(actor, ws, id, command.action, command, current, configuration);
+    return { data: { changed: true as const }, current };
+  }
+
+  runNow(actor: RequestActor, ws: string, id: string, input: TaskPrecondition & { operationId: string }, caller: Current) {
+    return this.d.triggers.requestTaskOccurrence(actor, ws, id, input, { source: "manual", key: input.operationId }, caller);
+  }
+
+  webhook(actor: RequestActor, ws: string, id: string, input: TaskPrecondition & { triggerId: string; triggerVersion: number; eventId: string }, caller: Current) {
+    return this.d.triggers.requestTaskOccurrence(actor, ws, id, input,
+      { source: "webhook", key: input.eventId, triggerId: input.triggerId, triggerVersion: input.triggerVersion }, caller);
+  }
+
+  async runs(actor: RequestActor, ws: string, id: string, caller: Current) {
+    const access = await this.workspace(actor, ws, caller);
+    const row = this.owned(actor, ws, id), t = row.definition;
+    const pins = new Map<number, Current>();
+    const guards = [access];
+    const data: TaskRun[] = [];
+    for (const [index, r] of row.task!.runs.entries()) {
+      const o = row.occurrences[index]!;
+      if (!pins.has(o.version)) pins.set(o.version, await this.pin(actor, row, o.version).catch(() => () => false));
+      const pin = pins.get(o.version)!;
+      if (!pin()) continue;
+      const base = { ...r, taskId: id, workspaceId: ws, organisationId: t.organisationId, generation: t.generation,
+        triggerId: t.id, triggerVersion: o.version, reason: o.reason, conditionVerdict: null };
+      if (!o.executionId) {
+        if (o.status === "dispatched") continue;
+        data.push({ ...base, status: o.status, executionId: null, startedAt: null, completedAt: null });
+      } else {
+        try {
+          const observe = await this.d.executions.observation(actor, ws, o.executionId, undefined, caller, execution =>
+            execution.trigger?.triggerId === t.id && execution.trigger.occurrenceId === o.id && execution.trigger.version === o.version &&
+            execution.simulationGeneration === t.generation && execution.compositionSnapshot.agentProfileVersionId === row.versions[o.version - 1]!.composition.agentProfileVersionId);
+          const { run } = observe();
+          data.push({ ...base, status: run.status, executionId: run.id, startedAt: run.startedAt, completedAt: run.completedAt });
+          guards.push(() => { try { observe(); return true; } catch { return false; } });
+        } catch { continue; }
+      }
+      guards.push(pin);
+    }
+    return { data, current: () => guards.every(current => current()) };
+  }
+}

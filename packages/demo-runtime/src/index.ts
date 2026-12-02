@@ -5,9 +5,9 @@ import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contrac
 export { demoTransportContext } from "./transport-context";
 export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
-import { PlatformNotFoundError, AgentEvaluationService, ScoutService, TriggerAuthority, TriggerService, triggerVersionForExecution } from "@agentcontext/application";
+import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
 import { observedClock, InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
-import { maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
+import { AgentTaskConfigurationDto, maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
 import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
@@ -114,6 +114,7 @@ export interface DemoRuntimeOptions {
   syntheticExternalId?: () => string;
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
+  minimumTaskIntervalMinutes?: number;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
   refineryWorkflow?: (transition: () => Promise<RefineryRecord>) => Promise<RefineryRecord>;
@@ -742,7 +743,7 @@ async function buildState(
     queue: executionQueue,
     handler: executionHandler,
     refreshContent,
-    protectedContentCurrent: (e, time) => backgroundCurrent(e) && protectedResults.current(e, time),
+    protectedContentCurrent: (e, time) => taskExecutionCurrent(triggerRepository, e) && backgroundCurrent(e) && protectedResults.current(e, time),
     authorisation,
     authorisationCurrent,
     codecs: executionCodecs,
@@ -787,6 +788,9 @@ async function buildState(
     current: generationCurrent, wake: () => { if (!initialising) pump.wake(); }, observeDispatch: (e, auditId) => {
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
     } });
+  const tasks = new AgentTasks({ repo: triggerRepository, triggers, auth: triggerAuthority, executions: executionService,
+    configuration: AgentTaskConfigurationDto, generation: simulationGeneration, current: generationCurrent, now: () => awsRepository.clock.now().getTime(),
+    ...(options.minimumTaskIntervalMinutes !== undefined && { minimumIntervalMinutes: options.minimumTaskIntervalMinutes }) });
   const groupRepository = new InMemoryResourceGroups((event,apply) => identity.commitConnectorGovernance(event,awsRepository.clock,apply));
   const resourceGroups = new ResourceGroups({ repo: groupRepository, workspaces: identity.workspaces, iam: authorisation, audit, ids, clock: awsRepository.clock,
     aws: awsConnectors, sources, governance: connectorGovernance, generation: simulationGeneration, current: authorisationCurrent,
@@ -877,13 +881,13 @@ async function buildState(
   initialising = false;
   return {
     controls, clock,
-    resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
+    resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, artifacts, triggers, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, artifacts, triggers, tasks, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };
