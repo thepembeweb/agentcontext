@@ -63,7 +63,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.3 Durable Knowledge Workspace | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
 | M6.4 Durable execution state | M6.1,M6.2 | Checkpoints, ledger, leases, approvals and recovery | Restart and stale-worker tests |
 | M6.5 SQS and execution workers | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Duplicate delivery and crash recovery |
-| M6.6 OpenAI Model Gateway adapter | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
+| [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
 | M6.7 Production retrieval | M6.3 | Embeddings, Atlas Search/Vector Search, hybrid and index activation | Permission filtering and replacement failure continuity |
 | M6.8 Live AWS connector | M6.2,M6.11 secret foundation | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
 | M6.9 Live GitHub connector | M6.2,M6.11 secret foundation | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { loadScenario, login, navigate } from "./management-journeys";
+import { apiOrigin } from "../e2e-ports";
 import { readTimeline } from "./trace-journeys";
 
 test("the explorer keeps the original unknown Jira outcome beside later operational confirmation", async ({
@@ -10,7 +11,7 @@ test("the explorer keeps the original unknown Jira outcome beside later operatio
 }, info) => {
   test.skip(info.project.name !== "simulated", "Requires the native Jira reconciliation fixture.");
   const headers = { "x-e2e-shutdown-token": process.env.AGENTCONTEXT_E2E_SHUTDOWN_TOKEN! };
-  const control = "http://127.0.0.1:3001/__e2e/jira-reply/";
+  const control = apiOrigin + "/__e2e/jira-reply/";
   await page.goto("/");
   await login(page, "daniel");
   await loadScenario(page, "jira-follow-up");

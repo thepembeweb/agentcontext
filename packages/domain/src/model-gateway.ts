@@ -101,10 +101,14 @@ type ModelFinish =
   | { readonly kind: "refusal" }
   | { readonly kind: "incomplete"; readonly reason: "length" | "content-filter" | "unknown" };
 
+/** A provider can classify these existing gateway failures without returning raw error details. */
+export const ProviderAttemptFailureCodes = [...ProviderFailureCodes, "invalid_request", "unsupported_model_configuration",
+  "invalid_provider_response", "invalid_structured_output", "timeout", "cancelled"] as const;
+
 export type ProviderModelOutcome = ModelFinish
   | { readonly kind: "structured"; readonly value: ModelJson }
   | { readonly kind: "tool-calls"; readonly calls: readonly Omit<ModelToolCall, "modelCallId">[]; readonly text?: string | undefined }
-  | { readonly kind: "failure"; readonly code: (typeof ProviderFailureCodes)[number]; readonly retryAfterMs?: number | undefined };
+  | { readonly kind: "failure"; readonly code: (typeof ProviderAttemptFailureCodes)[number]; readonly retryAfterMs?: number | undefined };
 
 export interface ProviderModelAttempt {
   readonly outcome: ProviderModelOutcome;
@@ -127,6 +131,7 @@ export interface ModelAttemptMetadata {
 }
 
 export interface ModelCallMetadata extends ModelCallIdentity {
+  readonly providerConfigurationVersion?: number | undefined;
   readonly agentProfileId: string;
   readonly agentProfileVersionId: string;
   readonly agentProfileVersion: number;
