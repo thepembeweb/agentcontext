@@ -7,6 +7,7 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
+  "@agentcontext/adapters-mongodb": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
     "@agentcontext/adapters-mock",
     "@agentcontext/agent-framework",
@@ -62,6 +63,7 @@ const allowedDependencies = {
 const allowedDevDependencies = {
   "@agentcontext/api": ["@agentcontext/mock-handlers", "@agentcontext/adapters-openai"],
   "@agentcontext/adapters-openai": ["@agentcontext/demo-runtime"],
+  "@agentcontext/adapters-mongodb": ["@agentcontext/adapters-mock"],
   "@agentcontext/application": ["@agentcontext/adapters-mock"]
 };
 const errors = [];
@@ -182,8 +184,8 @@ for (const { directory, manifest } of workspacePackages.values()) {
         visitedBrowserPackages.has(manifest.name) && !testFile &&
         (specifier.startsWith("node:") ||
         nodeBuiltins.has(moduleName) ||
-        moduleName === "openai" || moduleName.startsWith("openai/") ||
-        internalPackage === "@agentcontext/adapters-openai" || moduleName === "fastify" ||
+        /^(?:openai|mongodb|@agentcontext\/adapters-(?:openai|mongodb))(?:\/|$)/u.test(moduleName) ||
+        moduleName === "fastify" ||
         moduleName.startsWith("@langchain/"))
       ) {
         errors.push(

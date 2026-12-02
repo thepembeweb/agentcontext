@@ -9,8 +9,9 @@ export default defineConfig(({ mode, command }) => ({
     name: "verify-live-composition",
     generateBundle(_options,bundle) {
       for (const output of Object.values(bundle)) {
-        if (output.type === "chunk" && Object.keys(output.modules).some(id => /[/\\](openai|adapters-openai)[/\\]/.test(id))) {
-          this.error("OpenAI server code in browser bundle: " + output.fileName);
+        if (output.type === "chunk" && Object.keys(output.modules).some(id =>
+          /[/\\](?:openai|mongodb|adapters-openai|adapters-mongodb)[/\\]/u.test(id))) {
+          this.error("Server-only provider module in browser bundle: " + output.fileName);
         }
       }
       if (command !== "build" || mode === "mock" || mode === "simulated") return;

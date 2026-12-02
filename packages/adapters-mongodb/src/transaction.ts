@@ -1,0 +1,153 @@
+import type { ClientSession, Db, Document, Filter, IndexSpecification, MongoClient, OptionalUnlessRequiredId, ReadConcernLevel, UpdateFilter, WithoutId } from "mongodb";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
+import { classify, fail, PersistenceError, type Failure } from "./errors";
+
+const timing = { now: () => performance.now(), sleep: (ms: number) => delay(ms) };
+type Timing = typeof timing;
+type Limits = { transactionMS: number; operationMS: number; retries: number };
+export type Diagnostic = { operation: string; durationMS: number; retries: number; attempts: number;
+  bodyCalls: number; commitAttempts: number; result: Failure | "ready" | "committed" };
+
+function bounded<T>(work: Promise<T>, ms: number, failure: Failure): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_,reject) => {
+    timer = setTimeout(() => reject(new PersistenceError(failure)),ms);
+  });
+  return Promise.race([work,limit]).finally(() => clearTimeout(timer));
+}
+
+// Keep session ownership, cursor lifetimes and cleanup outside the callback's interface.
+function attempt(db: Db, session: ClientSession, remaining: () => number, operationMS: number) {
+  const controller = new AbortController();
+  let pending: Promise<unknown> | undefined;
+  function allowance() {
+    const ms = remaining();
+    if (controller.signal.aborted || ms <= 0) fail("timeout");
+    return ms;
+  }
+  async function run<T>(command: (options: { session: ClientSession; maxTimeMS: number }) => Promise<T>) {
+    const maxTimeMS = Math.min(allowance(),operationMS);
+    if (pending) fail("invalid_input"); // The driver requires serial transaction operations.
+    const work = command({ session,maxTimeMS });
+    pending = work;
+    try { return await work; } finally { pending = undefined; }
+  }
+  const context = {
+    signal: controller.signal,
+    remainingMS: allowance,
+    collection<T extends Document = Document>(name: string) {
+      const c = db.collection<T>(name);
+      return {
+        findOne: (filter: Filter<T>) => run(o => c.findOne(filter,{ ...o,signal: controller.signal })),
+        list: (filter: Filter<T>, limit: number) => run(o => c.find(filter,{ ...o,signal: controller.signal }).sort({ id: 1 }).limit(limit).toArray()),
+        count: (filter: Filter<T>, limit: number) => run(o => c.countDocuments(filter,{ ...o,limit })),
+        insertOne: (value: OptionalUnlessRequiredId<T>) => run(o => c.insertOne(value,o)),
+        replaceOne: (filter: Filter<T>, value: WithoutId<T>) => run(o => c.replaceOne(filter,value,o)),
+        updateOne: (filter: Filter<T>, update: UpdateFilter<T>) => run(o => c.updateOne(filter,update,o)),
+        updateAndRead: (filter: Filter<T>, update: UpdateFilter<T>) =>
+          run(o => c.findOneAndUpdate(filter,update,{ ...o,returnDocument: "after" })),
+        createIndex: (keys: IndexSpecification, options: { name: string; unique: boolean }) =>
+          run(o => c.createIndex(keys,{ ...options,...o }))
+      };
+    }
+  };
+  return { context, pending: () => pending, retire: () => controller.abort(new PersistenceError("timeout")) };
+}
+export type TransactionContext = ReturnType<typeof attempt>["context"];
+
+export async function runTransaction<T>(client: MongoClient, db: Db, limits: Limits, operation: string,
+  body: (tx: TransactionContext) => Promise<T>, readConcern: ReadConcernLevel,
+  observe: (event: Diagnostic) => void, time: Timing = timing, trackCleanup: (work: Promise<void>) => void = () => {}): Promise<T> {
+  const started = time.now(), deadline = started + limits.transactionMS;
+  const remaining = () => Math.floor(deadline - time.now());
+  function budget() {
+    const ms = remaining();
+    if (ms <= 0) fail("timeout");
+    return ms;
+  }
+  const counts = { retries: 0, attempts: 0, bodyCalls: 0, commitAttempts: 0 };
+  function report(result: Diagnostic["result"]) {
+    try { observe({ ...counts,operation,result,durationMS: time.now()-started }); } catch { /* diagnostics are best effort */ }
+  }
+  try {
+    for (;;) {
+      const ms = budget();
+      const session = client.startSession();
+      const active = attempt(db,session,remaining,limits.operationMS);
+      let commit: Promise<void> | undefined;
+      let uncertain = false;
+      let confirmed = false;
+      try {
+        session.startTransaction({ readConcern: { level: readConcern }, writeConcern: { w: "majority" },
+          readPreference: "primary",maxCommitTimeMS: Math.min(ms,limits.operationMS) });
+        counts.attempts++;
+        const bodyMS = budget();
+        const work = Promise.resolve().then(() => {
+          budget();
+          counts.bodyCalls++;
+          return body(active.context);
+        });
+        const result = await bounded(work,bodyMS,"timeout");
+        if (active.pending()) fail("invalid_input");
+        active.retire();
+        for (;;) {
+          const left = remaining();
+          if (left <= 0) fail(uncertain ? "unknown_outcome" : "timeout");
+          counts.commitAttempts++;
+          commit = session.commitTransaction();
+          try {
+            await bounded(commit,left,"unknown_outcome");
+            confirmed = true;
+            break;
+          } catch (error) {
+            const failure = classify(error);
+            if (!["unknown_outcome","timeout","network","unavailable"].includes(failure.code)) {
+              if (uncertain) fail("unknown_outcome");
+              throw failure;
+            }
+            uncertain = true;
+            if (remaining() <= 0 || counts.retries >= limits.retries) fail("unknown_outcome");
+            // A foreground timer never starts a second commit while the first is in flight.
+            await bounded(commit.catch(() => {}),remaining(),"unknown_outcome");
+            counts.retries++;
+          }
+        }
+        return result;
+      } catch (error) {
+        const failure = classify(error);
+        if (!commit && remaining() <= 0) fail("timeout");
+        if (uncertain || !["write_conflict","transient"].includes(failure.code)) throw failure;
+        budget();
+        if (counts.retries >= limits.retries) throw failure;
+      } finally {
+        const command = commit ?? active.pending();
+        active.retire();
+        // A pending driver call exclusively owns this session until it settles. A detached
+        // callback only retains the retired context. Never abort/end concurrently with a command.
+        const cleanup = (async () => {
+          try {
+            await command?.catch(() => {});
+            if (session.inTransaction()) await session.abortTransaction();
+          } finally { await session.endSession(); }
+        })();
+        trackCleanup(cleanup);
+        const cleanupMS = Math.min(1000,limits.operationMS);
+        try { await bounded(cleanup,cleanupMS,"cleanup_failed"); }
+        catch {
+          if (confirmed || uncertain) fail("unknown_outcome");
+          // Quarantine continues, even after the caller's cleanup allowance elapses.
+          if (remaining() > 0) fail("cleanup_failed");
+          fail("timeout");
+        }
+        if (confirmed) report("committed");
+      }
+      counts.retries++;
+      await time.sleep(Math.min(10 * 2 ** counts.retries,400,budget()));
+    }
+  } catch (error) {
+    const failure = classify(error);
+    report(failure.code);
+    throw failure;
+  }
+}

@@ -1,0 +1,131 @@
+import type { Db, IndexDescriptionInfo } from "mongodb";
+import type { TransactionContext } from "./transaction";
+import { z } from "zod";
+import type { Clock } from "@agentcontext/ports";
+import { type MongoInfrastructure } from "./connection";
+import { classify, fail, safe } from "./errors";
+import { decode, fingerprint, parse, revision, schemas, type CollectionName } from "./schema";
+
+const tenant = ["organisationId","workspaceId"];
+type Index = { collection: CollectionName; name: string; keys: string[]; unique: boolean };
+function index(collection: CollectionName, name: string, keys: string[], unique = true): Index {
+  return { collection, name, keys, unique };
+}
+const foundationIndexes: Index[] = [
+  index("workspace_modes","workspace_identity",tenant),
+  ...(["connector_activations","connector_shares","source_bindings","resource_groups","profile_bindings"] as const)
+    .map(c => index(c,c+"_identity",[...tenant,"id"])),
+  index("connector_shares","connector_workspace_share",[...tenant,"connectorId"]),
+  index("profile_versions","profile_version_identity",[...tenant,"value.agentProfileId","value.id"]),
+  index("profile_versions","profile_ordinal",[...tenant,"value.agentProfileId","value.version"]),
+  ...(["source_binding_versions","resource_group_versions"] as const)
+    .map(c => index(c,c+"_ordinal",[...tenant,"id","revision"])),
+  ...(["migration_reviews","operation_receipts"] as const)
+    .map(c => index(c,c+"_operation",[...tenant,"operationId"])),
+  index("audit_events","audit_identity",["id"]),
+  index("audit_events","organisation_timeline",["organisationId","timestamp","id"],false)
+];
+// Each published definition owns its DDL. Later migrations add definitions without changing earlier checksums.
+const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
+  checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) }];
+export const indexes = migrations.flatMap(migration => migration.indexes);
+const names = Object.keys(schemas) as CollectionName[];
+function compatible(expected: Index, actual: IndexDescriptionInfo) {
+  return JSON.stringify(Object.entries(actual.key)) === JSON.stringify(expected.keys.map(k => [k,1])) &&
+    Boolean(actual.unique) === expected.unique && !actual.partialFilterExpression && !actual.collation &&
+    actual.expireAfterSeconds === undefined && !actual.sparse && !actual.hidden;
+}
+async function pendingIndexes(db: Db, required: readonly Index[] = indexes) {
+  const pending: Index[] = [];
+  for (const name of names) {
+    const existing = await db.listCollections({ name },{ nameOnly: true }).hasNext();
+    const actual = existing ? await db.collection(name).listIndexes().toArray() : [];
+    for (const spec of required.filter(i => i.collection === name)) {
+      const found = actual.find(i => i.name === spec.name);
+      if (found && !compatible(spec,found)) fail("incompatible_index");
+      if (!found) pending.push(spec);
+    }
+  }
+  return pending;
+}
+export const verifyIndexes = (db: Db) => safe(async () => {
+  if ((await pendingIndexes(db)).length) fail("incompatible_index");
+});
+/** Explicit maintenance operation for pre-existing collections. Only additive DDL is permitted. */
+export const createIndexes = (db: Db) => safe(async () => {
+  await readRegistry(db);
+  await validateRecords(db);
+  for (const spec of await pendingIndexes(db)) {
+    await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),{ name: spec.name, unique: spec.unique });
+  }
+  await verifyIndexes(db);
+});
+export const validateRecords = (db: Db) => safe(async () => {
+  for (const name of names) {
+    for await (const row of db.collection(name).find({})) decode(name,row);
+  }
+});
+
+const control = z.object({ _id: z.literal("registry"), schemaVersion: z.literal(1), revision,
+  applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: z.string().datetime() }).strict()),
+  outcome: z.enum(["pending","applied","failed"]) }).strict();
+function registry(db: Db) { return db.collection<z.infer<typeof control>>("schema_control"); }
+async function readRegistry(db: Db | TransactionContext) {
+  const doc = await db.collection<z.infer<typeof control>>("schema_control").findOne({ _id: "registry" });
+  if (!doc) return null;
+  if (doc.schemaVersion !== 1) fail("unsupported_schema");
+  const state = parse(control,doc);
+  state.applied.forEach((entry,i) => {
+    const known = migrations[i];
+    if (!known) fail("unsupported_schema");
+    if (known.version !== entry.version || known.id !== entry.id || known.checksum !== entry.checksum) fail("migration_failed");
+  });
+  return state;
+}
+export const migrationStatus = (db: Db) => safe(() => readRegistry(db));
+export async function verifyFoundation(db: Db) {
+  const status = await migrationStatus(db);
+  if (!status || status.applied.length !== migrations.length || status.outcome !== "applied") fail("migration_failed");
+  await verifyIndexes(db);
+}
+
+export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock) {
+  const db = runtime.db;
+  return safe(async () => {
+    try {
+      await registry(db).updateOne({ _id: "registry" },{ $setOnInsert: { schemaVersion: 1, revision: 1, applied: [], outcome: "pending" } },{ upsert: true });
+    } catch (e) { if (classify(e).code !== "duplicate") throw e; }
+    for (const migration of migrations) {
+      const before = await readRegistry(db);
+      if (!before) fail("migration_failed");
+      if (before.applied.length >= migration.version) continue;
+      try {
+        const missing = await pendingIndexes(db,migration.indexes);
+        await validateRecords(db);
+        await runtime.transaction("schema-migration",async tx => {
+          const current = await readRegistry(tx);
+          if (!current) fail("migration_failed");
+          if (current.applied.length >= migration.version) return;
+          if (current.applied.length !== migration.version - 1) fail("migration_failed");
+          const lock = await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision },
+            { $inc: { revision: 1 } });
+          if (!lock.modifiedCount) fail("conflict");
+          for (const spec of missing) {
+            await tx.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
+              { name: spec.name, unique: spec.unique });
+          }
+          const { id, version, checksum } = migration;
+          await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision + 1 },
+            { $push: { applied: { id, version, checksum, appliedAt: clock.now().toISOString() } }, $set: { outcome: "applied" } });
+        },"local");
+      } catch (error) {
+        if (classify(error).code !== "unknown_outcome") {
+          await registry(db).updateOne({ _id: "registry", revision: before.revision },
+            { $set: { outcome: "failed" }, $inc: { revision: 1 } });
+        }
+        throw error;
+      }
+    }
+    await verifyFoundation(db);
+  });
+}

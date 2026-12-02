@@ -1,3 +1,4 @@
+import { coversConnectorBinding } from "@agentcontext/domain";
 import type {
   AgentComposition, ArchetypeDefinition, CompositionCapability, CompositionSnapshot, ConnectorBinding, KnowledgeScope,
   ModelCapabilities, Organisation, SharedDefinitionScope, SkillDefinition, SkillScope, ToolDefinition, VersionedReference, Workspace
@@ -327,15 +328,6 @@ export class CompositionValidator {
     const eligible = binding.mode === "managed"
       ? await this.deps.connectors.listSharedResources(workspace.id, connector.id)
       : await this.deps.connectors.listConnectorResources(connector.id);
-    const requestedRegions = binding.regions;
-    const matching = eligible.filter((resource) =>
-      resource.connectorId === connector.id && binding.resourceIds.includes(resource.providerResourceId) &&
-      binding.requiredCapabilities.every((capability) => resource.capabilities.includes(capability)) &&
-      (requestedRegions === undefined ? resource.regions === undefined :
-        requestedRegions.some((region) => resource.regions?.includes(region) === true)));
-
-    if (!binding.resourceIds.every((id) => matching.some((resource) => resource.providerResourceId === id))) return null;
-    if (requestedRegions?.some((region) => !matching.some((resource) => resource.regions?.includes(region) === true))) return null;
-    return connector.provider;
+    return coversConnectorBinding(binding,eligible) ? connector.provider : null;
   }
 }

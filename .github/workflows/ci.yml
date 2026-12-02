@@ -33,3 +33,28 @@ jobs:
       - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated
+
+  mongodb:
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      MONGODB_ENVIRONMENT: test
+      MONGODB_DATABASE: ac_m61_test_operator
+      MONGODB_URI: mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
+      - run: pnpm mongo apply
+      - run: pnpm mongo validate
+      - run: pnpm test:conformance
+      - run: pnpm test:mongodb
+      - if: always()
+        run: docker compose -f compose.mongodb.yml down
