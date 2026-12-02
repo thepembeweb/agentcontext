@@ -7,7 +7,7 @@ export * from "./agent-template";
 import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplatePublicationDto, TemplateValidationDto } from "./agent-template";
 export * from "./trigger";
 export * from "./agent-task";
-import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto,
+import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
 import { taskLimits } from "@agentcontext/domain";
 export * from "./scout";
@@ -172,6 +172,10 @@ const taskOccurrenceReceipt = z.object({ runId: TriggerIdDto, occurrenceId: Trig
 const tasksPath = "/api/v1/workspaces/:id/tasks" as const;
 const taskPath = `${tasksPath}/:taskId` as const;
 const taskContract = c.router({
+  getTaskOptions: { method: "GET", path: `${tasksPath}/options`, pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: TaskOptionsDto }).strict(), ...knowledgeErrors }, summary: "Discover consent-scoped task configurations" },
+  recoverTaskCreation: { method: "GET", path: `${tasksPath}/confirmations/:operationId`, pathParams: WorkspaceParams.extend({ operationId: TriggerIdDto }),
+    responses: { 200: z.object({ data: TaskCreationReceiptDto.nullable() }).strict(), ...knowledgeErrors }, summary: "Look up an owned task by its original confirmation operation" },
   listTasks: { method: "GET", path: tasksPath, pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: TaskInspectionListDto }).strict(), ...knowledgeErrors }, summary: "List owned tasks" },
   reviewTask: { method: "POST", path: `${tasksPath}/review`, pathParams: WorkspaceParams, body: TaskReviewDto,

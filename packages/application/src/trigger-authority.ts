@@ -94,15 +94,17 @@ export class TriggerAuthority {
         snapshot.skills.every(s => this.d.repo.skillAvailable?.(s) !== false);
     };
     if (!current()) throw triggerUnavailable();
-    return { version: { version, input: structuredClone(input), bindings, composition: snapshot } satisfies TriggerVersion, current };
+    return { version: { version, input: structuredClone(input), bindings, composition: snapshot } satisfies TriggerVersion,
+      privateSkill: selection.skill, current };
   }
 
-  async options(actor: RequestActor, ws: string) {
+  async options(actor: RequestActor, ws: string, tasksOnly = false) {
     const access = await this.access(actor, ws);
     if (!access()) throw triggerUnavailable();
     const choices = [];
     const guards = [access];
     for (const agent of await this.d.agents.listByWorkspace(ws)) {
+      if (tasksOnly && agent.archetype !== "investigator") continue;
       const profile = await this.d.repo.findProfile(ws, agent.id);
       if (!profile?.currentVersionId || profile.status !== "active") continue;
       const v = await this.d.repo.findProfileVersion(agent.id, profile.currentVersionId);
@@ -121,16 +123,20 @@ export class TriggerAuthority {
         if (guard()) eligible.push(g);
       }
       for (const resource of binding.resourceIds) {
-        const rows = binding.requiredCapabilities.map(cap => eligible.find(g => g.target.providerResourceId === resource && g.target.capability === cap));
-        if (!rows.length || rows.some(g => !g)) continue;
-        const choice = { agentProfileId: agent.id, agentProfileVersionId: v.id, selectionRevision, consentIds: rows.map(g => g!.id) };
-        try {
-          const pin = await this.prepare(actor, ws, { ...choice, ...(agent.id === lambdaScoutProfile ?
-            { monitoring: { signal: "Errors" as const, lookbackMinutes: 15, periodSeconds: 60 as const }, schedule: { kind: "interval" as const, minutes: 15 as const } } :
-            { investigation: { question: "Inspect configuration" }, schedule: { kind: "webhook" as const } }) }, 1);
-          choices.push({ ...choice, resource, name: agent.name });
-          guards.push(pin.current);
-        } catch { continue; }
+        for (const region of binding.regions ?? []) {
+          const rows = binding.requiredCapabilities.map(cap => eligible.find(g => g.target.providerResourceId === resource &&
+            g.target.region === region && g.target.capability === cap));
+          if (!rows.length || rows.some(g => !g)) continue;
+          const choice = { agentProfileId: agent.id, agentProfileVersionId: v.id, selectionRevision, consentIds: rows.map(g => g!.id) };
+          try {
+            const pin = await this.prepare(actor, ws, { ...choice, ...(agent.id === lambdaScoutProfile ?
+              { monitoring: { signal: "Errors" as const, lookbackMinutes: 15, periodSeconds: 60 as const }, schedule: { kind: "interval" as const, minutes: 15 as const } } :
+              { investigation: { question: "Inspect configuration" }, schedule: { kind: "webhook" as const } }) }, 1, tasksOnly);
+            choices.push({ ...choice, resource, name: agent.name, region, connectorId: binding.connectorId });
+            guards.push(pin.current);
+          } catch { continue; }
+          if (!tasksOnly || choices.length >= triggerLimits.definitions) break;
+        }
         if (choices.length >= triggerLimits.definitions) break;
       }
       if (choices.length >= triggerLimits.definitions) break;

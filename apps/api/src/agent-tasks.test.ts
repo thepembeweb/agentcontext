@@ -68,6 +68,7 @@ it("commits one task, version and trigger across concurrent confirmations and re
   expect(task).toMatchObject({ ownerId: f.principal.principalId, executionPrincipalId: f.principal.principalId,
     status: "active", currentVersionId: versionId, revision: 1 });
   expect(f.s.triggerRepository.all()).toHaveLength(1);
+  expect(f.s.triggerRepository.taskSummaries()).toHaveLength(1);
   expect(f.s.triggerRepository.task(task.id)).toMatchObject({
     versions: [{ version: 1, input: { consentIds: f.input.configuration.trigger.consentIds },
       composition: { agentProfileVersionId: f.input.configuration.trigger.agentProfileVersionId } }], occurrences: []
@@ -92,6 +93,10 @@ it("keeps preparation nonoperational and recovers a committed task after loss of
   });
   const receipt = await f.create();
   expect(await f.create()).toEqual(receipt);
+  expect((await f.tasks.recoverCreation(f.principal, workspace, f.input.operationId, current)).data).toEqual(receipt);
+  expect((await f.tasks.recoverCreation({ ...f.principal, principalId: "user-olivia" }, workspace, f.input.operationId, current)).data).toBeNull();
+  expect(await f.rows()).toHaveLength(0);
+  expect(f.configuration).not.toHaveBeenCalled();
   expect(repo.all()).toHaveLength(1);
   expect(repo.task(receipt.task.id)?.task?.versions).toHaveLength(1);
   expect((await f.audit()).filter(e => e.action === "task:create")).toHaveLength(1);
@@ -118,19 +123,34 @@ it("fences a reviewed task commit held across reset and permits its key in the r
   expect(fresh.s.triggerRepository.all()).toHaveLength(1);
 });
 
-it("dispatches one exact task version at the due boundary and preserves real execution and budget evidence", async () => {
-  const f = await fixture();
+it.each([
+  { title: "interval", schedule: { kind: "interval", minutes: 15 } as const, elapsed: interval, due: "2026-01-01T00:15:00.000Z" },
+  { title: "weekdays", schedule: { kind: "calendar", localTime: "08:00", timeZone: "Africa/Johannesburg", weekday: "weekdays" } as const,
+    elapsed: 6 * 60 * 60 * 1000, due: "2026-01-01T06:00:00.000Z" }
+])("dispatches one exact $title task version at the due boundary", async ({ schedule, elapsed, due }) => {
+  const f = await fixture(schedule);
   const instructions = "Read the selected Lambda settings, summarize observations, and explain any missing evidence.";
   const configuration = { ...f.taskConfiguration, instructions };
+  const options = (await f.tasks.options(f.principal, workspace, current)).data;
+  const selected = options.choices.find(choice => choice.resource.endsWith(":checkout"));
+  expect(selected).toMatchObject({ agentProfileVersionId: f.v.id, connectorId: f.connectorId, region: "eu-west-1" });
   const reviewed = await f.tasks.review(f.principal, workspace, { ...f.input, configuration }, current);
+  expect(reviewed.data).toMatchObject({ nextRunAt: due, privateSkill: null,
+    scope: { connectorId: f.connectorId, resource: selected!.resource, region: "eu-west-1" } });
+  expect(f.s.triggerRepository.taskSummaries()).toHaveLength(0);
+  expect(await f.rows()).toHaveLength(0);
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.configuration).not.toHaveBeenCalled();
   const { task } = await f.create({ configuration });
   expect(await f.create({ configuration: structuredClone(configuration) })).toMatchObject({ task: { id: task.id }, versionId: task.currentVersionId });
   await expect(f.create({ configuration: { ...configuration, instructions: "Use a different investigation procedure." } })).rejects.toThrow();
-  f.advance(interval - 1); await f.triggers.tick();
+  f.advance(elapsed - 1); await f.triggers.tick();
   expect(await f.rows()).toHaveLength(0);
   f.advance(1); await f.triggers.tick(); await f.triggers.tick();
   const [execution] = await f.rows();
   const backing = f.s.triggerRepository.task(task.id)!;
+  expect(backing.occurrences).toHaveLength(1);
+  expect(backing.task!.runs).toHaveLength(1);
   expect(backing.task!.versions[0]!.configuration).toEqual(configuration);
   expect(backing.versions[0]!.input).toEqual(configuration.trigger);
   expect(execution!.compositionSnapshot).toEqual(backing.versions[0]!.composition);
@@ -140,6 +160,7 @@ it("dispatches one exact task version at the due boundary and preserves real exe
   expect(queued).toMatchObject({ taskVersionId: task.currentVersionId, triggerVersion: 1, triggerId: task.triggerId, source: "schedule",
     status: "queued", occurrenceId: execution!.trigger!.occurrenceId, executionId: execution!.id, conditionVerdict: null });
   expect(execution).toMatchObject({ effectiveLimits: { maxRetries: 0, maxDurationMs: 15_000, maxToolInvocations: 5 } });
+  expect(execution!.effectiveLimits).toEqual(reviewed.data.effectiveBudgets);
   expect(f.enqueue).toHaveBeenCalledTimes(1);
   const model = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
   try {
@@ -160,6 +181,26 @@ it("dispatches one exact task version at the due boundary and preserves real exe
     { action: "task:dispatch", metadata: { taskRunId: queued!.id, executionId: execution!.id, occurrenceId: queued!.occurrenceId } },
     { action: "task:settle", metadata: { executionStatus: "succeeded", revisionId: task.currentVersionId } }
   ]);
+});
+
+it.each(["withdrawn", "expired", "profile changed", "session ended", "scenario reset"])("rejects confirmation after review when authority is %s", async change => {
+  const f = await fixture();
+  const review = await f.tasks.review(f.principal, workspace, f.input, current);
+  expect(review.current()).toBe(true);
+  if (change === "withdrawn") await f.revoke();
+  if (change === "expired") f.advance(86_400_000);
+  if (change === "profile changed") {
+    expect(await f.s.compositionRepository.appendVersion({ ...f.v, version: f.v.version + 1, id: f.v.id + "-replacement" }, f.v.id)).toBe("updated");
+  }
+  if (change === "scenario reset") await f.runtime.load("lambda-investigation");
+  const currentState = f.runtime.state;
+  await expect(currentState.tasks.create(f.principal, workspace, f.input, () => change !== "session ended")).rejects.toThrow();
+  expect(currentState.triggerRepository.all()).toHaveLength(0);
+  expect(currentState.triggerRepository.taskSummaries()).toHaveLength(0);
+  expect(await currentState.executionRepository.listByWorkspace(workspace)).toHaveLength(0);
+  expect((await f.audit()).filter(event => event.action === "task:create")).toHaveLength(0);
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.configuration).not.toHaveBeenCalled();
 });
 
 it("validates the exact task execution envelope at review, confirmation and dispatch", async () => {

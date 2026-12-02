@@ -13,7 +13,7 @@ export const TriggerScheduleDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("once"), at: instant }).strict(),
   z.object({ kind: z.literal("interval"), minutes: z.union([z.literal(15), z.literal(60)]) }).strict(),
   z.object({ kind: z.literal("calendar"), timeZone: zone, localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u),
-    weekday: z.number().int().min(0).max(6).optional() }).strict()
+    weekday: z.union([z.number().int().min(0).max(6), z.literal("weekdays")]).optional() }).strict()
 ]);
 export const TriggerBindingDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
   selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)

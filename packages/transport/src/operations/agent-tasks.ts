@@ -13,6 +13,18 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
     return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
   }
   return {
+    getTaskOptions: async request => {
+      const { tasks, actor, current } = await context(request, false);
+      const params = apiContract.getTaskOptions.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return reply(200, await tasks.options(actor, params.data.id, current), current);
+    },
+    recoverTaskCreation: async request => {
+      const { tasks, actor, current } = await context(request, false);
+      const params = apiContract.recoverTaskCreation.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return reply(200, await tasks.recoverCreation(actor, params.data.id, params.data.operationId, current), current);
+    },
     listTasks: async request => {
       const { tasks, actor, current } = await context(request, false);
       const params = apiContract.listTasks.pathParams.safeParse(request.params);
@@ -73,6 +85,6 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       if (!params.success || !body.success) return invalid();
       return reply(202, await tasks.webhook(actor, params.data.id, params.data.taskId, body.data, current), current);
     }
-  } satisfies Record<"listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
+  } satisfies Record<"getTaskOptions" | "recoverTaskCreation" | "listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
     "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook", Handler>;
 }
