@@ -1,0 +1,49 @@
+import { z } from "zod";
+import { taskLimits, taskSources, taskStatuses, triggerReasons, type AgentTaskConfiguration } from "@agentcontext/domain";
+import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
+import { ExecutionStatusDto, TaskExecutionInputDto } from "./execution";
+import { TaskInstructionsDto } from "./investigation";
+import { InvestigationTriggerInputDto, TriggerIdDto, TriggerRevisionDto } from "./trigger";
+
+const instant = z.string().datetime();
+const positive = z.number().int().positive().safe();
+export const AgentTaskConfigurationDto = z.object({
+  name: z.string().trim().min(1).max(160),
+  instructions: TaskInstructionsDto,
+  trigger: InvestigationTriggerInputDto,
+  condition: z.object({ kind: z.literal("unconditional") }).strict(),
+  notificationPolicy: z.object({ kind: z.literal("none") }).strict(),
+  stopRule: z.object({ kind: z.literal("schedule") }).strict(),
+  requestedBudgets: RequestedExecutionLimitsDto
+}).strict() satisfies z.ZodType<AgentTaskConfiguration>;
+export const AgentTaskDto = TriggerRevisionDto.omit({ expectedRevision: true }).extend({
+  id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
+  ownerId: TriggerIdDto, executionPrincipalId: TriggerIdDto, triggerId: TriggerIdDto,
+  currentVersionId: TriggerIdDto, revision: positive, status: z.enum(taskStatuses),
+  reason: z.enum([...triggerReasons, "ONE_TIME_UNFULFILLED"]).nullable(),
+  createdAt: instant, updatedAt: instant, nextRunAt: instant.nullable(), lastRunAt: instant.nullable()
+});
+export const AgentTaskVersionDto = z.object({
+  id: TriggerIdDto, taskId: TriggerIdDto, ordinal: positive, triggerId: TriggerIdDto, triggerVersion: positive,
+  configuration: AgentTaskConfigurationDto, composition: CompositionSnapshotDto, createdBy: TriggerIdDto, createdAt: instant
+}).strict();
+export const AgentTaskInspectionDto = AgentTaskDto.extend({ version: AgentTaskVersionDto.nullable() });
+export const TaskRunDto = z.object({
+  id: TriggerIdDto, taskId: TriggerIdDto, taskVersionId: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
+  generation: positive, triggerId: TriggerIdDto, triggerVersion: positive, occurrenceId: TriggerIdDto,
+  source: z.enum(taskSources), dueAt: instant, createdAt: instant, startedAt: instant.nullable(), completedAt: instant.nullable(),
+  status: z.union([ExecutionStatusDto, z.enum(["preparing", "skipped", "blocked"])]),
+  reason: z.enum(triggerReasons).nullable(), executionId: TriggerIdDto.nullable(), conditionVerdict: z.null()
+}).strict();
+export const TaskReviewDto = z.object({ generation: positive, configuration: AgentTaskConfigurationDto }).strict();
+export const TaskReviewReceiptDto = z.object({
+  nextRunAt: instant.nullable(), composition: CompositionSnapshotDto, executionInput: TaskExecutionInputDto
+}).strict();
+export const TaskCreateDto = TaskReviewDto.extend({ confirmed: z.literal(true), operationId: TriggerIdDto, activate: z.boolean() });
+export const TaskCommandDto = TriggerRevisionDto.extend({ expectedVersionId: TriggerIdDto });
+export const TaskVersionDto = TaskCommandDto.extend({ confirmed: z.literal(true), configuration: AgentTaskConfigurationDto });
+export const TaskLifecycleDto = TaskCommandDto.extend({ action: z.enum(["pause", "resume", "cancel"]) });
+export const TaskRunNowDto = TaskCommandDto.extend({ operationId: TriggerIdDto });
+export const TaskWebhookDto = TaskCommandDto.extend({ triggerId: TriggerIdDto, triggerVersion: positive, eventId: TriggerIdDto });
+export const TaskCreationReceiptDto = z.object({ task: AgentTaskDto, versionId: TriggerIdDto }).strict();
+export const TaskInspectionListDto = z.array(AgentTaskInspectionDto).max(taskLimits.perOwner);

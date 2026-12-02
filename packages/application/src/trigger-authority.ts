@@ -29,9 +29,12 @@ export class TriggerAuthority {
     return () => this.d.generationCurrent() && proofs.every(p => p.decision.allowed && this.d.current(p, this.d.clock.now().getTime()));
   }
 
-  async prepare(actor: RequestActor, ws: string, input: TriggerInput, version: number) {
+  async prepare(actor: RequestActor, ws: string, input: TriggerInput, version: number, requireCurrentProfile = false) {
     const access = await this.access(actor, ws, input.agentProfileId);
     if (!access()) throw triggerUnavailable();
+    const profileRevision = this.d.repo.profileRevision?.(input.agentProfileId);
+    if (requireCurrentProfile &&
+        (await this.d.repo.findProfile(ws, input.agentProfileId))?.currentVersionId !== input.agentProfileVersionId) throw triggerUnavailable();
     const selection = this.d.repo.selection(input.agentProfileId, actor.principalId);
     const snapshot = await this.d.validator.pin(input.agentProfileId, ws, actor, input.agentProfileVersionId, selection.skill ?? undefined).catch(error => {
       if (error instanceof InvalidCompositionError) throw triggerUnavailable();
@@ -86,7 +89,8 @@ export class TriggerAuthority {
     }));
     const current = () => {
       const at = this.d.clock.now().getTime();
-      return this.d.current(skillProof, at) && checks.every(check => check()) && toolChecks.every(check => check(at)) &&
+      return (!requireCurrentProfile || profileRevision === this.d.repo.profileRevision?.(input.agentProfileId)) &&
+        this.d.current(skillProof, at) && checks.every(check => check()) && toolChecks.every(check => check(at)) &&
         snapshot.skills.every(s => this.d.repo.skillAvailable?.(s) !== false);
     };
     if (!current()) throw triggerUnavailable();

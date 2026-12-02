@@ -31,6 +31,7 @@ export type AuditAction =
   | "evaluation:dataset:create" | "evaluation:dataset:update" | "evaluation:run"
   | `scout:${"configure" | "observe" | "open" | "recover" | "report" | "handoff" | "intent" | "deny"}`
   | `trigger:${"create" | "version" | "pause" | "resume" | "cancel" | "due" | "dispatch" | "duplicate" | "blocked" | "skip"}`
+  | `task:${"create" | "activate" | "version" | "pause" | "resume" | "cancel" | "due" | "run-now" | "webhook" | "dispatch" | "blocked" | "skip" | "settle" | "complete" | "deny"}`
   | `artifact:${"create" | "version" | "duplicate" | "archive" | "export" | "deny" | "storage"}`
   | "execution:create" | "execution:transition" | "execution:cancel"
   | `approval:${import("@agentcontext/domain").ApprovalStatus}`
@@ -48,7 +49,7 @@ export interface AuditInput {
   action: AuditAction;
   resourceType: "authentication" | "user" | "session" | "workspace" | "membership" | "resource-grant" | "agent" | "permission" | "organisation"
     | "knowledge-collection" | "knowledge-document" | "knowledge-revision" | "quick-note" | "connector" | "knowledge-source" | "ingestion-job" | "refinement-session" | "publication-review" | "publication"
-    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy" | "approval" | "trigger" | "scout" | "artifact";
+    | "evaluation-dataset" | "evaluation-run" | "execution" | "tool" | "skill" | "tool-policy" | "approval" | "trigger" | "scout" | "artifact" | "task";
   resourceId: string | null;
   outcome: AuditEvent["outcome"];
   requestId: string;
@@ -69,6 +70,8 @@ export interface AuditInput {
     evaluatorVersion?: 1 | 2; approvalRevision?: number; requesterId?: string;
     policyStage?: PolicyAuditStage; policyReason?: ToolPolicyDecision["reason"]; policyEvaluatedAt?: number;
     operationKey?: string; approvalId?: string; effectId?: string;
+    taskRunId?: string; triggerId?: string; occurrenceId?: string; executionId?: string;
+    taskGeneration?: number; taskRevision?: number; taskStatus?: import("@agentcontext/domain").TaskStatus;
     invocationId?: string; attemptId?: string; toolVersion?: number; policyEpoch?: number; policyRevision?: number; policyId?: string; policyEffect?: ToolPolicyEffect; toolId?: string;
   };
 }
@@ -188,6 +191,21 @@ export class AuditService {
       if (!ExecutionStatuses.some((status) => status === input.metadata?.executionStatus)) throw new Error("Invalid execution audit status");
       metadata.executionStatus = input.metadata.executionStatus;
     }
+    for (const key of ["taskRunId", "triggerId", "occurrenceId", "executionId"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/u.test(value)) throw new Error("Invalid task reference");
+        metadata[key] = value;
+      }
+    }
+    for (const key of ["taskGeneration", "taskRevision"] as const) {
+      const value = input.metadata?.[key];
+      if (value !== undefined) {
+        if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid task revision");
+        metadata[key] = value;
+      }
+    }
+    if (input.metadata?.taskStatus) metadata.taskStatus = input.metadata.taskStatus;
     if (input.metadata?.effectId !== undefined) {
       if (!/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u.test(input.metadata.effectId)) throw new Error("Invalid synthetic effect reference");
       metadata.effectId = input.metadata.effectId;

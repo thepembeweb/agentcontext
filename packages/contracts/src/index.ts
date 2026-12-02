@@ -6,6 +6,10 @@ import { AuthoringStartDto, AuthoringSessionDto, AuthoringChangeDto } from "./sk
 export * from "./agent-template";
 import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplatePublicationDto, TemplateValidationDto } from "./agent-template";
 export * from "./trigger";
+export * from "./agent-task";
+import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto,
+  TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
+import { taskLimits } from "@agentcontext/domain";
 export * from "./scout";
 export * from "./artifact";
 import { ArtifactDto, ArtifactCaptureDto, ArtifactReceiptDto, ArtifactExactDto, ArtifactVersionDto, ArtifactIdDto, ReportExportRequestDto, ReportDownloadDto } from "./artifact";
@@ -163,6 +167,33 @@ const connectorGovernanceContract = c.router({
 });
 
 const triggerParams = WorkspaceParams.extend({ triggerId: TriggerIdDto });
+const taskParams = WorkspaceParams.extend({ taskId: TriggerIdDto });
+const taskOccurrenceReceipt = z.object({ runId: TriggerIdDto, occurrenceId: TriggerIdDto, taskVersionId: TriggerIdDto }).strict();
+const tasksPath = "/api/v1/workspaces/:id/tasks" as const;
+const taskPath = `${tasksPath}/:taskId` as const;
+const taskContract = c.router({
+  listTasks: { method: "GET", path: tasksPath, pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: TaskInspectionListDto }).strict(), ...knowledgeErrors }, summary: "List owned tasks" },
+  reviewTask: { method: "POST", path: `${tasksPath}/review`, pathParams: WorkspaceParams, body: TaskReviewDto,
+    responses: { 200: z.object({ data: TaskReviewReceiptDto }).strict(), ...knowledgeErrors },
+    summary: "Review task eligibility, composition, and effective execution input" },
+  createTask: { method: "POST", path: tasksPath, pathParams: WorkspaceParams, body: TaskCreateDto,
+    responses: { 201: z.object({ data: TaskCreationReceiptDto }).strict(), ...knowledgeErrors }, summary: "Commit an explicitly confirmed task" },
+  getTask: { method: "GET", path: taskPath, pathParams: taskParams,
+    responses: { 200: z.object({ data: AgentTaskInspectionDto }).strict(), ...knowledgeErrors }, summary: "Inspect an owned task" },
+  listTaskVersions: { method: "GET", path: `${taskPath}/versions`, pathParams: taskParams,
+    responses: { 200: z.object({ data: z.array(AgentTaskVersionDto).max(taskLimits.versions) }).strict(), ...knowledgeErrors }, summary: "List readable task versions" },
+  versionTask: { method: "POST", path: `${taskPath}/versions`, pathParams: taskParams, body: TaskVersionDto,
+    responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Save a reviewed replacement task version" },
+  changeTaskLifecycle: { method: "POST", path: `${taskPath}/lifecycle`, pathParams: taskParams, body: TaskLifecycleDto,
+    responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Pause, resume or cancel an owned task" },
+  runTaskNow: { method: "POST", path: `${taskPath}/run-now`, pathParams: taskParams, body: TaskRunNowDto,
+    responses: { 202: z.object({ data: taskOccurrenceReceipt }).strict(), ...knowledgeErrors }, summary: "Request a background occurrence of the current task version" },
+  listTaskRuns: { method: "GET", path: `${taskPath}/runs`, pathParams: taskParams,
+    responses: { 200: z.object({ data: z.array(TaskRunDto).max(taskLimits.runs) }).strict(), ...knowledgeErrors }, summary: "List permitted task runs and execution correlations" },
+  simulateTaskWebhook: { method: "POST", path: "/api/v1/demo/workspaces/:id/tasks/:taskId/webhook", pathParams: taskParams, body: TaskWebhookDto,
+    responses: { 202: z.object({ data: taskOccurrenceReceipt }).strict(), ...knowledgeErrors }, summary: "Submit an owner-authenticated simulated task event" }
+});
 const mutationReceipt = z.object({ changed: z.literal(true) }).strict();
 const artifactParams = WorkspaceParams.extend({ artifactId: ArtifactIdDto }).strict();
 const exactArtifactParams = artifactParams.extend({ version: z.string().regex(/^[1-9][0-9]?$/u) });
@@ -951,7 +982,8 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof taskContract & typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+  ...taskContract,
   ...artifactContract,
   ...triggerContract,
   ...agentEvaluationContract,

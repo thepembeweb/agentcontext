@@ -19,11 +19,20 @@ export async function triggerPlatform(templates?: TemplateRegistry) {
 }
 export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
   question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>) {
+  const f = await setupTriggerAuthority(schedule, personal, question, existing);
+  const { s, principal, input } = f;
+  const created = (await s.triggers.create(principal, workspace, input, current)).data;
+  const history = async () => (await s.triggers.history(principal, workspace, created.id, current)).data;
+  return { ...f, created, history };
+}
+
+export async function setupTriggerAuthority(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
+  question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>, automatic = false) {
   const platform = existing ?? await triggerPlatform();
   const { runtime, clock, provider, barrier, configuration } = platform;
   const time = clock.now().getTime();
   const s = runtime.state;
-  await s.stopWorker(); // Manual deterministic driving of the same queue and native worker.
+  if (!automatic) await s.stopWorker(); // Most fixtures drive the same queue and native worker explicitly.
   const issuer = personal ? owner : { ...owner, principalId: "user-olivia" };
   const principal = personal ? { ...owner, principalId: "user-alex" } : owner;
   await s.workspaces.addMember(owner, workspace, "olivia@example.test", "editor");
@@ -56,10 +65,8 @@ export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval
   }
   const input = { agentProfileId: investigator, agentProfileVersionId: v.id, selectionRevision: 0,
     consentIds: access.grants.filter(g => g.authorisation.kind === "background-consent").map(g => g.id), investigation: { question }, schedule };
-  const created = (await s.triggers.create(principal, workspace, input, current)).data;
   const enqueue = vi.spyOn(s.executionQueue, "enqueue");
   const rows = () => s.executionRepository.listByWorkspace(workspace);
-  const history = async () => (await s.triggers.history(principal, workspace, created.id, current)).data;
   const revoke = () => s.connectorGovernance.revoke(issuer, workspace, connectorId, access.grants[0]!.id, access.revision, current);
-  return { platform, runtime, s, provider, barrier, created, input, enqueue, rows, history, revoke, configuration, issuer, principal, connectorId, access, v, advance: (ms: number) => clock.advance(ms) };
+  return { platform, runtime, s, provider, barrier, input, enqueue, rows, revoke, configuration, issuer, principal, connectorId, access, v, advance: (ms: number) => clock.advance(ms) };
 }

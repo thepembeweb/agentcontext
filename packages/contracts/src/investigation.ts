@@ -1,6 +1,6 @@
 import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
-import { awsRegions, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
+import { awsRegions, inspectText, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
 import { KnowledgeCitationDto } from "./knowledge-resources";
 import { LambdaCoverageDto, LambdaPointDto, LambdaResourceDto, LambdaWindowDto } from "./lambda-tools";
 import { ToolInvocationResultLinkDto } from "./execution-recovery";
@@ -11,6 +11,13 @@ export const InvestigationInputDto = z.object({
   resource: z.union([z.string().regex(/^[\w-]{1,64}$/u), z.string().regex(lambdaResourcePattern)]).optional(),
   region: z.enum(awsRegions).optional(), incident: LambdaWindowDto.optional(), baseline: LambdaWindowDto.optional()
 }).strict();
+const plainTaskText = (text: string) => inspectText(text) === "allow" && !/https?:\/\/|javascript:|```|<script\b/iu.test(text);
+export const TaskInstructionsDto = z.string().trim().min(1).max(2400).refine(plainTaskText, "Expected plain task instructions");
+export const TaskInvestigationInputDto = InvestigationInputDto.pick({ question: true }).extend({
+  question: GuardedQuestionDto.refine(plainTaskText, "Expected a plain task question"),
+  taskInstructions: TaskInstructionsDto
+});
+export const ProtectedInvestigationInputDto = z.union([InvestigationInputDto, TaskInvestigationInputDto]);
 export const PublishedSearchInputDto = z.object({ query: z.string().trim().min(1).max(240) }).strict();
 export const PublishedSearchOutputDto = z.object({
   citations: z.array(KnowledgeCitationDto.extend({

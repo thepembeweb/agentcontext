@@ -19,10 +19,10 @@ export const TriggerBindingDto = z.object({ agentProfileId: TriggerIdDto, agentP
   selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)
     .refine(ids => new Set(ids).size === ids.length) }).strict();
 const monitoringTrigger = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, monitoring: LambdaMonitoringDto });
-const investigatorTrigger = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) });
+export const InvestigationTriggerInputDto = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) });
 type TriggerRequest = (z.infer<typeof monitoringTrigger> & { investigation?: never }) |
-  (z.infer<typeof investigatorTrigger> & { monitoring?: never });
-export const TriggerInputDto: z.ZodType<TriggerRequest> = z.union([monitoringTrigger, investigatorTrigger]);
+  (z.infer<typeof InvestigationTriggerInputDto> & { monitoring?: never });
+export const TriggerInputDto: z.ZodType<TriggerRequest> = z.union([monitoringTrigger, InvestigationTriggerInputDto]);
 export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
   reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),

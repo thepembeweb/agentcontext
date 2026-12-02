@@ -1,10 +1,11 @@
-import { nextTriggerDue, occurrenceKey, triggerLimits, type TriggerDefinition, type TriggerInput, type TriggerOccurrence } from "@agentcontext/domain";
+import { canChangeTask, canonicalJson, nextTriggerDue, occurrenceKey, taskLimits, taskTriggerId, taskVersionId, triggerLimits,
+  type AgentTaskConfiguration, type ModelJson, type TaskSource, type TriggerDefinition, type TriggerInput, type TriggerOccurrence } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator, TriggerRepository, TriggerState } from "@agentcontext/ports";
 import type { ExecutionQueue, ExecutionRepository } from "@agentcontext/ports/execution";
 import type { AuditService, AuditInput } from "./audit";
 import { ExecutionProfileUnavailableError, ExecutionService } from "./execution-service";
-import { AuthorisationDeniedError } from "./authorisation";
+import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import { InvalidCompositionError } from "./agent-composition";
 import { TriggerAuthority, triggerUnavailable } from "./trigger-authority";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
@@ -12,6 +13,9 @@ import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError
 const conflict = () => new PlatformConflictError("Trigger changed or capacity reached");
 type Caller = () => boolean;
 type Mutation = "pause" | "resume" | "cancel" | "version";
+export type TaskPrecondition = { generation: number; expectedRevision: number; expectedVersionId: string };
+type TaskChange = { id: string; expectedVersionId: string; configuration?: AgentTaskConfiguration };
+type LockMode = "mutation" | "maintenance" | "occurrence";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
   queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
   dueReports(triggerId: string, version: number, now: number, owned: Caller): Promise<number>;
@@ -20,6 +24,9 @@ type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; execution
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
 const runId = (o: TriggerOccurrence) => "execution-" + o.id;
+const taskRunId = (o: TriggerOccurrence) => "task-run-" + o.id;
+const sameConfiguration = (a: AgentTaskConfiguration, b: AgentTaskConfiguration) =>
+  canonicalJson(JSON.parse(JSON.stringify(a)) as ModelJson) === canonicalJson(JSON.parse(JSON.stringify(b)) as ModelJson);
 const retryDelayMs = 1000;
 export function firstTriggerDue(input: TriggerInput, now: number) {
     const period = (input.monitoring?.periodSeconds ?? 60) * 1000;
@@ -31,15 +38,15 @@ export function firstTriggerDue(input: TriggerInput, now: number) {
   }
 
 export class TriggerService {
-  private readonly owners = new Map<string, { maintenance: boolean }>();
+  private readonly owners = new Map<string, { mode: LockMode }>();
   private readonly retryAt = new Map<string, number>();
   private lastBatchEnd: string | undefined;
   constructor(private readonly d: Dependencies) {}
   private now() { return this.d.clock.now(); }
-  private acquire(id: string, maintenance = false, supersedeMaintenance = false) {
+  private acquire(id: string, mode: LockMode = "mutation", fenceOccurrence = false) {
     const held = this.owners.get(id);
-    if (held && !(supersedeMaintenance && held.maintenance)) return null;
-    const owner = { maintenance };
+    if (held && !(mode === "mutation" && (held.mode === "maintenance" || (fenceOccurrence && held.mode === "occurrence")))) return null;
+    const owner = { mode };
     this.owners.set(id, owner);
     return { owner, current: () => this.owners.get(id) === owner && this.d.current(),
       release: () => { if (this.owners.get(id) === owner) this.owners.delete(id); } };
@@ -50,7 +57,8 @@ export class TriggerService {
         t.generation !== this.d.generation || !this.d.current()) throw triggerUnavailable();
     return row;
   }
-  private async save(row: TriggerState, action: AuditInput["action"], requestId: string, current: Caller, correlationId?: string) {
+  private async save(row: TriggerState, action: AuditInput["action"], requestId: string, current: Caller, correlationId?: string,
+    occurrence?: TriggerOccurrence, executionStatus?: ExecutionRecord["status"]) {
     const t = row.definition, expected = t.revision++;
     t.updatedAt = this.now().toISOString();
     const lifecycle = action === "trigger:version" || action === "trigger:resume" || action === "trigger:create";
@@ -63,9 +71,18 @@ export class TriggerService {
         history.phases.push({ version: t.version, firstDue: t.nextDue, closedAt: null });
       }
     }
+    const task = row.task;
     const event = this.d.audit.createEvent({ organisationId: t.organisationId, requestId, workspaceId: t.workspaceId, actorId: t.ownerId,
-      action, resourceType: "trigger", resourceId: t.id, outcome: action === "trigger:blocked" ? "denied" : "success",
-      metadata: { revisionId: String(t.version), ...(correlationId && { correlationId }), ...(t.reason && { reasonCode: t.reason }) } });
+      action: task && action.startsWith("trigger:") ? ("task:" + action.slice(8)) as AuditInput["action"] : action,
+      resourceType: task ? "task" : "trigger", resourceId: task?.id ?? t.id,
+      outcome: action === "trigger:blocked" ? "denied" : "success",
+      metadata: { revisionId: task ? taskVersionId(task.id, occurrence?.version ?? t.version) : String(t.version), ...(correlationId && { correlationId }),
+        ...(executionStatus && { executionStatus }),
+        ...(task && { triggerId: t.id, taskGeneration: t.generation, taskRevision: t.revision, taskStatus: task.draft ? "draft" : t.status,
+          ...(occurrence && { occurrenceId: occurrence.id, taskRunId: taskRunId(occurrence),
+            ...(occurrence.executionId && { executionId: occurrence.executionId }) }) }),
+        ...((t.reason || task?.unfulfilled || (task && occurrence?.reason)) &&
+          { reasonCode: t.reason ?? occurrence?.reason ?? "ONE_TIME_UNFULFILLED" }) } });
     if (!await this.d.repo.commit(row, expected, event, () => this.d.current() && current())) throw conflict();
     return event;
   }
@@ -85,8 +102,58 @@ export class TriggerService {
     this.d.wake();
     return { data: projected(row), current: () => caller() && pin.current() };
   }
+  async createForTask(actor: RequestActor, ws: string, configuration: AgentTaskConfiguration, operationId: string,
+    generation: number, activate: boolean, caller: Caller) {
+    if (generation !== this.d.generation || !this.d.current()) throw conflict();
+    this.d.service.validateTaskInput(configuration.trigger, configuration.instructions);
+    const actorTasks = () => this.d.repo.taskSummaries().filter(r => r.definition.organisationId === actor.organisationId && r.definition.generation === generation);
+    const previous = () => {
+      const match = actorTasks().find(r => r.definition.workspaceId === ws &&
+        r.definition.ownerId === actor.principalId && r.creationKey === operationId);
+      return match ? this.d.repo.task(match.id) : null;
+    };
+    const recover = (row: TriggerState) => {
+      if (row.task!.activatedOnCreate !== activate || !sameConfiguration(row.task!.versions[0]!.configuration, configuration)) throw conflict();
+      this.d.wake();
+      return row;
+    };
+    const existing = previous();
+    if (existing) return recover(existing);
+    const input = configuration.trigger;
+    const pin = await this.d.auth.prepare(actor, ws, input, 1, true);
+    const now = this.now().toISOString();
+    const id = this.d.ids.next("task") + "-g" + generation;
+    const nextDue = firstTriggerDue(input, Date.parse(now));
+    const row: TriggerState = { definition: {
+      id: taskTriggerId(id), workspaceId: ws, organisationId: actor.organisationId, ownerId: actor.principalId, principalId: actor.principalId,
+      generation, version: 1, revision: 0, status: activate ? "active" : "paused", reason: null, createdAt: now, updatedAt: now,
+      lastOccurrence: null, nextDue: activate ? nextDue : null
+    }, versions: [pin.version], occurrences: [], task: {
+      id, creationKey: operationId, activatedOnCreate: activate, draft: !activate, unfulfilled: false,
+      versions: [{ configuration, createdAt: now }], runs: [], cancelling: [], settled: []
+    } };
+    let quotaReached = false;
+    try {
+      await this.save(row, "task:create", actor.requestId, () => {
+        const rows = actorTasks();
+        if (!caller() || !pin.current() || !this.scheduleCurrent(input) ||
+            rows.some(r => r.definition.workspaceId === ws && r.definition.ownerId === actor.principalId && r.creationKey === operationId)) return false;
+        quotaReached = rows.length >= taskLimits.perOrganisation || rows.filter(r => r.definition.ownerId === actor.principalId).length >= taskLimits.perOwner;
+        return !quotaReached;
+      });
+    } catch (error) {
+      const committed = previous();
+      if (committed) return recover(committed);
+      if (quotaReached && caller()) await this.d.audit.record({ ...actor, actorId: actor.principalId, workspaceId: ws,
+        action: "task:deny", resourceType: "task", resourceId: null, outcome: "denied", metadata: { reasonCode: "TASK_CAPACITY" } });
+      throw error;
+    }
+    this.d.wake();
+    return row;
+  }
   async inspect(actor: RequestActor, ws: string, id: string, caller: Caller) {
     const row = this.owned(actor, ws, id);
+    if (row.task) throw triggerUnavailable();
     const v = row.versions.at(-1)!;
     const access = await this.d.auth.access(actor, ws, v.input.agentProfileId);
     if (!access() || !caller()) throw triggerUnavailable();
@@ -143,21 +210,47 @@ export class TriggerService {
     return { data, current: () => guards.every(g => g()) };
   }
   async change(actor: RequestActor, ws: string, id: string, command: Mutation, expected: number, generation: number, caller: Caller, input?: TriggerInput) {
-    const lock = this.acquire(id, false, true);
+    if (this.owned(actor, ws, id).task) throw triggerUnavailable();
+    const lock = this.acquire(id);
     if (!lock) throw conflict();
-    try { await this.changeLocked(actor, ws, id, command, expected, generation, caller, input); }
+    try { await this.changeLocked(actor, ws, id, command, expected, generation, () => caller() && lock.current(), input); }
     finally { lock.release(); }
   }
-  private async changeLocked(actor: RequestActor, ws: string, id: string, command: Mutation, expected: number, generation: number, caller: Caller, input?: TriggerInput) {
+  async changeForTask(actor: RequestActor, ws: string, taskId: string, command: Mutation, expected: TaskPrecondition,
+    caller: Caller, configuration?: AgentTaskConfiguration) {
+    const id = taskTriggerId(taskId);
+    const row = this.owned(actor, ws, id);
+    if (row.task?.id !== taskId) throw triggerUnavailable();
+    if (row.definition.revision !== expected.expectedRevision || row.definition.generation !== expected.generation ||
+        taskVersionId(taskId, row.definition.version) !== expected.expectedVersionId) throw conflict();
+    const lock = this.acquire(id, "mutation", command === "pause" || command === "cancel");
+    if (!lock) throw conflict();
+    try {
+      await this.changeLocked(actor, ws, id, command, expected.expectedRevision, expected.generation, () => caller() && lock.current(),
+        configuration?.trigger, { id: taskId, expectedVersionId: expected.expectedVersionId, ...(configuration && { configuration }) });
+    } finally { lock.release(); this.d.wake(); }
+  }
+  private async changeLocked(actor: RequestActor, ws: string, id: string, command: Mutation, expected: number, generation: number,
+    caller: Caller, input?: TriggerInput, taskChange?: TaskChange) {
     const row = this.owned(actor, ws, id), t = row.definition, previous = row.versions.at(-1)!;
+    const task = row.task;
+    if (task?.id !== taskChange?.id || (task && (taskChange!.expectedVersionId !== taskVersionId(task.id, t.version) ||
+        !canChangeTask(task.draft ? "draft" : t.status, command)))) throw conflict();
+    if (task && command === "resume" && t.reason === "HISTORY_FULL") throw conflict();
     if (generation !== t.generation || t.revision !== expected || t.status === "completed" || t.status === "cancelled" ||
         (command === "pause" && t.status !== "active") || (command === "resume" && !["paused", "blocked"].includes(t.status))) throw conflict();
-    const access = await this.d.auth.access(actor, ws, previous.input.agentProfileId);
+    const stops = command === "pause" || command === "cancel";
+    const access = await this.d.auth.access(actor, ws, task && (stops || command === "version") ? undefined : previous.input.agentProfileId);
     if (!access()) throw triggerUnavailable();
     if (command === "version" && !input) throw new PlatformInvalidInputError("A configuration version requires reviewed input");
     const pin = command === "version" || command === "resume" ? await this.d.auth.prepare(actor, ws, command === "version" ? input! : previous.input,
-      command === "version" ? t.version + 1 : t.version) : undefined;
-    if (pin) this.d.service.validateTriggerInput(pin.version.input);
+      command === "version" ? t.version + 1 : t.version, !!task) : undefined;
+    if (pin) {
+      const configuration = taskChange?.configuration ?? task?.versions[pin.version.version - 1]?.configuration;
+      if (configuration) this.d.service.validateTaskInput(pin.version.input, configuration.instructions);
+      else this.d.service.validateTriggerInput(pin.version.input);
+    }
+    if (task && command === "resume" && JSON.stringify(pin?.version) !== JSON.stringify(previous)) throw triggerUnavailable();
     if (command === "resume" && !this.scheduleCurrent(previous.input)) {
       throw new PlatformConflictError("One-time schedule has passed. Save a future schedule before resuming.");
     }
@@ -165,23 +258,38 @@ export class TriggerService {
     for (const o of row.occurrences.filter(o => o.status === "preparing")) {
       const admitted = await this.d.executions.findById(runId(o));
       if (admitted) {
+        if (task && stops && matchesOccurrence(t, o, admitted)) {
+          o.status = "dispatched"; o.executionId = admitted.id;
+          continue;
+        }
         // Complete the interrupted outbox and its audit before comparing a new lifecycle revision.
-        await this.dispatch(row, o);
+        await this.dispatch(row, o, caller);
         throw conflict();
       }
       o.status = "skipped"; o.reason = "CONFIGURATION_CHANGED";
     }
-    if (command === "version" && pin) { row.versions.push(pin.version); t.version++; }
+    if (command === "version" && pin) {
+      row.versions.push(pin.version); t.version++;
+      if (task) {
+        task.versions.push({ configuration: taskChange!.configuration!, createdAt: this.now().toISOString() });
+        task.unfulfilled = false;
+      }
+    }
     if (command === "pause" || command === "cancel") t.status = command === "pause" ? "paused" : "cancelled";
-    if (command === "resume") t.status = "active";
+    const wasDraft = task?.draft;
+    if (command === "resume") { t.status = "active"; if (task) { task.draft = false; task.unfulfilled = false; } }
+    if (task && command === "cancel") task.draft = false;
+    if (task && stops) task.cancelling = row.occurrences.flatMap(o => o.executionId && !task.settled.includes(o.executionId) ? [o.executionId] : []);
     t.reason = t.status === "blocked" ? t.reason : null;
     t.nextDue = t.status === "active" ? nextDue : null;
-    await this.save(row, "trigger:" + command as AuditInput["action"], actor.requestId,
+    await this.save(row, wasDraft && command === "resume" ? "task:activate" :
+      "trigger:" + command as AuditInput["action"], actor.requestId,
       () => caller() && access() && (!pin || (pin.current() && this.scheduleCurrent(pin.version.input))));
     this.retryAt.delete(t.id);
+    if (task?.cancelling.length) await this.settleTask(row, () => this.d.current()).catch(() => {});
     this.d.wake();
   }
-  private async occurrence(row: TriggerState, identity: string, dueAt: string, caller: Caller) {
+  private async occurrence(row: TriggerState, identity: string, dueAt: string, caller: Caller, source: TaskSource = "schedule") {
     const t = row.definition, key = occurrenceKey(t, identity);
     const existing = row.occurrences.find(o => o.key === key);
     if (existing) {
@@ -198,23 +306,26 @@ export class TriggerService {
     const id = this.d.ids.next("occurrence") + "-g" + t.generation;
     const o: TriggerOccurrence = { id, key, triggerId: t.id, version: t.version, dueAt, status: "preparing", reason: null, executionId: null };
     row.occurrences.push(o);
+    if (row.task) row.task.runs.push({ id: taskRunId(o), occurrenceId: o.id, taskVersionId: taskVersionId(row.task.id, o.version),
+      source, dueAt, createdAt: this.now().toISOString() });
     t.lastOccurrence = dueAt;
-    await this.save(row, "trigger:due", id, caller, id);
+    await this.save(row, source === "manual" ? "task:run-now" : row.task && source === "webhook" ? "task:webhook" : "trigger:due", id, caller, id, o);
     return o;
   }
   async webhook(actor: RequestActor, ws: string, id: string, event: { generation: number; version: number; eventId: string }, caller: Caller) {
     const row = this.owned(actor, ws, id), t = row.definition;
+    if (row.task) throw triggerUnavailable();
     if (t.generation !== event.generation || t.version !== event.version || row.versions.at(-1)!.input.schedule.kind !== "webhook") throw conflict();
     const access = await this.d.auth.access(actor, ws, row.versions.at(-1)!.input.agentProfileId);
     if (!caller() || !access()) throw triggerUnavailable();
     if (row.occurrences.some(o => o.status === "preparing" && o.key !== occurrenceKey(t, event.eventId))) throw conflict();
-    const lock = this.acquire(id);
+    const lock = this.acquire(id, "occurrence");
     if (!lock) throw conflict();
     try {
       const o = await this.occurrence(row, event.eventId, this.now().toISOString(), () => caller() && access());
       if (o.status === "preparing") {
         if ((this.retryAt.get(id) ?? 0) > this.now().getTime()) throw conflict();
-        try { await this.dispatch(row, o); }
+        try { await this.dispatch(row, o, lock.current); }
         catch (error) { this.retryAt.set(id, this.now().getTime() + retryDelayMs); throw error; }
         this.retryAt.delete(id);
       }
@@ -225,16 +336,84 @@ export class TriggerService {
       if (this.d.repo.get(id)?.occurrences.some(o => o.status === "preparing")) this.d.wake();
     }
   }
+  async requestTaskOccurrence(actor: RequestActor, ws: string, taskId: string, expected: TaskPrecondition,
+    request: { source: "manual"; key: string } | { source: "webhook"; key: string; triggerId: string; triggerVersion: number }, caller: Caller) {
+    const id = taskTriggerId(taskId);
+    const lock = this.acquire(id, "occurrence");
+    if (!lock) throw conflict();
+    try {
+      const row = this.owned(actor, ws, id), t = row.definition, task = row.task, v = row.versions.at(-1)!;
+      if (task?.id !== taskId) throw triggerUnavailable();
+      if (expected.generation !== t.generation || expected.expectedVersionId !== taskVersionId(taskId, t.version) ||
+          (request.source === "webhook" && (request.triggerId !== id || request.triggerVersion !== t.version || v.input.schedule.kind !== "webhook")))
+        throw conflict();
+      const access = await this.d.auth.access(actor, ws);
+      if (!caller() || !lock.current() || !access()) throw triggerUnavailable();
+      const identity = request.source + ":" + request.key;
+      const key = occurrenceKey(t, identity);
+      const existing = row.occurrences.find(o => o.key === key);
+      if (t.status !== "active" || (!existing && (t.revision !== expected.expectedRevision ||
+          row.occurrences.some(o => o.status === "preparing")))) throw conflict();
+      const now = this.now().getTime();
+      if (request.source === "manual" && !existing &&
+          task.runs.filter(r => r.source === "manual" && Date.parse(r.createdAt) > now - 60_000).length >= taskLimits.manualPerMinute) {
+        await this.d.audit.record({ ...actor, actorId: actor.principalId, workspaceId: ws, action: "task:deny", resourceType: "task",
+          resourceId: taskId, outcome: "denied", metadata: { reasonCode: "MANUAL_RATE_LIMIT" } });
+        throw conflict();
+      }
+      const o = existing ?? await this.occurrence(row, identity, new Date(now).toISOString(), () => caller() && access() && lock.current(), request.source);
+      if (o.status === "preparing") {
+        if ((this.retryAt.get(id) ?? 0) > now) throw conflict();
+        await this.dispatch(row, o, lock.current);
+        this.retryAt.delete(id);
+      }
+      const pin = await this.d.auth.prepare(actor, ws, v.input, v.version);
+      const current = () => caller() && access() && pin.current() && JSON.stringify(pin.version) === JSON.stringify(v) &&
+        this.d.repo.get(id)?.definition.version === v.version;
+      if (!current()) throw triggerUnavailable();
+      return { data: { runId: taskRunId(o), occurrenceId: o.id, taskVersionId: taskVersionId(taskId, o.version) }, current };
+    } finally { lock.release(); this.d.wake(); }
+  }
+
+  private async settleTask(row: TriggerState, current: Caller) {
+    const task = row.task!, t = row.definition;
+    for (const o of row.occurrences) {
+      if (!o.executionId || task.settled.includes(o.executionId)) continue;
+      let e = await this.d.executions.findById(o.executionId);
+      if (!e || !current() || !matchesOccurrence(t, o, e)) continue;
+      if (task.cancelling.includes(e.id) && !e.terminalOutcome) {
+        e = await this.d.service.cancelTaskExecution(e, current);
+      }
+      if (!e.terminalOutcome) continue;
+      task.settled.push(e.id);
+      task.cancelling = task.cancelling.filter(id => id !== e.id);
+      const active = t.status === "active" && o.version === t.version;
+      const scheduledOnce = task.runs.find(r => r.occurrenceId === o.id)?.source === "schedule" &&
+        row.versions.at(-1)?.input.schedule.kind === "once";
+      let action: AuditInput["action"] = "task:settle";
+      if (active && e.terminalOutcome.status === "failed" &&
+          ["AUTHORIZATION_REVOKED", "TOOL_ACCESS_DENIED", "TOOL_POLICY_DENIED"].includes(e.terminalOutcome.code)) {
+        t.status = "blocked"; t.reason = "AUTHORITY_UNAVAILABLE"; t.nextDue = null; action = "trigger:blocked";
+      } else if (active && scheduledOnce) {
+        t.status = e.terminalOutcome.status === "succeeded" ? "completed" : "blocked";
+        task.unfulfilled = t.status === "blocked";
+        t.nextDue = null;
+        action = t.status === "completed" ? "task:complete" : "task:settle";
+      }
+      await this.save(row, action, o.id, current, e.id, o, e.status);
+    }
+  }
   async tick(): Promise<number | null> {
     const now = this.now().getTime();
     let count = 0, next = Infinity;
+    let pendingSettlement = false;
     const candidates = this.d.repo.all();
     const start = candidates.findIndex(t => t.id === this.lastBatchEnd) + 1;
     for (let offset = 0; offset < candidates.length; offset++) {
       const { id } = candidates[(start + offset) % candidates.length]!;
       if (!this.d.current()) break;
       const retry = this.retryAt.get(id) ?? 0;
-      const lock = retry > now ? null : this.acquire(id, true);
+      const lock = this.acquire(id, "maintenance");
       if (!lock) {
         next = Math.min(next, retry > now ? retry : now + retryDelayMs);
         continue;
@@ -242,6 +421,10 @@ export class TriggerService {
       try {
         const before = this.d.repo.get(id);
         if (!before) continue;
+        if (retry > now && !before.task) {
+          next = Math.min(next, retry);
+          continue;
+        }
         if (before.versions.at(-1)?.input.monitoring && ["active", "completed"].includes(before.definition.status)) {
           const reportDue = await this.d.dueReports(id, before.definition.version, now, lock.current).catch(() => now + 60000);
           next = Math.min(next, reportDue);
@@ -252,8 +435,20 @@ export class TriggerService {
           next = Math.min(next, now + retryDelayMs);
           continue;
         }
-        if (row.definition.status !== "active") continue;
-        lock.owner.maintenance = false;
+        if (row.task) {
+          try { await this.settleTask(row, lock.current); }
+          catch {
+            pendingSettlement = true;
+            continue;
+          }
+          pendingSettlement ||= row.task.cancelling.length > 0;
+        }
+        if (!lock.current() || row.definition.status !== "active") continue;
+        if (retry > now) {
+          next = Math.min(next, retry);
+          continue;
+        }
+        lock.owner.mode = "occurrence";
         const t = row.definition;
         const pending = row.occurrences.find(o => o.status === "preparing");
         const due = pending ? now : t.nextDue ? Date.parse(t.nextDue) : Infinity;
@@ -261,25 +456,29 @@ export class TriggerService {
         count++;
         if (count === triggerLimits.perTick) this.lastBatchEnd = id;
         const o = pending ?? await this.occurrence(row, t.nextDue!, t.nextDue!, lock.current);
-        await this.dispatch(row, o);
+        await this.dispatch(row, o, lock.current);
         this.retryAt.delete(t.id);
         if (row.definition.nextDue) next = Math.min(next, Date.parse(row.definition.nextDue));
       } catch {
         const retry = this.now().getTime() + retryDelayMs;
-        this.retryAt.set(id, retry);
+        if (lock.current()) this.retryAt.set(id, retry);
         next = Math.min(next, retry);
       } finally { lock.release(); }
     }
-    return Number.isFinite(next) ? Math.max(0, Math.min(2_147_000_000, next - this.now().getTime())) : null;
+    const scheduleDelay = Number.isFinite(next) ? Math.max(0, Math.min(2_147_000_000, next - this.now().getTime())) : Infinity;
+    // Settlement is already due; use the pump's elapsed timer, independent of advancing operational time.
+    const delay = pendingSettlement ? Math.min(retryDelayMs, scheduleDelay) : scheduleDelay;
+    return Number.isFinite(delay) ? delay : null;
   }
-  private async dispatch(row: TriggerState, o: TriggerOccurrence) {
+  private async dispatch(row: TriggerState, o: TriggerOccurrence, current: Caller) {
     const t = row.definition, v = row.versions.at(-1)!, actor = actorOf(t, o.id);
-    const prepared = () => this.d.current() && this.d.repo.get(t.id)?.definition.revision === t.revision && t.status === "active" && t.version === o.version;
+    const prepared = () => current() && this.d.current() && this.d.repo.get(t.id)?.definition.revision === t.revision && t.status === "active" && t.version === o.version;
     const id = runId(o);
+    if (!prepared()) throw conflict();
     let execution = await this.d.executions.findById(id);
     if (!execution) {
       try {
-        const pin = await this.d.auth.prepare(actor, t.workspaceId, v.input, v.version);
+        const pin = await this.d.auth.prepare(actor, t.workspaceId, v.input, v.version, !!row.task);
         if (!pin.current() || JSON.stringify(pin.version) !== JSON.stringify(v)) throw triggerUnavailable();
         const latest = [...row.occurrences].reverse().find(other => other.executionId);
         const previous = latest?.executionId && await this.d.executions.findById(latest.executionId);
@@ -288,27 +487,35 @@ export class TriggerService {
           const scout = v.input.monitoring ? this.d.scoutVersion(t.id, v.version) : undefined;
           if (v.input.monitoring && !scout) throw triggerUnavailable();
           execution = await this.d.service.admitTrigger(t, v, o, id, () => prepared() && pin.current() &&
-            (!scout || this.d.scoutVersion(t.id, v.version)?.scoutVersion === scout.scoutVersion), scout);
+            (!scout || this.d.scoutVersion(t.id, v.version)?.scoutVersion === scout.scoutVersion), scout,
+            row.task?.versions[o.version - 1]!.configuration);
         }
       } catch (error) {
         // Admission can commit before an audit or queue acknowledgement fails.
         if (await this.d.executions.findById(id)) throw error;
         if (error instanceof PlatformNotFoundError || error instanceof ExecutionProfileUnavailableError ||
-            error instanceof InvalidCompositionError || error instanceof AuthorisationDeniedError) o.reason = "AUTHORITY_UNAVAILABLE";
+            error instanceof InvalidCompositionError || error instanceof AuthorisationDeniedError || error instanceof AuthorisationStateChangedError) o.reason = "AUTHORITY_UNAVAILABLE";
         else if (error instanceof PlatformInvalidInputError) o.reason = "ADMISSION_INPUT_REJECTED";
         else throw error;
         o.status = "blocked"; t.status = "blocked"; t.reason = o.reason; t.nextDue = null;
-        await this.save(row, "trigger:blocked", o.id, this.d.current, o.id);
+        await this.save(row, "trigger:blocked", o.id, current, o.id, o);
         return;
       }
-    } else if (execution.status === "queued") {
+    } else if (!matchesOccurrence(t, o, execution)) {
+      throw conflict();
+    } else if (execution.status === "queued" && prepared()) {
       // Replay the identity-only delivery. The worker independently checks authority and its lease.
       await this.d.queue.enqueue({ executionId: id, simulationGeneration: t.generation });
     }
     if (execution) { o.status = "dispatched"; o.executionId = execution.id; }
-    if (v.input.schedule.kind === "once") t.status = "completed";
-    t.nextDue = nextTriggerDue(v.input.schedule, this.now().getTime(), Date.parse(o.dueAt));
-    const event = await this.save(row, execution ? "trigger:dispatch" : "trigger:skip", o.id, this.d.current, execution?.id ?? o.id);
+    if (!row.task || row.task.runs.find(r => r.occurrenceId === o.id)?.source === "schedule") {
+      if (v.input.schedule.kind === "once") {
+        if (!row.task) t.status = "completed";
+        else if (!execution) { t.status = "blocked"; row.task.unfulfilled = true; }
+      }
+      t.nextDue = nextTriggerDue(v.input.schedule, this.now().getTime(), Date.parse(o.dueAt));
+    }
+    const event = await this.save(row, execution ? "trigger:dispatch" : "trigger:skip", o.id, current, execution?.id ?? o.id, o, execution?.status);
     if (execution) {
       this.d.observeDispatch(execution, event.id);
       this.d.wake();
@@ -316,12 +523,27 @@ export class TriggerService {
   }
 }
 
+function matchesOccurrence(t: TriggerDefinition, o: TriggerOccurrence, e: ExecutionRecord) {
+  return e.id === runId(o) && e.trigger?.triggerId === t.id && e.trigger.occurrenceId === o.id && e.trigger.version === o.version &&
+    e.organisationId === t.organisationId && e.workspaceId === t.workspaceId && e.principalId === t.principalId && e.simulationGeneration === t.generation;
+}
+
+export function taskExecutionCurrent(repo: TriggerRepository, e: ExecutionRecord): boolean {
+  const origin = e.trigger;
+  if (!origin) return true;
+  const row = repo.get(origin.triggerId);
+  if (!row?.task) return true;
+  const t = row.definition;
+  const occurrence = row.occurrences.find(o => o.id === origin.occurrenceId);
+  const canFinish = t.status === "active" || (t.status === "blocked" && (t.reason === "HISTORY_FULL" || row.task.unfulfilled));
+  return !!occurrence && (occurrence.status === "preparing" || occurrence.status === "dispatched") &&
+    canFinish && t.version === occurrence.version && !row.task.cancelling.includes(e.id) && matchesOccurrence(t, occurrence, e);
+}
+
 export function triggerVersionForExecution(repo: TriggerRepository, e: ExecutionRecord) {
   const origin = e.trigger;
   if (!origin) return undefined;
   const row = repo.get(origin.triggerId);
-  if (!row || row.definition.organisationId !== e.organisationId || row.definition.workspaceId !== e.workspaceId ||
-      row.definition.generation !== e.simulationGeneration || row.definition.principalId !== e.principalId ||
-      !row.occurrences.some(o => o.id === origin.occurrenceId && o.version === origin.version && runId(o) === e.id)) return undefined;
+  if (!row || !row.occurrences.some(o => matchesOccurrence(row.definition, o, e))) return undefined;
   return row.versions.find(v => v.version === origin.version && v.composition.agentProfileVersionId === e.compositionSnapshot.agentProfileVersionId);
 }

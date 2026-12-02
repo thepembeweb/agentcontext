@@ -1,7 +1,7 @@
 import { investigationMessages, isScoutInvestigation } from "@agentcontext/domain";
 import { canonicalJson, type ModelJson, type ModelMessage, type VersionedReference } from "@agentcontext/domain";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
-import { InvestigationInputDto, InvestigationReportDto, PublishedSearchOutputDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
+import { InvestigationReportDto, ProtectedInvestigationInputDto, PublishedSearchOutputDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
 import { LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { RuntimeGraphState } from "@agentcontext/contracts/graph-runtime";
 import type { ToolGateway } from "@agentcontext/ports/execution";
@@ -42,9 +42,9 @@ function operational(tool: VersionedReference, value: ModelJson) {
 }
 
 export async function buildInvestigationReport(run: GraphRun, gateway: ToolGateway, state: RuntimeGraphState) {
-  const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
+  const input = ProtectedInvestigationInputDto.parse((await run.graphAccess()).protectedInput());
   const expected = investigationMessages(input, run.execution.createdAt, run.execution.effectiveLimits, isScoutInvestigation(run.execution));
-  const actual = state.messages.flatMap(m => m.role === "user" || m.role === "system" ? [{ role: m.role, text: m.text }] : []).slice(-2);
+  const actual = state.messages.flatMap(m => m.role === "user" || m.role === "system" ? [{ role: m.role, text: m.text }] : []).slice(-expected.length);
   if (canonicalJson(actual) !== canonicalJson(expected)) return invalid();
   const c = investigationContext(state.messages), evidence = await collect(run, gateway, state.messages, c.evidenceIds);
   const report: InvestigationReport = {
