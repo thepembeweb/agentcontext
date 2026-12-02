@@ -3,7 +3,7 @@ import { z } from "zod";
 
 export const DemoScenarioId = z.enum([
   "healthy", "new-organisation", "restricted-user", "suspended-account", "temporary-password",
-  "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation",
+  "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation", "lambda-task-conversation",
   "knowledge-assistant", "jira-follow-up", "scout-anomaly", "connector-outage", "stale-documentation", "retrieval-regression"
 ]);
 export const FaultId = z.enum(["aws-unavailable", "metrics-unavailable", "metrics-incomplete", "metrics-latency", "verification-failure",

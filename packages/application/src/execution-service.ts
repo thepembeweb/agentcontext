@@ -157,6 +157,10 @@ export class ExecutionService {
     return this.admissionInput(taskExecutionInput(input, instructions), this.deps.codecs.taskCreate).data;
   }
 
+  taskExecutionLimits(composition: ExecutionRecord["compositionSnapshot"], requested: TaskExecutionConfiguration["requestedBudgets"]) {
+    return effectiveExecutionLimits(requested, effectiveExecutionLimits(composition.executionLimits, this.deps.executionCeilings));
+  }
+
   /** Internal scheduler entry. Identity and input come from the committed occurrence's version. */
   admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
     o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean,
@@ -267,8 +271,8 @@ export class ExecutionService {
     const now = this.deps.clock.now();
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
-    const profileLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
-    const effectiveLimits = background?.task ? effectiveExecutionLimits(background.task.requestedBudgets, profileLimits) : profileLimits;
+    const effectiveLimits = background?.task ? this.taskExecutionLimits(compositionSnapshot, background.task.requestedBudgets) :
+      effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
     const execution = this.readRecord({
       id: background?.executionId ?? this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
       ...(background && { trigger: background.origin }),

@@ -9,7 +9,7 @@ export * from "./trigger";
 export * from "./agent-task";
 export * from "./task-monitoring";
 import { ConversationNotificationPageDto, NotificationConversationDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
-import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto,
+import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
 import { taskLimits } from "@agentcontext/domain";
 export * from "./scout";
@@ -192,6 +192,10 @@ const taskContract = c.router({
     summary: "List current authorised task notification messages in a conversation" },
   deleteNotificationConversation: { method: "DELETE", path: `${notificationConversations}/:conversationId`, pathParams: conversationParams, body: c.noBody(),
     responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Delete a private task notification destination" },
+  getTaskOptions: { method: "GET", path: `${tasksPath}/options`, pathParams: WorkspaceParams,
+    responses: { 200: z.object({ data: TaskOptionsDto }).strict(), ...knowledgeErrors }, summary: "Discover consent-scoped task configurations" },
+  recoverTaskCreation: { method: "GET", path: `${tasksPath}/confirmations/:operationId`, pathParams: WorkspaceParams.extend({ operationId: TriggerIdDto }),
+    responses: { 200: z.object({ data: TaskCreationReceiptDto.nullable() }).strict(), ...knowledgeErrors }, summary: "Look up an owned task by its original confirmation operation" },
   listTasks: { method: "GET", path: tasksPath, pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: TaskInspectionListDto }).strict(), ...knowledgeErrors }, summary: "List owned tasks" },
   reviewTask: { method: "POST", path: `${tasksPath}/review`, pathParams: WorkspaceParams, body: TaskReviewDto,

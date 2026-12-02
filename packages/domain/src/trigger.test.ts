@@ -11,3 +11,9 @@ it("preserves interval phase over missed runs and finishes one-time schedules", 
   expect(nextTriggerDue({ kind: "interval", minutes: 15 }, 900_001, 0)).toBe(new Date(1_800_000).toISOString());
   expect(nextTriggerDue({ kind: "once", at: new Date(1000).toISOString() }, 1000)).toBeNull();
 });
+
+it("uses the local weekday and skips Saturday and Sunday", () => {
+  const schedule = { kind: "calendar", timeZone: "Africa/Johannesburg", localTime: "08:00", weekday: "weekdays" } as const;
+  expect(nextTriggerDue(schedule, Date.parse("2026-01-16T05:59:59.999Z"))).toBe("2026-01-16T06:00:00.000Z");
+  expect(nextTriggerDue(schedule, Date.parse("2026-01-16T06:00:00.000Z"))).toBe("2026-01-19T06:00:00.000Z");
+});

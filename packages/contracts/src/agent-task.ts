@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { taskLimits, taskMetrics, taskSources, taskStatuses, taskVerdicts, triggerReasons, type AgentTaskConfiguration } from "@agentcontext/domain";
-import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
+import { awsRegions, taskLimits, taskMetrics, taskOperations, taskSources, taskStatuses, taskVerdicts, triggerLimits, triggerReasons,
+  type AgentTaskConfiguration } from "@agentcontext/domain";
+import { CompositionSnapshotDto, RequestedExecutionLimitsDto, VersionedReferenceDto } from "./agent-composition";
 import { ExecutionStatusDto, TaskExecutionInputDto } from "./execution";
 import { TaskInstructionsDto } from "./investigation";
-import { InvestigationTriggerInputDto, TriggerIdDto, TriggerRevisionDto } from "./trigger";
+import { InvestigationTriggerInputDto, TriggerBindingDto, TriggerIdDto, TriggerRevisionDto } from "./trigger";
 import { TaskConditionDto, TaskEvaluationDto, TaskNotificationPolicyDto, TaskStopRuleDto } from "./task-monitoring";
 
 const instant = z.string().datetime();
@@ -24,11 +25,18 @@ export const AgentTaskDto = TriggerRevisionDto.omit({ expectedRevision: true }).
   reason: z.enum([...triggerReasons, "ONE_TIME_UNFULFILLED"]).nullable(),
   createdAt: instant, updatedAt: instant, nextRunAt: instant.nullable(), lastRunAt: instant.nullable()
 });
+const scope = z.object({ connectorId: TriggerIdDto, resource: z.string().min(1).max(256), region: z.enum(awsRegions) }).strict();
+export const TaskOptionsDto = z.object({ generation: positive, choices: z.array(
+  TriggerBindingDto.merge(scope).extend({ name: AgentTaskConfigurationDto.shape.name })
+).max(triggerLimits.definitions) }).strict();
+const reviewedScope = { scope, effectiveBudgets: RequestedExecutionLimitsDto, privateSkill: VersionedReferenceDto.nullable() };
 export const AgentTaskVersionDto = z.object({
   id: TriggerIdDto, taskId: TriggerIdDto, ordinal: positive, triggerId: TriggerIdDto, triggerVersion: positive,
-  configuration: AgentTaskConfigurationDto, composition: CompositionSnapshotDto, createdBy: TriggerIdDto, createdAt: instant
+  configuration: AgentTaskConfigurationDto, composition: CompositionSnapshotDto, createdBy: TriggerIdDto, createdAt: instant,
+  ...reviewedScope
 }).strict();
-export const AgentTaskInspectionDto = AgentTaskDto.extend({ version: AgentTaskVersionDto.nullable() });
+export const AgentTaskInspectionDto = AgentTaskDto.extend({ version: AgentTaskVersionDto.nullable(),
+  actions: z.array(z.enum([...taskOperations, "run-now"])).max(taskOperations.length + 1) });
 export const TaskRunDto = z.object({
   id: TriggerIdDto, taskId: TriggerIdDto, taskVersionId: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: positive, triggerId: TriggerIdDto, triggerVersion: positive, occurrenceId: TriggerIdDto,
@@ -39,7 +47,7 @@ export const TaskRunDto = z.object({
 }).strict();
 export const TaskReviewDto = z.object({ generation: positive, configuration: AgentTaskConfigurationDto }).strict();
 export const TaskReviewReceiptDto = z.object({
-  nextRunAt: instant.nullable(), composition: CompositionSnapshotDto, executionInput: TaskExecutionInputDto,
+  nextRunAt: instant.nullable(), composition: CompositionSnapshotDto, executionInput: TaskExecutionInputDto, ...reviewedScope,
   monitoring: z.object({ metrics: z.array(z.enum(taskMetrics)), destination: z.enum(["collection", "conversation"]).nullable() }).strict().optional()
 }).strict();
 export const TaskCreateDto = TaskReviewDto.extend({ confirmed: z.literal(true), operationId: TriggerIdDto, activate: z.boolean() });

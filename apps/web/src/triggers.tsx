@@ -10,12 +10,13 @@ type Options = Awaited<ReturnType<AgentContextApiClient["getTriggerOptions"]>>;
 type Trigger = Awaited<ReturnType<AgentContextApiClient["createTrigger"]>>;
 type Receipt = Awaited<ReturnType<AgentContextApiClient["listTriggers"]>>[number];
 type Schedule = Trigger["input"]["schedule"];
-const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 export function scheduleLabel(s: Schedule) {
   if (s.kind === "webhook") return "Authenticated webhook";
   if (s.kind === "once") return "Once · " + s.at;
   if (s.kind === "interval") return "Every " + s.minutes + " minutes · UTC";
-  return (s.weekday === undefined ? "Daily" : weekdays[s.weekday]) + " at " + s.localTime + " · " + s.timeZone;
+  const repeat = s.weekday === "weekdays" ? "Weekdays" : s.weekday === undefined ? "Daily" : weekdays[s.weekday];
+  return repeat + " at " + s.localTime + " · " + s.timeZone;
 }
 export function useCommand(completed: () => void, unavailable = "Request declined. Refresh the current trigger and consent.") {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");

@@ -1,4 +1,5 @@
-import { inspectJson, taskConditionMetrics, taskLimits, taskVersionId, type AgentTask, type AgentTaskConfiguration, type AgentTaskVersion, type TaskRun } from "@agentcontext/domain";
+import { canChangeTask, inspectJson, taskConditionMetrics, taskLimits, taskOperations, taskVersionId, type AgentTask,
+  type AgentTaskConfiguration, type TaskRun, type TriggerVersion } from "@agentcontext/domain";
 import type { TriggerRepository, TriggerState } from "@agentcontext/ports";
 import type { ExecutionDecoder, ExecutionService } from "./execution-service";
 import { firstTriggerDue, type TaskPrecondition, type TriggerService } from "./triggers";
@@ -19,14 +20,6 @@ function taskOf(row: TriggerState): AgentTask {
     generation: t.generation, revision: t.revision, status: task.draft ? "draft" : t.status,
     reason: t.reason ?? (task.unfulfilled ? "ONE_TIME_UNFULFILLED" : null),
     createdAt: t.createdAt, updatedAt: t.updatedAt, nextRunAt: t.nextDue, lastRunAt: task.runs.at(-1)?.createdAt ?? null
-  };
-}
-
-function versionOf(row: TriggerState, ordinal: number): AgentTaskVersion {
-  const task = row.task!, t = row.definition;
-  return {
-    id: taskVersionId(task.id, ordinal), taskId: task.id, ordinal, triggerId: t.id, triggerVersion: ordinal,
-    ...task.versions[ordinal - 1]!, composition: row.versions[ordinal - 1]!.composition, createdBy: t.ownerId
   };
 }
 
@@ -73,7 +66,27 @@ export class AgentTasks {
     const version = row.versions[ordinal - 1]!;
     const proof = await this.d.auth.prepare(actor, row.definition.workspaceId, version.input, ordinal);
     if (JSON.stringify(proof.version) !== JSON.stringify(version) || !proof.current()) throw unavailable();
-    return proof.current;
+    return proof;
+  }
+
+  private reviewedScope(version: TriggerVersion, configuration: AgentTaskConfiguration) {
+    const { connectorId, providerResourceId, region } = version.bindings[0]!;
+    return { scope: { connectorId, resource: providerResourceId, region: region! },
+      effectiveBudgets: this.d.executions.taskExecutionLimits(version.composition, configuration.requestedBudgets) };
+  }
+
+  private versionOf(row: TriggerState, ordinal: number, privateSkill: Awaited<ReturnType<TriggerAuthority["prepare"]>>["privateSkill"]) {
+    const task = row.task!, t = row.definition, version = row.versions[ordinal - 1]!;
+    const stored = task.versions[ordinal - 1]!;
+    return {
+      id: taskVersionId(task.id, ordinal), taskId: task.id, ordinal, triggerId: t.id, triggerVersion: ordinal,
+      ...stored, composition: version.composition, privateSkill, createdBy: t.ownerId, ...this.reviewedScope(version, stored.configuration)
+    };
+  }
+
+  async options(actor: RequestActor, ws: string, caller: Current) {
+    const options = await this.d.auth.options(actor, ws, true);
+    return { data: { generation: this.d.generation, choices: options.data }, current: () => caller() && this.d.current() && options.current() };
   }
 
   async review(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown }, caller: Current) {
@@ -87,7 +100,8 @@ export class AgentTasks {
     const current = () => caller() && this.d.current() && pin.current() && destination();
     if (!current()) throw unavailable();
     const policy = configuration.notificationPolicy;
-    return { data: { nextRunAt, composition: pin.version.composition, executionInput,
+    return { data: { nextRunAt, composition: pin.version.composition, privateSkill: pin.privateSkill, executionInput,
+      ...this.reviewedScope(pin.version, configuration),
       ...(monitors(configuration) && { monitoring: { metrics: [...new Set(taskConditionMetrics(configuration.condition))],
         destination: policy.kind === "none" ? null : policy.destination.kind } }) }, current };
   }
@@ -101,16 +115,32 @@ export class AgentTasks {
     const row = await this.d.triggers.createForTask(actor, ws, configuration, input.operationId, input.generation, input.activate, access);
     const pin = await this.pin(actor, row, 1);
     const task = taskOf(row);
-    return { data: { task, versionId: taskVersionId(task.id, 1) }, current: () => access() && pin() };
+    return { data: { task, versionId: taskVersionId(task.id, 1) }, current: () => access() && pin.current() };
+  }
+
+  async recoverCreation(actor: RequestActor, ws: string, operationId: string, caller: Current) {
+    const access = await this.workspace(actor, ws, caller);
+    const summary = this.d.repo.taskSummaries().find(({ definition: t, creationKey }) => t.organisationId === actor.organisationId &&
+      t.workspaceId === ws && t.ownerId === actor.principalId && t.generation === this.d.generation && creationKey === operationId);
+    if (!summary) return { data: null, current: access };
+    const row = this.owned(actor, ws, summary.id);
+    const task = taskOf(row);
+    // The receipt carries identity only. Inspection separately checks current access to configuration.
+    return { data: { task, versionId: taskVersionId(task.id, 1) }, current: access };
   }
 
   async inspect(actor: RequestActor, ws: string, id: string, caller: Current) {
     const access = await this.workspace(actor, ws, caller);
     const row = this.owned(actor, ws, id);
     const pin = await this.pin(actor, row, row.definition.version).catch(() => null);
-    const current = () => access() && (pin?.() ?? true) && this.d.repo.task(id)?.definition.revision === row.definition.revision;
+    const current = () => access() && (pin?.current() ?? true) && this.d.repo.task(id)?.definition.revision === row.definition.revision;
     if (!current()) throw unavailable();
-    return { data: { ...taskOf(row), version: pin ? versionOf(row, row.definition.version) : null }, current };
+    const task = taskOf(row);
+    const actions: (typeof taskOperations[number] | "run-now")[] = pin ? taskOperations.filter(action =>
+      canChangeTask(task.status, action) && (action !== "resume" || task.reason !== "HISTORY_FULL") &&
+      (action !== "version" || row.definition.version < taskLimits.versions)) : [];
+    if (pin && task.status === "active") actions.push("run-now");
+    return { data: { ...task, version: pin ? this.versionOf(row, row.definition.version, pin.privateSkill) : null, actions }, current };
   }
 
   async list(actor: RequestActor, ws: string, caller: Current) {
@@ -124,11 +154,12 @@ export class AgentTasks {
   async versions(actor: RequestActor, ws: string, id: string, caller: Current) {
     const access = await this.workspace(actor, ws, caller);
     const row = this.owned(actor, ws, id);
-    const visible = await Promise.all(row.versions.map(async v => ({
-      version: versionOf(row, v.version), pin: await this.pin(actor, row, v.version).catch(() => null)
-    })));
-    const found = visible.filter(v => v.pin?.());
-    return { data: found.map(v => v.version), current: () => access() && found.every(v => v.pin!()) };
+    const visible = await Promise.all(row.versions.map(async v => {
+      const proof = await this.pin(actor, row, v.version).catch(() => null);
+      return proof?.current() ? { version: this.versionOf(row, v.version, proof.privateSkill), current: proof.current } : null;
+    }));
+    const found = visible.filter(v => v !== null);
+    return { data: found.map(v => v.version), current: () => access() && found.every(v => v.current()) };
   }
 
   async change(actor: RequestActor, ws: string, id: string, command: Command, caller: Current) {
@@ -158,7 +189,7 @@ export class AgentTasks {
     const data: TaskRun[] = [];
     for (const [index, r] of row.task!.runs.entries()) {
       const o = row.occurrences[index]!;
-      if (!pins.has(o.version)) pins.set(o.version, await this.pin(actor, row, o.version).catch(() => () => false));
+      if (!pins.has(o.version)) pins.set(o.version, await this.pin(actor, row, o.version).then(proof => proof.current).catch(() => () => false));
       const pin = pins.get(o.version)!;
       if (!pin()) continue;
       const base = { ...r, taskId: id, workspaceId: ws, organisationId: t.organisationId, generation: t.generation,

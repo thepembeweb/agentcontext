@@ -19,6 +19,7 @@ interface RequestOptions {
   taskId?: string;
   notificationId?: string;
   conversationId?: string;
+  operationId?: string;
   id?: string;
   policyId?: string;
   agentId?: string;
@@ -130,7 +131,7 @@ for (const mode of ["mock", "simulated"] as const) {
         const server = setupServer(...createMockHandlers(clock));
         server.listen({ onUnhandledRequest: "error" });
         send = async (operation, options = {}) => {
-          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")).replace(":taskId",encodeURIComponent(options.taskId ?? "missing")).replace(":notificationId", encodeURIComponent(options.notificationId ?? "missing")).replace(":conversationId", encodeURIComponent(options.conversationId ?? "missing"))}`, {
+          const response = await fetch(`http://agentcontext.test${url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")).replace(":taskId",encodeURIComponent(options.taskId ?? "missing")).replace(":notificationId", encodeURIComponent(options.notificationId ?? "missing")).replace(":conversationId", encodeURIComponent(options.conversationId ?? "missing")).replace(":operationId", encodeURIComponent(options.operationId ?? "missing"))}`, {
             method: apiContract[operation].method,
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
@@ -152,7 +153,7 @@ for (const mode of ["mock", "simulated"] as const) {
         send = async (operation, options = {}) => {
           const response = await app.inject({
             method: apiContract[operation].method,
-            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")).replace(":taskId",encodeURIComponent(options.taskId ?? "missing")).replace(":notificationId", encodeURIComponent(options.notificationId ?? "missing")).replace(":conversationId", encodeURIComponent(options.conversationId ?? "missing")),
+            url: url(operation, options.id, options.agentId, options.memberId, options.grantId, options.query, options.collectionId, options.documentId, options.noteId, options.connectorId, options.sourceId, options.jobId, options.sessionId, options.reviewId, options.publicationId, options.revisionId, options.chunkId, options.datasetId, options.executionId, options.policyId).replace(":planId",encodeURIComponent(options.planId ?? "missing")).replace(":templateId",encodeURIComponent(options.templateId ?? "knowledge-assistant")).replace(":artifactId", encodeURIComponent(options.artifactId ?? "artifact-" + "0".repeat(64))).replace(":version", encodeURIComponent(options.version ?? "1")).replace(":triggerId",encodeURIComponent(options.triggerId ?? "missing")).replace(":approvalId",encodeURIComponent(options.approvalId ?? "missing")).replace(":taskId",encodeURIComponent(options.taskId ?? "missing")).replace(":notificationId", encodeURIComponent(options.notificationId ?? "missing")).replace(":conversationId", encodeURIComponent(options.conversationId ?? "missing")).replace(":operationId", encodeURIComponent(options.operationId ?? "missing")),
             headers: {
               ...(options.principal ? { "x-demo-principal": options.principal } : {}),
               cookie: options.cookie ?? "agentcontext_session=invalid",
@@ -757,6 +758,11 @@ for (const mode of ["mock", "simulated"] as const) {
         requestedBudgets: { maxSteps: 20, maxToolInvocations: 5, maxDurationMs: 15_000, maxRetries: 0 } };
       const reviewed = { generation: f.generation, configuration };
       const confirmed = { ...reviewed, confirmed: true, activate: false, operationId: "checkout-task" };
+      const recovery = { ...f.route, operationId: confirmed.operationId };
+      expect(await check("recoverTaskCreation", 200, recovery)).toEqual({ data: null });
+      const choices = apiContract.getTaskOptions.responses[200].parse(await check("getTaskOptions", 200, f.route)).data;
+      expect(choices.choices).toEqual(expect.arrayContaining([expect.objectContaining({ agentProfileId: f.input.agentProfileId,
+        region: "eu-west-1", connectorId: "connector-northstar-aws" })]));
       const review = apiContract.reviewTask.responses[200].parse(await check("reviewTask", 200, { ...f.route, body: JSON.stringify(reviewed) })).data;
       expect(review.executionInput).toEqual({ agentProfileId: f.input.agentProfileId,
         investigation: { ...configuration.trigger.investigation, taskInstructions: configuration.instructions } });
@@ -766,6 +772,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const made = apiContract.createTask.responses[201].parse(await check("createTask", 201, create)).data;
       expect(made.task.status).toBe("draft");
       expect(await check("createTask", 201, create)).toEqual({ data: made });
+      expect(await check("recoverTaskCreation", 200, recovery)).toEqual({ data: made });
+      expect(await check("recoverTaskCreation", 200, { ...await f.login("olivia"), operationId: confirmed.operationId })).toEqual({ data: null });
       await check("createTask", 409, { ...f.route, body: JSON.stringify({ ...confirmed, activate: true }) });
       expect(await check("listTasks", 200, f.route)).toMatchObject({ data: [{ id: made.task.id }] });
       const route = { ...f.route, taskId: made.task.id };
@@ -778,6 +786,10 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listTaskVersions", 200, route);
       await check("changeTaskLifecycle", 200, { ...route, body: JSON.stringify({ ...pre(draft), action: "resume" }) });
       const active = await read();
+      const replayed = await check("createTask", 201, create);
+      expect(replayed).toMatchObject({ data: { task: { id: made.task.id, triggerId: made.task.triggerId, status: "active" }, versionId: made.versionId } });
+      expect(await check("recoverTaskCreation", 200, recovery)).toEqual(replayed);
+      await check("createTask", 409, { ...f.route, body: JSON.stringify({ ...confirmed, activate: true }) });
       const event = { ...route, body: JSON.stringify({ ...pre(active), triggerId: active.triggerId, triggerVersion: 2, eventId: "checkout-updated" }) };
       await check("simulateTriggerWebhook", 404, { ...route, triggerId: active.triggerId, body: JSON.stringify({
         generation: active.generation, triggerId: active.triggerId, version: 2, eventId: "bypass" }) });
@@ -1007,7 +1019,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "captureArtifact", "listArtifacts", "inspectArtifact", "listArtifactVersions", "readArtifactVersion", "exportArtifactVersion", "archiveArtifact",
         "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
-        "listTasks", "reviewTask", "createTask", "getTask", "listTaskVersions", "versionTask", "changeTaskLifecycle", "runTaskNow", "listTaskRuns", "simulateTaskWebhook",
+        "getTaskOptions", "recoverTaskCreation", "listTasks", "reviewTask", "createTask", "getTask", "listTaskVersions", "versionTask", "changeTaskLifecycle", "runTaskNow", "listTaskRuns", "simulateTaskWebhook",
         "listTaskNotifications", "getTaskNotification", "markTaskNotificationRead", "createNotificationConversation", "listConversationNotifications", "deleteNotificationConversation",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
@@ -3179,7 +3191,7 @@ for (const mode of ["mock", "simulated"] as const) {
       const viewer = await login("jordan@example.test");
       const inventory = await check("listDemoScenarios", 200, admin) as { data: { current: string; scenarios: { id: string }[] } };
       expect(inventory.data.current).toBe("healthy");
-      expect(inventory.data.scenarios).toHaveLength(15);
+      expect(inventory.data.scenarios).toHaveLength(16);
       expect(inventory.data.scenarios.map(s => s.id)).toContain("jira-follow-up");
       expect(inventory.data.scenarios.map(s => s.id)).toContain("lambda-investigation");
       await check("listDemoScenarios", 401);

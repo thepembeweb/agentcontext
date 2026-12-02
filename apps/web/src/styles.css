@@ -100,6 +100,13 @@ td select { padding: 6px; }
 .auth-card .stack { margin-top: 20px; }
 dialog { width: min(560px, calc(100vw - 32px)); border: 1px solid #dce4ef; border-radius: 12px; box-shadow: 0 20px 65px #0f172a40; padding: 24px; color: #17233b; }
 dialog::backdrop { background: #0f172a99; }
+.task-details { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr); gap: 8px 16px; margin: 0; }
+.task-details dt { font-weight: 600; }
+.task-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 480px) {
+  .task-details { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .task-details dd { margin-bottom: 8px; }
+}
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
 .temporary-password { display: block; overflow-wrap: anywhere; background: #f1f5fa; padding: 14px; border-radius: 7px; }
 .details div { display: grid; grid-template-columns: 110px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid #edf1f6; overflow-wrap: anywhere; }

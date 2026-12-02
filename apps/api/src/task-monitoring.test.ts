@@ -10,8 +10,9 @@ const question = "What is the checkout Lambda duration?";
 const pre = (task: AgentTask) => ({ generation: task.generation, expectedRevision: task.revision, expectedVersionId: task.currentVersionId });
 const quietHours = { timeZone: "Africa/Johannesburg", start: "22:00", end: "02:30" };
 
-async function fixture(options: { collection?: boolean; report?: boolean; fixed?: boolean; personal?: boolean; question?: string } = {}) {
+async function fixture(options: { collection?: boolean; report?: boolean; fixed?: boolean; personal?: boolean; question?: string; advanceBeforeConsent?: number } = {}) {
   const platform = await triggerPlatform(undefined, options.fixed ? "connector-outage" : "lambda-investigation");
+  if (options.advanceBeforeConsent) platform.runtime.state.clock.advance(options.advanceBeforeConsent);
   const text = options.question ?? (options.report ? "What is the configuration of checkout?" : question);
   const f = await setupTriggerAuthority(undefined, options.personal, text, platform);
   const { s, principal } = f;
@@ -118,6 +119,55 @@ it("rejects incompatible stop, report, webhook and objective combinations at rev
   }
   expect(f.s.triggerRepository.all()).toEqual([]);
   expect(await f.rows()).toEqual([]);
+});
+
+it("settles one weekday monitoring occurrence and skips the weekend", async () => {
+  const hour = 3_600_000;
+  const f = await fixture({ fixed: true, advanceBeforeConsent: 23 * hour });
+  const configuration = AgentTaskConfigurationDto.parse({ ...f.config,
+    trigger: { ...f.config.trigger, schedule: { kind: "calendar", weekday: "weekdays", timeZone: "Africa/Johannesburg", localTime: "13:15" } } });
+  const { data: review } = await f.s.tasks.review(f.principal, workspace, { generation: f.s.simulationGeneration, configuration }, current);
+  expect(review).toMatchObject({ nextRunAt: "2026-01-16T11:15:00.000Z",
+    monitoring: { metrics: ["lambda.duration.p95"], destination: "conversation" },
+    privateSkill: null, scope: { connectorId: f.connectorId, region: "eu-west-1" },
+    executionInput: { investigation: { question, taskInstructions: configuration.instructions } } });
+  const task = await f.create(configuration);
+  await f.run();
+  expect(await f.history(task)).toMatchObject([{ dueAt: review.nextRunAt, status: "succeeded", conditionVerdict: "match" }]);
+  expect(await f.visibleMessages()).toHaveLength(1);
+  const [n] = f.row(task).task!.monitoring!.intents;
+  expect(f.row(task).definition.nextDue).toBe("2026-01-19T11:15:00.000Z");
+  for (const day of ["2026-01-17", "2026-01-18"]) {
+    f.advance(24 * hour);
+    expect(f.s.clock.now().toISOString()).toBe(day + "T11:15:00.000Z");
+    await f.s.triggers.tick();
+    expect(f.row(task).definition).toMatchObject({ status: "active", nextDue: "2026-01-19T11:15:00.000Z" });
+  }
+  expect(f.row(task).task!.runs).toHaveLength(1);
+  expect(await notificationEffects(f, task, n!.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 1,
+    attempts: 1, successes: 1, denials: 0 });
+});
+
+it("rejects conditional confirmation and replacement when consent is revoked after review", async () => {
+  const f = await fixture(), { s, principal } = f;
+  const task = await f.create();
+  await s.tasks.change(principal, workspace, task.id, { ...pre(task), action: "pause" }, current);
+  const paused = (await s.tasks.inspect(principal, workspace, task.id, current)).data;
+  const configuration = { ...f.config, instructions: "Record the observed Lambda duration and the evidence gap." };
+  const { data } = await s.tasks.review(principal, workspace, { generation: task.generation, configuration }, current);
+  expect(data).toMatchObject({ monitoring: { destination: "conversation" },
+    executionInput: { investigation: { taskInstructions: configuration.instructions } } });
+  await f.revoke();
+  await expect(f.create(configuration, "revoked-confirmation")).rejects.toThrow();
+  await expect(s.tasks.change(principal, workspace, task.id,
+    { ...pre(paused), action: "version", confirmed: true, configuration }, current)).rejects.toThrow();
+  const stored = f.row(task);
+  expect(s.triggerRepository.all()).toHaveLength(1);
+  expect(stored.task!.versions.map(version => version.configuration)).toEqual([f.config]);
+  expect(stored.task!.runs).toEqual([]);
+  expect(stored.task!.monitoring?.intents ?? []).toEqual([]);
+  expect(await f.rows()).toEqual([]);
+  expect(f.messages()).toEqual([]);
 });
 
 it("keeps no-match and indeterminate silent and preserves a matching episode through uncertainty", async () => {

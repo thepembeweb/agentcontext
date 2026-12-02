@@ -106,7 +106,7 @@ M3â€“M5 infrastructure-free. M6 real adapters and controlled integration; M
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
 | [M5.12 Agent Tasks lifecycle](../docs/milestone-5/m5.12-agent-tasks-lifecycle.md) | M5.1,M4.6,M3.3 | Versioned tasks, consent, dispatch, run history, fencing | Idempotent creation and lifecycle, revocation blocks dispatch |
-| M5.13 Conversational task creation | M5.12,M3.13 | Proposal, confirmation, chat card and editor | Confirmed task created once; no fabricated success |
+| [M5.13 Conversational task creation](../docs/milestone-5/m5.13-conversational-task-creation.md) | M5.12,M3.13 | Proposal, confirmation, chat card and editor | Confirmed task created once; no fabricated success |
 | [M5.14 Conditional monitoring and delivery](../docs/milestone-5/m5.14-conditional-monitoring-delivery.md) | M5.12,M5.2 | Verdicts, condition state, outbox, dedup, stop rule, in-app channels | Silent no-match; one notification per match; retry and revocation tests |
 | M5.15 Task management and notification centre | M5.13,M5.14 | Management UI, inbox, history and deep links | Permission-aware lifecycle and delivery journeys |
 

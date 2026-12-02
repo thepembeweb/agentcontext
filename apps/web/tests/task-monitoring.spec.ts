@@ -12,23 +12,30 @@ test("delivers one attributed and protected task notification after virtual time
     await logout(page); await login(page, "olivia");
     await grantCheckout(page, "user-daniel");
     await logout(page); await login(page, "daniel");
-    const { choices, generation } = apiContract.getTriggerOptions.responses[200].parse((await request(page, root + "/triggers/options")).body).data;
-    const { resource: _resource, name: _name, ...binding } = choices.find(choice => choice.agentProfileId === "agent-lambda-investigator")!;
+    const { choices, generation } = apiContract.getTaskOptions.responses[200].parse((await request(page, root + "/tasks/options")).body).data;
+    const { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, connectorId, resource, region } =
+      choices.find(choice => choice.agentProfileId === "agent-lambda-investigator")!;
     const destination = await request(page, root + "/notification-conversations", {});
     const conversationId = apiContract.createNotificationConversation.responses[201].parse(destination.body).data.id;
     const configuration: ReturnType<typeof AgentTaskConfigurationDto.parse> = {
       name: "Checkout duration watch", instructions: "Inspect the selected Lambda duration.",
-      trigger: { ...binding, schedule: { kind: "interval", minutes: 15 }, investigation: { question: "What is the checkout Lambda duration?" } },
+      trigger: { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, schedule: { kind: "interval", minutes: 15 },
+        investigation: { question: "What is the checkout Lambda duration?" } },
       condition: { kind: "threshold", metric: "lambda.duration.p95", operator: "gte", value: 0, unit: "ms" },
       notificationPolicy: { kind: "on_transition", destination: { kind: "conversation", conversationId } }, stopRule: { kind: "after_match" },
       requestedBudgets: { maxSteps: 20, maxToolInvocations: 10, maxDurationMs: 15_000, maxRetries: 0 }
     };
     const review = { generation, configuration };
-    expect(apiContract.reviewTask.responses[200].parse((await request(page, root + "/tasks/review", review)).body).data.monitoring)
-      .toEqual({ metrics: ["lambda.duration.p95"], destination: "conversation" });
+    expect(apiContract.reviewTask.responses[200].parse((await request(page, root + "/tasks/review", review)).body).data).toMatchObject({
+      monitoring: { metrics: ["lambda.duration.p95"], destination: "conversation" }, privateSkill: null,
+      scope: { connectorId, resource, region }, effectiveBudgets: { maxSteps: 12, maxToolInvocations: 8 },
+      executionInput: { agentProfileId, investigation: { ...configuration.trigger.investigation, taskInstructions: configuration.instructions } }
+    });
     const { task } = apiContract.createTask.responses[201].parse((await request(page, root + "/tasks", {
       ...review, operationId: "checkout-duration-watch", confirmed: true, activate: true
     })).body).data;
+    expect(apiContract.recoverTaskCreation.responses[200].parse((await request(page, root + "/tasks/confirmations/checkout-duration-watch")).body).data)
+      .toEqual({ task, versionId: task.currentVersionId });
     const list = async () => apiContract.listTaskNotifications.responses[200].parse((await request(page, root + "/notifications")).body).data;
     expect(await list()).toEqual({ items: [], next: null, unread: 0 });
     await logout(page); await login(page, "olivia");
