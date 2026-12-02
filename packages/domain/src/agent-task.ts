@@ -1,6 +1,7 @@
 import type { CompositionSnapshot, RequestedExecutionLimits } from "./agent-composition";
 import type { ExecutionStatus } from "./execution";
 import { triggerLimits, type TriggerDefinition, type TriggerInput } from "./trigger";
+import type { TaskCondition, TaskEvaluation, TaskNotificationPolicy, TaskStopRule } from "./task-monitoring";
 
 export const taskStatuses = ["draft", "active", "paused", "blocked", "completed", "cancelled"] as const;
 export type TaskStatus = typeof taskStatuses[number];
@@ -31,9 +32,9 @@ export interface AgentTaskConfiguration {
   name: string;
   instructions: string;
   trigger: TaskTriggerInput;
-  condition: { kind: "unconditional" };
-  notificationPolicy: { kind: "none" };
-  stopRule: { kind: "schedule" };
+  condition: TaskCondition;
+  notificationPolicy: TaskNotificationPolicy;
+  stopRule: TaskStopRule;
   requestedBudgets: RequestedExecutionLimits;
 }
 export interface AgentTask {
@@ -84,5 +85,6 @@ export interface TaskRun extends TaskRunReservation {
   startedAt: string | null;
   completedAt: string | null;
   reason: TriggerDefinition["reason"];
-  conditionVerdict: null;
+  conditionVerdict: TaskEvaluation["verdict"] | null;
+  conditionEvaluation?: TaskEvaluation;
 }

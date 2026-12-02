@@ -63,6 +63,28 @@ function metricValue(rows: readonly Minute[], { metric, statistic }: LambdaMetri
   }
 }
 
+/** Shared synthetic data for the simulated provider and explicitly labelled browser replay. */
+export function syntheticLambdaMetrics(resource: LambdaResource, name: FunctionName, query: LambdaMetricQuery) {
+  const start = Date.parse(query.window.start), end = Date.parse(query.window.end);
+  const span = query.periodSeconds * 1000, whole: Minute[] = [];
+  const datapoints = [];
+  for (let period = start; period < end; period += span) {
+    const rows = [];
+    for (let time = period; time < period + span; time += lambdaMinuteMs) {
+      const item = minute(resource, name, time / lambdaMinuteMs);
+      if (item) rows.push(item);
+    }
+    whole.push(...rows);
+    datapoints.push({ start: new Date(period).toISOString(), value: metricValue(rows, query), observedMinutes: rows.length });
+  }
+  const expectedMinutes = (end - start) / lambdaMinuteMs;
+  const invocations = whole.reduce((total, row) => total + row.durations.length, 0);
+  const errors = whole.reduce((total, row) => total + row.errors, 0);
+  const complete = whole.length === expectedMinutes;
+  return { datapoints, summary: { expectedMinutes, observedMinutes: whole.length, value: metricValue(whole, query),
+    complete, invocations, errors, errorRate: complete && invocations > 0 ? errors / invocations : null } };
+}
+
 export class SyntheticLambdaData implements LambdaDataProvider {
   async configuration(context: LambdaReadContext) {
     const name = check(context, "lambda:configuration"), config = configurations[name];
@@ -79,25 +101,7 @@ export class SyntheticLambdaData implements LambdaDataProvider {
   }
 
   async metrics(context: LambdaReadContext, query: LambdaMetricQuery) {
-    const name = check(context, "cloudwatch:metrics");
-    const start = Date.parse(query.window.start), end = Date.parse(query.window.end);
-    const span = query.periodSeconds * 1000, whole: Minute[] = [];
-    const datapoints = [];
-    for (let period = start; period < end; period += span) {
-      const rows = [];
-      for (let time = period; time < period + span; time += lambdaMinuteMs) {
-        const item = minute(context.resource, name, time / lambdaMinuteMs);
-        if (item) rows.push(item);
-      }
-      whole.push(...rows);
-      datapoints.push({ start: new Date(period).toISOString(), value: metricValue(rows, query), observedMinutes: rows.length });
-    }
-    const expectedMinutes = (end - start) / lambdaMinuteMs;
-    const invocations = whole.reduce((total, row) => total + row.durations.length, 0);
-    const errors = whole.reduce((total, row) => total + row.errors, 0);
-    const complete = whole.length === expectedMinutes;
-    return { datapoints, summary: { expectedMinutes, observedMinutes: whole.length, value: metricValue(whole, query),
-      complete, invocations, errors, errorRate: complete && invocations > 0 ? errors / invocations : null } };
+    return syntheticLambdaMetrics(context.resource, check(context, "cloudwatch:metrics"), query);
   }
 
   async logs(context: LambdaReadContext, query: LambdaLogQuery) {

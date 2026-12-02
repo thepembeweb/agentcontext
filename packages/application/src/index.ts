@@ -5,6 +5,8 @@ import type { RequestActor } from "./workspaces";
 
 export * from "./triggers";
 export * from "./agent-tasks";
+export * from "./task-monitoring";
+export * from "./task-notifications";
 export * from "./scouts";
 export * from "./artifacts";
 export * from "./trigger-authority";

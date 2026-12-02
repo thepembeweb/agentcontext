@@ -23,6 +23,8 @@ M5.12 Task domain/lifecycle (M5.1, M4.6, M3.3): versioned tasks, consent, schedu
 
 M5.12 implements unconditional read-only Lambda Insights tasks through the existing trigger scheduler, including authenticated demo webhooks and manual dispatch. Task runs expose the actual execution state with a null condition verdict. Task instructions, execution input and composition are pinned to an immutable version. Expanded or replacement scope requires review and current background consent. The [M5.12 implementation handoff](../docs/milestone-5/m5.12-agent-tasks-lifecycle.md) documents the activation boundary, API, limits, recovery and deferred condition and delivery capabilities.
 
+The [M5.14 implementation handoff](../docs/milestone-5/m5.14-conditional-monitoring-delivery.md) defines the supported Lambda conditions, protected notification APIs, private conversation destination and offline outbox recovery.
+
 For these tasks, `configuration.instructions` is the user-authored investigation procedure. The investigation question supplies the subject, relative window and target hints to the existing Lambda graph. Review returns the exact admission input with the pinned agent profile ID and `investigation: { question, taskInstructions }`. The question comes from the reviewed trigger, and `taskInstructions` comes from the same immutable task version. Both appear as user messages in this order after the pinned system context. Confirmation validates the original reviewed configuration, the effective input and current authority. Procedure changes require a confirmed replacement version and explicit resume. M5.13 uses the review response to present the effective input before confirmation.
 
 ## Acceptance

@@ -3,7 +3,7 @@ import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import { ToolInvocationIdDto, ToolAttemptIdDto } from "./execution-recovery";
 import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
-  safeContent, reportFormats, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
+  safeContent, reportFormats, taskConditionTransitions, taskStatuses, taskVerdicts, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
   Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
@@ -125,6 +125,9 @@ const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metada
   skillId: auditId, skillVersion: auditRevision, selectionRevision: auditRevision,
   templateId: auditId, templateVersion: auditRevision, profileVersionId: auditId, profileVersion: auditRevision,
   datasetId: auditId, datasetVersion: auditRevision, executionStatus: z.enum(ExecutionStatuses), correlationId: auditId, approvalRevision: auditRevision, requesterId: auditId,
+  notificationId: auditId, conditionVerdict: z.enum(taskVerdicts), conditionTransition: z.enum(taskConditionTransitions), conditionEpisodeId: auditId,
+  taskRunId: auditId, triggerId: auditId, occurrenceId: auditId, executionId: auditId,
+  taskRevision: auditRevision, taskGeneration: auditRevision, taskStatus: z.enum(taskStatuses),
   policyStage, policyReason: z.enum(toolPolicyReasons), policyEvaluatedAt: auditCount, operationKey: ToolInvocationIdDto, approvalId: auditId,
   effectId: z.string().regex(/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u), invocationId: ToolInvocationIdDto, attemptId: ToolAttemptIdDto,
   toolVersion: auditRevision, policyEpoch: auditCount, policyRevision: auditRevision, policyId: auditId, policyEffect: z.enum(toolPolicyEffects), toolId: auditId,

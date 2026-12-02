@@ -5,8 +5,8 @@ import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contrac
 export { demoTransportContext } from "./transport-context";
 export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
-import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
-import { observedClock, InMemoryScouts, InMemoryTriggers } from "@agentcontext/adapters-mock";
+import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TaskMonitoring, TaskNotifications, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
+import { observedClock, InMemoryScouts, InMemoryTaskNotifications, InMemoryTriggers } from "@agentcontext/adapters-mock";
 import { AgentTaskConfigurationDto, maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
 import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
@@ -17,6 +17,7 @@ import { serializeReport } from "./report-export";
 import { isScoutInvestigation, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
+import { taskMonitoringEvidence } from "./task-monitoring-evidence";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
 import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
 import { projectEvaluationTask } from "./agent-evaluation";
@@ -778,7 +779,15 @@ async function buildState(
     grants: identity.grants, audit: identity.audit, organisations: identity.organisations, transactions: identity, auditService: audit
   });
   const reconciler = new ApprovalReconciler(executionRepository, executionQueue, approvals, options.clock, generationCurrent, audit);
+  const notificationRepository = new InMemoryTaskNotifications((event, apply) => identity.commitTrigger(event, apply));
+  const notifications = new TaskNotifications({ repo: notificationRepository, tasks: triggerRepository, auth: triggerAuthority,
+    executions: executionService, audit, generation: simulationGeneration, current: generationCurrent,
+    now: () => awsRepository.clock.now().getTime(), elapsed: () => host.clock.now().getTime(),
+    nextId: () => ids.next("notification-conversation") + "-g" + simulationGeneration, wake: () => { if (!initialising) pump.wake(); } });
+  const monitoring = new TaskMonitoring(executionService, triggerAuthority, (raw, execution, pin) =>
+    taskMonitoringEvidence(raw, execution, pin, protectedResults.consumed(execution), !options.executionHandler && !options.executionHandlerFactory));
   const triggers: TriggerService = new TriggerService({ repo: triggerRepository,
+    monitoring, destinationGuard: (actor, ws, config) => notifications.configurationGuard(actor, ws, config),
     dueReports: (id, version, now, owned) => scouts.dueReports(id, version, now, owned),
     scoutVersion: (id, triggerVersion) => {
       const row = scoutRepository.get("scout-" + id), v = row?.versions.at(-1);
@@ -788,7 +797,7 @@ async function buildState(
     current: generationCurrent, wake: () => { if (!initialising) pump.wake(); }, observeDispatch: (e, auditId) => {
       if (e.trigger) recordTrace(traces, e, "committed", { kind: "trigger-dispatch", ...e.trigger, auditId });
     } });
-  const tasks = new AgentTasks({ repo: triggerRepository, triggers, auth: triggerAuthority, executions: executionService,
+  const tasks = new AgentTasks({ repo: triggerRepository, triggers, auth: triggerAuthority, executions: executionService, notifications,
     configuration: AgentTaskConfigurationDto, generation: simulationGeneration, current: generationCurrent, now: () => awsRepository.clock.now().getTime(),
     ...(options.minimumTaskIntervalMinutes !== undefined && { minimumIntervalMinutes: options.minimumTaskIntervalMinutes }) });
   const groupRepository = new InMemoryResourceGroups((event,apply) => identity.commitConnectorGovernance(event,awsRepository.clock,apply));
@@ -844,7 +853,8 @@ async function buildState(
     awsRepository.list(organisation.id).some(r => r.ownership.type === "workspace" ? r.ownership.workspaceId === ws : r.shares.some(s => s.workspaceId === ws)));
   const pump = new ExecutionPump(() => executionQueue.pendingCount(), () => executionWorker.processNext(), () => cancellations.interruptAll(), async () => {
     // Even a failed trigger listing must leave approval maintenance and queued work runnable.
-    const due = [await triggers.tick().catch(() => 1000), await reconciler.tick()].filter((ms): ms is number => ms !== null);
+    const due = [await triggers.tick().catch(() => 1000), await notifications.tick().catch(() => 1000), await reconciler.tick()]
+      .filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   if (scenario === "scout-anomaly") {
@@ -881,13 +891,14 @@ async function buildState(
   initialising = false;
   return {
     controls, clock,
-    resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
+    resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
+    notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
     identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {
-      return { service: executionService, artifacts, triggers, tasks, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
+      return { service: executionService, artifacts, triggers, tasks, notifications, scouts, agentEvaluation, approvals, toolPolicies, management, authentication, wake:()=>pump.wake(), processQueued:()=>pump.tick() };
     },
     simulationGeneration
   };

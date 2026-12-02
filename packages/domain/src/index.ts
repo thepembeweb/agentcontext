@@ -40,3 +40,4 @@ export * from "./artifact";
 export * from "./lambda-scout";
 export * from "./scout-reports";
 export * from "./agent-task";
+export * from "./task-monitoring";
