@@ -8,11 +8,12 @@ import { current, setupTriggerAuthority, triggerPlatform } from "./trigger-test-
 const interval = 900_000;
 const question = "What is the checkout Lambda duration?";
 const pre = (task: AgentTask) => ({ generation: task.generation, expectedRevision: task.revision, expectedVersionId: task.currentVersionId });
+const quietHours = { timeZone: "Africa/Johannesburg", start: "22:00", end: "02:30" };
 
-async function fixture(options: { collection?: boolean; report?: boolean; fixed?: boolean; question?: string } = {}) {
+async function fixture(options: { collection?: boolean; report?: boolean; fixed?: boolean; personal?: boolean; question?: string } = {}) {
   const platform = await triggerPlatform(undefined, options.fixed ? "connector-outage" : "lambda-investigation");
   const text = options.question ?? (options.report ? "What is the configuration of checkout?" : question);
-  const f = await setupTriggerAuthority(undefined, false, text, platform);
+  const f = await setupTriggerAuthority(undefined, options.personal, text, platform);
   const { s, principal } = f;
   if (options.fixed) s.controls.change({ operation: "clear-all", expectedGeneration: s.simulationGeneration, expectedRevision: s.controls.controlRevision });
   const conversation = options.collection ? null : (await s.notifications.createConversation(principal, workspace, current)).data;
@@ -42,8 +43,25 @@ async function fixture(options: { collection?: boolean; report?: boolean; fixed?
   const history = async (task: AgentTask) => (await s.tasks.runs(principal, workspace, task.id, current)).data.map(r => TaskRunDto.parse(r));
   const notices = async () => (await s.notifications.list(principal, workspace, {}, current)).data;
   const messages = () => s.notificationRepository.messages(conversation!.id);
+  const visibleMessages = async () => (await s.notifications.conversationMessages(principal, workspace, conversation!.id, undefined, current)).data.items;
+  const createQuiet = () => create({ notificationPolicy: { kind: "first_match", destination: { kind: "conversation", conversationId: conversation!.id }, quietHours } });
   const audit = () => s.identity.audit.listByOrganisation(principal.organisationId);
-  return { ...f, config, create, advance, run, row, history, notices, messages, audit, conversation, metrics, sample: (next: number | null) => { value = next; } };
+  const deny = (resourceType: "agent" | "tool", resourceId: string, action: "agent:execute" | "tool:read", subjectId = principal.principalId) =>
+    s.resourceGrants.add(principal, workspace, { resourceType, resourceId, subjectType: "user", subjectId,
+      actions: [action], effect: "deny", expiresAt: null });
+  return { ...f, config, create, createQuiet, advance, run, row, history, notices, messages, visibleMessages, audit, deny, conversation, metrics,
+    sample: (next: number | null) => { value = next; } };
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function notificationEffects(f: Fixture, task: AgentTask, id: string) {
+  const repo = f.s.notificationRepository, progress = repo.get(id);
+  const events = (await f.audit()).filter(event => event.metadata.notificationId === id);
+  return { intents: f.row(task).task!.monitoring!.intents.length, progress: Number(!!progress),
+    staged: Number(!!repo.stagedMessage(f.conversation!.id, id)), committed: f.messages().length,
+    attempts: progress?.delivery.attempts ?? 0, successes: events.filter(e => e.action === "notification:deliver").length,
+    denials: events.filter(e => e.action === "notification:deny").length };
 }
 
 it("atomically settles one native threshold match with one intent, delivery, attributed message and audit trail", async () => {
@@ -80,6 +98,10 @@ it("atomically settles one native threshold match with one intent, delivery, att
   await f.revoke();
   expect((await f.notices()).items).toEqual([]);
   await expect(f.s.notifications.read(f.principal, workspace, notice.id, current)).rejects.toThrow();
+  expect(await f.visibleMessages()).toEqual([]);
+  expect(f.s.notificationRepository.get(notice.id)?.delivery.status).toBe("delivered");
+  expect(await notificationEffects(f, task, notice.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 1,
+    attempts: 1, successes: 1, denials: 0 });
 });
 
 it("rejects incompatible stop, report, webhook and objective combinations at review and confirmation", async () => {
@@ -269,35 +291,179 @@ it("recovers a conversation insert when the outbox acknowledgement cannot commit
   });
   await f.s.notifications.tick();
   expect(repo.get(id)?.delivery.status).toBe("delivering");
-  expect(f.messages()).toHaveLength(1);
+  const staged = repo.stagedMessage(f.conversation!.id, id)!;
+  expect(staged.id).toBe("message-" + id);
+  expect(await f.visibleMessages()).toEqual([]);
+  expect(await notificationEffects(f, task, id)).toEqual({ intents: 1, progress: 1, staged: 1, committed: 0,
+    attempts: 1, successes: 0, denials: 0 });
   await Promise.all([f.s.notifications.tick(), f.s.notifications.tick()]);
-  expect(repo.get(id)?.delivery).toMatchObject({ status: "delivered", attempts: 1, reference: f.messages()[0]!.id });
-  expect(f.messages()).toHaveLength(1);
-  expect((await f.audit()).filter(a => a.action === "notification:deliver")).toHaveLength(1);
+  expect(repo.get(id)?.delivery).toMatchObject({ status: "delivered", attempts: 1, reference: staged.id });
+  expect((await f.visibleMessages()).map(message => message.id)).toEqual([staged.id]);
+  expect(await notificationEffects(f, task, id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 1,
+    attempts: 1, successes: 1, denials: 0 });
 });
 
-it.each(["deliver", "delete", "revoke"] as const)("defers into quiet hours and handles %s at the boundary", async (action) => {
+it.each(["consent", "cancel", "destination", "agent"] as const)("clears a staged insertion when recovery encounters lost %s authority", async action => {
+  const f = await fixture(), task = await f.create();
+  await f.run(true);
+  const repo = f.s.notificationRepository, commit = repo.commit.bind(repo);
+  const id = f.row(task).task!.monitoring!.intents[0]!.id;
+  vi.spyOn(repo, "commit").mockImplementation((...args) => args[2].action === "notification:deliver" ?
+    Promise.reject(new Error("Acknowledgement failed")) : commit(...args));
+  await f.s.notifications.tick();
+  expect(repo.get(id)?.delivery.status).toBe("delivering");
+  expect(repo.stagedMessage(f.conversation!.id, id)).not.toBeNull();
+  expect(await f.visibleMessages()).toEqual([]);
+  let grant: Awaited<ReturnType<Fixture["deny"]>> | undefined;
+  if (action === "consent") await f.revoke();
+  if (action === "destination") await f.s.notifications.deleteConversation(f.principal, workspace, f.conversation!.id, current);
+  if (action === "agent") grant = await f.deny("agent", f.input.agentProfileId, "agent:execute");
+  if (action === "cancel") {
+    const active = (await f.s.tasks.inspect(f.principal, workspace, task.id, current)).data;
+    await f.s.tasks.change(f.principal, workspace, task.id, { ...pre(active), action: "cancel" }, current);
+  }
+  await f.s.notifications.tick();
+  if (grant) await f.s.resourceGrants.remove(f.principal, workspace, grant.id);
+  await Promise.all([f.s.notifications.tick(), f.s.notifications.tick()]);
+  expect(repo.get(id)?.delivery).toMatchObject({ status: "blocked", attempts: 1, reference: null,
+    reason: action === "destination" ? "DESTINATION_UNAVAILABLE" : "AUTHORITY_UNAVAILABLE" });
+  expect(await notificationEffects(f, task, id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 0,
+    attempts: 1, successes: 0, denials: 1 });
+  if (action === "destination") await expect(f.visibleMessages()).rejects.toThrow();
+  else expect(await f.visibleMessages()).toEqual([]);
+  if (grant) expect((await f.notices()).items).toMatchObject([{ id, evidence: [], content: "Notification delivery was blocked." }]);
+});
+
+it("fences a held acknowledgement across scenario reset", async () => {
+  const f = await fixture(), task = await f.create();
+  await f.run(true);
+  const repo = f.s.notificationRepository, commit = repo.commit.bind(repo), entered = latch(), release = latch();
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  vi.spyOn(repo, "commit").mockImplementation(async (...args) => {
+    if (args[2].action === "notification:deliver") { entered.open(); await release.wait; }
+    return commit(...args);
+  });
+  const pending = f.s.notifications.tick();
+  await entered.wait;
+  try {
+    expect(repo.stagedMessage(f.conversation!.id, intent!.id)).not.toBeNull();
+    expect(await f.visibleMessages()).toEqual([]);
+    await f.runtime.load("lambda-investigation");
+  } finally { release.open(); }
+  await pending;
+  const fresh = f.runtime.state;
+  expect(fresh.notificationRepository.get(intent!.id)).toBeNull();
+  expect(fresh.notificationRepository.stagedMessage(f.conversation!.id, intent!.id)).toBeNull();
+  expect(fresh.notificationRepository.messages(f.conversation!.id)).toEqual([]);
+  expect(fresh.triggerRepository.all()).toEqual([]);
+  expect((await f.audit()).filter(e => e.action === "notification:deliver" || e.action === "notification:deny")).toEqual([]);
+});
+
+it("blocks before deferring when consent is revoked after settlement", async () => {
+  const f = await fixture(), task = await f.createQuiet();
+  await f.run(true);
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  await f.revoke();
+  await f.s.notifications.tick();
+  expect(f.s.notificationRepository.get(intent!.id)?.delivery).toMatchObject({ status: "blocked", attempts: 0 });
+  expect((await f.audit()).filter(event => event.action === "notification:defer")).toEqual([]);
+  expect(await notificationEffects(f, task, intent!.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 0,
+    attempts: 0, successes: 0, denials: 1 });
+});
+
+it("fences a deferred intent across an agent permission revoke and restore between ticks", async () => {
+  const f = await fixture(), task = await f.createQuiet();
+  await f.run();
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  const grant = await f.deny("agent", intent!.agentProfileId, "agent:execute");
+  await f.s.resourceGrants.remove(f.principal, workspace, grant.id);
+  expect((await f.notices()).items).toEqual([]);
+  f.advance(interval);
+  await f.s.notifications.tick();
+  expect(f.s.notificationRepository.get(intent!.id)?.delivery).toMatchObject({ status: "blocked", attempts: 0 });
+  expect(f.messages()).toEqual([]);
+});
+
+it.each(["deliver", "delete", "revoke", "evidence", "unrelated", "profile publication"] as const)("defers into quiet hours and handles %s", async action => {
   const f = await fixture();
-  const policy = { kind: "first_match", destination: { kind: "conversation", conversationId: f.conversation!.id },
-    quietHours: { timeZone: "Africa/Johannesburg", start: "22:00", end: "02:30" } } as const;
-  await f.create({ notificationPolicy: policy }); await f.run();
+  const task = await f.createQuiet(); await f.run();
   const n = (await f.notices()).items[0]!;
   expect(n.delivery).toMatchObject({ status: "deferred", attempts: 0, nextAttemptAt: "2026-01-01T00:30:00.000Z" });
   expect(f.messages()).toEqual([]);
   if (action === "delete") await f.s.notifications.deleteConversation(f.principal, workspace, f.conversation!.id, current);
   if (action === "revoke") await f.revoke();
+  if (action === "evidence") {
+    const grant = await f.deny("tool", "lambda-metrics", "tool:read");
+    await f.s.resourceGrants.remove(f.principal, workspace, grant.id);
+  }
+  if (action === "unrelated") await f.deny("agent", f.input.agentProfileId, "agent:execute", f.issuer.principalId);
+  if (action === "profile publication") {
+    const { v } = f;
+    expect(await f.s.compositionRepository.appendVersion({ ...v, version: v.version + 1, id: v.id + "-next" }, v.id)).toBe("updated");
+  }
   f.advance(interval - 1); await f.s.notifications.tick();
   expect(f.messages()).toEqual([]);
+  const delivers = action === "deliver" || action === "unrelated";
+  expect(f.s.notificationRepository.get(n.id)?.delivery).toMatchObject({ status: delivers ? "deferred" : "blocked", attempts: 0 });
   f.advance(1); await f.s.notifications.tick();
-  if (action === "deliver") {
-    expect(f.messages()).toHaveLength(1);
+  if (delivers) {
+    expect(await f.visibleMessages()).toHaveLength(1);
     expect((await f.notices()).items[0]).toMatchObject({ evidence: n.evidence, delivery: { status: "delivered" } });
+    expect(await notificationEffects(f, task, n.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 1,
+      attempts: 1, successes: 1, denials: 0 });
   } else {
     expect(f.messages()).toEqual([]);
-    expect((await f.notices()).items).toEqual([]);
+    if (action === "evidence") expect((await f.notices()).items).toMatchObject([{ id: n.id, evidence: [] }]);
+    else expect((await f.notices()).items).toEqual([]);
     expect(f.s.notificationRepository.get(n.id)?.delivery).toMatchObject({ status: "blocked", attempts: 0,
       reason: action === "delete" ? "DESTINATION_UNAVAILABLE" : "AUTHORITY_UNAVAILABLE" });
+    expect(await notificationEffects(f, task, n.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 0,
+      attempts: 0, successes: 0, denials: 1 });
   }
+});
+
+it("fences membership removal and reactivation entirely between maintenance passes", async () => {
+  const f = await fixture(), { s, issuer, principal } = f;
+  const other = (await s.identity.memberships.findByWorkspaceAndUser(workspace, issuer.principalId))!;
+  const recipient = (await s.identity.memberships.findByWorkspaceAndUser(workspace, principal.principalId))!;
+  await s.workspaces.changeMemberRole(principal, workspace, other.id, "owner");
+  const task = await f.createQuiet(); await f.run();
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  await s.workspaces.removeMember(issuer, workspace, recipient.id);
+  await expect(f.visibleMessages()).rejects.toThrow();
+  await s.workspaces.addMember(issuer, workspace, "daniel@example.test", "owner");
+  f.advance(interval); await s.notifications.tick();
+  expect(s.notificationRepository.get(intent!.id)?.delivery).toMatchObject({ status: "blocked", attempts: 0 });
+  expect(await f.visibleMessages()).toEqual([]);
+  expect(await notificationEffects(f, task, intent!.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 0,
+    attempts: 0, successes: 0, denials: 1 });
+});
+
+it("blocks a deferred notification when its pinned personal delegation is withdrawn", async () => {
+  const f = await fixture({ personal: true }), task = await f.createQuiet();
+  await f.run();
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  const delegation = f.access.grants.find(g => g.authorisation.kind === "delegation")!;
+  await f.s.connectorGovernance.revoke(f.issuer, workspace, f.connectorId, delegation.id, f.access.revision, current);
+  await f.s.notifications.tick();
+  expect(f.s.notificationRepository.get(intent!.id)?.delivery).toMatchObject({ status: "blocked", attempts: 0 });
+  expect(await notificationEffects(f, task, intent!.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 0,
+    attempts: 0, successes: 0, denials: 1 });
+});
+
+it("recovers an ambiguous insertion on the last allowed attempt", async () => {
+  const f = await fixture(), task = await f.create();
+  await f.run(true);
+  const repo = f.s.notificationRepository, insert = repo.insertMessage.bind(repo);
+  vi.spyOn(repo, "insertMessage").mockRejectedValueOnce(new Error("Insertion failed"))
+    .mockRejectedValueOnce(new Error("Insertion failed")).mockRejectedValueOnce(new Error("Insertion failed"))
+    .mockImplementationOnce(async (...args) => { await insert(...args); throw new Error("Insertion acknowledgement lost"); });
+  const [intent] = f.row(task).task!.monitoring!.intents;
+  for (const delay of [0, 1000, 2000, 4000]) { f.advance(delay); await f.s.notifications.tick(); }
+  expect(repo.get(intent!.id)?.delivery).toMatchObject({ status: "delivered", attempts: 4 });
+  expect(await f.visibleMessages()).toHaveLength(1);
+  expect(await notificationEffects(f, task, intent!.id)).toEqual({ intents: 1, progress: 1, staged: 0, committed: 1,
+    attempts: 4, successes: 1, denials: 0 });
 });
 
 it("exhausts bounded delivery attempts and fences a held insert on scenario replacement", async () => {

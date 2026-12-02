@@ -18,6 +18,7 @@ import { isScoutInvestigation, canonicalJson } from "@agentcontext/domain";
 import { LambdaMonitoringInputDto } from "@agentcontext/contracts/lambda-scout";
 import { lambdaScoutEvidence, scoutFixtureEvidence } from "./scout-evidence";
 import { taskMonitoringEvidence } from "./task-monitoring-evidence";
+import { notificationAuthority } from "./task-notification-authority";
 import { AgentDatasetInputDto, AgentEvalSubmitDto, AgentJudgeReplyDto } from "@agentcontext/contracts";
 import { InMemoryAgentEvaluations, ScriptedAgentJudge } from "@agentcontext/adapters-mock";
 import { projectEvaluationTask } from "./agent-evaluation";
@@ -301,14 +302,19 @@ async function buildState(
     sessionCreation: identity, passwordRotation: identity, hasher: options.hasher, tokens: options.tokens,
     throttle: new InMemoryLoginThrottle(), audit, clock: host.clock, ids
   });
-  const credential = async (ws: string, id: string): Promise<CredentialAuthority | null> => {
+  const awsCredential = (ws: string, id: string): CredentialAuthority | null => {
     const aws = awsRepository.get(id);
-    if (aws) return { connectorId: id, ownership: aws.ownership, provider: "aws", authentication: aws.authentication,
+    if (!aws) return null;
+    const resources = aws.ownership.type === "organisation" ? compositionConnectors.sharedResources(ws, id) : compositionConnectors.connectorResources(id);
+    return { connectorId: id, ownership: aws.ownership, provider: "aws", authentication: aws.authentication,
       ownerId: aws.authentication === "temporary-session" ? aws.createdBy : null, version: aws.configurationRevision,
       active: aws.status === "connected", issuedAt: aws.sessionExpiresAt === null ? Date.parse(aws.createdAt) : aws.sessionExpiresAt - 3600000,
-      expiresAt: aws.sessionExpiresAt, targets: (aws.ownership.type === "organisation" ? await compositionConnectors.listSharedResources(ws, id)
-        : await compositionConnectors.listConnectorResources(id)).flatMap(row => (row.regions ?? []).flatMap(region =>
-          row.capabilities.map(capability => ({ providerResourceId: row.providerResourceId, region, capability })))) };
+      expiresAt: aws.sessionExpiresAt, targets: (resources ?? []).flatMap(row => (row.regions ?? []).flatMap(region =>
+        row.capabilities.map(capability => ({ providerResourceId: row.providerResourceId, region, capability })))) };
+  };
+  const credential = async (ws: string, id: string): Promise<CredentialAuthority | null> => {
+    const aws = awsCredential(ws, id);
+    if (aws) return aws;
     if (jira && id === jiraConnectorId) {
       const scope = jira.connector();
       return { connectorId: id, ownership: scope.connector.ownership, provider: "jira", authentication: "atlassian-integration", ownerId: null,
@@ -783,6 +789,7 @@ async function buildState(
   const notifications = new TaskNotifications({ repo: notificationRepository, tasks: triggerRepository, auth: triggerAuthority,
     executions: executionService, audit, generation: simulationGeneration, current: generationCurrent,
     now: () => awsRepository.clock.now().getTime(), elapsed: () => host.clock.now().getTime(),
+    authorityContinuous: notificationAuthority({ identity, catalog: compositionRepository, directory, credential: awsCredential, policies, clock: awsRepository.clock }),
     nextId: () => ids.next("notification-conversation") + "-g" + simulationGeneration, wake: () => { if (!initialising) pump.wake(); } });
   const monitoring = new TaskMonitoring(executionService, triggerAuthority, (raw, execution, pin) =>
     taskMonitoringEvidence(raw, execution, pin, protectedResults.consumed(execution), !options.executionHandler && !options.executionHandlerFactory));
@@ -857,6 +864,7 @@ async function buildState(
       .filter((ms): ms is number => ms !== null);
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
+  identity.observeAuthorityChanges(() => notifications.authorityChanged());
   if (scenario === "scout-anomaly") {
     const ws = "workspace-platform", profile = "agent-lambda-scout";
     const owner = { principalId: "user-daniel", organisationId: organisation.id, requestId: "seed-monitoring-rule" };

@@ -13,5 +13,7 @@ export interface TaskNotificationRepository {
   createConversation(conversation: NotificationConversation, event: AuditEvent, current: () => boolean): Promise<boolean>;
   deleteConversation(id: string, event: AuditEvent, current: () => boolean): Promise<boolean>;
   messages(id: string): ConversationNotificationMessage[];
+  stagedMessage(conversationId: string, notificationId: string): ConversationNotificationMessage | null;
+  /** Reserve the message identity. The delivered-state commit publishes it. */
   insertMessage(message: ConversationNotificationMessage, current: () => boolean): Promise<string | null>;
 }

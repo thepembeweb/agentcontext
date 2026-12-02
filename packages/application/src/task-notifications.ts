@@ -1,6 +1,7 @@
 import { quietHoursEnd, taskMonitoringLimits, taskVersionId, type AgentTaskConfiguration, type ConversationNotificationMessage, type NotificationDelivery,
   type NotificationIntent, type TaskNotification } from "@agentcontext/domain";
 import type { NotificationProgress, TaskNotificationRepository, TriggerRepository } from "@agentcontext/ports";
+import type { TriggerVersion } from "@agentcontext/domain";
 import type { AuditInput, AuditService } from "./audit";
 import type { ExecutionService } from "./execution-service";
 import type { TriggerAuthority } from "./trigger-authority";
@@ -24,8 +25,28 @@ const pageOf = <T extends { id: string }>(items: T[], after?: string) => {
 export class TaskNotifications {
   private processing = false;
   private lastBatchId: string | undefined;
+  private readonly revoked = new Set<string>();
+  private authorityRevision = 0;
   constructor(private readonly d: { repo: TaskNotificationRepository; tasks: TriggerRepository; auth: TriggerAuthority; executions: ExecutionService;
-    audit: AuditService; generation: number; current: Current; now: () => number; elapsed: () => number; nextId: () => string; wake: () => void }) {}
+    audit: AuditService; generation: number; current: Current; now: () => number; elapsed: () => number; nextId: () => string; wake: () => void;
+    authorityContinuous(intent: NotificationIntent, pin: TriggerVersion): boolean }) {}
+
+  /** Sample scoped authority synchronously after a governance write, before a restoring write can run. */
+  authorityChanged() {
+    if (!this.d.current()) return;
+    this.authorityRevision++;
+    let invalidated = false;
+    for (const intent of this.intents()) {
+      if (final(this.progress(intent).delivery.status) || this.revoked.has(intent.id)) continue;
+      let allowed = false;
+      try { allowed = !this.denial(intent, this.source(intent).pin); } catch { /* Invalid authority fails closed. */ }
+      if (!allowed) {
+        this.revoked.add(intent.id);
+        invalidated = true;
+      }
+    }
+    if (invalidated) this.d.wake();
+  }
 
   private conversation(scope: Scope, id: string) {
     const destination = this.d.repo.conversation(id);
@@ -111,32 +132,45 @@ export class TaskNotifications {
     return { ...progress, delivery };
   }
 
+  private denial(n: NotificationIntent, pin: TriggerVersion): NotificationDelivery["reason"] {
+    if (n.destination.kind === "conversation" && !this.conversation(n, n.destination.conversationId)) return "DESTINATION_UNAVAILABLE";
+    const task = this.d.tasks.task(n.taskId)?.definition;
+    if (this.revoked.has(n.id) || !task || task.status === "cancelled" || task.reason === "AUTHORITY_UNAVAILABLE" ||
+        !this.d.authorityContinuous(n, pin)) return "AUTHORITY_UNAVAILABLE";
+    return null;
+  }
+
   private async deliver(n: NotificationIntent, progress: NotificationProgress) {
     const source = this.source(n), { config } = source;
     const policy = config.notificationPolicy;
     if (policy.kind === "none") throw unavailable();
     const at = this.d.now(), now = iso(at);
-    const deferred = policy.quietHours && quietHoursEnd(policy.quietHours, at);
-    if (deferred && progress.delivery.status !== "delivering") {
-      if (progress.delivery.status !== "deferred" || progress.delivery.nextAttemptAt !== iso(deferred)) {
-        await this.save(n, this.status(progress, "deferred", now, { nextAttemptAt: iso(deferred) }), "notification:defer", this.d.current);
-      }
-      return;
-    }
-
-    const destination = () => n.destination.kind !== "conversation" || this.conversation(n, n.destination.conversationId);
-    const taskCurrent = () => {
-      const row = this.d.tasks.task(n.taskId);
-      return this.d.current() && !!row && row.definition.status !== "cancelled" && row.definition.reason !== "AUTHORITY_UNAVAILABLE";
+    const revision = this.authorityRevision;
+    const blocked = async () => {
+      if (!this.d.current()) return;
+      const reason = this.denial(n, source.pin);
+      // An unrelated write can stale an async proof. Retry against the new state.
+      if (!reason && revision !== this.authorityRevision) return;
+      this.revoked.add(n.id);
+      await this.save(n, this.status(progress, "blocked", now, { reason: reason ?? "AUTHORITY_UNAVAILABLE" }),
+        "notification:deny", this.d.current, { outcome: "denied" });
+      if (final(this.progress(n).delivery.status)) this.revoked.delete(n.id);
     };
-    const blocked = () => this.save(n, this.status(progress, "blocked", now, {
-      reason: destination() ? "AUTHORITY_UNAVAILABLE" : "DESTINATION_UNAVAILABLE"
-    }), "notification:deny", this.d.current, { outcome: "denied" });
-    const guard = await this.authority(n, source, taskCurrent).catch(error => {
+    const current = () => this.d.current() && !this.denial(n, source.pin);
+    if (!current()) { await blocked(); return; }
+    const guard = await this.authority(n, source, current).catch(error => {
       if (!monitoringAccessUnavailable(error)) throw error;
       return () => false;
     });
     if (!guard()) { await blocked(); return; }
+
+    const deferred = policy.quietHours && quietHoursEnd(policy.quietHours, at);
+    if (deferred && progress.delivery.status !== "delivering") {
+      if (progress.delivery.status !== "deferred" || progress.delivery.nextAttemptAt !== iso(deferred)) {
+        await this.save(n, this.status(progress, "deferred", now, { nextAttemptAt: iso(deferred) }), "notification:defer", guard);
+      }
+      return;
+    }
 
     if (progress.delivery.status !== "delivering") {
       const starting = this.status(progress, "delivering", now, { attempts: progress.delivery.attempts + 1, lastAttemptAt: now });
@@ -146,13 +180,14 @@ export class TaskNotifications {
     let reference: string | null;
     try {
       if (!guard()) { await blocked(); return; }
-      reference = n.destination.kind === "collection" ? n.id : await this.d.repo.insertMessage({ id: "message-" + n.id,
-        kind: "task_notification", conversationId: n.destination.conversationId, notificationId: n.id, createdAt: now }, guard);
+      reference = n.destination.kind === "collection" ? n.id : this.d.repo.stagedMessage(n.destination.conversationId, n.id)?.id ??
+        await this.d.repo.insertMessage({ id: "message-" + n.id, kind: "task_notification", conversationId: n.destination.conversationId,
+          notificationId: n.id, createdAt: now }, guard);
     } catch {
       if (!guard()) { await blocked(); return; }
       const exhausted = progress.delivery.attempts >= taskMonitoringLimits.attempts;
       // A recoverable insert may already exist. The adapter can return its stable receipt even on the last attempt.
-      const inserted = n.destination.kind === "conversation" && this.d.repo.messages(n.destination.conversationId).find(m => m.notificationId === n.id);
+      const inserted = n.destination.kind === "conversation" && this.d.repo.stagedMessage(n.destination.conversationId, n.id);
       if (inserted) reference = inserted.id;
       else {
         const delay = Math.min(taskMonitoringLimits.maxRetryMs, taskMonitoringLimits.retryMs * 2 ** (progress.delivery.attempts - 1));
@@ -176,10 +211,10 @@ export class TaskNotifications {
       for (let offset = 0; offset < intents.length && this.d.current(); offset++) {
         const n = intents[(start + offset) % intents.length]!;
         const progress = this.progress(n);
-        if (final(progress.delivery.status)) continue;
+        if (final(progress.delivery.status)) { this.revoked.delete(n.id); continue; }
         const remaining = progress.delivery.status === "deferred" && progress.delivery.nextAttemptAt ? Date.parse(progress.delivery.nextAttemptAt) - this.d.now() :
           progress.delivery.status === "retry_scheduled" ? (progress.retryAfterElapsed ?? 0) - this.d.elapsed() : 0;
-        if (remaining > 0) { next = Math.min(next, remaining); continue; }
+        if (remaining > 0 && !this.denial(n, this.source(n).pin)) { next = Math.min(next, remaining); continue; }
         if (processed >= taskMonitoringLimits.batch) { next = Math.min(next, 25); break; }
         processed++;
         this.lastBatchId = n.id;
@@ -194,10 +229,16 @@ export class TaskNotifications {
   }
 
   private async visible(n: NotificationIntent, access: Current) {
-    const current = await this.authority(n, this.source(n), access);
+    const source = this.source(n);
+    const progress = this.progress(n);
+    const disclose = () => access() && this.progress(n).revision === progress.revision && !this.revoked.has(n.id) &&
+      (final(progress.delivery.status) || !this.denial(n, source.pin));
+    if (!disclose()) throw unavailable();
+    const current = await this.authority(n, source, disclose);
     if (!current()) throw unavailable();
-    const { delivery, readAt } = this.progress(n);
-    const data: TaskNotification = { ...n, delivery, readAt };
+    const { delivery, readAt } = progress;
+    const data: TaskNotification = { ...n, delivery, readAt,
+      ...(delivery.status === "blocked" && { content: "Notification delivery was blocked.", evidence: [] }) };
     return { data, current };
   }
 

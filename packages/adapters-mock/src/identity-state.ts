@@ -7,6 +7,7 @@ export class IdentityState {
   private writeTail: Promise<void> = Promise.resolve();
   durable: { repository: DurableIdentityRepository; snapshot: DurableIdentityState } | null = null;
   accessRevision = 0;
+  observeAuthorityChange: () => void = () => {};
   readonly accounts = new Map<string, AccountRecord>();
   readonly emails = new Map<string, string>();
   readonly sessions = new Map<string, Session>();
@@ -42,7 +43,11 @@ export class IdentityState {
     let release!: () => void;
     this.writeTail = new Promise<void>((resolve) => { release = resolve; });
     await previous;
-    try { return await operation(); } finally { release(); }
+    const revision = this.accessRevision;
+    try { return await operation(); } finally {
+      try { if (revision !== this.accessRevision) this.observeAuthorityChange(); }
+      finally { release(); }
+    }
   }
 
   async persistAccount(account: AccountRecord, ownershipEvent?: AuditEvent): Promise<AuditEvent | undefined> {
