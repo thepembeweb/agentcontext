@@ -31,24 +31,26 @@ function Items({ title, items }: { title: string; items: readonly string[] }) {
 export function RunResult({
   result,
   inspect,
-  citation
+  citation,
+  sourceHref
 }: {
   result: Result;
   inspect: (id: string) => void;
   citation: Citation | null;
+  sourceHref?: string | undefined;
 }) {
   if (result.kind === "lambda-monitoring") return <article className="card run-result"><h3>Lambda measurement evidence</h3>
-    <p>{result.input.signal} Â· {result.input.target.resourceId} Â· {result.input.target.region}</p>
-    <p>{result.input.window.start} â€“ {result.input.window.end} Â· {result.input.periodSeconds}s periods</p>
-    <p>Metric invocation {result.evidence.invocationId} Â· Attempt {result.evidence.attemptId}</p></article>;
+    <p>{result.input.signal} · {result.input.target.resourceId} · {result.input.target.region}</p>
+    <p>{result.input.window.start} – {result.input.window.end} · {result.input.periodSeconds}s periods</p>
+    <p>Metric invocation {result.evidence.invocationId} · Attempt {result.evidence.attemptId}</p></article>;
   if (result.kind === "jira-task") return <article className="card run-result">
-    <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> Â· {result.issue.projectKey} Â· {result.issue.issueType}</p>
-    <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} Â· {result.issue.createdAt}</p></article>;
+    <h3>Synthetic Jira Task created</h3><p><strong>{result.issue.issueKey}</strong> · {result.issue.projectKey} · {result.issue.issueType}</p>
+    <p>{result.reconciled ? "Confirmed by reconciliation" : "Confirmed by simulated Jira"} · {result.issue.createdAt}</p></article>;
   return (
     <article className="card run-result">
       <h3>{result.kind === "knowledge-answer" ? "Knowledge answer" : "Investigation report"}</h3>
       <p>
-        {result.status} Â· {result.mode === "browser-replay" ? "Browser replay" : "Simulated graph"}
+        {result.status} · {result.mode === "browser-replay" ? "Browser replay" : "Simulated graph"}
       </p>
       {result.kind === "knowledge-answer" ? (
         <>
@@ -57,7 +59,7 @@ export function RunResult({
           {result.facets.map((f) => (
             <section key={f.facet}>
               <h4>
-                {f.facet} Â· {f.state}
+                {f.facet} · {f.state}
               </h4>
               {result.claims
                 .filter((c) => c.facet === f.facet)
@@ -73,7 +75,7 @@ export function RunResult({
             </section>
           ))}
           <p>
-            {result.retrieval.searches} searches Â· {result.retrieval.exactReads} exact reads Â· {result.retrieval.completion}
+            {result.retrieval.searches} searches · {result.retrieval.exactReads} exact reads · {result.retrieval.completion}
           </p>
         </>
       ) : (
@@ -82,7 +84,7 @@ export function RunResult({
           <p>Observed at {result.observedAt}</p>
           {result.resources.map((r) => (
             <p key={r.resourceId}>
-              {r.name} Â· {r.region}
+              {r.name} · {r.region}
             </p>
           ))}
           {[
@@ -93,7 +95,7 @@ export function RunResult({
               typeof w === "object" &&
               w && (
                 <p key={String(label)}>
-                  {String(label)} Â· {w.start} â€“ {w.end} UTC
+                  {String(label)} · {w.start} – {w.end} UTC
                 </p>
               )
           )}
@@ -103,8 +105,8 @@ export function RunResult({
           />
           {result.comparisons.map((c, i) => (
             <p key={i}>
-              {c.metric} {c.statistic} Â· Baseline {c.baseline} {c.unit} Â· Incident {c.incident} {c.unit} Â· Change {c.change}{" "}
-              {c.unit} ({c.percentChange === null ? "percentage unavailable" : c.percentChange + "%"}) Â·{" "}
+              {c.metric} {c.statistic} · Baseline {c.baseline} {c.unit} · Incident {c.incident} {c.unit} · Change {c.change}{" "}
+              {c.unit} ({c.percentChange === null ? "percentage unavailable" : c.percentChange + "%"}) ·{" "}
               {c.evidence.join(", ")}
             </p>
           ))}
@@ -119,11 +121,11 @@ export function RunResult({
               <ul>
                 {result.evidence.map((e) => (
                   <li key={e.id}>
-                    {e.id} Â· {e.tool.id} v{e.tool.version} Â· {e.resource?.name} {e.resource?.region} {e.dataset}
+                    {e.id} · {e.tool.id} v{e.tool.version} · {e.resource?.name} {e.resource?.region} {e.dataset}
                     {e.window && (
                       <>
                         {" "}
-                        Â· {e.window.start} â€“ {e.window.end} UTC
+                        · {e.window.start} – {e.window.end} UTC
                       </>
                     )}
                   </li>
@@ -146,11 +148,12 @@ export function RunResult({
             {citation.workspaceId} / {citation.collectionId} / {citation.documentId}
           </p>
           <p>
-            Revision {citation.revisionId} Â· Chunk {citation.chunkId}
+            Revision {citation.revisionId} · Chunk {citation.chunkId}
           </p>
           <p>{citation.headingPath.join(" / ")}</p>
           <blockquote>{citation.excerpt}</blockquote>
-          <p>{citation.provenance.map((p) => p.type + " Â· " + p.referenceId).join(", ")}</p>
+          {sourceHref && <a href={sourceHref}>Open cited source revision</a>}
+          <p>{citation.provenance.map((p) => p.type + " · " + p.referenceId).join(", ")}</p>
         </section>
       )}
     </article>

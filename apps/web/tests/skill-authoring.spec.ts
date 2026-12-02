@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { apiContract, authoringLimits, type AuthoringCommandDto, type AuthoringSessionDto } from "@agentcontext/contracts";
-import { configureKnowledge, configureLambda, loadScenario, login, navigate } from "./management-journeys";
+import { configureKnowledge, configureLambda, loadScenario, login, logout, navigate } from "./management-journeys";
 import { durationQuestion, knowledgeQuestion } from "./execution-journeys";
 import { request, root } from "./trigger-journeys";
 import type {} from "./protected-read-fixture";
@@ -115,6 +115,7 @@ for (const lambda of [true, false])
     const admitted = await started;
     expect(admitted.request().postDataJSON()).toMatchObject({ expectedPersonalSkill: { id: skill.id, version: 1 } });
     const run = apiContract.startAgentRun.responses[202].parse(await admitted.json()).data;
+    const protectedSources: string[] = [];
     const result = page.locator(".run-result");
     await expect(result).toContainText(info.project.name === "mock" ? "Browser replay" : "Simulated graph");
     if (info.project.name === "simulated") {
@@ -130,6 +131,9 @@ for (const lambda of [true, false])
         ).data;
         expect(answer.evidence.length).toBeGreaterThan(0);
         expect(answer.evidence.every((e) => e.citation.collectionId === "collection-checkout")).toBe(true);
+        const citation = answer.evidence[0]!.citation;
+        const document = "/api/v1/workspaces/" + citation.workspaceId + "/documents/" + citation.documentId;
+        protectedSources.push(document, document + "/revisions/" + citation.revisionId + "/chunks/" + citation.chunkId + "/citation");
         await page.getByLabel("Question", { exact: true }).fill("Why was Aerospike selected?");
         await button(page, "Run test").click();
         await expect(result).toContainText("The available published evidence did not establish the requested facts.");
@@ -151,6 +155,19 @@ for (const lambda of [true, false])
       await button(page, "Finish session").click();
       await expect(page.getByRole("heading", { name: "Checkout evidence review v2" })).toBeVisible();
       await shot(page, "versions");
+    }
+
+    // Preserve the generation and the published private version across an actual change of principal.
+    await logout(page); await login(page, "taylor");
+    expect((await catalog(page)).some(row => row.definition.id === skill.id)).toBe(false);
+    const profile = await request(page, root + "/agents/" + run.agentProfileId + "/configuration");
+    if (profile.status === 200) expect(apiContract.getProfileConfiguration.responses[200].parse(profile.body).data.privateSelection).toBeNull();
+    else expect([403, 404]).toContain(profile.status);
+    for (const path of protectedSources) expect([403, 404]).toContain((await request(page, path)).status);
+    if (protectedSources.length) {
+      const retrieval = await request(page, "/api/v1/workspaces/workspace-checkout/search", { query: knowledgeQuestion });
+      if (retrieval.status === 200) expect(apiContract.searchKnowledge.responses[200].parse(retrieval.body).data).toEqual([]);
+      else expect([403, 404]).toContain(retrieval.status);
     }
   });
 

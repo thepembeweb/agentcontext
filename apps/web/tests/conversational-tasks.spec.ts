@@ -434,6 +434,11 @@ test("integrated checkout watch links one committed chat message to its task, in
       expect([403, 404]).toContain((await request(page, evidence)).status);
     }
     expect(await inbox()).toEqual({ next: null, unread: 0, items: [] });
+    expect(await owned(page)).toEqual([]);
+    const admission = await request(page, root + "/agent-executions", { agentProfileId: profile, idempotencyKey: "showcase-restricted",
+      investigation: { question: "How has duration changed for checkout?", resource: "checkout", region: "eu-west-1" } });
+    expect([403, 404]).toContain(admission.status);
+    expect(apiContract.listAgentRuns.responses[200].parse((await request(page, root + "/agent-executions")).body).data.runs).toEqual([]);
     await page.evaluate(({ id, ws }) => { location.hash = "/conversation?" + new URLSearchParams({ id, ws }); }, { id: destination.id, ws: "workspace-platform" });
     await expect(page.getByRole("heading", { name: message!.notification.content })).toHaveCount(0);
     await expect(page.getByText(/Private notification conversation unavailable|Access denied for private notification conversation|link is unavailable/i)).toBeVisible();

@@ -88,8 +88,23 @@ test("new reviewed Markdown supplies the exact citation of a newly configured Kn
   await expect(citation).toContainText("Mercury handles Atlas order processing.");
   await expect(citation).toContainText("Chunk");
   await capture(page, info, "atlas-citation", result);
+  const source = citation.getByRole("link", { name: "Open cited source revision" });
+  const target = new URL((await source.getAttribute("href"))!, page.url());
+  const revision = new URLSearchParams(target.hash.split("?")[1]).get("revisionId")!;
+  await capture(page, info, "m5.11-citation", citation);
+  await source.click();
+  await expect(page.getByLabel("Compare with revision")).toHaveValue(revision);
+  const selectedRevision = page.getByRole("heading", { name: /Selected revision/ });
+  await expect(selectedRevision).toBeFocused();
+  await expect(selectedRevision.locator("..").getByLabel("Markdown preview")).toContainText("Mercury handles Atlas order processing.");
+  await capture(page, info, "m5.11-source-revision", selectedRevision.locator(".."));
+  await page.goBack();
   await reopen(page, prompt);
   await expect(result).toContainText("Mercury handles Atlas order processing.");
+  await signInAs(page, "taylor");
+  await page.evaluate(hash => { location.hash = hash; }, target.hash);
+  await expect(page.getByText("Cited source unavailable in this workspace.")).toBeVisible();
+  await expect(page.getByText("Mercury handles Atlas order processing.")).toHaveCount(0);
 });
 
 test("a newly verified Managed share supplies actual Lambda metrics to a newly configured investigator", async ({

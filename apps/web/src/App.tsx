@@ -7,6 +7,7 @@ import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
 import { useBuilderPublication } from "./builder-publication";
+import { readCitationLink } from "./citation-link";
 import { readTaskLink } from "./task-links";
 const ScenarioLab = import.meta.env.VITE_RUNTIME_MODE === "live" ? null : lazy(() => import("./scenario-lab"));
 const SkillAuthoring = lazy(() => import("./skill-authoring"));
@@ -97,14 +98,16 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   const [page, setPage] = useState("Agents");
   const [taskHash, setTaskHash] = useState(() => window.location.hash);
   const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
-  const active = !taskLink ? page : taskLink.kind === "task" ? "Tasks" : taskLink.kind === "execution" ? "Task execution" : "Notifications";
+  const sourceLink = readCitationLink(taskHash);
+  const active = sourceLink ? "Collections" : !taskLink ? page : taskLink.kind === "task" ? "Tasks" : taskLink.kind === "execution" ? "Task execution" : "Notifications";
   useEffect(() => {
     const sync = () => setTaskHash(window.location.hash);
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
   function setActive(next: string) {
-    if (readTaskLink(window.location.hash)) {
+    if (sourceLink && workspaces.data?.some(item => item.id === sourceLink.id)) setWorkspaceId(sourceLink.id);
+    if (readTaskLink(window.location.hash) || readCitationLink(window.location.hash)) {
       window.history.pushState(null, "", window.location.pathname + window.location.search);
       setTaskHash("");
     }
@@ -137,7 +140,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
     refetchInterval: 3000, refetchIntervalInBackground: true,
     enabled: !!user.data && !user.data.mustChangePassword
   });
-  const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === (workspaceId || taskLink?.ws))
+  const selectedWorkspace = sourceLink ? workspaces.data?.find(w => w.id === sourceLink.id) : workspaces.data?.find((workspace) => workspace.id === (workspaceId || taskLink?.ws))
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
   const publication = useBuilderPublication(user.data?.organisationId, selectedWorkspace?.id);
   const signOut = () => logout.mutate();
@@ -208,6 +211,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         <div className="topbar-actions">
           <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => {
             setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);
+            if (sourceLink) setActive("Collections");
             if (taskLink) setActive(taskLink.kind === "task" || taskLink.kind === "execution" ? "Tasks" : "Notifications");
             setWorkspaceId(event.target.value);
           }}>
@@ -249,7 +253,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
           workspace={workspace} user={currentUser} navigate={setActive} />}
         {active === "Knowledge" && <KnowledgeOverviewPanel client={client} workspace={workspace} navigate={setActive} />}
         {active === "Graph Explorer" && <KnowledgeGraphPanel key={workspace?.id} client={client} workspace={workspace} />}
-        {active === "Collections" && <CollectionsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Collections" && <CollectionsPanel key={sourceLink ? taskHash : workspace?.id} client={client} workspace={workspace} userId={currentUser.id} source={sourceLink} />}
         {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Sources" && <SourceManagementPanel key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
