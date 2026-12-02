@@ -4,6 +4,7 @@ import { AgentContextApiClient, AgentContextApiError, RunAccessLost } from "@age
 import type { RunPage, RunSummary } from "@agentcontext/contracts";
 import { applyPage, finished, type RunTrace } from "./run-events";
 import { ExecutionAccounting } from "./execution-accounting";
+import { citationHref } from "./citation-link";
 import { RunResult, citations, citationKey } from "./run-result";
 import { useCurrentRead } from "./current-connector-read";
 import { CaptureArtifact, useCaptureAttempts } from "./artifact-capture";
@@ -276,7 +277,7 @@ export function RunInspector({
           </ol>
         </details>
       </article>
-      {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} />}
+      {result && <RunResult result={result} inspect={(id) => void inspect.current(id)} citation={citation} sourceHref={citation ? citationHref(citation) : undefined} />}
       {result?.kind === "lambda-investigation" && <CaptureArtifact attempts={captureAttempts} client={client} ws={ws} generation={first.simulationGeneration}
         source={{ kind: "lambda-investigation", executionId: first.id }} valid={() => !!session.current && !session.current.signal.aborted && !paused}/>}
 

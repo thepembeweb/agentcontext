@@ -384,6 +384,25 @@ it.each(["consent", "cancel", "destination", "agent"] as const)("clears a staged
   if (grant) expect((await f.notices()).items).toMatchObject([{ id, evidence: [], content: "Notification delivery was blocked." }]);
 });
 
+it("retires a held private interaction association before it can publish into the new generation", async () => {
+  const f = await fixture({ collection: true });
+  const origin = { agentProfileId: f.input.agentProfileId, generation: f.s.simulationGeneration };
+  const bind = f.s.notificationRepository.createConversation.bind(f.s.notificationRepository);
+  const entered = latch(), release = latch();
+  vi.spyOn(f.s.notificationRepository, "createConversation").mockImplementationOnce(async (...args) => {
+    entered.open(); await release.wait; return bind(...args);
+  });
+  const result = expect(f.s.notifications.createConversation(f.principal, workspace, current, origin)).rejects.toThrow();
+  await entered.wait;
+  try { await f.runtime.load("lambda-investigation"); } finally { release.open(); }
+  await result;
+  const fresh = f.runtime.state;
+  expect(fresh.notificationRepository.interaction(f.principal.organisationId, workspace, f.principal.principalId,
+    origin.agentProfileId, fresh.simulationGeneration)).toBeNull();
+  expect(fresh.triggerRepository.all()).toEqual([]);
+  expect((await f.audit()).filter(event => event.action === "notification:conversation_create")).toEqual([]);
+});
+
 it("fences a held acknowledgement across scenario reset", async () => {
   const f = await fixture(), task = await f.create();
   await f.run(true);

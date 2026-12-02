@@ -86,7 +86,12 @@ export interface TaskNotification extends NotificationIntent {
   delivery: NotificationDelivery;
   readAt: string | null;
 }
+export interface TaskInteractionOrigin {
+  agentProfileId: string;
+  generation: number;
+}
 export interface NotificationConversation {
+  origin?: TaskInteractionOrigin;
   id: string;
   workspaceId: string;
   organisationId: string;

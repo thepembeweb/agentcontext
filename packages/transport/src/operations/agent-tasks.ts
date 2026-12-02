@@ -31,11 +31,17 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       if (!params.success || !body.success) return invalid();
       return reply(200, await notifications.read(actor, params.data.id, params.data.notificationId, current, true), current);
     },
+    getInteractionDestination: async request => {
+      const { notifications, actor, current } = await context(request, false);
+      const params = apiContract.getInteractionDestination.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return reply(200, await notifications.interactionDestination(actor, params.data.id, params.data.agentId, current), current);
+    },
     createNotificationConversation: async request => {
       const { notifications, actor, current } = await context(request, true), route = apiContract.createNotificationConversation;
       const params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
       if (!params.success || !body.success) return invalid();
-      return reply(201, await notifications.createConversation(actor, params.data.id, current), current);
+      return reply(201, await notifications.createConversation(actor, params.data.id, current, body.data.origin), current);
     },
     listConversationNotifications: async request => {
       const { notifications, actor, current } = await context(request, false), route = apiContract.listConversationNotifications;
@@ -123,5 +129,5 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
     }
   } satisfies Record<"getTaskOptions" | "recoverTaskCreation" | "listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
     "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
-    "createNotificationConversation" | "listConversationNotifications" | "deleteNotificationConversation", Handler>;
+    "getInteractionDestination" | "createNotificationConversation" | "listConversationNotifications" | "deleteNotificationConversation", Handler>;
 }

@@ -244,6 +244,7 @@ export function TaskPanel({ task, version, current, refresh, handoff, suggestedT
       {(!management || task.actions.includes("version") || task.status === "active") && <button type="button" onClick={() => setOpen(true)}>Open task editor</button>}
       {!management && <button type="button" className="secondary" aria-expanded={history} onClick={() => setHistory(value => !value)}>{history ? "Hide run history" : "View run history"}</button>}
       {!open && !handoff && actions}
+      {!management && <a href={taskHref({ kind: "task", ws, generation: task.generation, id: task.id })}>Manage task</a>}
       {management && <a href={taskHref({ kind: "inbox", ws, task: task.id })}>Task notifications</a>}
       {destination?.kind === "conversation" && <a href={taskHref({ kind: "conversation", ws, id: destination.conversationId })}>
         Open private notification conversation

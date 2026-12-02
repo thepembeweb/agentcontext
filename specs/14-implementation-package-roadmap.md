@@ -52,7 +52,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M5.8 AI-assisted skill authoring](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md) | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
 | M5.9 Connector management extensions | M4 acceptance and M5.8 | Workspace Resource Groups, exact destination mappings, transactional activation and attributable recovery | [M5.9 acceptance evidence](../docs/milestone-5/m5.09-connector-management-extensions.md) covers filtered scope, rollback, fresh consent and explicit resumption |
 | M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |
-| M5.11 Integrated showcase | M5.1â€“M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
+| [M5.11 Integrated showcase](../docs/milestone-5/m5.11-integrated-showcase.md) | M5.1â€“M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
 
 ## M6 â€” Live Infrastructure
 

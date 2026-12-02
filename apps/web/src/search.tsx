@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { AgentContextApiClient } from "@agentcontext/api-client";
+import { citationHref } from "./citation-link";
 import { ErrorMessage } from "./ui";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
@@ -70,7 +71,7 @@ export function SearchPanel({ client, workspace }: { client: AgentContextApiClie
       <button type="button" disabled={citation.isPending} onClick={() => citation.mutate({
         documentId: result.documentId, revisionId: result.revisionId, chunkId: result.chunkId
       })}>Resolve exact citation</button>
-      {citation.data?.chunkId === result.chunkId && <p role="status">Citation revalidated for revision {citation.data.revisionId}.</p>}
+      {citation.data?.chunkId === result.chunkId && <p role="status">Citation revalidated for revision {citation.data.revisionId}.{" "}<a href={citationHref(citation.data)}>Open cited source revision</a></p>}
     </article>)}
   </section>;
 }

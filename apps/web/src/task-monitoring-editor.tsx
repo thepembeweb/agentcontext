@@ -99,9 +99,10 @@ function ConditionFields({ value, update, depth = 1, remaining }: {
   </>;
 }
 
-export function TaskMonitoringEditor({ client, ws, current, condition, policy, stop, schedule, setCondition, setPolicy, setStop,
+export function TaskMonitoringEditor({ client, ws, current, origin, condition, policy, stop, schedule, setCondition, setPolicy, setStop,
   setCreatingDestination, destinationChosen, setDestinationChosen }: {
   client: AgentContextApiClient; ws: string; current(): boolean;
+  origin?: { agentProfileId: string; generation: number } | undefined;
   condition: Condition; policy: Policy; stop: Stop; schedule: string;
   setCondition(value: Condition): void; setPolicy(value: Policy): void; setStop(value: Stop): void;
   setCreatingDestination(value: boolean): void;
@@ -137,8 +138,8 @@ export function TaskMonitoringEditor({ client, ws, current, condition, policy, s
     void command.submit(async signal => {
       setCreatingDestination(true);
       try {
-        const conversation = await client.createNotificationConversation(ws, signal);
-        if (!signal.aborted) {
+        const conversation = await client.createNotificationConversation(ws, signal, origin);
+        if (!signal.aborted && (!origin || (conversation.origin?.generation === origin.generation && conversation.origin.agentProfileId === origin.agentProfileId))) {
           setPolicy({ ...delivery, destination: { kind: "conversation", conversationId: conversation.id } });
           setDestinationChosen(true);
         }
@@ -171,9 +172,10 @@ export function TaskMonitoringEditor({ client, ws, current, condition, policy, s
             setDestinationChosen(true);
           }}>Use notification collection</button>}
           <button className="secondary" type="button" onClick={createConversation}>
-            {command.busy ? "Creating conversation…" : "Create and select private conversation"}
+            {command.busy ? "Selecting conversation…" : origin ? "Use this My Agents conversation" : "Create and select private conversation"}
           </button>
         </div>
+        {origin && <small>Choosing this chat creates or reuses your private destination. Confirm the task separately after review.</small>}
         {command.error && <p role="alert">{command.error}</p>}
       </div>
       <label className="check-row"><input type="checkbox" checked={!!delivery.quietHours}

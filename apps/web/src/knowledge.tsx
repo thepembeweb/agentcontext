@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { CitationLink } from "./citation-link";
+import { useCurrentRead } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
@@ -26,14 +28,17 @@ function safeMarkdownUrl(url: string): string {
   return safe;
 }
 
-export function CollectionsPanel({ client, workspace, userId }: {
-  client: AgentContextApiClient; workspace: Workspace | undefined; userId: string;
+export function CollectionsPanel({ client, workspace, userId, source }: {
+  client: AgentContextApiClient; workspace: Workspace | undefined; userId: string; source?: CitationLink | undefined;
 }) {
   const queryClient = useQueryClient();
   const [blocked, setBlocked] = useState(false);
   const [clearing, setClearing] = useState(true);
   const [refreshError, setRefreshError] = useState<unknown>(null);
   const id = workspace?.id ?? "";
+  const citation = useCurrentRead(["source-revision", id, source?.documentId ?? "", source?.revisionId ?? "", source?.chunkId ?? ""],
+    !!source && workspace?.type === "knowledge" && workspace.access.canAccessResources && source.id === id,
+    signal => client.getCitation(id, source!.documentId, source!.revisionId, source!.chunkId, signal));
   useEffect(() => () => {
     void queryClient.cancelQueries({ queryKey: ["knowledge", id] });
     void queryClient.cancelQueries({ queryKey: ["knowledge-permissions", id] });
@@ -69,7 +74,10 @@ export function CollectionsPanel({ client, workspace, userId }: {
     <ErrorMessage error={refreshError} />
     <button type="button" disabled={clearing} onClick={() => setBlocked(false)}>Refresh access</button>
   </section>;
-  return <KnowledgeContents client={client} workspace={workspace} userId={userId} onAccessLoss={() => setBlocked(true)} />;
+  if (source && !citation.data) return <section><h2>Cited source revision</h2><p role="status">
+    {workspace?.access.canAccessResources && citation.isFetching ? "Checking access to the cited source…" : "Cited source unavailable in this workspace."}
+  </p></section>;
+  return <KnowledgeContents initial={citation.data} client={client} workspace={workspace} userId={userId} onAccessLoss={() => setBlocked(true)} />;
 }
 
 function isAccessLoss(error: unknown): boolean {
@@ -79,7 +87,8 @@ function isAccessLoss(error: unknown): boolean {
 
 class KnowledgeAccessLost extends Error {}
 
-function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
+function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }: {
+  initial?: Awaited<ReturnType<AgentContextApiClient["getCitation"]>> | undefined;
   client: AgentContextApiClient; workspace: Workspace | undefined; userId: string; onAccessLoss: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -90,8 +99,8 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
     enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
   const reviews = useQuery({ queryKey: ["knowledge", id, "publication-reviews"], queryFn: () => client.listPublicationReviews(id),
     enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
-  const [collectionId, setCollectionId] = useState("");
-  const [documentId, setDocumentId] = useState("");
+  const [collectionId, setCollectionId] = useState(initial?.collectionId ?? "");
+  const [documentId, setDocumentId] = useState(initial?.documentId ?? "");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [tags, setTags] = useState("");
@@ -240,7 +249,7 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss }: {
       <ErrorMessage error={createDocument.error || importFiles.error} />
     </div>}
     {selectedDocument && <DocumentEditor key={`${id}-${selectedDocument.id}`} client={client} workspaceId={id}
-      document={selectedDocument} canUpdate={canUpdateDocument && selected?.status === "active"} canDelete={canDeleteDocument && selected?.status === "active"}
+      document={selectedDocument} initialRevision={initial?.documentId === selectedDocument.id ? initial.revisionId : undefined} canUpdate={canUpdateDocument && selected?.status === "active"} canDelete={canDeleteDocument && selected?.status === "active"}
       knownUpdate={knownDocumentUpdate && selected?.status === "active"} knownDelete={knownDocumentDelete && selected?.status === "active"}
       requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
     {selectedDocument && <PublicationPanel key={`${id}-${selectedDocument.id}-publication`} client={client} workspaceId={id}
@@ -376,7 +385,8 @@ function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, c
   </div>;
 }
 
-function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, knownUpdate, knownDelete, requirePermission, onAccessLoss }: {
+function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, knownUpdate, knownDelete, requirePermission, onAccessLoss, initialRevision }: {
+  initialRevision?: string | undefined;
   client: AgentContextApiClient; workspaceId: string; document: Document; canUpdate: boolean; canDelete: boolean;
   knownUpdate: boolean; knownDelete: boolean;
   requirePermission: (capability: Capability) => Promise<void>;
@@ -389,7 +399,7 @@ function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, k
   const [description, setDescription] = useState(document.description);
   const [tags, setTags] = useState(document.tags.join(", "));
   const [baseRevision, setBaseRevision] = useState<string | null>(null);
-  const [comparison, setComparison] = useState("");
+  const [comparison, setComparison] = useState(initialRevision ?? "");
   const revisions = useQuery({ queryKey: ["knowledge", workspaceId, "revisions", document.id],
     queryFn: () => client.listDocumentRevisions(workspaceId, document.id) });
   const lostAccess = isAccessLoss(revisions.error);
@@ -429,6 +439,14 @@ function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, k
     onSuccess: refresh
   });
   const historical = revisions.data?.find((item) => item.id === comparison);
+  const revisionHeading = useRef<HTMLHeadingElement>(null);
+  const focusedSource = useRef(false);
+  useEffect(() => {
+    if (initialRevision && historical?.id === initialRevision && revisionHeading.current && !focusedSource.current) {
+      revisionHeading.current.focus();
+      focusedSource.current = true;
+    }
+  }, [baseRevision, initialRevision, historical?.id]);
   if (lostAccess) return <div className="card"><p role="alert">Knowledge access changed. Clearing protected content.</p></div>;
   if (revisions.error) return <div className="card"><h3>Document</h3><ErrorMessage error={revisions.error} /></div>;
   return <div className="card"><h3>Document: {document.title}</h3><p>Status: {document.status}</p>
@@ -458,7 +476,7 @@ function DocumentEditor({ client, workspaceId, document, canUpdate, canDelete, k
       </select></label>
       {historical && <div><div className="markdown-split">
         <div><h4>Current editor content</h4><MarkdownPreview markdown={markdown} /></div>
-        <div><h4>Selected revision {historical.revisionNumber}</h4><MarkdownPreview markdown={historical.markdown} /></div>
+        <div><h4 ref={revisionHeading} tabIndex={-1}>Selected revision {historical.revisionNumber}</h4><MarkdownPreview markdown={historical.markdown} /></div>
       </div>
         {knownUpdate && document.status !== "archived" && <button type="button" disabled={restore.isPending || !canUpdate}
           onClick={() => restore.mutate()}>Restore as new draft</button>}</div>}

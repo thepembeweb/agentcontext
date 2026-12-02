@@ -47,20 +47,47 @@ function scheduleSuggestion(text: string): ScheduleSuggestion | undefined {
     ...(weekday !== -1 && { weekday }) };
 }
 
+export type MonitoringSuggestion = {
+  metric?: "lambda.duration.p95" | "lambda.errorRate";
+  operator?: "gt" | "lt";
+  value?: number;
+  policy: "on_transition" | "first_match" | "recurring_report";
+  stop: "after_match" | "schedule";
+};
+
 export type TaskIntent = { kind: "immediate" } | { kind: "unsupported"; message: string } |
   { kind: "existing"; localTime: string | undefined } |
-  { kind: "proposal"; procedure: string; schedule: ScheduleSuggestion | undefined };
+  { kind: "proposal"; procedure: string; schedule: ScheduleSuggestion | undefined; monitoring?: MonitoringSuggestion };
 
 export function taskIntent(text: string, investigator: boolean): TaskIntent {
   if (editTask.test(text)) return { kind: "existing", localTime: localTime(text) };
-  if (/^(?:what|why|which|does|did|is|are|was|were|where)\b/iu.test(text)) return { kind: "immediate" };
   const schedule = scheduleSuggestion(text);
-  const condition = conditional.test(text), delivery = notification.test(text);
-  if (!schedule && !future.test(text) && !delivery && !/\b(?:monitor|watch)\b/iu.test(text)) return { kind: "immediate" };
-  if (condition || delivery) return { kind: "unsupported", message: `${condition && delivery ? "Conditional monitoring and notification delivery are" :
-    condition ? "Conditional monitoring is" : "Notification delivery is"} unavailable. You can ask for an unconditional Lambda investigation on a supported schedule.` };
+  const request = text.trim().replace(/[.!?]+$/u, "");
+  const futureTime = /\b(?:at\s+\d{1,2}(?::\d\d)?\s*(?:am|pm)|in\s+\d+\s+(?:minutes?|hours?|days?)|tonight|tomorrow|starting next)\b/iu.test(request);
+  const condition = conditional.test(text) || /\b(?:if|when|unless|until|threshold|stop after)\b/iu.test(request);
+  const delivery = notification.test(text);
+  const immediateQuestion = /^(?:what|why|which|does|did|is|are|was|were|where)\b/iu.test(request);
+  if (immediateQuestion && !futureTime && !schedule && !delivery && !/\b(?:will|monitor|schedule|every|notify|tomorrow)\b/iu.test(request)) return { kind: "immediate" };
+  if (!futureTime && !schedule && !future.test(text) && !delivery && !condition) return { kind: "immediate" };
   if (!investigator || unavailableAgents.test(text)) return { kind: "unsupported",
     message: "Scheduled work is available for read-only Lambda Insights investigations. This request has no eligible task capability." };
+
+  if (condition || delivery || /\b(?:watch|monitor|slack|teams|sms|webmail)\b/iu.test(request)) {
+    const threshold = /^(?:notify me when checkout (?:Lambda )?|check checkout Lambda (every 15 minutes|hourly|every hour) and notify me when )(p95(?: duration)?|error rate) (exceeds|is above|is below) (\d+(?:\.\d+)?)\s*(ms|%)$/iu.exec(request);
+    if (threshold) {
+      const [, , metricName, comparison, amount, unit] = threshold;
+      const duration = metricName!.toLowerCase().startsWith("p95");
+      const value = Number(amount) / (duration ? 1 : 100);
+      if ((duration ? unit === "ms" : unit === "%" && value <= 1) && Number.isFinite(value))
+        return { kind: "proposal", procedure: request, schedule, monitoring: { metric: duration ? "lambda.duration.p95" : "lambda.errorRate",
+          operator: comparison!.toLowerCase() === "is below" ? "lt" : "gt", value, policy: "on_transition", stop: "schedule" } };
+    }
+    if (/^monitor checkout (?:Lambda )?duration hourly and stop after the first match$/iu.test(request))
+      return { kind: "proposal", procedure: request, schedule, monitoring: { metric: "lambda.duration.p95", policy: "first_match", stop: "after_match" } };
+    if (/^send me a (?:checkout )?Lambda configuration report every weekday at \d{1,2}(?::\d{2})?\s*(?:am|pm)?(?: (?:UTC|[A-Za-z_]+\/[A-Za-z_/]+))?$/iu.test(request))
+      return { kind: "proposal", procedure: request, schedule, monitoring: { policy: "recurring_report", stop: "schedule" } };
+    return { kind: "unsupported", message: "This monitoring request is outside the scripted examples. Try “Notify me when checkout Lambda p95 exceeds 500 ms” or configure supported conditions and in-app delivery in Tasks." };
+  }
 
   // Remove a leading or trailing schedule clause, keeping the user's procedure text intact.
   const clause = [calendar.exec(text), interval.exec(text), webhook.exec(text), oneTime.exec(text)]
@@ -95,6 +122,6 @@ export function lambdaTaskQuestion(procedure: string, resource: string) {
   if (/\b(?:configuration|memory|timeout|settings)\b/iu.test(procedure)) return `What is the configuration of ${target}?`;
   if (/\b(?:errors?|failures?)\b/iu.test(procedure)) return `What errors have occurred in ${target}?`;
   if (/\bthrottl\w*\b/iu.test(procedure)) return `How has throttling changed for ${target}?`;
-  if (/\b(?:latency|duration|performance)\b/iu.test(procedure)) return `How has duration changed for ${target}?`;
+  if (/\b(?:p95|latency|duration|performance)\b/iu.test(procedure)) return `How has duration changed for ${target}?`;
   return "";
 }

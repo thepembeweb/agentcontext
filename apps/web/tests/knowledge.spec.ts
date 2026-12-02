@@ -67,6 +67,9 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   await expect(page.getByRole("status")).toContainText("Evidence available");
   await page.getByRole("button", { name: "Resolve exact citation" }).click();
   await expect(page.getByText(/Citation revalidated for revision/)).toBeVisible();
+  await page.getByRole("link", { name: "Open cited source revision" }).click();
+  await expect(page.getByLabel("Compare with revision")).toHaveValue(searchData.data[0]!.revisionId);
+  await expect(page.getByRole("heading", { name: /^Selected revision/u })).toBeFocused();
   await page.getByRole("button", { name: "Knowledge Evaluations", exact: true }).click();
   await page.getByLabel("Dataset name").fill("Browser evaluation");
   await page.getByLabel("Query", { exact: true }).fill("publication");

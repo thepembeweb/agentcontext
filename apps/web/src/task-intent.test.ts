@@ -36,10 +36,29 @@ test("invalid local times and timezones still need clarification", () => {
   equal(suggestion?.kind === "calendar" && suggestion.localTime, "");
 });
 
-test("provides a supported alternative for condition and delivery requests", () => {
-  const result = taskIntent("Notify me when checkout Lambda p95 exceeds 500ms", true);
+test("proposes bounded monitoring and preserves missing schedule and threshold for review", () => {
+  const watch = taskIntent("Notify me when checkout Lambda p95 exceeds 500ms", true);
+  if (watch.kind !== "proposal") throw new Error("Expected threshold proposal");
+  equal(watch.schedule, undefined);
+  deepStrictEqual(watch.monitoring, { metric: "lambda.duration.p95", operator: "gt", value: 500, policy: "on_transition", stop: "schedule" });
+  const errors = taskIntent("Check checkout Lambda every 15 minutes and notify me when error rate exceeds 2%.", true);
+  if (errors.kind !== "proposal") throw new Error("Expected error rate proposal");
+  equal(errors.monitoring?.value, 0.02);
+  deepStrictEqual(errors.schedule, { kind: "interval", minutes: 15 });
+  const stop = taskIntent("Monitor checkout duration hourly and stop after the first match.", true);
+  if (stop.kind !== "proposal") throw new Error("Expected clarification");
+  equal(stop.monitoring?.stop, "after_match");
+  equal(stop.monitoring?.value, undefined);
+  const report = taskIntent("Send me a Lambda configuration report every weekday at 8 AM.", true);
+  if (report.kind !== "proposal") throw new Error("Expected report");
+  equal(report.monitoring?.policy, "recurring_report");
+  deepStrictEqual(report.schedule, { kind: "calendar", weekday: "weekdays", timeZone: "", localTime: "08:00" });
+});
+
+test("provides a supported alternative for unrecognised conditions and channels", () => {
+  const result = taskIntent("Notify me when checkout Lambda p95 exceeds 500ms and sales fall", true);
   if (result.kind !== "unsupported") throw new Error("Expected unavailable capability");
-  match(result.message, /Conditional monitoring and notification delivery.*unconditional Lambda investigation/u);
+  match(result.message, /outside the scripted examples/u);
   equal(taskIntent("Send me a Teams message when checkout starts failing", true).kind, "unsupported");
   equal(taskIntent("Monitor GitHub CI hourly", true).kind, "unsupported");
   equal(taskIntent("Investigate checkout hourly", false).kind, "unsupported");

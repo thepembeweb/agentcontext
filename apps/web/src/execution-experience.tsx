@@ -127,6 +127,7 @@ export function Composer({
       <label>
         Question
         <textarea
+          id={routeMessage ? "agent-interaction-question" : undefined}
           rows={3}
           maxLength={1200}
           required
@@ -330,7 +331,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
           </article>
           {d?.archetype === "workflow" && mode === "mock" && <p>Creating a synthetic Jira Task requires simulated server mode.</p>}
           {mode !== "live" && selected ? <TaskConversation key={selected} client={client} ws={ws} profile={selected}
-            agentName={d?.profile.name ?? "Lambda Insights"} investigator={d?.archetype === "investigator"}
+            agentName={d?.profile.name ?? "Lambda Insights"} investigator={d?.archetype === "investigator"} canInvestigate={ready}
             storageKey={conversationKey + "/" + selected} mode={mode} consent={consent} openRun={explore}>{composer}</TaskConversation> : composer()}
         </>
       )}

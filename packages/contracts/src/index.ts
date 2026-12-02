@@ -8,7 +8,7 @@ import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplateP
 export * from "./trigger";
 export * from "./agent-task";
 export * from "./task-monitoring";
-import { ConversationNotificationPageDto, NotificationConversationDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
+import { ConversationNotificationPageDto, NotificationConversationDto, TaskInteractionOriginDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
 import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
 import { taskLimits } from "@agentcontext/domain";
@@ -185,7 +185,9 @@ const taskContract = c.router({
     responses: { 200: z.object({ data: TaskNotificationDto }).strict(), ...knowledgeErrors }, summary: "Read protected notification and delivery history" },
   markTaskNotificationRead: { method: "POST", path: `${notificationPath}/read`, pathParams: notificationParams, body: z.object({}).strict(),
     responses: { 200: z.object({ data: TaskNotificationDto }).strict(), ...knowledgeErrors }, summary: "Mark an owned task notification read" },
-  createNotificationConversation: { method: "POST", path: notificationConversations, pathParams: WorkspaceParams, body: z.object({}).strict(),
+  getInteractionDestination: { method: "GET", path: "/api/v1/workspaces/:id/agents/:agentId/notification-destination", pathParams: AgentParams,
+    responses: { 200: z.object({ data: NotificationConversationDto.nullable() }).strict(), ...knowledgeErrors }, summary: "Find the authenticated user's destination for this agent interaction" },
+  createNotificationConversation: { method: "POST", path: notificationConversations, pathParams: WorkspaceParams, body: z.object({ origin: TaskInteractionOriginDto.optional() }).strict(),
     responses: { 201: z.object({ data: NotificationConversationDto }).strict(), ...knowledgeErrors }, summary: "Create a private conversation destination for task notifications" },
   listConversationNotifications: { method: "GET", path: `${notificationConversations}/:conversationId/messages`, pathParams: conversationParams,
     query: NotificationListQueryDto.pick({ after: true }), responses: { 200: z.object({ data: ConversationNotificationPageDto }).strict(), ...knowledgeErrors },
