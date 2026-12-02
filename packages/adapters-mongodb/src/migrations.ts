@@ -1,4 +1,5 @@
-import type { ClientSession, Db, IndexDescriptionInfo } from "mongodb";
+import type { Db, IndexDescriptionInfo } from "mongodb";
+import type { TransactionContext } from "./transaction";
 import { z } from "zod";
 import type { Clock } from "@agentcontext/ports";
 import { type MongoInfrastructure } from "./connection";
@@ -69,8 +70,8 @@ const control = z.object({ _id: z.literal("registry"), schemaVersion: z.literal(
   applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: z.string().datetime() }).strict()),
   outcome: z.enum(["pending","applied","failed"]) }).strict();
 function registry(db: Db) { return db.collection<z.infer<typeof control>>("schema_control"); }
-async function readRegistry(db: Db, session?: ClientSession) {
-  const doc = await registry(db).findOne({ _id: "registry" },session ? { session } : {});
+async function readRegistry(db: Db | TransactionContext) {
+  const doc = await db.collection<z.infer<typeof control>>("schema_control").findOne({ _id: "registry" });
   if (!doc) return null;
   if (doc.schemaVersion !== 1) fail("unsupported_schema");
   const state = parse(control,doc);
@@ -101,21 +102,21 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
       try {
         const missing = await pendingIndexes(db,migration.indexes);
         await validateRecords(db);
-        await runtime.transaction("schema-migration",async session => {
-          const current = await readRegistry(db,session);
+        await runtime.transaction("schema-migration",async tx => {
+          const current = await readRegistry(tx);
           if (!current) fail("migration_failed");
           if (current.applied.length >= migration.version) return;
           if (current.applied.length !== migration.version - 1) fail("migration_failed");
-          const lock = await registry(db).updateOne({ _id: "registry", revision: current.revision },
-            { $inc: { revision: 1 } },{ session });
+          const lock = await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision },
+            { $inc: { revision: 1 } });
           if (!lock.modifiedCount) fail("conflict");
           for (const spec of missing) {
-            await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
-              { name: spec.name, unique: spec.unique, session });
+            await tx.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
+              { name: spec.name, unique: spec.unique });
           }
           const { id, version, checksum } = migration;
-          await registry(db).updateOne({ _id: "registry", revision: current.revision + 1 },
-            { $push: { applied: { id, version, checksum, appliedAt: clock.now().toISOString() } }, $set: { outcome: "applied" } },{ session });
+          await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision + 1 },
+            { $push: { applied: { id, version, checksum, appliedAt: clock.now().toISOString() } }, $set: { outcome: "applied" } });
         },"local");
       } catch (error) {
         if (classify(error).code !== "unknown_outcome") {

@@ -1,13 +1,14 @@
-import { BSON, type ClientSession, type Db } from "mongodb";
-import { groupLimits, managedSourceResource, mappedGroup, memberKey, type AuditEvent, type GroupMember, type MigrationPlan } from "@agentcontext/domain";
+import type { TransactionContext } from "./transaction";
+import { BSON } from "mongodb";
+import { coversConnectorBinding, groupLimits, managedSourceResource, mappedGroup, memberKey, type AuditEvent, type GroupMember, type MigrationPlan } from "@agentcontext/domain";
 import type { IdGenerator } from "@agentcontext/ports";
 import { fail } from "./errors";
 import { appendAudit, actorOf, replaceGroup, tenantOf, WriteBoundary } from "./records";
 import { decode, fingerprint, id, parse, reviewed, type Attribution, type Reviewed, type Row, type Scope } from "./schema";
 
 type Inventory = "connector_activations" | "connector_shares" | "source_bindings" | "resource_groups" | "profile_bindings";
-async function loadRows<K extends Inventory>(db: Db, name: K, scope: Scope, stamps: Reviewed["groups"], session: ClientSession) {
-  const rows = await db.collection(name).find(scope,{ session }).sort({ id: 1 }).limit(groupLimits.choices+1).map(row => decode(name,row)).toArray();
+async function loadRows<K extends Inventory>(tx: TransactionContext, name: K, scope: Scope, stamps: Reviewed["groups"]) {
+  const rows = (await tx.collection(name).list(scope,groupLimits.choices+1)).map(row => decode(name,row));
   const expected = new Map(stamps.map(s => [s.id,s.revision]));
   if (rows.length !== expected.size || rows.some(row => expected.get(row.id) !== row.revision)) fail("conflict");
   return rows;
@@ -38,13 +39,13 @@ function reviewGroups(groups: Row<"resource_groups">[], plan: MigrationPlan, des
   return replacements;
 }
 
-async function activate(db: Db, review: Reviewed, timestamp: string, session: ClientSession) {
+async function activate(tx: TransactionContext, review: Reviewed, timestamp: string) {
   const tenant = tenantOf(review);
   const { plan } = review;
-  const connectors = await loadRows(db,"connector_activations",tenant,review.connectors,session);
-  const shares = await loadRows(db,"connector_shares",tenant,review.shares,session);
-  const bindings = await loadRows(db,"source_bindings",tenant,review.sources,session);
-  const groups = await loadRows(db,"resource_groups",tenant,review.groups,session);
+  const connectors = await loadRows(tx,"connector_activations",tenant,review.connectors);
+  const shares = await loadRows(tx,"connector_shares",tenant,review.shares);
+  const bindings = await loadRows(tx,"source_bindings",tenant,review.sources);
+  const groups = await loadRows(tx,"resource_groups",tenant,review.groups);
   const byId = new Map(connectors.map(c => [c.id,c]));
   const destinations = new Map<string,GroupMember>();
   const destIds = new Set<string>();
@@ -70,14 +71,14 @@ async function activate(db: Db, review: Reviewed, timestamp: string, session: Cl
   const changed = [...active,...connectors.filter(c => destIds.has(c.id))];
   for (const c of changed) {
     const target = destIds.has(c.id);
-    const result = await db.collection("connector_activations").updateOne({ ...tenant,id: c.id, schemaVersion: 1,revision: c.revision,status: c.status },
-      { $set: { status: target ? "active" : "retired", revision: parseRevision(c.revision + 1) } },{ session });
+    const result = await tx.collection("connector_activations").updateOne({ ...tenant,id: c.id, schemaVersion: 1,revision: c.revision,status: c.status },
+      { $set: { status: target ? "active" : "retired", revision: parseRevision(c.revision + 1) } });
     if (!result.modifiedCount) fail("conflict");
     if (c.mode !== "managed") continue;
     const share = shares.find(s => s.connectorId === c.id);
     if (!share || share.status !== (target ? "staged" : "active")) fail("conflict");
-    const updated = await db.collection("connector_shares").updateOne({ ...tenant,id: share.id,revision: share.revision,status: share.status },
-      { $set: { status: target ? "active" : "revoked", revision: parseRevision(share.revision + 1) } },{ session });
+    const updated = await tx.collection("connector_shares").updateOne({ ...tenant,id: share.id,revision: share.revision,status: share.status },
+      { $set: { status: target ? "active" : "revoked", revision: parseRevision(share.revision + 1) } });
     if (!updated.modifiedCount) fail("conflict");
   }
   if (shares.some(s => s.status === "active" && !active.some(c => c.id === s.connectorId && c.mode === "managed"))) fail("conflict");
@@ -92,34 +93,36 @@ async function activate(db: Db, review: Reviewed, timestamp: string, session: Cl
     names.push(value.name);
     const next = decode("source_bindings",{ ...row, revision: row.revision + 1, value: { ...value, connectorId: mapped.destination.connectorId,
       updatedAt: timestamp, syncStatus: "not-synced", currentSnapshotIds: [], lastSyncedAt: null,lastSuccessfulSyncAt: null } });
-    await db.collection("source_binding_versions").insertOne({ ...next },{ session });
-    const updated = await db.collection("source_bindings").replaceOne({ ...tenant,id: row.id, revision: row.revision },next,{ session });
+    await tx.collection("source_binding_versions").insertOne({ ...next });
+    const updated = await tx.collection("source_bindings").replaceOne({ ...tenant,id: row.id, revision: row.revision },next);
     if (!updated.modifiedCount) fail("conflict");
   }
   if (fingerprint(names.sort()) !== fingerprint([...plan.sources].sort())) fail("conflict");
-  await activateProfiles(db,review,session);
-  for (const group of reviewGroups(groups,plan,destinations,timestamp)) await replaceGroup(db,group,session);
+  await activateProfiles(tx,review);
+  for (const group of reviewGroups(groups,plan,destinations,timestamp)) await replaceGroup(tx,group);
 }
 
-async function activateProfiles(db: Db, review: Reviewed, session: ClientSession) {
+async function activateProfiles(tx: TransactionContext, review: Reviewed) {
   const { plan } = review, tenant = tenantOf(review);
-  const profiles = await loadRows(db,"profile_bindings",tenant,review.profiles,session);
+  const profiles = await loadRows(tx,"profile_bindings",tenant,review.profiles);
   const eligible = profiles.filter(p => p.value.currentVersionId !== null && p.value.status !== "disabled");
   if (fingerprint(eligible.map(p => p.value.name).sort()) !== fingerprint([...plan.profiles].sort()) ||
       eligible.length !== review.profileVersions.length) fail("conflict");
   for (const p of eligible) {
     const next = review.profileVersions.find(v => v.agentProfileId === p.id);
-    const existing = await db.collection("profile_versions").findOne({ ...tenant,"value.agentProfileId": p.id,"value.id": p.value.currentVersionId },{ session });
+    const existing = await tx.collection("profile_versions").findOne({ ...tenant,"value.agentProfileId": p.id,"value.id": p.value.currentVersionId });
     if (!existing || !next || next.createdBy !== review.principalId) fail("conflict");
     const old = decode("profile_versions",existing).value;
     const destinations = new Map<string,string>();
     const connectorBindings = old.connectorBindings.map(b => {
       const candidates = plan.mappings.filter(m => m.source.connectorId === b.connectorId);
       const target = candidates[0]?.destination.connectorId;
+      const resources = candidates.map(({ source,capabilities }) => ({
+        connectorId: source.connectorId, providerResourceId: source.providerResourceId, capabilities,
+        ...(source.region !== null && { regions: [source.region] })
+      }));
       if (!target || b.mode !== plan.from || candidates.some(m => m.destination.connectorId !== target) ||
-          b.resourceIds.some(id => !candidates.some(m => m.source.providerResourceId === id &&
-            (!b.regions || (m.source.region && b.regions.includes(m.source.region))) &&
-            b.requiredCapabilities.every(c => m.capabilities.includes(c))))) fail("conflict");
+          !coversConnectorBinding(b,resources)) fail("conflict");
       destinations.set(b.connectorId,target);
       return { ...b,connectorId: target,mode: plan.to };
     });
@@ -131,9 +134,9 @@ async function activateProfiles(db: Db, review: Reviewed, session: ClientSession
     });
     const expected = { ...old,id: next.id,version: old.version + 1,createdAt: next.createdAt,createdBy: review.principalId,tools,connectorBindings };
     if (fingerprint(expected) !== fingerprint(next)) fail("conflict");
-    await db.collection("profile_versions").insertOne(decode("profile_versions",{ ...tenant,schemaVersion: 1,value: next }),{ session });
-    const updated = await db.collection("profile_bindings").updateOne({ ...tenant,id: p.id,revision: p.revision,"value.currentVersionId": old.id },
-      { $set: { revision: parseRevision(p.revision+1),"value.currentVersionId": next.id,"value.updatedAt": next.createdAt } },{ session });
+    await tx.collection("profile_versions").insertOne(decode("profile_versions",{ ...tenant,schemaVersion: 1,value: next }));
+    const updated = await tx.collection("profile_bindings").updateOne({ ...tenant,id: p.id,revision: p.revision,"value.currentVersionId": old.id },
+      { $set: { revision: parseRevision(p.revision+1),"value.currentVersionId": next.id,"value.updatedAt": next.createdAt } });
     if (!updated.modifiedCount) fail("conflict");
   }
 }
@@ -146,9 +149,9 @@ export class MongoConnectorMigrations {
     if (fingerprint(actor) !== fingerprint(actorOf(review))) fail("not_found");
     if (BSON.calculateObjectSize(review) > 8 * 1024 * 1024) fail("invalid_input");
     const eventId = this.ids.next("audit"), digest = fingerprint(review);
-    return this.boundary.authorized(actor,"migration-review",plan.id,async (session,w) => {
-      const db = this.boundary.runtime.db, now = this.boundary.clock.now();
-      const existing = await db.collection("migration_reviews").findOne({ ...actor,operationId: plan.id },{ session });
+    return this.boundary.authorized(actor,"migration-review",plan.id,async (tx,w) => {
+      const now = this.boundary.clock.now();
+      const existing = await tx.collection("migration_reviews").findOne({ ...actor,operationId: plan.id });
       if (existing) {
         if (decode("migration_reviews",existing).fingerprint !== digest) fail("conflict");
         return digest;
@@ -156,14 +159,14 @@ export class MongoConnectorMigrations {
       current(w,review,now.getTime());
       if (plan.expiresAt > now.getTime() + 600000) fail("invalid_input");
       const record = decode("migration_reviews",{ ...actor,schemaVersion: 1, operationId: plan.id, fingerprint: digest, createdAt: now.toISOString(), review });
-      await db.collection("migration_reviews").insertOne(record,{ session });
-      await appendAudit(db,audit(actor,plan,eventId,requestId,now.toISOString(),false),session);
+      await tx.collection("migration_reviews").insertOne(record);
+      await appendAudit(tx,audit(actor,plan,eventId,requestId,now.toISOString(),false));
       return digest;
     });
   }
 
-  private async receipt(actor: Attribution, operationId: string, session: ClientSession) {
-    const row = await this.boundary.runtime.db.collection("operation_receipts").findOne({ ...actorOf(actor),operationId },{ session });
+  private async receipt(actor: Attribution, operationId: string, tx: TransactionContext) {
+    const row = await tx.collection("operation_receipts").findOne({ ...actorOf(actor),operationId });
     if (!row) return null;
     const receipt = decode("operation_receipts",row);
     if (this.boundary.clock.now().getTime() >= receipt.recoverUntil) fail("not_found");
@@ -171,8 +174,8 @@ export class MongoConnectorMigrations {
   }
   recover(authenticated: Attribution, operationId: string) {
     const actor = actorOf(authenticated);
-    return this.boundary.authorized(actor,"migration-recover",operationId,async session => {
-      const receipt = await this.receipt(actor,operationId,session);
+    return this.boundary.authorized(actor,"migration-recover",operationId,async tx => {
+      const receipt = await this.receipt(actor,operationId,tx);
       if (!receipt) fail("not_found");
       return receipt.result;
     });
@@ -181,31 +184,31 @@ export class MongoConnectorMigrations {
     const actor = actorOf(authenticated);
     parse(id,requestId);
     const eventId = this.ids.next("audit");
-    return this.boundary.authorized(actor,"migration-confirm",operationId,async (session,workspace) => {
-      const previous = await this.receipt(actor,operationId,session);
+    return this.boundary.authorized(actor,"migration-confirm",operationId,async (tx,workspace) => {
+      const previous = await this.receipt(actor,operationId,tx);
       if (previous) {
         if (previous.fingerprint !== digest) fail("conflict");
         return previous.result;
       }
-      const db = this.boundary.runtime.db, tenant = tenantOf(actor);
-      const row = await db.collection("migration_reviews").findOne({ ...actorOf(actor),operationId },{ session });
+      const tenant = tenantOf(actor);
+      const row = await tx.collection("migration_reviews").findOne({ ...actorOf(actor),operationId });
       if (!row) fail("not_found");
       const record = decode("migration_reviews",row);
       if (record.fingerprint !== digest) fail("conflict");
       const { review } = record, { plan } = review, now = this.boundary.clock.now();
       current(workspace,review,now.getTime());
       const timestamp = now.toISOString();
-      await activate(db,review,timestamp,session);
-      const result = await db.collection("workspace_modes").updateOne({ ...tenant, mode: plan.from, revision: review.workspaceRevision,
+      await activate(tx,review,timestamp);
+      const result = await tx.collection("workspace_modes").updateOne({ ...tenant, mode: plan.from, revision: review.workspaceRevision,
         dependencyRevision: review.dependencyRevision, authorityRevision: review.authorityRevision, generation: plan.generation },
-        { $set: { mode: plan.to, revision: parseRevision(workspace.revision+1), dependencyRevision: parseRevision(workspace.dependencyRevision+1) } },{ session });
+        { $set: { mode: plan.to, revision: parseRevision(workspace.revision+1), dependencyRevision: parseRevision(workspace.dependencyRevision+1) } });
       if (!result.modifiedCount || this.boundary.clock.now().getTime() >= plan.expiresAt) fail("conflict");
       const event = audit(actor,plan,eventId,requestId,timestamp,true);
-      await appendAudit(db,event,session);
+      await appendAudit(tx,event);
       const terminal = decode("operation_receipts",{ ...actorOf(actor),operationId,schemaVersion: 1, operationType: "connector-migration:commit",
         fingerprint: digest, requestId, createdAt: record.createdAt, completedAt: timestamp,recoverUntil: plan.expiresAt+86400000,
         result: { ...plan, status: "completed", revision: plan.revision+1,auditId: eventId,mappings: [],profiles: [],groups: [],sources: [] } });
-      await db.collection("operation_receipts").insertOne(terminal,{ session });
+      await tx.collection("operation_receipts").insertOne(terminal);
       return terminal.result;
     });
   }

@@ -136,8 +136,8 @@ scenario("K: revocation already holding the shared write fence wins against conf
   let locked!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { locked = resolve; });
   const resume = new Promise<void>(resolve => { release = resolve; });
-  const revoke = f.runtime.transaction("fixture-revoke",async session => {
-    await advanceWorkspaceRevision(f.db,session,tenant,"authorityRevision",1);
+  const revoke = f.runtime.transaction("fixture-revoke",async tx => {
+    await advanceWorkspaceRevision(tx,tenant,"authorityRevision",1);
     locked(); await resume;
   });
   await entered;

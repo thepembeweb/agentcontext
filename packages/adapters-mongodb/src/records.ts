@@ -1,4 +1,4 @@
-import type { ClientSession, Db } from "mongodb";
+import type { TransactionContext } from "./transaction";
 import type { AuditEvent, ResourceGroup } from "@agentcontext/domain";
 import { groupLimits } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock } from "@agentcontext/ports";
@@ -10,11 +10,11 @@ export const tenantOf = (a: Scope): Scope => parse(scope,{ organisationId: a.org
 export const actorOf = (a: Attribution): Attribution => parse(attribution,{ ...tenantOf(a), principalId: a.principalId, sessionId: a.sessionId });
 
 /** Call in the same transaction as IAM revocation, or as a change in the reviewed dependency set. */
-export async function advanceWorkspaceRevision(db: Db, session: ClientSession, tenant: Scope,
+export async function advanceWorkspaceRevision(tx: TransactionContext, tenant: Scope,
   field: "authorityRevision" | "dependencyRevision", expected: number) {
-  if (!session.inTransaction() || !revision.safeParse(expected + 1).success || !revision.safeParse(expected).success) fail("invalid_input");
-  const result = await db.collection("workspace_modes").updateOne({ ...tenantOf(tenant),schemaVersion: 1,[field]: expected },
-    { $inc: { [field]: 1 } },{ session });
+  if (!revision.safeParse(expected + 1).success || !revision.safeParse(expected).success) fail("invalid_input");
+  const result = await tx.collection("workspace_modes").updateOne({ ...tenantOf(tenant),schemaVersion: 1,[field]: expected },
+    { $inc: { [field]: 1 } });
   if (!result.modifiedCount) fail("conflict");
 }
 
@@ -26,27 +26,27 @@ export interface Authority {
 export class WriteBoundary {
   constructor(readonly runtime: MongoInfrastructure, readonly clock: Clock, private readonly iam: Authority) {}
   async authorized<T>(who: Attribution, intent: Parameters<Authority["evaluate"]>[1], resourceId: string,
-    body: (session: ClientSession, workspace: Row<"workspace_modes">) => Promise<T>) {
+    body: (tx: TransactionContext, workspace: Row<"workspace_modes">) => Promise<T>) {
     const actor = actorOf(who);
     parse(id,resourceId);
     const proof = await this.iam.evaluate(actor,intent,resourceId);
     if (!proof || !revision.safeParse(proof.revision).success || !Number.isSafeInteger(proof.validUntil)) fail("not_found");
     const live = () => this.clock.now().getTime() < proof.validUntil;
-    return this.runtime.transaction(intent,async session => {
+    return this.runtime.transaction(intent,async tx => {
       if (!live()) fail("not_found");
-      const row = await this.runtime.db.collection("workspace_modes").findOneAndUpdate({
+      const row = await tx.collection("workspace_modes").updateAndRead({
         ...tenantOf(actor), schemaVersion: 1, status: "active", authorityRevision: proof.revision, fence: { $lt: Number.MAX_SAFE_INTEGER }
-      },{ $inc: { fence: 1 } },{ session, returnDocument: "after" });
+      },{ $inc: { fence: 1 } });
       if (!row) fail("not_found");
-      const result = await body(session,decode("workspace_modes",row));
+      const result = await body(tx,decode("workspace_modes",row));
       if (!live()) fail("not_found");
       return result;
     });
   }
 }
-export async function appendAudit(db: Db, event: AuditEvent, session: ClientSession) {
+export async function appendAudit(tx: TransactionContext, event: AuditEvent) {
   const record = decode("audit_events",{ ...event, schemaVersion: 1 });
-  await db.collection("audit_events").insertOne(record,{ session });
+  await tx.collection("audit_events").insertOne(record);
 }
 function auditValue(row: unknown): AuditEvent {
   const { schemaVersion: _schema, ...event } = decode("audit_events",row);
@@ -54,28 +54,28 @@ function auditValue(row: unknown): AuditEvent {
 }
 export class MongoAuditEvents implements AuditEventRepository {
   constructor(private readonly runtime: MongoInfrastructure) {}
-  append(event: AuditEvent) { return this.runtime.transaction("audit-append",s => appendAudit(this.runtime.db,event,s)); }
+  append(event: AuditEvent) { return this.runtime.transaction("audit-append",tx => appendAudit(tx,event)); }
   listByOrganisation(organisationId: string) {
     return safe(async () => this.runtime.db.collection("audit_events").find({ organisationId: parse(id,organisationId) })
       .sort({ timestamp: 1,id: 1 }).map(auditValue).toArray());
   }
 }
-export async function replaceGroup(db: Db, group: ResourceGroup, session: ClientSession) {
+export async function replaceGroup(tx: TransactionContext, group: ResourceGroup) {
   const next = decode("resource_groups",{ ...group, schemaVersion: 1 });
   const scoped = tenantOf(next);
   if (next.revision === 1) {
-    if (next.status !== "active" || await db.collection("resource_groups").countDocuments(scoped,{ session,limit: groupLimits.groups }) >= groupLimits.groups) fail("conflict");
-    try { await db.collection("resource_groups").insertOne(next,{ session }); }
+    if (next.status !== "active" || await tx.collection("resource_groups").count(scoped,groupLimits.groups) >= groupLimits.groups) fail("conflict");
+    try { await tx.collection("resource_groups").insertOne(next); }
     catch (error) { if (classify(error).code === "duplicate") fail("conflict"); throw error; }
   } else {
     const filter = { ...scoped, id: next.id, schemaVersion: 1, revision: next.revision - 1, status: "active" };
-    const old = await db.collection("resource_groups").findOne(filter,{ session });
+    const old = await tx.collection("resource_groups").findOne(filter);
     if (!old) fail("conflict");
     const previous = decode("resource_groups",old);
     if (previous.createdAt !== next.createdAt || previous.createdBy !== next.createdBy) fail("conflict");
-    if (!(await db.collection("resource_groups").replaceOne(filter,next,{ session })).modifiedCount) fail("conflict");
+    if (!(await tx.collection("resource_groups").replaceOne(filter,next)).modifiedCount) fail("conflict");
   }
-  await db.collection("resource_group_versions").insertOne(next,{ session });
+  await tx.collection("resource_group_versions").insertOne(next);
 }
 export class MongoResourceGroups {
   constructor(private readonly boundary: WriteBoundary) {}
@@ -90,11 +90,10 @@ export class MongoResourceGroups {
     if (event.action !== "resource-group:"+action || event.resourceType !== "workspace" || event.resourceId !== group.workspaceId ||
         event.metadata.correlationId !== group.id || event.metadata.connectorAccessRevision !== group.revision || event.outcome !== "success") return false;
     try {
-      return await this.boundary.authorized(actor,"group-write",group.id,async (session,w) => {
-        const db = this.boundary.runtime.db;
-        await replaceGroup(db,group,session);
-        await advanceWorkspaceRevision(db,session,w,"dependencyRevision",w.dependencyRevision);
-        await appendAudit(db,event,session);
+      return await this.boundary.authorized(actor,"group-write",group.id,async (tx,w) => {
+        await replaceGroup(tx,group);
+        await advanceWorkspaceRevision(tx,w,"dependencyRevision",w.dependencyRevision);
+        await appendAudit(tx,event);
         return true;
       });
     } catch (e) { if (classify(e).code === "conflict") return false; throw e; }
