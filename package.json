@@ -15,6 +15,7 @@
     "lint": "turbo run lint && eslint . --max-warnings=0",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:integration:openai": "tsx packages/adapters-openai/scripts/live.ts",
     "test:contract": "pnpm --filter @agentcontext/contracts test && pnpm --filter @agentcontext/api test",
     "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
     "check:openapi": "node --import tsx/esm scripts/check-openapi.mjs",

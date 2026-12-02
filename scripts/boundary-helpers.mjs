@@ -12,7 +12,8 @@ export function dependencyErrors(name, manifest, packages, allowed, allowedDev) 
       if (!packages.has(dependency) || !allowed.includes(dependency)) {
         errors.push(`${name} may not depend on ${dependency}.`);
       }
-    } else if (name === "@agentcontext/domain" || name === "@agentcontext/application") {
+    } else if ((dependency === "openai" && name !== "@agentcontext/adapters-openai") ||
+        name === "@agentcontext/domain" || name === "@agentcontext/application") {
       errors.push(`${name} may not depend on external package ${dependency}.`);
     }
   }

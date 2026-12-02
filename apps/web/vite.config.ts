@@ -1,11 +1,18 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+import { apiOrigin } from "./e2e-ports";
+
 export default defineConfig(({ mode, command }) => ({
   publicDir: command === "build" && mode !== "mock" ? false : "public",
   plugins: [react(), {
     name: "verify-live-composition",
     generateBundle(_options,bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type === "chunk" && Object.keys(output.modules).some(id => /[/\\](openai|adapters-openai)[/\\]/.test(id))) {
+          this.error("OpenAI server code in browser bundle: " + output.fileName);
+        }
+      }
       if (command !== "build" || mode === "mock" || mode === "simulated") return;
       for (const output of Object.values(bundle)) {
         if (output.fileName === "mockServiceWorker.js" || (output.type === "chunk" && Object.keys(output.modules).some(id =>
@@ -16,7 +23,7 @@ export default defineConfig(({ mode, command }) => ({
   }],
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:3001"
+      "/api": apiOrigin
     }
   },
   define: {

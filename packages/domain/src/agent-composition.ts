@@ -72,6 +72,8 @@ export interface ToolBinding {
 }
 
 export interface ModelConfiguration {
+  /** Pins the trusted provider capability and pricing revision when required by its adapter. */
+  readonly providerConfigurationVersion?: number | undefined;
   readonly providerId: string;
   readonly modelId: string;
   readonly maxOutputTokens: number;

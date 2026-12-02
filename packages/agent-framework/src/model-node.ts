@@ -19,7 +19,8 @@ export function requireSafeModelOutcome(outcome: Parameters<typeof modelOutputBl
 }
 
 export async function runModelNode(run: GraphRun, model: ModelGateway, state: RuntimeGraphState,
-  tools: readonly VersionedReference[], trustedSystemMessages: readonly string[], barrier?: GraphBarrier) {
+  tools: readonly VersionedReference[], trustedSystemMessages: readonly string[], barrier?: GraphBarrier,
+  ceiling = { maxTotalTokens: 4096, maxCostUsdMicros: 10000 }) {
   const { execution } = run;
   const turn = state.turn + 1;
   const modelCallId = "turn-" + turn;
@@ -37,8 +38,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     const available = access.budget();
     // Trusted per-call ceilings. M3.2 checks the provider exposure estimate against the grant.
     const allowance = {
-      maxTotalTokens: Math.min(available.tokens.available ?? Infinity, 4096),
-      maxCostUsdMicros: Math.min(available.costUsdMicros.available ?? Infinity, 10000)
+      maxTotalTokens: Math.min(available.tokens.available ?? Infinity, ceiling.maxTotalTokens),
+      maxCostUsdMicros: Math.min(available.costUsdMicros.available ?? Infinity, ceiling.maxCostUsdMicros)
     };
     if (allowance.maxTotalTokens < 1 || allowance.maxCostUsdMicros < 1) {
       traceModel("diagnostic", { kind: "model-budget", modelCallId, reason: "insufficient" });

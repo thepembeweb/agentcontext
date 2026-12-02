@@ -26,6 +26,7 @@ const allowedDependencies = {
     "@agentcontext/domain",
     "@agentcontext/ports"
   ],
+  "@agentcontext/adapters-openai": ["@agentcontext/application", "@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/agent-framework": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api-client": ["@agentcontext/contracts"],
   "@agentcontext/application": [
@@ -59,7 +60,8 @@ const allowedDependencies = {
   ]
 };
 const allowedDevDependencies = {
-  "@agentcontext/api": ["@agentcontext/mock-handlers"],
+  "@agentcontext/api": ["@agentcontext/mock-handlers", "@agentcontext/adapters-openai"],
+  "@agentcontext/adapters-openai": ["@agentcontext/demo-runtime"],
   "@agentcontext/application": ["@agentcontext/adapters-mock"]
 };
 const errors = [];
@@ -180,7 +182,8 @@ for (const { directory, manifest } of workspacePackages.values()) {
         visitedBrowserPackages.has(manifest.name) && !testFile &&
         (specifier.startsWith("node:") ||
         nodeBuiltins.has(moduleName) ||
-        moduleName === "fastify" ||
+        moduleName === "openai" || moduleName.startsWith("openai/") ||
+        internalPackage === "@agentcontext/adapters-openai" || moduleName === "fastify" ||
         moduleName.startsWith("@langchain/"))
       ) {
         errors.push(

@@ -110,6 +110,7 @@ export const ModelCapabilitiesDto = z.object({
 }).strict() satisfies z.ZodType<ModelCapabilities>;
 
 export const ModelConfigurationDto = z.object({
+  providerConfigurationVersion: version.optional(),
   providerId: identifier,
   modelId: z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/),
   maxOutputTokens: maxTokens,
