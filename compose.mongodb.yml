@@ -1,0 +1,35 @@
+name: agentcontext-m61
+services:
+  mongodb:
+    image: mongo:8.0.16
+    command: ["mongod", "--replSet", "acrs", "--bind_ip_all", "--port", "27161", "--setParameter", "enableTestCommands=1"]
+    ports:
+      - "127.0.0.1:27161:27161"
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --port
+        - "27161"
+        - --quiet
+        - --eval
+        - "try { if (db.hello().isWritablePrimary) quit(0); if (!db.hello().setName) rs.initiate({_id:'acrs',members:[{_id:0,host:'localhost:27161'}]}); } catch(e) {} quit(1)"
+      interval: 2s
+      timeout: 8s
+      retries: 45
+  standalone:
+    image: mongo:8.0.16
+    command: ["mongod", "--bind_ip_all", "--port", "27162"]
+    ports:
+      - "127.0.0.1:27162:27162"
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    healthcheck:
+      test: ["CMD", "mongosh", "--port", "27162", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 2s
+      timeout: 8s
+      retries: 30

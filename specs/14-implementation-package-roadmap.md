@@ -58,7 +58,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
-| M6.1 MongoDB repository foundation | M5 acceptance | Schemas, indexes, transactions, migrations and conformance | Memory/Mongo contract parity |
+| M6.1 MongoDB repository foundation | M5 acceptance | [Schemas, indexes, transactions, migrations and conformance](../docs/milestone-6/m6.01-mongodb-repository-foundation.md) | Memory/Mongo contract parity, pending independent review |
 | M6.2 Durable IAM | M6.1 | Accounts, credentials, sessions, memberships, policies and bootstrap migration | Owner safeguards and restart durability |
 | M6.3 Durable Knowledge Workspace | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
 | M6.4 Durable execution state | M6.1,M6.2 | Checkpoints, ledger, leases, approvals and recovery | Restart and stale-worker tests |

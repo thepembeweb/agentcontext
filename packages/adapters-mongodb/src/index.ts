@@ -1,0 +1,23 @@
+import type { Clock, IdGenerator } from "@agentcontext/ports";
+import { MongoInfrastructure, type MongoSettings, type Diagnostic } from "./connection";
+import { MongoConnectorMigrations } from "./connector-migration";
+import { verifyFoundation } from "./migrations";
+import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } from "./records";
+
+export { MongoInfrastructure, settings } from "./connection";
+export { PersistenceError } from "./errors";
+export { applyMigrations, migrationStatus, verifyFoundation, verifyIndexes, validateRecords } from "./migrations";
+export type { MongoSettings, Diagnostic } from "./connection";
+export type { Authority } from "./records";
+export { advanceWorkspaceRevision } from "./records";
+export type { Attribution, Reviewed, Scope } from "./schema";
+
+export async function openRepositories(config: MongoSettings, dependencies: { iam: Authority; clock: Clock; ids: IdGenerator; observe?: (event: Diagnostic) => void }) {
+  const runtime = await MongoInfrastructure.open(config,dependencies.observe);
+  try {
+    await verifyFoundation(runtime.db);
+    const boundary = new WriteBoundary(runtime,dependencies.clock,dependencies.iam);
+    return { audit: new MongoAuditEvents(runtime), groups: new MongoResourceGroups(boundary),
+      migrations: new MongoConnectorMigrations(boundary,dependencies.ids), close: () => runtime.close() };
+  } catch (error) { await runtime.close(); throw error; }
+}

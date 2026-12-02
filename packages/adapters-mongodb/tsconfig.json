@@ -1,0 +1,1 @@
+{"extends":"../../tsconfig.base.json","compilerOptions":{"declaration":true,"outDir":"dist"},"include":["src","test","vitest.mongodb.config.ts"]}

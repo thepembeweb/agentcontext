@@ -1,4 +1,4 @@
-import { groupLimits, memberKey, validGroupMembership, type AuditEvent, type ConnectorAccessMode, type EligibleMember, type MigrationBlocker,
+import { groupLimits, mappedGroup, memberKey, validGroupMembership, type AuditEvent, type ConnectorAccessMode, type EligibleMember, type MigrationBlocker,
   type MigrationMapping, type MigrationPlan, type ResourceGroup, type Workspace } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, OrganisationRepository, ResourceGroupRepository } from "@agentcontext/ports";
 import type { ResourceGroups } from "./resource-groups";
@@ -70,19 +70,11 @@ export class ConnectorMigrations {
     const groups = d.records.list(ws).flatMap(g => {
       if (g.status !== "active") return [];
       if (!validGroupMembership(g.members)) throw stale();
-      const targets = g.members.flatMap(m => replacements.get(memberKey(m)) ?? []);
-      if (!targets.length) return [];
-      const transformed = g.members.flatMap(m => {
-        const target = replacements.get(memberKey(m));
-        if (!target || input.groupAction === "retain") return [m];
-        return input.groupAction === "map" ? [target] : [];
-      });
-      // Map iteration keeps the first position of each exact destination, including retained references.
-      const members = [...new Map(transformed.map(m => [memberKey(m), m])).values()];
+      const mapped = mappedGroup(g,replacements,input.groupAction);
+      if (!mapped) return [];
+      const { members } = mapped;
       if (!validGroupMembership(members)) throw stale();
-      const mappedKeys = new Set(targets.map(memberKey));
-      plan.groups.push({ id: g.id, name: g.name, eligibleMembers: targets.length, mergedMembers: transformed.length - members.length,
-        mappedDestinations: input.groupAction === "map" ? members.filter(m => mappedKeys.has(memberKey(m))) : [] });
+      plan.groups.push(mapped.summary);
       if (input.groupAction === "retain") return [];
       return [{ ...g, revision: g.revision + 1, updatedAt: new Date(now).toISOString(), members }];
     });
