@@ -115,6 +115,23 @@ scenario("J: receipt recovery checks organisation, workspace, principal, session
   await expect(f.second.migrations.recover(actor,"attempt")).rejects.toMatchObject({ code: "not_found" });
   await f.counts(true);
 });
+scenario("caller mutation while IAM is pending cannot change the scope of a write or disclosure",async f => {
+  const changing = { ...actor };
+  const confirmation = f.first.migrations.confirm(changing,"attempt",f.digest,"request");
+  changing.sessionId = "foreign";
+  expect((await confirmation).status).toBe("completed");
+  const recovery = f.second.migrations.recover(changing,"attempt");
+  changing.sessionId = actor.sessionId;
+  await expect(recovery).rejects.toMatchObject({ code: "not_found" });
+  const next = { ...structuredClone(group),id: "new-group" };
+  const audit = event("new-group-audit",next);
+  const saving = f.first.groups.save(changing,next,audit);
+  next.workspaceId = "foreign";
+  audit.workspaceId = "foreign";
+  expect(await saving).toBe(true);
+  expect(await f.db.collection("resource_groups").countDocuments({ ...tenant,id: "new-group" })).toBe(1);
+  expect(await f.db.collection("audit_events").findOne({ id: audit.id })).toMatchObject(tenant);
+});
 scenario("K: revocation already holding the shared write fence wins against confirmation",async f => {
   let locked!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { locked = resolve; });

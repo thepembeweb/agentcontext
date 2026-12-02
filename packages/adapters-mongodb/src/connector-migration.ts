@@ -169,14 +169,16 @@ export class MongoConnectorMigrations {
     if (this.boundary.clock.now().getTime() >= receipt.recoverUntil) fail("not_found");
     return receipt;
   }
-  recover(actor: Attribution, operationId: string) {
+  recover(authenticated: Attribution, operationId: string) {
+    const actor = actorOf(authenticated);
     return this.boundary.authorized(actor,"migration-recover",operationId,async session => {
       const receipt = await this.receipt(actor,operationId,session);
       if (!receipt) fail("not_found");
       return receipt.result;
     });
   }
-  confirm(actor: Attribution, operationId: string, digest: string, requestId: string) {
+  confirm(authenticated: Attribution, operationId: string, digest: string, requestId: string) {
+    const actor = actorOf(authenticated);
     parse(id,requestId);
     const eventId = this.ids.next("audit");
     return this.boundary.authorized(actor,"migration-confirm",operationId,async (session,workspace) => {

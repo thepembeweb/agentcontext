@@ -10,7 +10,7 @@ type Index = { collection: CollectionName; name: string; keys: string[]; unique:
 function index(collection: CollectionName, name: string, keys: string[], unique = true): Index {
   return { collection, name, keys, unique };
 }
-export const indexes: Index[] = [
+const foundationIndexes: Index[] = [
   index("workspace_modes","workspace_identity",tenant),
   ...(["connector_activations","connector_shares","source_bindings","resource_groups","profile_bindings"] as const)
     .map(c => index(c,c+"_identity",[...tenant,"id"])),
@@ -24,18 +24,22 @@ export const indexes: Index[] = [
   index("audit_events","audit_identity",["id"]),
   index("audit_events","organisation_timeline",["organisationId","timestamp","id"],false)
 ];
+// Each published definition owns its DDL. Later migrations add definitions without changing earlier checksums.
+const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
+  checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) }];
+export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
   return JSON.stringify(Object.entries(actual.key)) === JSON.stringify(expected.keys.map(k => [k,1])) &&
     Boolean(actual.unique) === expected.unique && !actual.partialFilterExpression && !actual.collation &&
     actual.expireAfterSeconds === undefined && !actual.sparse && !actual.hidden;
 }
-async function pendingIndexes(db: Db) {
+async function pendingIndexes(db: Db, required: readonly Index[] = indexes) {
   const pending: Index[] = [];
   for (const name of names) {
     const existing = await db.listCollections({ name },{ nameOnly: true }).hasNext();
     const actual = existing ? await db.collection(name).listIndexes().toArray() : [];
-    for (const spec of indexes.filter(i => i.collection === name)) {
+    for (const spec of required.filter(i => i.collection === name)) {
       const found = actual.find(i => i.name === spec.name);
       if (found && !compatible(spec,found)) fail("incompatible_index");
       if (!found) pending.push(spec);
@@ -61,8 +65,6 @@ export const validateRecords = (db: Db) => safe(async () => {
   }
 });
 
-const migrations = [{ version: 1, id: "001-workspace-migration-foundation",
-  checksum: fingerprint({ version: 1, codecVersion: 1, indexes }) }];
 const control = z.object({ _id: z.literal("registry"), schemaVersion: z.literal(1), revision,
   applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: z.string().datetime() }).strict()),
   outcome: z.enum(["pending","applied","failed"]) }).strict();
@@ -97,7 +99,7 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
       if (!before) fail("migration_failed");
       if (before.applied.length >= migration.version) continue;
       try {
-        const missing = await pendingIndexes(db);
+        const missing = await pendingIndexes(db,migration.indexes);
         await validateRecords(db);
         await runtime.transaction("schema-migration",async session => {
           const current = await readRegistry(db,session);
@@ -111,8 +113,9 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
             await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
               { name: spec.name, unique: spec.unique, session });
           }
+          const { id, version, checksum } = migration;
           await registry(db).updateOne({ _id: "registry", revision: current.revision + 1 },
-            { $push: { applied: { ...migration, appliedAt: clock.now().toISOString() } }, $set: { outcome: "applied" } },{ session });
+            { $push: { applied: { id, version, checksum, appliedAt: clock.now().toISOString() } }, $set: { outcome: "applied" } },{ session });
         },"local");
       } catch (error) {
         if (classify(error).code !== "unknown_outcome") {

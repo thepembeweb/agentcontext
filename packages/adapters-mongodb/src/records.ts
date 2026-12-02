@@ -79,7 +79,10 @@ export async function replaceGroup(db: Db, group: ResourceGroup, session: Client
 }
 export class MongoResourceGroups {
   constructor(private readonly boundary: WriteBoundary) {}
-  async save(actor: Attribution, group: ResourceGroup, event: AuditEvent) {
+  async save(authenticated: Attribution, candidate: ResourceGroup, proposedAudit: AuditEvent) {
+    const actor = actorOf(authenticated);
+    const group = structuredClone(candidate);
+    const event = structuredClone(proposedAudit);
     if (group.organisationId !== actor.organisationId || group.workspaceId !== actor.workspaceId ||
       event.organisationId !== group.organisationId || event.workspaceId !== group.workspaceId || event.actorId !== actor.principalId ||
       !groupValue.safeParse(group).success) return false;
