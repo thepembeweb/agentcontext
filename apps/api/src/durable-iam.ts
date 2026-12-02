@@ -45,7 +45,13 @@ function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: Passw
   const management = { ...deps, authorisation,transactions: platform,hasher,tokens };
   const workspaces = new WorkspaceService(management), users = new UserService(management);
   const grants = new ResourceGrantService({ ...management,agents: { listByWorkspace: ws => state.list("profile_bindings",{ workspaceId: ws }) },
-    hasAgentConnector: async (workspaceId,id) => !!await state.one("connector_activations",{ workspaceId,id,status: "active" }),
+    hasAgentConnector: async (workspaceId,id) => {
+      const workspace = await state.workspace(workspaceId);
+      if (!workspace || workspace.status !== "active") return false;
+      const connector = await state.one("connector_activations",{ workspaceId,id,status: "active",mode: workspace.connectorAccessMode });
+      return !!connector && (connector.mode !== "managed" ||
+        !!await state.one("connector_shares",{ workspaceId,connectorId: id,status: "active" }));
+    },
     knowledge: { findCollection: unsupported,findDocument: unsupported,findQuickNote: unsupported } });
   const governance = new GovernanceService({ ...management,audit: auditRepo,auditService: audit,
     current: proof => !state.tx.signal.aborted && clock.now().getTime() < (proof.validUntil ?? Infinity) });
@@ -77,7 +83,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     const throttle = loginThrottle(runtime,org), audit = new MongoAuditEvents(runtime);
     async function execute(operation: Operation,request: TransportRequest,operationKey?: string): Promise<TransportResponse> {
       const consumed = new Map<string,boolean>(), failures: AuditEvent[] = [];
-      const cache = new Map<string,string>();
+      const identity = ids.next("iam");
       let initial: number | undefined, logicalError: unknown;
       try {
         const outcome = await runtime.transaction("iam-"+operation,async tx => {
@@ -85,11 +91,9 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
           logicalError = undefined;
           const sequence = new Map<string,number>();
           const stableIds = { next(prefix: string) {
-            const n = sequence.get(prefix) ?? 0, key = prefix+"/"+n;
+            const n = sequence.get(prefix) ?? 0;
             sequence.set(prefix,n+1);
-            const id = cache.get(key) ?? ids.next(prefix);
-            cache.set(key,id);
-            return id;
+            return prefix+"-"+identity+"-"+n;
           } };
           const state = new IamState(tx,org);
           async function pinRevision() {

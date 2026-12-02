@@ -9,7 +9,8 @@ import type { MongoInfrastructure } from "./connection";
 
 export type ChangeScope = { principalId?: string; sessionId?: string; resourceType?: string; resourceId?: string;
   subjectRole?: string; actions?: readonly string[]; previousRole?: WorkspaceRole; nextRole?: WorkspaceRole;
-  grantEffect?: GrantEffect; grantExpiresAt?: string | null };
+  grantEffect?: GrantEffect; grantExpiresAt?: string | null;
+  connectorPolicyChange?: { previous: Organisation["connectorPolicy"]; next: Organisation["connectorPolicy"] } };
 export const usable = (user: User) => user.status === "active" && !user.mustChangePassword;
 export const eligible = (user: User) => user.status === "active" || (user.status === "invited" && user.mustChangePassword);
 export const liveAt = (now: Date) => ({ revokedAt: null, createdAt: { $lte: now.toISOString() }, expiresAt: { $gt: now.toISOString() } });
@@ -66,7 +67,8 @@ export class IamState {
       workspaceId: event.workspaceId, principalId: scope.principalId ?? null, sessionId: scope.sessionId ?? null,
       subjectRole: scope.subjectRole ?? null, resourceType: scope.resourceType ?? event.resourceType, resourceId: scope.resourceId ?? event.resourceId,
       actions: scope.actions ?? [], operation: event.action, actorId: event.actorId, timestamp: event.timestamp, auditId: event.id,
-      previousRole: scope.previousRole ?? null,nextRole: scope.nextRole ?? null,grantEffect: scope.grantEffect ?? null,grantExpiresAt: scope.grantExpiresAt ?? null });
+      previousRole: scope.previousRole ?? null,nextRole: scope.nextRole ?? null,grantEffect: scope.grantEffect ?? null,grantExpiresAt: scope.grantExpiresAt ?? null,
+      ...(scope.connectorPolicyChange && { connectorPolicyChange: scope.connectorPolicyChange }) });
   }
   async account(filter: { id: string } | { email: string }): Promise<AccountRecord | null> {
     const row = await this.one("iam_accounts",filter);

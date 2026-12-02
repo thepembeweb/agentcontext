@@ -37,8 +37,8 @@ export function durableAuthority(runtime: MongoInfrastructure, organisationId: s
           if (!connector || !permits(member.provider,mode.mode === "independent") || !allows("connector:read","connector",member.connectorId) ||
               !connector.resources.some(r => memberKey(r.member) === memberKey(member))) return null;
           if (mode.mode === "managed" && !await state.one("connector_shares",{ workspaceId,connectorId: member.connectorId,status: "active" })) return null;
-          // Personal credentials require the downstream ownership/delegation repository.
-          if (mode.mode === "independent" && member.provider !== "aws") return null;
+          // An independent activation alone cannot prove its credential category, ownership or delegation.
+          if (mode.mode === "independent") return null;
         }
       } else {
         const review = target && "plan" in target ? target : (await state.one("migration_reviews",{ ...actor,operationId: id }))?.review;

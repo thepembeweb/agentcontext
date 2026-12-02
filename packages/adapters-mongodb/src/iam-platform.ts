@@ -104,7 +104,7 @@ export class IamPlatform implements PlatformTransactions, UserTransactions {
     const connectorPolicy = { ...policy,allowIndependentConnectors: next,...((change || policy.revision) && { revision: (policy.revision ?? 0)+1 }),
       ...(change && { restrictions: change.restrictions }) };
     await this.tx.collection("iam_organisations").updateOne({ id },{ $set: { connectorPolicy,updatedAt: event.timestamp } });
-    return this.finish([event],{},"updated");
+    return this.finish([event],{ connectorPolicyChange: { previous: policy,next: connectorPolicy } },"updated");
   };
   updateOrganisationPublicationPolicy: PlatformTransactions["updateOrganisationPublicationPolicy"] = async (id,previous,next,event,revision) => {
     await this.current(revision);

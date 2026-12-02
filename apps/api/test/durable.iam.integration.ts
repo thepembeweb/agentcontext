@@ -72,7 +72,14 @@ it("recovers provisioning without reissuing a secret and protects held group wri
     expect(replay.json().data.user.id).toBe(created.json().data.user.id);
     expect(await f.db.collection("audit_events").countDocuments({ action: "user:provision" })).toBe(1);
     const attribution = await identity(f,headers.cookie,ws);
-    const candidate = { ...group,id: "durable-group",workspaceId: ws,createdBy: attribution.principalId,members: [] };
+    await f.runtime.transaction("stage-managed-member",async tx => {
+      const state = new IamState(tx,org);
+      await state.insert("connector_activations",{ organisationId: org,workspaceId: ws,schemaVersion: 1,id: original.connectorId,
+        mode: "managed",status: "active",revision: 1,originId: "installation",resources: [{ member: original,capabilities: ["read"] }] });
+      await state.insert("connector_shares",{ organisationId: org,workspaceId: ws,schemaVersion: 1,id: "share",connectorId: original.connectorId,
+        status: "active",revision: 1 });
+    });
+    const candidate = { ...group,id: "durable-group",workspaceId: ws,createdBy: attribution.principalId,members: [original] };
     const audit = { ...event(randomUUID(),candidate),workspaceId: ws,resourceId: ws,actorId: attribution.principalId };
     expect(await f.host.groups.save(attribution,candidate,audit)).toBe(true);
     const hold = latch(),ready = latch();
