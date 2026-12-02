@@ -58,6 +58,7 @@ function sameSettlement(left: ModelCallSettlement, right: ModelCallSettlement): 
 }
 
 interface ExecutionAccounting {
+  deadlineMs?: number;
   readonly calls: Map<string, ExecutionModelCall>;
   revision: number;
 }
@@ -108,10 +109,12 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   private readonly graphWrites = new Map<string, GraphPendingWrite[]>();
   private readonly modelOutcomes = new Map<string, { fingerprint: string; result: ModelResult }>();
   private readonly clock: Clock;
+  private readonly elapsedClock: Clock;
 
   constructor(private readonly deps: {
     traces?: import("@agentcontext/ports/execution").ExecutionTraceRepository;
     clock: Clock;
+    elapsedClock?: Clock;
     ids: IdGenerator;
     generation: () => number;
     modelResult: { safeParse(value: unknown): { success: true; data: ModelResult } | { success: false } };
@@ -128,6 +131,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       linked: (invocationId: string, attemptId: string, hash: string) => boolean) => boolean;
   }) {
     this.clock = observedClock(deps.clock);
+    this.elapsedClock = deps.elapsedClock ? observedClock(deps.elapsedClock) : this.clock;
     this.invocationState = new InMemoryToolInvocationRepository({
       execution: (scope) => this.inCheckpointScope(scope),
       traceLost: scope => this.deps.traces?.markLost?.({ ...scope, id: scope.executionId }, false),
@@ -217,7 +221,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
 
   async listRecoverable(simulationGeneration: number): Promise<readonly ExecutionRecord[]> {
     if (simulationGeneration !== this.deps.generation()) return [];
-    const now = this.now();
+    const now = this.elapsedClock.now().getTime();
     return [...this.executions.values()]
       .filter((execution) => execution.simulationGeneration === simulationGeneration &&
         (execution.status === "queued" || execution.status === "running") && !this.activeLease(execution.id, now))
@@ -291,14 +295,14 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (!current || !registered || canonicalContent(registered) !== canonicalContent(ref)) return { status: "stale" };
     const stillWaiting = () => current === this.inCheckpointScope({ ...e, executionId: e.id }) &&
       this.waiting.get(e.id) === registered && current.revision === e.revision && current.status === "waiting-human" &&
-      !current.cancellationRequestedAt && !this.activeLease(e.id, this.now());
+      !current.cancellationRequestedAt && !this.activeLease(e.id);
     if (!stillWaiting()) return { status: "stale" };
     const check = () => {
       const at = this.now();
       const state = this.inspectSuspension(current, ref);
       if ((state?.status ?? null) !== expected) return { status: "stale" } as const;
       if ((!state) !== (failure?.code === "INCOMPATIBLE_CHECKPOINT")) return { status: "invalid_transition" } as const;
-      if (!failure && (state?.status !== "approved" || at >= Date.parse(state.expiresAt) || this.deadlineElapsed(current, at) || !authorise(at))) {
+      if (!failure && (state?.status !== "approved" || at >= Date.parse(state.expiresAt) || this.remainingDuration(current) <= 0 || !authorise(at))) {
         return { status: "stale_authorisation" } as const;
       }
       return stillWaiting() ? null : { status: "stale" } as const;
@@ -319,8 +323,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (!command.fence) {
       if (this.waiting.has(current.id)) return { status: "invalid_transition" };
       if ((current.status !== "waiting-human" && current.status !== "waiting-tool") || command.status !== "queued" ||
-          this.activeLease(current.id, this.now())) return { status: "stale_lease" };
-    } else if (!this.owns(command, command.fence, this.now())) return { status: "stale_lease" };
+          this.activeLease(current.id)) return { status: "stale_lease" };
+    } else if (!this.owns(command, command.fence)) return { status: "stale_lease" };
     if (current.revision !== command.expectedRevision) return { status: "stale" };
     const lease = this.leases.get(current.id);
     const claim = command.status === "running" && lease && !lease.claimed &&
@@ -339,13 +343,13 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       if (command.status === "succeeded" && this.inputs.has(current.id) &&
           this.staged.get(current.id)?.fence !== command.fence?.fencingToken) return { status: "result_unavailable" };
       const unresolved = command.status === "succeeded" && this.invocationState.hasUnresolved(current.id);
-      const finalCheck = (): ExecutionMutationResult | null => {
+      const finalCheck = (elapsedAt: number): ExecutionMutationResult | null => {
         if (this.executions.get(current.id) !== current) return { status: "stale" };
         if (command.fence) {
           const commitTime = this.now();
-          if (!this.owns(command, command.fence, commitTime)) return { status: "stale_lease" };
+          if (!this.owns(command, command.fence, elapsedAt)) return { status: "stale_lease" };
           if (command.authorise && !command.authorise(commitTime)) return { status: "stale_authorisation" };
-          if (successfulAdvance && this.deadlineElapsed(current, commitTime)) return { status: "deadline_elapsed" };
+          if (successfulAdvance && this.remainingDuration(current, elapsedAt) <= 0) return { status: "deadline_elapsed" };
         }
         if (command.status === "waiting-human") {
           const ref = this.nativeInterrupt(current);
@@ -356,7 +360,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         }
         return unresolved ? { status: "invocation_unresolved" } : null;
       };
-      if (unchanged) return finalCheck() ?? { status: "unchanged", execution: this.view(current) };
+      if (unchanged) return finalCheck(this.elapsedClock.now().getTime()) ?? { status: "unchanged", execution: this.view(current) };
       const result = this.storeTransition(updated, finalCheck, claim, command.suspension);
       if (result.status === "updated" && command.status === "waiting-human" && command.suspension) this.waiting.set(current.id, copy(command.suspension));
       return result;
@@ -374,7 +378,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const current = this.executions.get(command.executionId);
     if (!current) return { status: "not_found" };
     if (!this.matchesGeneration(current, command)) return { status: "wrong_generation" };
-    if (this.activeLease(current.id, this.now())) return { status: "stale_lease" };
+    if (this.activeLease(current.id)) return { status: "stale_lease" };
     if (current.revision !== command.expectedRevision) return { status: "stale" };
     if (current.status !== "queued" && current.status !== "running") return { status: "invalid_transition" };
     return this.storeTransition(current.cancellationRequestedAt === null
@@ -391,7 +395,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (current.status === "succeeded" || current.status === "failed" || current.status === "cancelled") {
       return { status: "unchanged", execution: this.view(current) };
     }
-    if (current.status === "running" && this.activeLease(current.id, this.now())) {
+    if (current.status === "running" && this.activeLease(current.id)) {
       if (command.authorise && !command.authorise(this.now())) return { status: "stale_authorisation" };
       if (current.cancellationRequestedAt !== null) return { status: "unchanged", execution: this.view(current) };
       const revision = nextExecutionRevision(current, command.requestedAt);
@@ -414,9 +418,8 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const accounting = this.accounting.get(scope.executionId);
     if (!execution || !accounting || !this.matchesGeneration(execution, scope) ||
         execution.status !== "running" || execution.cancellationRequestedAt !== null) return "unavailable";
-    const now = this.now();
-    if (!this.owns(scope, fence, now) || !this.leases.get(scope.executionId)?.claimed) return "stale_lease";
-    if (this.deadlineElapsed(execution, now)) return "unavailable";
+    if (!this.owns(scope, fence) || !this.leases.get(scope.executionId)?.claimed) return "stale_lease";
+    if (this.remainingDuration(execution) <= 0) return "unavailable";
     if (!authorise?.()) return "stale_authorisation";
     const { calls, revision } = accounting;
     const existing = calls.get(modelCallId);
@@ -427,9 +430,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     if (!canReserveModelCall(executionBudgetSnapshot(execution.effectiveLimits, [...calls.values()], revision), allowance)) return "insufficient";
     if (revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
     const reservation = copy({ modelCallId, allowance, settlement: null });
-    const commitTime = this.now();
-    if (!this.owns(scope, fence, commitTime)) return "stale_lease";
-    if (this.deadlineElapsed(execution, commitTime)) return "unavailable";
+    const commitTime = this.now(), elapsedAt = this.elapsedClock.now().getTime();
+    if (!this.owns(scope, fence, elapsedAt)) return "stale_lease";
+    if (this.remainingDuration(execution, elapsedAt) <= 0) return "unavailable";
     if (!authorise(commitTime)) return "stale_authorisation";
     calls.set(modelCallId, reservation);
     accounting.revision = revision + 1;
@@ -474,7 +477,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   async acquireLease(scope: ExecutionScope, workerId: string, durationMs: number, authorise: ExecutionWriteGuard):
     ReturnType<ExecutionLeaseRepository["acquireLease"]> {
     const current = this.executions.get(scope.executionId);
-    const now = this.now();
+    const now = this.elapsedClock.now().getTime();
     const expiry = this.expiry(now, durationMs);
     if (!current || !this.matchesGeneration(current, scope) || expiry === null || !workerId || workerId.length > 128 ||
         (current.status !== "queued" && current.status !== "running")) return { status: "unavailable" };
@@ -489,12 +492,12 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       acquiredAt: timestamp, renewedAt: timestamp, expiresAt: expiry
     };
     this.leases.set(current.id, { lastToken: fencingToken, current: lease, claimed: false });
-    recordTrace(this.deps.traces, current, "committed", { kind: "lease", state: "acquired", workerId, leaseId: lease.leaseId, fence: fencingToken }, timestamp);
+    recordTrace(this.deps.traces, current, "committed", { kind: "lease", state: "acquired", workerId, leaseId: lease.leaseId, fence: fencingToken });
     return { status: "acquired", lease: copy(lease) };
   }
 
   async renewLease(fence: ExecutionFence, durationMs: number): Promise<ExecutionLease | null> {
-    const now = this.now();
+    const now = this.elapsedClock.now().getTime();
     const expiry = this.expiry(now, durationMs);
     const current = this.executions.get(fence.executionId);
     if (expiry === null || !current || current.status !== "running" || !this.leases.get(fence.executionId)?.claimed ||
@@ -507,7 +510,7 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   }
 
   async releaseLease(fence: ExecutionFence): Promise<boolean> {
-    if (!this.owns(fence, fence, this.now())) return false;
+    if (!this.owns(fence, fence)) return false;
     this.leases.set(fence.executionId, { lastToken: fence.fencingToken, current: null, claimed: false });
     const row = this.executions.get(fence.executionId)!;
     recordTrace(this.deps.traces, row, "committed", { kind: "lease", state: "released", workerId: fence.workerId, leaseId: fence.leaseId, fence: fence.fencingToken });
@@ -515,16 +518,15 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
   }
 
   async isLeaseCurrent(fence: ExecutionFence): Promise<boolean> {
-    return this.owns(fence, fence, this.now());
+    return this.owns(fence, fence);
   }
 
   async persistCheckpoint(scope: CheckpointScope, input: ExecutionCheckpointInput, fence: ExecutionFence,
     authorise: ExecutionWriteGuard): Promise<CheckpointMutation> {
     const execution = this.inCheckpointScope(scope);
-    const now = this.now();
     if (!execution || execution.status !== "running" || execution.cancellationRequestedAt !== null ||
-        this.deadlineElapsed(execution, now)) return "unavailable";
-    if (!this.owns(scope, fence, now) || !this.leases.get(scope.executionId)?.claimed) return "stale_lease";
+        this.remainingDuration(execution) <= 0) return "unavailable";
+    if (!this.owns(scope, fence) || !this.leases.get(scope.executionId)?.claimed) return "stale_lease";
     if (!authorise?.()) return "stale_authorisation";
     const parsed = this.deps.checkpoint.safeParse(input);
     if (!parsed.success) return "invalid";
@@ -546,9 +548,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     const sequence = nextFencingToken(chain.history.length);
     if (sequence === null) return "sequence_exhausted";
     const contentRecord = copy(data);
-    const commitTime = this.now();
-    if (!this.owns(scope, fence, commitTime)) return reject("stale_lease");
-    if (this.deadlineElapsed(execution, commitTime)) return "unavailable";
+    const commitTime = this.now(), elapsedAt = this.elapsedClock.now().getTime();
+    if (!this.owns(scope, fence, elapsedAt)) return reject("stale_lease");
+    if (this.remainingDuration(execution, elapsedAt) <= 0) return "unavailable";
     if (!authorise(commitTime)) return "stale_authorisation";
     const record: ExecutionCheckpoint = {
       ...contentRecord, executionId: execution.id, organisationId: execution.organisationId, workspaceId: execution.workspaceId,
@@ -613,9 +615,9 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
         recordTrace(this.deps.traces, execution, "committed", { kind: "result", stage: "staged", fence: staged.fence });
       },
       timeAllowance: () => {
-        const { execution, time } = check();
-        const deadlineMs = Date.parse(execution.startedAt!) + execution.effectiveLimits.maxDurationMs;
-        return { deadlineMs, remainingMs: deadlineMs - time };
+        const { execution, elapsedAt } = check();
+        const deadlineMs = this.accounting.get(execution.id)!.deadlineMs!;
+        return { deadlineMs, remainingMs: deadlineMs - elapsedAt };
       },
       checkAdmission: (receipt, key, tool, resource, hash) => {
         const { time } = check();
@@ -728,15 +730,21 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
     return Object.freeze(access);
   }
 
-  private storeTransition(updated: ExecutionRecord, finalCheck?: () => ExecutionMutationResult | null,
+  private storeTransition(updated: ExecutionRecord, finalCheck?: (elapsedAt: number) => ExecutionMutationResult | null,
     claim?: LeaseState, suspension?: ApprovalSuspension): ExecutionMutationResult {
     const terminalise = updated.status === "failed" || updated.status === "cancelled"
       ? this.invocationState.prepareTerminalClassification(updated.id, updated.updatedAt) : undefined;
-    const denied = finalCheck?.();
+    const elapsedAt = this.elapsedClock.now().getTime();
+    const denied = finalCheck?.(elapsedAt);
     if (denied) return denied;
     if (typeof terminalise === "string") return { status: terminalise };
     terminalise?.();
-    if (claim) this.leases.set(updated.id, { ...claim, claimed: true });
+    if (claim) {
+      // The first claim starts one elapsed budget shared by renewals, suspensions and recovery.
+      const accounting = this.accounting.get(updated.id)!;
+      accounting.deadlineMs ??= elapsedAt + updated.effectiveLimits.maxDurationMs;
+      this.leases.set(updated.id, { ...claim, claimed: true });
+    }
     this.executions.set(updated.id, updated);
     const approval = suspension ?? this.waiting.get(updated.id);
     const wasWaiting = this.waiting.delete(updated.id);
@@ -768,12 +776,12 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       Number.isFinite(expiry.getTime()) ? expiry.toISOString() : null;
   }
 
-  private activeLease(id: string, now: number): ExecutionLease | null {
+  private activeLease(id: string, now = this.elapsedClock.now().getTime()): ExecutionLease | null {
     const lease = this.leases.get(id)?.current;
     return lease && now < Date.parse(lease.expiresAt) ? lease : null;
   }
 
-  private owns(scope: ExecutionScope, fence: ExecutionFence | undefined, now: number): boolean {
+  private owns(scope: ExecutionScope, fence: ExecutionFence | undefined, now = this.elapsedClock.now().getTime()): boolean {
     const lease = this.activeLease(scope.executionId, now);
     return !!fence && !!lease && scope.simulationGeneration === this.deps.generation() &&
       lease.simulationGeneration === scope.simulationGeneration && fence.simulationGeneration === scope.simulationGeneration &&
@@ -791,9 +799,10 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       execution.workspaceId === scope.workspaceId ? execution : null;
   }
 
-  private deadlineElapsed(execution: ExecutionRecord, now: number): boolean {
-    const elapsed = now - Date.parse(execution.startedAt ?? "");
-    return !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= execution.effectiveLimits.maxDurationMs;
+  remainingDuration(execution: ExecutionRecord, elapsedAt = this.elapsedClock.now().getTime()): number {
+    const deadline = this.accounting.get(execution.id)?.deadlineMs;
+    const remaining = (deadline ?? NaN) - elapsedAt;
+    return Number.isFinite(remaining) ? Math.max(0, remaining) : 0;
   }
 
   private toolAdvancement(authority: ToolInvocationAuthority) {
@@ -803,14 +812,14 @@ export class InMemoryExecutionRepository implements ExecutionRepository, Executi
       return { status: "unavailable" } as const;
     }
     if (!authorise?.()) return { status: "stale_authorisation" } as const;
-    const time = this.now();
-    if (!this.owns(scope, fence, time) || !this.leases.get(scope.executionId)?.claimed) {
+    const time = this.now(), elapsedAt = this.elapsedClock.now().getTime();
+    if (!this.owns(scope, fence, elapsedAt) || !this.leases.get(scope.executionId)?.claimed) {
       recordTrace(this.deps.traces, execution, "diagnostic", { kind: "stale-worker", workerId: fence.workerId, fence: fence.fencingToken });
       return { status: "stale_lease" } as const;
     }
-    if (this.deadlineElapsed(execution, time)) return { status: "unavailable" } as const;
+    if (this.remainingDuration(execution, elapsedAt) <= 0) return { status: "unavailable" } as const;
     if (!authorise(time)) return { status: "stale_authorisation" } as const;
-    return { execution, time };
+    return { execution, time, elapsedAt };
   }
 
   private view(execution: ExecutionRecord): ExecutionRecord {

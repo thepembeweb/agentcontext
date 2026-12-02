@@ -1,3 +1,4 @@
+import { currentControlPin } from "./management-journeys";
 import { expect, test, type Page } from "@playwright/test";
 import { login, logout, loadScenario } from "./management-journeys";
 import { selectAgent, sendQuestion, knowledgeQuestion } from "./execution-journeys";
@@ -166,7 +167,7 @@ for (const switchTo of ["workspace", "identity", "reset"] as const) {
       expect(
         (
           await request.post("/api/v1/demo/scenarios/knowledge-assistant/load", {
-            data: {},
+            data: await currentControlPin(request),
             headers: { "x-csrf-token": csrf }
           })
         ).status()

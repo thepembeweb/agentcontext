@@ -33,6 +33,7 @@ interface Dependencies {
   current(proof: AuthorisationWriteProof, time: number): boolean;
   generation(): number;
   now(): number;
+  remainingDuration(execution: ExecutionRecord): number;
   binding(raw: unknown): ApprovalBinding;
   resolution(raw: unknown): Resolution;
   receipt(raw: unknown): ToolAttemptReceipt;
@@ -69,6 +70,7 @@ export class HumanApprovals implements RuntimeApprovals {
     const status = effectiveApprovalStatus(row, this.d.now(), this.d.policies.epoch(b.organisationId, b.workspaceId));
     if (status !== "pending" && status !== "approved") return status;
     const { execution, invocation } = this.subject(row);
+    if (this.d.remainingDuration(execution) <= 0) return "expired";
     return execution.cancellationRequestedAt || !["running", "waiting-human", "queued"].includes(execution.status) ||
       !["pending", "running"].includes(invocation.status) ? "invalidated" : status;
   }
@@ -118,7 +120,7 @@ export class HumanApprovals implements RuntimeApprovals {
     if (!obligations.length) throw conflict();
     const rules = obligations.map(p => p.approval ?? defaultApprovalRule);
     const minimumRole = WorkspaceRoles[Math.min(...rules.map(r => WorkspaceRoles.indexOf(r.minimumRole)))]!;
-    const deadline = Date.parse(e.startedAt) + e.effectiveLimits.maxDurationMs;
+    const deadline = initial + this.d.remainingDuration(e);
     const expires = Math.min(deadline, ...rules.map(r => initial + r.lifetimeMs),
       ...obligations.map(p => p.expiresAt ? Date.parse(p.expiresAt) : Infinity));
     const b = decision.context;

@@ -313,7 +313,7 @@ export class RetrievalService {
     const publicationKeys = candidates.publicationKeys;
     const terms = tokenize(input.query);
     const queryVector = input.strategy === "lexical" ? null : embedText(input.query);
-    const chunks = await this.deps.chunks.listChunks(workspaceId);
+    const chunks = await (this.deps.chunks.listSearchCandidates?.(workspaceId) ?? this.deps.chunks.listChunks(workspaceId));
     const ranked: { chunk: KnowledgeChunk; score: number; scores: ChunkScores; rerankScore: number | null }[] = [];
     let eligibleChunkCount = 0;
     for (const chunk of chunks) {

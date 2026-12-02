@@ -26,8 +26,8 @@ test.beforeEach(async ({ page }, testInfo) => {
   expect(health.mode).toBe(testInfo.project.name);
   await signIn(page, "olivia");
   await page.getByRole("button", { name: "Demo environment" }).click();
-  page.once("dialog", (dialog) => { void dialog.accept(); });
   await page.getByRole("button", { name: "Reset demo" }).click();
+  await page.getByRole("button", { name: "Confirm reset" }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   await signIn(page, "daniel");
   await expect(page.getByText("Lambda Investigator")).toBeVisible();
@@ -723,8 +723,8 @@ test("preserves promoted organisation owners across demo reset", async ({ page }
   await role.selectOption("organisation-owner");
   await expect(role).toHaveValue("organisation-owner");
   await page.getByRole("button", { name: "Demo environment" }).click();
-  page.once("dialog", (dialog) => { void dialog.accept(); });
   await page.getByRole("button", { name: "Reset demo" }).click();
+  await page.getByRole("button", { name: "Confirm reset" }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   await signIn(page, "olivia");
   await page.getByRole("button", { name: "Users", exact: true }).click();

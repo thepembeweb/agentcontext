@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { apiContract } from "@agentcontext/contracts";
+import { expect, type Page, type APIRequestContext } from "@playwright/test";
 
 export async function navigate(page: Page, name: string) {
   await page.getByRole("navigation").getByRole("button", { name, exact: true }).click();
@@ -94,4 +95,9 @@ export async function personalSkill(page: Page, requireLogs = false) {
   await page.getByLabel("Instructions", { exact: true }).fill("Compare initialization at the invoked version.");
   await page.getByRole("button", { name: "Save skill version" }).click();
   await expect(page.getByRole("heading", { name: "Personal latency triage v1" })).toBeVisible();
+}
+
+export async function currentControlPin(request: APIRequestContext) {
+  const {data} = apiContract.listDemoScenarios.responses[200].parse(await (await request.get("/api/v1/demo/scenarios")).json());
+  return {expectedGeneration:data.generation,expectedRevision:data.revision};
 }

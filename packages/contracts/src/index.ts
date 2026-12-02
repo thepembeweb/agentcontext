@@ -93,7 +93,7 @@ export const CreateAgentInput = z.object({
 
 export const HealthResponse = z.object({
   status: z.literal("ok"),
-  mode: z.enum(["mock", "simulated"]),
+  mode: z.enum(["mock", "simulated", "live"]),
   timestamp: z.string().datetime()
 }).strict();
 
@@ -107,16 +107,8 @@ export const ApiError = z.object({
 export const AgentsResponse = z.object({ data: z.array(AgentDto) }).strict();
 export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
-export const DemoScenarioId = z.enum([
-  "healthy", "new-organisation", "restricted-user", "suspended-account",
-  "temporary-password", "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation", "knowledge-assistant", "jira-follow-up"
-]);
-export const DemoScenario = z.object({
-  id: DemoScenarioId, name: z.string().min(1), description: z.string().min(1)
-}).strict();
-export const DemoScenariosResponse = z.object({
-  data: z.object({ current: DemoScenarioId, scenarios: z.array(DemoScenario) }).strict()
-}).strict();
+export * from "./scenario-lab";
+import { ControlPin, DemoScenariosResponse, LabCommand } from "./scenario-lab";
 export const WorkspaceParams = z.object({ id: z.string().min(1) }).strict();
 export const AgentParams = WorkspaceParams.extend({ agentId: z.string().min(1) }).strict();
 export const MemberParams = WorkspaceParams.extend({ memberId: z.string().min(1) }).strict();
@@ -736,7 +728,7 @@ const existingContract = c.router({
   resetDemo: {
     method: "POST",
     path: "/api/v1/demo/reset",
-    body: ResetInput,
+    body: ControlPin,
     responses: {
       204: z.null(),
       400: ApiError,
@@ -797,13 +789,17 @@ const investigationContract = c.router({
   }
 });
 const scenarioContract = c.router({
+  changeScenarioLab: {
+    method: "POST", path: "/api/v1/demo/controls", body: LabCommand,
+    responses: { 200: DemoScenariosResponse, ...knowledgeErrors }, summary: "Advance operational time or change a synthetic adapter fault"
+  },
   listDemoScenarios: {
     method: "GET", path: "/api/v1/demo/scenarios",
-    responses: { 200: DemoScenariosResponse, 400: ApiError, 401: ApiError, 403: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
+    responses: { 200: DemoScenariosResponse, 409: ApiError, 400: ApiError, 401: ApiError, 403: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
     summary: "List available demo scenarios"
   },
   loadDemoScenario: {
-    method: "POST", path: "/api/v1/demo/scenarios/:id/load", pathParams: WorkspaceParams, body: ResetInput,
+    method: "POST", path: "/api/v1/demo/scenarios/:id/load", pathParams: WorkspaceParams, body: ControlPin,
     responses: { 204: z.null(), 400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
     summary: "Load a demo scenario and revoke sessions"
   }

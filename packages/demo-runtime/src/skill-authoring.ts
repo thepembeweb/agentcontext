@@ -92,7 +92,9 @@ export function scriptedAuthoring(input: AuthoringModelInput) {
 
 export function createAuthoringModel(
   clock: Clock,
-  catalog: Pick<CompositionDefinitions, "findTool" | "findModelCapabilities">
+  catalog: Pick<CompositionDefinitions, "findTool" | "findModelCapabilities">,
+  consume?: (id: import("@agentcontext/contracts").FaultName) => boolean,
+  scheduler?: import("@agentcontext/ports").ModelScheduler
 ): AuthoringModel {
   return async (input, snapshot, sessionId, modelCallId, remaining, current) => {
     const system =
@@ -120,7 +122,7 @@ export function createAuthoringModel(
     const inputTokens = Math.ceil((message.length + system.length) / 4);
     const gateway = createScriptedModelGateway({
       clock,
-      catalog,
+      catalog, consume, ...(scheduler && {scheduler}),
       assignments: [
         {
           identity,

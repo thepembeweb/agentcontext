@@ -16,6 +16,7 @@ export * from "./agent-composition";
 export * from "./agent-management";
 export * from "./skill-authoring";
 export * from "./model-gateway";
+export { ModelInterrupted } from "./model-deadline";
 export * from "./audit";
 export * from "./aws-connectors";
 export * from "./authentication";

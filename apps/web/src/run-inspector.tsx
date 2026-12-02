@@ -24,7 +24,7 @@ export function RunInspector({
   client: AgentContextApiClient;
   ws: string;
   initial: RunSummary;
-  mode: "mock" | "simulated";
+  mode: "mock" | "simulated" | "live";
   evaluate?: ((id:string)=>void) | undefined;
 }) {
   const first = useRef(initial).current;
@@ -212,7 +212,7 @@ export function RunInspector({
         <div className="page-heading">
           <h3>Your question</h3>
           <span>
-            {mode === "mock" ? "Browser replay" : "Simulated graph"} · Profile v{run.profileVersion}
+            {mode === "mock" ? "Browser replay" : mode === "live" ? "Live execution" : "Simulated graph"} · Profile v{run.profileVersion}
           </span>
         </div>
         <p>{question || "Checking access to the original question…"}</p>

@@ -1,3 +1,4 @@
+import { currentControlPin } from "./management-journeys";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { login, logout, loadScenario, navigate } from "./management-journeys";
 import { durationQuestion, selectAgent, sendQuestion } from "./execution-journeys";
@@ -170,7 +171,7 @@ test("approval disclosure fences a delayed preview across " + change, async ({ p
       await page.clock.resume();
       expect((await request.post("/api/v1/auth/login", { data: { email: "olivia@example.test", password: "Synthetic-demo-password-2026!" } })).status()).toBe(200);
       const csrf = (await request.storageState()).cookies.find(c => c.name === "agentcontext_csrf")!.value;
-      expect((await request.post("/api/v1/demo/scenarios/healthy/load", { headers: { "x-csrf-token": csrf }, data: {} })).status()).toBe(204);
+      expect((await request.post("/api/v1/demo/scenarios/healthy/load", { headers: { "x-csrf-token": csrf }, data: await currentControlPin(request) })).status()).toBe(204);
       await focus(page); await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
     }
     expect(await aborted(page, "old")).toBe(true);

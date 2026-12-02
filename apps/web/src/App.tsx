@@ -7,6 +7,7 @@ import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
 import { useBuilderPublication } from "./builder-publication";
+const ScenarioLab = import.meta.env.VITE_RUNTIME_MODE === "live" ? null : lazy(() => import("./scenario-lab"));
 const SkillAuthoring = lazy(() => import("./skill-authoring"));
 const AgentBuilder = lazy(() => import("./agent-builder"));
 
@@ -39,7 +40,7 @@ const RefineryPanel = lazy(() => import("./refinery").then((module) => ({ defaul
 const SearchPanel = lazy(() => import("./search").then((module) => ({ default: module.SearchPanel })));
 const EvaluationsPanel = lazy(() => import("./evaluations").then((module) => ({ default: module.EvaluationsPanel })));
 
-interface AppProps { runtimeMode: "mock" | "simulated" }
+interface AppProps { runtimeMode: "mock" | "simulated" | "live" }
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
 let nextRealmId = 0;
 function createRealm() {
@@ -57,7 +58,7 @@ const navigation = [
   { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
   { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Executions", "Trace Explorer", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
   { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Agent Evals", "Audit logs", "Usage"] },
-  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", "Demo environment"] }
+  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", ...(ScenarioLab ? ["Demo environment"] : [])] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
@@ -106,14 +107,6 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   });
   const logout = useMutation({
     mutationFn: () => client.logout(),
-    onSuccess: () => replaceRealm()
-  });
-  const reset = useMutation({
-    mutationFn: () => client.reset(),
-    onSuccess: () => replaceRealm()
-  });
-  const loadScenario = useMutation({
-    mutationFn: (id: string) => client.loadDemoScenario(id),
     onSuccess: () => replaceRealm()
   });
   const workspaces = useQuery({
@@ -201,7 +194,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <main className="content" id="main-content">
         <p className="breadcrumbs">AgentContext <span>/</span> {active}</p>
         {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
-        <ErrorMessage error={logout.error || workspaces.error || reset.error || loadScenario.error} />
+        <ErrorMessage error={logout.error || workspaces.error} />
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         <Suspense fallback={<p>Loading workspace panel...</p>}>
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
@@ -251,53 +244,13 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Audit logs" && available(active) && <AuditPanel key={workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} user={currentUser} />}
         {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
         {active === "Organisation" && <OrganisationPanel client={client} user={currentUser} />}
-        {active === "Demo environment" && <DemoPanel runtimeMode={runtimeMode} owner={currentUser.organisationRole === "organisation-owner"}
-          client={client} busy={reset.isPending || loadScenario.isPending} reset={() => reset.mutate()} load={(id) => loadScenario.mutate(id)} signOut={signOut} />}
+        {active === "Demo environment" && ScenarioLab && <ScenarioLab client={client} workspace={workspace?.type === "agent" && workspace.access.canAccessResources ? workspace.id : undefined} userId={currentUser.id}
+          organisationId={currentUser.organisationId} replaceRealm={replaceRealm} signOut={signOut} navigate={setActive}/>}
         {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}
         </Suspense>
       </main>
     </div>
   </div>;
-}
-
-function DemoPanel({ runtimeMode, owner, busy, reset, load, signOut, client }: {
-  client: AgentContextApiClient;
-  runtimeMode: AppProps["runtimeMode"]; owner: boolean; busy: boolean;
-  reset: () => void; load: (id: string) => void; signOut: () => void;
-}) {
-  const [selected, setSelected] = useState("");
-  const scenarios = useQuery({ queryKey: ["demo-scenarios"], queryFn: () => client.listDemoScenarios(), enabled: owner });
-  const users = useQuery({ queryKey: ["users"], queryFn: () => client.listUsers(), enabled: owner });
-  const selectedId = selected || scenarios.data?.current || "";
-  const selectedScenario = scenarios.data?.scenarios.find((scenario) => scenario.id === selectedId);
-  return <section><h2>Demo environment</h2><p>Runtime: {runtimeMode}. Seeded data is synthetic and resettable.</p>
-    <p>Switch users by signing out and signing in with their credentials.</p>
-    <button className="secondary" type="button" onClick={signOut}>Sign out to switch user</button>
-    {!owner ? <p>Only organisation owners can inspect and change demo scenarios.</p> : <>
-      <ErrorMessage error={scenarios.error || users.error} />
-      {(scenarios.isLoading || users.isLoading) && <p>Loading demo state...</p>}
-      {scenarios.data && <div className="card stack">
-        <p>Current scenario: <strong>{scenarios.data.scenarios.find((item) => item.id === scenarios.data.current)?.name}</strong></p>
-        <label>Scenario<select value={selectedId} onChange={(event) => setSelected(event.target.value)}>
-          {scenarios.data.scenarios.map((scenario) => <option value={scenario.id} key={scenario.id}>{scenario.name}</option>)}
-        </select></label>
-        {selectedScenario && <p>{selectedScenario.description}</p>}
-        <p>Loading or resetting restores demo fixtures and signs out all users. Persistent identities and ownership audit events are retained.</p>
-        <div className="actions">
-          <button type="button" disabled={busy || !selectedScenario}
-            onClick={() => { if (window.confirm(`Load ${selectedScenario?.name}, restore demo fixtures and sign out all users?`)) load(selectedId); }}>Load scenario</button>
-          <button type="button" className="secondary" disabled={busy}
-            onClick={() => { if (window.confirm("Reset demo state and sign out all users?")) reset(); }}>Reset demo</button>
-        </div>
-      </div>}
-      {users.data && <div className="card"><h3>Available accounts</h3>
-        <p>Demo fixture credentials are documented in the README. A configured bootstrap owner uses their own credentials.</p>
-        <ul className="clean-list">{users.data.map((account) => <li key={account.id}>
-          <strong>{account.displayName}</strong><span>{account.email} · {account.status}</span>
-        </li>)}</ul>
-      </div>}
-    </>}
-  </section>;
 }
 
 function AgentsPanel({ client, workspace, catalog, builder, initial,execute,author }: { author(id:string):void; builder(): void; initial:string|undefined; execute:(id:string)=>void; catalog:()=>void; client: AgentContextApiClient; workspace: Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number] | undefined }) {

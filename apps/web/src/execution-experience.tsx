@@ -10,7 +10,7 @@ import { Readiness } from "./profile-editor";
 type Props = {
   client: AgentContextApiClient;
   ws: string;
-  mode: "mock" | "simulated";
+  mode: "mock" | "simulated" | "live";
   history: boolean;
   evaluate?: ((run:string)=>void) | undefined;
   explore: (run: string, after?: string) => void;
@@ -235,7 +235,7 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
           <p>
             {mode === "mock"
               ? "Browser replay · Synthetic responses without collected tool evidence."
-              : "Simulated execution · Compiled agent graph with scripted providers."}
+              : mode === "live" ? "Live execution" : "Simulated execution · Compiled agent graph with scripted providers."}
           </p>
         </div>
       </div>

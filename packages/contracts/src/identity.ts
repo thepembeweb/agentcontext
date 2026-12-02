@@ -114,6 +114,7 @@ const auditId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u);
 const auditCount = z.number().int().safe().nonnegative(), auditRevision = auditCount.positive();
 const policyStage = z.enum(traceStages);
 const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metadata"], z.ZodTypeDef, unknown> = z.object({
+  generation: auditRevision, revision: auditCount,
   role: z.enum(WorkspaceRoles), workspaceType: z.enum(WorkspaceTypes), permission: z.enum(Permissions), reasonCode: z.string().regex(/^[A-Z_]{1,64}$/u),
   previousConnectorAccessMode: z.enum(ConnectorAccessModes), connectorAccessMode: z.enum(ConnectorAccessModes),
   previousAllowIndependentConnectors: z.boolean(), allowIndependentConnectors: z.boolean(), previousRequireIndependentReview: z.boolean(), requireIndependentReview: z.boolean(),

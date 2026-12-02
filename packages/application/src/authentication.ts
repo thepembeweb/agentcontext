@@ -96,8 +96,8 @@ export class AuthenticationService {
   }
 
   private guardedSession(user: User, session: Session) {
-    const current = (commitTime?: number) => {
-      const now = commitTime === undefined ? this.deps.clock.now() : new Date(commitTime);
+    const current = () => {
+      const now = this.deps.clock.now();
       const accountUser = this.deps.sessions.currentUser?.(session, now);
       return !!accountUser && accountUser.id === user.id && eligible(accountUser, this.deps.organisationId) &&
         (this.deps.generationCurrent?.() ?? true);
@@ -152,7 +152,7 @@ export class AuthenticationService {
   private async requireSession(token: string): Promise<{ account: AccountRecord; session: Session }> {
     const session = await this.lookupSession(token);
     const account = session ? await this.deps.accounts.findById(session.userId) : null;
-    if (!session || !account || !eligible(account.user, this.deps.organisationId) ||
+    if (this.deps.generationCurrent?.() === false || !session || !account || !eligible(account.user, this.deps.organisationId) ||
         account.credential.credentialVersion !== session.credentialVersion) throw new AuthenticationError();
     return { account, session };
   }

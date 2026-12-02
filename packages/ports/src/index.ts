@@ -38,6 +38,8 @@ export interface PublicationDirectory {
 }
 
 export interface RetrievalDirectory {
+  /** Search candidates may be incomplete while retained citation records remain available. */
+  listSearchCandidates?(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
   listChunks(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
 }
 

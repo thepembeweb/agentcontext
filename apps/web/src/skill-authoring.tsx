@@ -19,7 +19,7 @@ type Props = {
   pointers: Map<string, SessionPointer>;
   base: Pin | null;
   initialProfile?: string | undefined;
-  mode: "mock" | "simulated";
+  mode: "mock" | "simulated" | "live";
   library(): void;
 };
 type Field = keyof Session["confirmed"];
@@ -575,7 +575,7 @@ function Published({ ws, client, session: v, mode, current }: Props & { session:
       {testing && matching && d?.effectiveReadiness.ready && version && (!lambda || aws.data) && (
         <>
           <p>
-            {mode === "mock" ? "Browser replay" : "Simulated LangGraph execution"} · Generation {v.generation}
+            {mode === "mock" ? "Browser replay" : mode === "live" ? "Live execution" : "Simulated LangGraph execution"} · Generation {v.generation}
           </p>
           <Composer
             client={client}

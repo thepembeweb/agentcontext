@@ -113,7 +113,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
 
   constructor(durable?: { repository: DurableIdentityRepository; snapshot: DurableIdentityState },
     private readonly agentConnectorVisible?: (workspace: Workspace, id: string) => boolean,
-    private readonly observedTime?: () => number) {
+    private readonly observedTime?: () => number,
+    private readonly failIndexing?: () => boolean) {
     super();
     this.state.durable = durable ?? null;
   }
@@ -1135,7 +1136,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const indexing = { ...storedPublication, indexingStatus: "indexing" as const,
         indexingAttempt: storedPublication.indexingAttempt + 1 };
       this.state.publications.set(indexing.id, indexing);
-      const shouldFail = this.indexingFailureAfter === 0;
+      const shouldFail = this.indexingFailureAfter === 0 || !!this.failIndexing?.();
       if (this.indexingFailureAfter !== null) {
         this.indexingFailureAfter = shouldFail ? null : this.indexingFailureAfter - 1;
       }

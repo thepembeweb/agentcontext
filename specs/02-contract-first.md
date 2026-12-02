@@ -62,3 +62,7 @@ The workspace connector contract supplies a filtered group library, revisioned g
 
 ## Change policy
 Same PR updates schema, client, handlers, fixtures, route and tests. Generate OpenAPI in CI and detect breaking changes. Explicitly track unsupported mode capabilities; no silent success. API client uses TanStack Query with stable query keys, invalidation after mutations and typed error mapping.
+
+## Simulation controls
+
+The canonical demo contracts share the request executor between Fastify and MSW. Scenario discovery returns the current generation, revision, operational UTC time, supported faults and manifests. Every mutation compares both generation and revision. Live-compatible hosts register business routes independently. [Scenario Lab contracts](../packages/contracts/src/scenario-lab.ts)

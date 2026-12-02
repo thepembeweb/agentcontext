@@ -1,0 +1,44 @@
+import { TriggerIdDto } from "./trigger";
+import { z } from "zod";
+
+export const DemoScenarioId = z.enum([
+  "healthy", "new-organisation", "restricted-user", "suspended-account", "temporary-password",
+  "cross-workspace-denial", "explicit-resource-denial", "indexing-failure", "lambda-investigation",
+  "knowledge-assistant", "jira-follow-up", "scout-anomaly", "connector-outage", "stale-documentation", "retrieval-regression"
+]);
+export const FaultId = z.enum(["aws-unavailable", "metrics-unavailable", "metrics-incomplete", "metrics-latency", "verification-failure",
+  "model-unavailable", "model-timeout", "model-refusal", "model-invalid-output", "model-missing-usage",
+  "indexing-failure", "retrieval-degradation", "jira-before-write", "jira-lost-ack", "jira-lookup-unavailable"]);
+export type FaultName = z.infer<typeof FaultId>;
+const count = z.number().int().min(1).max(32);
+export const FaultRule = z.object({ id: FaultId, remaining: count.nullable() }).strict();
+export const DemoMode = z.enum(["mock", "simulated"]);
+const label = z.string().min(1).max(256);
+export const DemoScenario = z.object({
+  id: DemoScenarioId, version: z.literal(1), name: label, description: label,
+  category: z.enum(["Organisation", "Governance", "Agents", "Knowledge"]),
+  modes: z.array(DemoMode).min(1).max(2), initialTime: z.string().datetime().nullable(),
+  seed: z.enum(["standard", "empty", "investigation", "knowledge", "jira"]),
+  personas: z.array(label).min(1).max(4), workspaces: z.array(label).max(5),
+  defaultFaults: z.array(FaultRule).max(4), steps: z.array(label).min(1).max(5), expected: label
+}).strict();
+export const ControlPin = z.object({
+  expectedGeneration: z.number().int().positive().safe(), expectedRevision: z.number().int().nonnegative().safe()
+}).strict();
+export type ControlVersion = z.infer<typeof ControlPin>;
+export const maximumAdvanceMs = 86400000;
+export const LabCommand = z.discriminatedUnion("operation", [
+  ControlPin.extend({ operation: z.literal("advance"), milliseconds: z.number().int().min(1).max(maximumAdvanceMs) }),
+  ControlPin.extend({ operation:z.literal("advance-next"), workspaceId:TriggerIdDto, triggerId:TriggerIdDto, expectedTriggerRevision:z.number().int().positive().safe() }),
+  ControlPin.extend({ operation: z.literal("activate"), rule: FaultRule }),
+  ControlPin.extend({ operation: z.literal("clear"), id: FaultId }),
+  ControlPin.extend({ operation: z.literal("clear-all") }), ControlPin.extend({ operation: z.literal("defaults") })
+]);
+export type LabChange = z.infer<typeof LabCommand>;
+export const DemoScenariosResponse = z.object({ data: z.object({
+  current: DemoScenarioId, scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
+  generation: z.number().int().positive().safe(), revision: z.number().int().nonnegative().safe(),
+  now: z.string().datetime(), supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
+  activity: z.array(z.object({ operation: label, timestamp: z.string().datetime(), revision: z.number().int().nonnegative() }).strict()).max(24)
+}).strict() }).strict();
+export type LabSnapshot = z.infer<typeof DemoScenariosResponse>["data"];

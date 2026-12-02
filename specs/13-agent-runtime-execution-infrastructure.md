@@ -37,6 +37,9 @@ M7: physical isolation validation, autoscaling, observability, backup/restore, f
 Backlog: untrusted programmatic tool execution sandbox, self-hosted inference, advanced distributed scaling. M2 refinery application-managed checkpoint remains unchanged.
 
 ## Acceptance
+
+In Scenario Lab, the first successful worker claim starts one elapsed execution budget. Replacement workers inherit its deadline. Tool attempts share a cutoff measured from the first ledger admission. Lease renewal and expiry use the same elapsed domain as the watchdog. A scenario advance can expire business authority during a provider call. Issue, publication and recovery each recheck the fence and current authority, and retain the receipt for an already issued effect. [Clock domains and execution evidence](../docs/milestone-5/m5.10-scenario-lab.md#clock-domain-matrix)
+
 - Actual graph uses scripted model and authorised mock tools; no external credentials in CI.
 - Worker replacement resumes from checkpoint without repeating completed logical invocation.
 - Duplicate queue delivery and stale lease/fence cannot advance execution twice.

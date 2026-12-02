@@ -17,7 +17,8 @@ export class ExecutionPump {
     if (this.stopped) return;
     if (this.active) { this.signalled = true; return; }
     const due = this.now() + delay;
-    if (this.timer !== undefined && this.due <= due) return;
+    // A virtual advance can reach an existing operational deadline before its host timer fires.
+    if (delay > 0 && this.timer !== undefined && this.due <= due) return;
     clearTimeout(this.timer);
     this.due = due;
     this.timer = setTimeout(() => {

@@ -19,7 +19,8 @@ type SyntheticAwsFault =
 export class SyntheticAwsProvider implements AwsVerificationProvider {
   private readonly installations = new Map<string, { identity: AwsConnectionIdentity; trustedExternalId: string | null }>();
   private readonly scripts = new Map<string, SyntheticAwsFault[]>();
-  constructor(private readonly clock: Clock, private readonly accounts = ["000000000000", "000000000001", "111111111111"]) {}
+  constructor(private readonly clock: Clock, private readonly accounts = ["000000000000", "000000000001", "111111111111"],
+    private readonly verificationUnavailable?: () => boolean) {}
 
   /** Trusted one-shot observations for the next verification. This control is outside both HTTP transports. */
   script(connectorId: string, faults: readonly SyntheticAwsFault[]) {
@@ -47,6 +48,7 @@ export class SyntheticAwsProvider implements AwsVerificationProvider {
   }
   async identity(config: AwsConfiguration, signal: AbortSignal): ReturnType<AwsVerificationProvider["identity"]> {
     signal.throwIfAborted();
+    if (this.verificationUnavailable?.()) return {ok:false, reason:"DISCONNECTED"};
     const installation = this.installations.get(config.id);
     if (!installation) return { ok: false, reason: "DISCONNECTED" };
     const value = { ...structuredClone(installation.identity), externalIdAccepted: installation.trustedExternalId === config.externalId };

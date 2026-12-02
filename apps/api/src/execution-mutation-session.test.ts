@@ -56,7 +56,7 @@ describe("session-bound execution mutations", () => {
       }
     });
     admin = await login("olivia");
-    expect((await post("/api/v1/demo/scenarios/knowledge-assistant/load", admin)).statusCode).toBe(204);
+    expect((await post("/api/v1/demo/scenarios/knowledge-assistant/load", admin, {expectedGeneration:1,expectedRevision:0})).statusCode).toBe(204);
     admin = await login("olivia");
     member = await login("daniel");
     const original = AuthenticationService.prototype.mutationSession;
@@ -236,7 +236,7 @@ describe("session-bound execution mutations", () => {
     const r = post(legacy, member, input).then((result) => result);
     try {
       await prepared.wait;
-      expect((await post("/api/v1/demo/scenarios/knowledge-assistant/load", admin)).statusCode).toBe(204);
+      expect((await post("/api/v1/demo/scenarios/knowledge-assistant/load", admin, {expectedGeneration:2,expectedRevision:1})).statusCode).toBe(204);
     } finally {
       release.open();
     }

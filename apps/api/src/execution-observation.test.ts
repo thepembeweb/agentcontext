@@ -121,7 +121,7 @@ describe("execution observation boundaries", () => {
             method: "POST",
             url: "/api/v1/demo/scenarios/knowledge-assistant/load",
             headers: admin,
-            payload: {}
+            payload: {expectedGeneration:1,expectedRevision:0}
           })
         ).statusCode
       ).toBe(204);

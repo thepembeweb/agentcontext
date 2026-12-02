@@ -1,3 +1,4 @@
+import { currentControlPin } from "./management-journeys";
 import { expect, test } from "@playwright/test";
 import { loadScenario, login, logout } from "./management-journeys";
 import { durationQuestion, selectAgent, sendQuestion } from "./execution-journeys";
@@ -66,7 +67,7 @@ for (const change of ["deadline", "selection", "workspace", "identity", "generat
           (
             await request.post("/api/v1/demo/scenarios/healthy/load", {
               headers: { "x-csrf-token": token },
-              data: {}
+              data: await currentControlPin(request)
             })
           ).status()
         ).toBe(204);

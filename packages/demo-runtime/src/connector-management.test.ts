@@ -26,6 +26,27 @@ async function fixture() {
   return { runtime, s, ws, share, library, assess, confirm };
 }
 describe("connector management", () => {
+  it("retires group changes, migration confirmations and their receipts on scenario reset", async () => {
+    const {runtime,s,ws,library,assess,confirm} = await fixture();
+    const {generation} = await library();
+    const group = await s.resourceGroups.change(admin,ws,{operation:"create",generation,name:"Generation-local group",description:"",members:[]},current);
+    const plan = await assess("independent");
+    const receipt = await confirm(plan);
+    expect(receipt.data.status).toBe("completed");
+    await runtime.reset();
+    expect(group.current()).toBe(false);
+    expect(receipt.current()).toBe(false);
+    const fresh = runtime.state;
+    const recreated = await fresh.workspaces.create(admin,{name:"Repository migration",type:"knowledge",description:"",connectorAccessMode:"managed"});
+    expect(recreated.id).toBe(ws);
+    expect((await fresh.resourceGroups.library(admin,ws,current)).data.groups).toEqual([]);
+    await expect(fresh.migrations.inspect(admin,ws,plan.id,session,current)).rejects.toThrow();
+    await expect(fresh.migrations.decide(admin,ws,plan.id,{generation,expectedRevision:plan.revision,decision:"confirm"},session,current)).rejects.toThrow();
+    await expect(fresh.resourceGroups.change(admin,ws,{operation:"archive",generation,groupId:group.data.groups[0]!.id,expectedRevision:1},current)).rejects.toThrow();
+    expect((await fresh.identity.workspaces.findById(ws))!.connectorAccessMode).toBe("managed");
+    expect((await fresh.identity.audit.listByOrganisation(admin.organisationId)).filter(e=>e.action === "connector-migration:commit")).toHaveLength(0);
+  });
+
   it("validates exact region, provider, tree and bounded distinct membership", () => {
     const m = { provider: "aws", kind: "lambda-function", region: "us-east-1", connectorId: "c", providerResourceId: "arn:aws:lambda:us-east-1:000000000000:function:checkout" };
     expect(GroupMemberDto.safeParse(m).success).toBe(true);
