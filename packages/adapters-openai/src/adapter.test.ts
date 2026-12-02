@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ModelRequest, ModelConfiguration, ModelMessage, VersionedReference } from "@agentcontext/domain";
+import { DefaultModelGateway } from "@agentcontext/application";
+import { ModelGatewayCodecs } from "@agentcontext/contracts/model-gateway";
 import { authoringSchema } from "@agentcontext/domain";
 import { demoModelScenario, modelFixtureSchemas, createDemoModelCatalog } from "@agentcontext/demo-runtime/model-gateway";
-import { createOpenAIAdapter, createOpenAIGateway, modelId, profile, quote } from "./index";
+import { capabilities, createOpenAIAdapter, createOpenAIGateway, modelId, profile, quote } from "./index";
 import { costMicros } from "./catalog";
 import { functionName } from "./request";
 import { project } from "./schema";
@@ -83,6 +85,28 @@ describe("Responses wire projection through the real gateway", () => {
     const f = setup();
     expect(await f.invoke({ ...f.request, limits })).toMatchObject({ outcome: { code: "budget_exhausted" }, attempts: [] });
     expect(f.bodies).toHaveLength(0);
+  });
+  it("refuses dispatch when a trusted quote is unavailable under finite limits", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const adapter = createOpenAIAdapter({ ...options, fetch });
+    const gateway = new DefaultModelGateway({ clock, scheduler, codecs: ModelGatewayCodecs, schemas: modelFixtureSchemas,
+      catalog: { findTool: r => options.tools.findTool(r), findModelCapabilities: async (p,m) => capabilities(p,m) },
+      providers: new Map([["openai", { ...adapter, estimate: () => null }]]) });
+    const r = await gateway.invoke(setup().request, { ...controls, remaining: { maxCostUsdMicros: 60000 } });
+    expect(r).toMatchObject({ outcome: { code: "usage_unavailable" }, attempts: [] });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("retains observed tokens without claiming a price for another service tier or missing cache split", async () => {
+    const f = setup([raw([outputText("x")], { service_tier: "priority" }),
+      raw([outputText("x")], { usage: { input_tokens: 40, output_tokens: 8, total_tokens: 48 } })]);
+    const mismatched = await f.invoke();
+    expect(mismatched.outcome).toMatchObject({ code: "invalid_provider_response" });
+    expect(mismatched.usage?.totalTokens).toBe(48);
+    expect(mismatched.usage?.costUsdMicros).toBeUndefined();
+    const missing = await f.invoke({ ...f.request, limits: { maxCostUsdMicros: 60000 } });
+    expect(missing.outcome).toMatchObject({ code: "usage_unavailable" });
+    expect(missing.usage?.cachedInputTokens).toBeUndefined();
+    expect(missing.usage?.costUsdMicros).toBeUndefined();
   });
   it("enforces exact structured schema after strict projection", async () => {
     const f = setup([raw([outputText('{"summary":"observed","p95Ms":25}')]), raw([outputText('{"summary":"","p95Ms":25}')])]);
@@ -229,6 +253,8 @@ describe("versioned projections, quote and price", () => {
     expect(() => project(modelFixtureSchemas.resolve(authoringSchema), false)).toThrow();
     expect(() => project(z.object({ x: z.date() }), false)).toThrow();
     expect(() => project(z.object({ x: z.string().transform(x => x.length) }), false)).toThrow();
+    expect(() => project(z.object({ x: z.string().toUpperCase() }), false)).toThrow();
+    expect(() => project(z.object({ x: z.coerce.number() }), false)).toThrow();
     expect(() => project(null, false)).toThrow();
   });
   it("quotes the full admitted input including framing regardless of payload shape", () => {

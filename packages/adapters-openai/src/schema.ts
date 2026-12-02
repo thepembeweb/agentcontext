@@ -7,6 +7,8 @@ export const record = (v: unknown): v is Record<string, unknown> => v !== null &
 const supported = new Set(["type", "enum", "const", "pattern", "format", "minimum", "maximum", "exclusiveMinimum",
   "exclusiveMaximum", "multipleOf", "items", "minItems", "maxItems", "properties", "required", "additionalProperties",
   "anyOf", "description"]);
+const stringChecks = new Set(["min", "max", "length", "regex", "datetime", "uuid", "trim"]);
+const numberChecks = new Set(["min", "max", "int", "finite", "multipleOf"]);
 const zodTypes = new Set(["ZodObject", "ZodNumber", "ZodBoolean", "ZodString", "ZodArray", "ZodEnum", "ZodLiteral",
   "ZodOptional", "ZodNullable", "ZodNull", "ZodUnion", "ZodDiscriminatedUnion", "ZodEffects"]);
 
@@ -16,9 +18,11 @@ export function project(validator: ModelSchema | null, tool: boolean) {
   const json = zodToJsonSchema(validator, { $refStrategy: "none", applyRegexFlags: true,
     override(def) {
       const node = def as z.ZodTypeDef & {
-        typeName: string; effect?: { type: string }; unknownKeys?: string
+        typeName: string; effect?: { type: string }; unknownKeys?: string; coerce?: boolean;
+        checks?: readonly { kind: string }[]
       };
-      if (!zodTypes.has(node.typeName) || (node.effect && node.effect.type !== "refinement") ||
+      const checks = node.typeName === "ZodString" ? stringChecks : numberChecks;
+      if (node.coerce || node.checks?.some(check => !checks.has(check.kind)) || !zodTypes.has(node.typeName) || (node.effect && node.effect.type !== "refinement") ||
           node.unknownKeys === "passthrough") reject();
       return ignoreOverride;
     }

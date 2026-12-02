@@ -25,7 +25,7 @@ export function usageOf(raw: unknown): ModelUsage | undefined {
 }
 
 function outcome(raw: Record<string, unknown>, req: Request): ProviderModelOutcome {
-  if (raw.model !== req.body.model || (raw.service_tier != null && raw.service_tier !== "default")) return invalid();
+  if (raw.object !== "response" || raw.model !== req.body.model || (raw.service_tier != null && raw.service_tier !== "default")) return invalid();
   if (raw.status === "failed" && record(raw.error)) return { kind: "failure", code: failureCode(raw.error.code) };
   if (raw.status === "incomplete") {
     const reason = record(raw.incomplete_details) && raw.incomplete_details.reason;
@@ -89,6 +89,7 @@ export function normalise(raw: unknown, request: Request): ProviderModelAttempt 
 
 type FailureCode = Extract<ProviderModelOutcome, { kind: "failure" }>["code"];
 export function failureCode(code: unknown, status?: number): FailureCode {
+  if (status === 401 || status === 403) return "permanent_provider_failure";
   if (code === "insufficient_quota" || code === "billing_hard_limit_reached" || code === "usage_limit_reached") return "permanent_provider_failure";
   if (code === "model_not_found" || status === 404) return "provider_unavailable";
   if (code === "context_length_exceeded" || status === 400 || status === 422) return "invalid_request";
