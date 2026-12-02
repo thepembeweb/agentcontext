@@ -9,7 +9,7 @@ export type TriggerSchedule =
   | { kind: "webhook" }
   | { kind: "once"; at: string }
   | { kind: "interval"; minutes: 15 | 60 }
-  | { kind: "calendar"; timeZone: string; localTime: string; weekday?: number | undefined };
+  | { kind: "calendar"; timeZone: string; localTime: string; weekday?: number | "weekdays" | undefined };
 export interface TriggerInput {
   agentProfileId: string;
   agentProfileVersionId: string;
@@ -79,7 +79,9 @@ function calendarNext(schedule: Extract<TriggerSchedule, { kind: "calendar" }>, 
   const start = Math.floor(local(after) / day) * day + hour! * 3_600_000 + minute! * 60_000;
   for (let i = 0; i <= 15; i++) {
     const wall = start + i * day;
-    if (schedule.weekday !== undefined && new Date(wall).getUTCDay() !== schedule.weekday) continue;
+    const weekday = new Date(wall).getUTCDay();
+    if (schedule.weekday === "weekdays" ? weekday === 0 || weekday === 6 :
+      schedule.weekday !== undefined && weekday !== schedule.weekday) continue;
     const offsets = [wall - day, wall, wall + day].map(sample => local(sample) - sample);
     const candidates = offsets.map(offset => wall - offset).filter(instant => local(instant) === wall);
     const first = Math.min(...candidates);

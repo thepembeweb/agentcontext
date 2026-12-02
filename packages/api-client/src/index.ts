@@ -208,6 +208,56 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async getTaskOptions(id: string, signal?: AbortSignal) {
+    const response = await this.client.getTaskOptions({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async recoverTaskCreation(id: string, operationId: string, signal?: AbortSignal) {
+    const response = await this.client.recoverTaskCreation({ params: { id, operationId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async reviewTask(id: string, body: z.infer<typeof apiContract.reviewTask.body>, signal?: AbortSignal) {
+    const response = await this.client.reviewTask({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createTask(id: string, body: z.infer<typeof apiContract.createTask.body>, signal?: AbortSignal) {
+    const response = await this.client.createTask({ params: { id }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async getTask(id: string, taskId: string, signal?: AbortSignal) {
+    const response = await this.client.getTask({ params: { id, taskId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async versionTask(id: string, taskId: string, body: z.infer<typeof apiContract.versionTask.body>, signal?: AbortSignal) {
+    const response = await this.client.versionTask({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async changeTaskLifecycle(id: string, taskId: string, body: z.infer<typeof apiContract.changeTaskLifecycle.body>, signal?: AbortSignal) {
+    const response = await this.client.changeTaskLifecycle({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async runTaskNow(id: string, taskId: string, body: z.infer<typeof apiContract.runTaskNow.body>, signal?: AbortSignal) {
+    const response = await this.client.runTaskNow({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 202) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async listTaskRuns(id: string, taskId: string, signal?: AbortSignal) {
+    const response = await this.client.listTaskRuns({ params: { id, taskId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async simulateTaskWebhook(id: string, taskId: string, body: z.infer<typeof apiContract.simulateTaskWebhook.body>, signal?: AbortSignal) {
+    const response = await this.client.simulateTaskWebhook({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 202) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async listArtifacts(id: string, after?: string, signal?: AbortSignal) {
     const response = await this.client.listArtifacts({ params: { id }, query: { after }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

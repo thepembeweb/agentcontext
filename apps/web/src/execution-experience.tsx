@@ -7,6 +7,7 @@ import { OperationReview } from "./operation-review";
 import { RunInspector } from "./run-inspector";
 import { ErrorMessage } from "./ui";
 import { Readiness } from "./profile-editor";
+import { TaskConversation } from "./task-conversation";
 type Props = {
   client: AgentContextApiClient;
   ws: string;
@@ -16,6 +17,8 @@ type Props = {
   explore: (run: string, after?: string) => void;
   profile?: string | undefined;
   manage: (id: string) => void;
+  conversationScope: string;
+  consent(): void;
 };
 export function Composer({
   client,
@@ -24,6 +27,7 @@ export function Composer({
   kind,
   targets,
   test,
+  routeMessage,
   started
 }: {
   client: AgentContextApiClient;
@@ -32,6 +36,7 @@ export function Composer({
   kind: "knowledge" | "investigator" | "workflow";
   targets: { region: string; resource: string }[];
   test?: { versionId: string; ordinal: number; generation: number; skill?: { id: string; version: number }; current(): boolean };
+  routeMessage?: ((message: string) => boolean) | undefined;
   started: (r: RunSummary) => void;
 }) {
   const [question, setQuestion] = useState(""),
@@ -58,6 +63,11 @@ export function Composer({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (lock.current || (test && !test.current())) return;
+    if (routeMessage?.(question.trim())) {
+      setQuestion("");
+      setError("");
+      return;
+    }
     const resource = targets.find((r) => JSON.stringify([r.region, r.resource]) === target);
     function utc(value: string | undefined) {
       const time = Date.parse((value ?? "") + "Z");
@@ -112,7 +122,8 @@ export function Composer({
   return (
     <form className="card stack" onSubmit={submit}>
       <h3>{test ? "Test your agent" : "Ask a question"}</h3>
-      <p>Each question starts a separate execution with its own context and budget.</p>
+      <p>{routeMessage ? "Ask a question for immediate investigation, or describe read-only Lambda work to schedule." :
+        "Each question starts a separate execution with its own context and budget."}</p>
       <label>
         Question
         <textarea
@@ -187,8 +198,13 @@ export function Composer({
     </form>
   );
 }
-export default function ExecutionExperience({ client, ws, mode, history, profile, manage, explore, evaluate }: Props) {
-  const [selected, select] = useState(profile ?? ""),
+export default function ExecutionExperience({ client, ws, mode, history, profile, manage, explore, evaluate, conversationScope, consent }: Props) {
+  const conversationKey = `agentcontext-task-chat/v1/${mode}/${conversationScope}`;
+  const profileKey = conversationKey + "/profile";
+  const [selected, select] = useState(() => {
+    if (profile || history || mode === "live") return profile ?? "";
+    try { return sessionStorage.getItem(profileKey) ?? ""; } catch { return ""; }
+  }),
     [run, setRun] = useState<RunSummary | null>(null),
     [after, setAfter] = useState<string | undefined>();
   const agents = useQuery({ queryKey: ["agents", ws], queryFn: () => client.listAgents(ws) });
@@ -227,6 +243,12 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
           )
           .map((r) => ({ region: r.region, resource: r.providerResourceId }))
       ) ?? []);
+  const ready = !!d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator" || (d.archetype === "workflow" && mode === "simulated"));
+  function composer(routeMessage?: (message: string) => boolean) {
+    return ready && d && (d.archetype === "knowledge" || d.archetype === "investigator" || d.archetype === "workflow") && <Composer
+      key={selected} client={client} ws={ws} id={selected} kind={d.archetype} targets={targets} started={setRun}
+      routeMessage={d.archetype === "workflow" ? undefined : routeMessage} />;
+  }
   return (
     <section className="execution-experience">
       <div className="page-heading">
@@ -273,6 +295,9 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
                 onChange={(e) => {
                   select(e.target.value);
                   setRun(null);
+                  if (mode !== "live") {
+                    try { sessionStorage.setItem(profileKey, e.target.value); } catch { /* Conversation storage is optional. */ }
+                  }
                 }}
               >
                 <option value="">Choose a profile</option>
@@ -304,17 +329,9 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
             )}
           </article>
           {d?.archetype === "workflow" && mode === "mock" && <p>Creating a synthetic Jira Task requires simulated server mode.</p>}
-          {d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator" || (d.archetype === "workflow" && mode === "simulated")) && (
-            <Composer
-              key={selected}
-              client={client}
-              ws={ws}
-              id={selected}
-              kind={d.archetype}
-              targets={targets}
-              started={setRun}
-            />
-          )}
+          {mode !== "live" && selected ? <TaskConversation key={selected} client={client} ws={ws} profile={selected}
+            agentName={d?.profile.name ?? "Lambda Insights"} investigator={d?.archetype === "investigator"}
+            storageKey={conversationKey + "/" + selected} mode={mode} consent={consent} openRun={explore}>{composer}</TaskConversation> : composer()}
         </>
       )}
       {run && <button className="secondary" onClick={() => explore(run.id,after)}>Open execution in Trace Explorer</button>}

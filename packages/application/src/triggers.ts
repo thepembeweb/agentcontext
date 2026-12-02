@@ -180,7 +180,8 @@ export class TriggerService {
   }
   async options(actor: RequestActor, ws: string) {
     const result = await this.d.auth.options(actor, ws);
-    return { data: { generation: this.d.generation, choices: result.data }, current: result.current };
+    return { data: { generation: this.d.generation, choices: result.data.map(({ region: _region, connectorId: _connector, ...choice }) => choice) },
+      current: result.current };
   }
   async history(actor: RequestActor, ws: string, id: string, caller: Caller) {
     const inspected = await this.inspect(actor, ws, id, caller);

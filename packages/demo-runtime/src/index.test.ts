@@ -759,7 +759,7 @@ describe("shared demo runtime", () => {
   it("loads each documented scenario and restores its fixture state", async () => {
     const runtime = await createDemoRuntime({ clock, hasher, tokens });
     const scenarioIds = new Set(demoScenarios.map((scenario) => scenario.id));
-    expect(scenarioIds.size).toBe(15);
+    expect(scenarioIds.size).toBe(16);
     expect(scenarioIds.has("jira-follow-up")).toBe(true);
     for (const scenario of demoScenarios) {
       await runtime.load(scenario.id);
