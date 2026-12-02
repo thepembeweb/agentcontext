@@ -39,6 +39,7 @@ import { evaluationOperations } from "./operations/evaluation";
 import { RequestError } from "./validation";
 
 export * from "./cookies";
+export { authenticationOperations, workspaceOperations, governanceOperations, RequestError };
 
 export type Operation = keyof typeof apiContract;
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -141,7 +142,7 @@ export function discloseResponse(response: TransportResponse, requestId: string)
   return response;
 }
 
-function validate(operation: Operation, response: TransportResponse): TransportResponse {
+export function validateResponse(operation: Operation, response: TransportResponse): TransportResponse {
   const schemas: Record<number, z.ZodTypeAny> = apiContract[operation].responses;
   const schema = schemas[response.status];
   if (!schema) throw new Error(`Undeclared response ${response.status} for ${operation}`);
@@ -191,8 +192,13 @@ export async function executeOperation(operation: Operation, request: TransportR
       const valid = response.sessionCurrent, current = deps.generationCurrent;
       response.sessionCurrent = () => current() && (valid?.() ?? true);
     }
-    return validate(operation, discloseResponse(response, request.requestId));
+    return validateResponse(operation, discloseResponse(response, request.requestId));
   } catch (caught) {
+    return operationError(operation,request.requestId,caught,operationReturned);
+  }
+}
+
+export function operationError(operation: Operation, requestId: string, caught: unknown, operationReturned = false): TransportResponse {
     let status: number;
     let code: ApiErrorType["code"];
     let message: string;
@@ -216,11 +222,10 @@ export async function executeOperation(operation: Operation, request: TransportR
     } else if (caught instanceof InvalidAgentError || caught instanceof PlatformInvalidInputError) {
       status = 400; code = "BAD_REQUEST"; message = caught.message;
     } else {
-      console.error("Unexpected transport error", request.requestId, caught);
+      console.error("Unexpected transport error", requestId, caught);
       status = 500; code = "INTERNAL"; message = "Unexpected server error";
     }
     const rejected = operation === "publishAgentProfile" && !operationReturned && status < 500;
-    return validate(operation, { status, body: ApiError.parse({ code, message, requestId: request.requestId,
+    return validateResponse(operation, { status, body: ApiError.parse({ code, message, requestId,
       ...(rejected && { details: { publicationOutcome: "rejected" } }) }) });
-  }
 }

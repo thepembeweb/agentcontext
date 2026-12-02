@@ -11,6 +11,13 @@ export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";
 export { advanceWorkspaceRevision } from "./records";
 export type { Attribution, Reviewed, Scope } from "./schema";
+export { IamState, bootstrapIdentity } from "./iam-state";
+export { IamAuthentication, loginThrottle, clearThrottle } from "./iam-auth";
+export { IamPlatform } from "./iam-platform";
+export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records";
+export { MongoConnectorMigrations } from "./connector-migration";
+export { fingerprint } from "./schema";
+export type { TransactionContext } from "./transaction";
 
 export async function openRepositories(config: MongoSettings, dependencies: { iam: Authority; clock: Clock; ids: IdGenerator; observe?: (event: Diagnostic) => void }) {
   const runtime = await MongoInfrastructure.open(config,dependencies.observe);

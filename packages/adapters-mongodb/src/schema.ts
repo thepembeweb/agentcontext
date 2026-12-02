@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, ResourceLibraryDto } from "@agentcontext/contracts";
+import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, OrganisationDto, ResourceGrantDto,
+  ResourceLibraryDto, SessionDto, UserDto, WorkspaceDto, WorkspaceMembershipDto } from "@agentcontext/contracts";
 import { AgentProfileDto, AgentProfileVersionDto } from "@agentcontext/contracts/agent-composition";
 import { ConnectorAccessModes, groupLimits, validGroupMembership } from "@agentcontext/domain";
 import { z } from "zod";
@@ -41,6 +42,27 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
+  iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),
+  iam_credentials: z.object({ schemaVersion: version, organisationId: id, userId: id, credentialVersion: revision,
+    passwordChangedAt: iso, passwordHash: z.string().regex(/^scrypt\$32768\$8\$3\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/u) }).strict(),
+  iam_sessions: SessionDto.extend({ schemaVersion: version, organisationId: id, credentialVersion: revision,
+    secretHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), csrfSecretHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) })
+    .refine(s => s.createdAt < s.expiresAt && s.lastActivityAt >= s.createdAt && (!s.revokedAt || s.revokedAt >= s.createdAt)),
+  iam_workspaces: WorkspaceDto.omit({ connectorAccessMode: true, status: true }).extend({ schemaVersion: version, nameKey: z.string() })
+    .refine(w => w.nameKey === w.name.toLowerCase()),
+  iam_memberships: WorkspaceMembershipDto.extend({ schemaVersion: version, organisationId: id }),
+  iam_grants: scope.extend({ schemaVersion: version, id, value: ResourceGrantDto }).refine(g =>
+    g.workspaceId === g.value.workspaceId && g.id === g.value.id),
+  iam_throttle: z.object({ schemaVersion: version, organisationId: id, bucket: z.string().regex(/^[0-9a-f]{3}$/u),
+    entries: z.array(z.object({ key: hash, start: z.number().int().safe(), attempts: z.number().int().min(1).max(5) }).strict()).max(32) }).strict(),
+  iam_changes: z.object({ schemaVersion: version, organisationId: id, revision, previousRevision: z.number().int().nonnegative().safe(),
+    workspaceId: id.nullable(), principalId: id.nullable(), sessionId: id.nullable(), subjectRole: id.nullable(),
+    resourceType: id, resourceId: id.nullable(), actions: z.array(id), operation: id, actorId: id.nullable(), timestamp: iso, auditId: id,
+    previousRole: WorkspaceMembershipDto.shape.role.nullable(), nextRole: WorkspaceMembershipDto.shape.role.nullable(),
+    grantEffect: z.enum(["allow","deny"]).nullable(), grantExpiresAt: iso.nullable() }).strict(),
+  iam_receipts: z.object({ schemaVersion: version, organisationId: id, principalId: id, sessionId: id.nullable(), operationId: id,
+    operation: id, fingerprint: hash, resourceId: id, timestamp: iso }).strict(),
   workspace_modes: scope.extend({ schemaVersion: version, status: z.enum(["active","archived"]), mode, revision, dependencyRevision: revision,
     generation: z.number().int().nonnegative().safe(), authorityRevision: revision, fence: revision }),
   connector_activations: connector, connector_shares: share, source_bindings: binding,
@@ -48,7 +70,8 @@ export const schemas = {
     p.workspaceId === p.value.workspaceId && p.organisationId === p.value.organisationId),
   profile_versions: scope.extend({ schemaVersion: version, value: AgentProfileVersionDto }),
   source_binding_versions: binding, resource_groups: group, resource_group_versions: group,
-  migration_reviews: attribution.extend({ schemaVersion: version, operationId: id, fingerprint: hash, createdAt: iso, review: reviewed })
+  migration_reviews: attribution.extend({ schemaVersion: version, operationId: id, fingerprint: hash, createdAt: iso, review: reviewed,
+    organisationRevision: revision.optional() })
     .refine(r => r.operationId === r.review.plan.id && r.fingerprint === fingerprint(r.review) &&
       Object.entries(attribution.shape).every(([key]) => r[key as keyof Attribution] === r.review[key as keyof Attribution])),
   operation_receipts: terminal, audit_events: AuditEventDto.extend({ schemaVersion: version })

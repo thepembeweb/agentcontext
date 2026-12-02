@@ -4,6 +4,7 @@ import { coversConnectorBinding, groupLimits, managedSourceResource, mappedGroup
 import type { IdGenerator } from "@agentcontext/ports";
 import { fail } from "./errors";
 import { appendAudit, actorOf, replaceGroup, tenantOf, WriteBoundary } from "./records";
+import { IamState } from "./iam-state";
 import { decode, fingerprint, id, parse, reviewed, type Attribution, type Reviewed, type Row, type Scope } from "./schema";
 
 type Inventory = "connector_activations" | "connector_shares" | "source_bindings" | "resource_groups" | "profile_bindings";
@@ -149,7 +150,7 @@ export class MongoConnectorMigrations {
     if (fingerprint(actor) !== fingerprint(actorOf(review))) fail("not_found");
     if (BSON.calculateObjectSize(review) > 8 * 1024 * 1024) fail("invalid_input");
     const eventId = this.ids.next("audit"), digest = fingerprint(review);
-    return this.boundary.authorized(actor,"migration-review",plan.id,async (tx,w) => {
+    return this.boundary.authorized(actor,"migration-review",plan.id,async (tx,w,organisationRevision) => {
       const now = this.boundary.clock.now();
       const existing = await tx.collection("migration_reviews").findOne({ ...actor,operationId: plan.id });
       if (existing) {
@@ -158,11 +159,12 @@ export class MongoConnectorMigrations {
       }
       current(w,review,now.getTime());
       if (plan.expiresAt > now.getTime() + 600000) fail("invalid_input");
-      const record = decode("migration_reviews",{ ...actor,schemaVersion: 1, operationId: plan.id, fingerprint: digest, createdAt: now.toISOString(), review });
+      const record = decode("migration_reviews",{ ...actor,schemaVersion: 1, operationId: plan.id, fingerprint: digest, createdAt: now.toISOString(), review,
+        ...(organisationRevision !== undefined && { organisationRevision }) });
       await tx.collection("migration_reviews").insertOne(record);
       await appendAudit(tx,audit(actor,plan,eventId,requestId,now.toISOString(),false));
       return digest;
-    });
+    },review);
   }
 
   private async receipt(actor: Attribution, operationId: string, tx: TransactionContext) {
@@ -184,7 +186,7 @@ export class MongoConnectorMigrations {
     const actor = actorOf(authenticated);
     parse(id,requestId);
     const eventId = this.ids.next("audit");
-    return this.boundary.authorized(actor,"migration-confirm",operationId,async (tx,workspace) => {
+    return this.boundary.authorized(actor,"migration-confirm",operationId,async (tx,workspace,organisationRevision) => {
       const previous = await this.receipt(actor,operationId,tx);
       if (previous) {
         if (previous.fingerprint !== digest) fail("conflict");
@@ -194,6 +196,7 @@ export class MongoConnectorMigrations {
       const row = await tx.collection("migration_reviews").findOne({ ...actorOf(actor),operationId });
       if (!row) fail("not_found");
       const record = decode("migration_reviews",row);
+      if (record.organisationRevision !== organisationRevision) fail("conflict");
       if (record.fingerprint !== digest) fail("conflict");
       const { review } = record, { plan } = review, now = this.boundary.clock.now();
       current(workspace,review,now.getTime());
@@ -205,6 +208,9 @@ export class MongoConnectorMigrations {
       if (!result.modifiedCount || this.boundary.clock.now().getTime() >= plan.expiresAt) fail("conflict");
       const event = audit(actor,plan,eventId,requestId,timestamp,true);
       await appendAudit(tx,event);
+      if (organisationRevision !== undefined) {
+        await new IamState(tx,actor.organisationId).change(event);
+      }
       const terminal = decode("operation_receipts",{ ...actorOf(actor),operationId,schemaVersion: 1, operationType: "connector-migration:commit",
         fingerprint: digest, requestId, createdAt: record.createdAt, completedAt: timestamp,recoverUntil: plan.expiresAt+86400000,
         result: { ...plan, status: "completed", revision: plan.revision+1,auditId: eventId,mappings: [],profiles: [],groups: [],sources: [] } });

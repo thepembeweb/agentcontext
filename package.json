@@ -8,6 +8,8 @@
   },
   "scripts": {
     "mongo": "pnpm --filter @agentcontext/adapters-mongodb operator",
+    "iam": "pnpm --filter @agentcontext/api iam",
+    "test:iam:mongodb": "pnpm --filter @agentcontext/api test:iam:mongodb",
     "test:conformance": "pnpm --filter @agentcontext/adapters-mongodb test",
     "test:mongodb": "pnpm --filter @agentcontext/adapters-mongodb test:mongodb",
     "dev": "pnpm dev:mock",

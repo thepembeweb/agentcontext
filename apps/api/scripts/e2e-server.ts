@@ -14,7 +14,7 @@ try { await writeFile(`${path}.owned`, shutdownToken, { encoding: "utf8", flag: 
 catch (error) { await unlink(path); throw error; }
 // Exercise a lost provider reply through the existing native fault seam in this isolated test server.
 let loseNextReply = false, awaitingTerminal = false;
-const app = buildServer(undefined, { identityPath: path,
+const app = buildServer(undefined, { identityPath: path,webPort: Number(process.env.AGENTCONTEXT_E2E_WEB_PORT ?? 5173),
   beforeTraceAppend(detail) {
     if (detail.kind === "execution" && detail.state === "failed" && detail.failure === "TOOL_OUTCOME_UNKNOWN") awaitingTerminal = false;
   }, jiraFaults: {
@@ -49,7 +49,7 @@ app.post("/__e2e/shutdown", async (request, reply) => {
   return reply.code(204).send();
 });
 try {
-  await app.listen({ host: "127.0.0.1", port: 3001 });
+  await app.listen({ host: "127.0.0.1", port: Number(process.env.AGENTCONTEXT_E2E_API_PORT ?? 3001) });
 } catch (error) {
   await unlink(path);
   await unlink(`${path}.owned`);

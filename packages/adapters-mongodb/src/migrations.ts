@@ -26,8 +26,28 @@ const foundationIndexes: Index[] = [
   index("audit_events","organisation_timeline",["organisationId","timestamp","id"],false)
 ];
 // Each published definition owns its DDL. Later migrations add definitions without changing earlier checksums.
+const iamIndexes = [
+  index("iam_organisations","one_organisation",["singleton"]),
+  index("iam_accounts","account_identity",["organisationId","id"]),
+  index("iam_accounts","account_email",["organisationId","email"]),
+  index("iam_credentials","credential_identity",["organisationId","userId"]),
+  index("iam_sessions","session_identity",["organisationId","id"]),
+  index("iam_sessions","session_digest",["secretHash"]),
+  index("iam_sessions","principal_sessions",["organisationId","userId","revokedAt"],false),
+  index("iam_workspaces","workspace_metadata",["organisationId","id"]),
+  index("iam_workspaces","workspace_name",["organisationId","nameKey"]),
+  index("iam_memberships","membership_identity",[...tenant,"id"]),
+  index("iam_memberships","workspace_user",[...tenant,"userId"]),
+  index("iam_memberships","user_ownership",["organisationId","userId","role","status"],false),
+  index("iam_grants","grant_identity",[...tenant,"id"]),
+  index("iam_throttle","throttle_bucket",["organisationId","bucket"]),
+  index("iam_changes","authority_order",["organisationId","revision"]),
+  index("iam_receipts","iam_operation",["organisationId","principalId","sessionId","operationId"])
+];
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
-  checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) }];
+  checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
+{ version: 2, id: "002-durable-iam", indexes: iamIndexes,
+  checksum: fingerprint({ version: 2, codecVersion: 1, indexes: iamIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {

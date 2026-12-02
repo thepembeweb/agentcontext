@@ -41,6 +41,9 @@ importers:
       '@agentcontext/adapters-mock':
         specifier: workspace:*
         version: link:../../packages/adapters-mock
+      '@agentcontext/adapters-mongodb':
+        specifier: workspace:*
+        version: link:../../packages/adapters-mongodb
       '@agentcontext/agent-framework':
         specifier: workspace:*
         version: link:../../packages/agent-framework

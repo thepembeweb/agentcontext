@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const simulated = process.env.AGENTCONTEXT_E2E_MODE === "simulated";
+const webPort = Number(process.env.AGENTCONTEXT_E2E_WEB_PORT ?? 5173);
+const apiPort = Number(process.env.AGENTCONTEXT_E2E_API_PORT ?? 3001);
+if (![webPort,apiPort].every(p => Number.isInteger(p) && p > 0 && p <= 65535)) throw new Error("Invalid E2E port");
+const baseURL = `http://127.0.0.1:${webPort}`;
+const webServer = { command: `pnpm dev --mode ${simulated ? "simulated" : "mock"} --host 127.0.0.1 --port ${webPort} --strictPort`,
+  url: baseURL,reuseExistingServer: false };
 const bootstrapPath = process.env.AGENTCONTEXT_E2E_BOOTSTRAP_PATH ?? join(tmpdir(), `agentcontext-e2e-${randomUUID()}.json`);
 const shutdownToken = process.env.AGENTCONTEXT_E2E_SHUTDOWN_TOKEN ?? randomUUID();
 if (simulated) {
@@ -19,7 +25,7 @@ export default defineConfig({
   timeout: 60_000,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:5173",
+    baseURL,
     trace: "retain-on-failure"
   },
   projects: [
@@ -30,13 +36,11 @@ export default defineConfig({
     ? [
         {
           command: "pnpm --filter @agentcontext/api exec tsx scripts/e2e-server.ts",
-          url: "http://127.0.0.1:3001/api/v1/health",
+          url: `http://127.0.0.1:${apiPort}/api/v1/health`,
           reuseExistingServer: false,
           env: { AGENTCONTEXT_BOOTSTRAP_PATH: bootstrapPath, AGENTCONTEXT_E2E_SHUTDOWN_TOKEN: shutdownToken }
         },
-        { command: "pnpm dev --mode simulated", url: "http://127.0.0.1:5173", reuseExistingServer: false }
+        webServer
       ]
-    : [
-        { command: "pnpm dev --mode mock", url: "http://127.0.0.1:5173", reuseExistingServer: false }
-      ]
+    : [webServer]
 });

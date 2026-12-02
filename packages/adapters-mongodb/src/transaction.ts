@@ -45,6 +45,8 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
         insertOne: (value: OptionalUnlessRequiredId<T>) => run(o => c.insertOne(value,o)),
         replaceOne: (filter: Filter<T>, value: WithoutId<T>) => run(o => c.replaceOne(filter,value,o)),
         updateOne: (filter: Filter<T>, update: UpdateFilter<T>) => run(o => c.updateOne(filter,update,o)),
+        updateMany: (filter: Filter<T>, update: UpdateFilter<T>) => run(o => c.updateMany(filter,update,o)),
+        deleteOne: (filter: Filter<T>) => run(o => c.deleteOne(filter,o)),
         updateAndRead: (filter: Filter<T>, update: UpdateFilter<T>) =>
           run(o => c.findOneAndUpdate(filter,update,{ ...o,returnDocument: "after" })),
         createIndex: (keys: IndexSpecification, options: { name: string; unique: boolean }) =>
