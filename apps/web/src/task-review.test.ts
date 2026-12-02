@@ -73,6 +73,30 @@ test("replacement review retires with task identity, revision, version, generati
   equal(replacementPublication(review, task, { ...options, generation: 8 }), undefined);
 });
 
+test("contextual replacement retains the condition, delivery configuration and stop rule", () => {
+  const requestWithCondition = TaskReviewDto.parse({ ...request, configuration: { ...request.configuration,
+    condition: { kind: "threshold", metric: "lambda.duration.p95", operator: "gt", value: 500, unit: "ms" },
+    notificationPolicy: { kind: "first_match", destination: { kind: "conversation", conversationId: "notification-conversation" },
+      quietHours: { timeZone: "Africa/Johannesburg", start: "22:00", end: "07:00" } }, stopRule: { kind: "after_match" }
+  } });
+  const original = requestWithCondition.configuration;
+  const conditional = AgentTaskInspectionDto.parse({ ...task, version: { ...task.version, configuration: original } });
+  const updated = TaskReviewDto.parse({ ...requestWithCondition, configuration: { ...original,
+    trigger: { ...original.trigger, schedule: { kind: "calendar", weekday: "weekdays", localTime: "09:00", timeZone: "Africa/Johannesburg" } }
+  } }).configuration;
+  const projected = TaskReviewReceiptDto.parse({ ...receipt, monitoring: { metrics: ["lambda.duration.p95"], destination: "conversation" } });
+  const reviewed = { ...replacementCandidate(conditional, updated), receipt: projected };
+  equal(replacementPublication(reviewed, conditional, options), reviewed.body);
+  equal(replacementPublication({ ...reviewed, receipt }, conditional, options), undefined);
+  equal(replacementPublication({ ...reviewed, receipt: { ...projected, monitoring: { ...projected.monitoring!, destination: "collection" } } },
+    conditional, options), undefined);
+  for (const fields of [{ condition: request.configuration.condition }, { notificationPolicy: request.configuration.notificationPolicy },
+    { stopRule: request.configuration.stopRule }]) {
+    const changed = { ...replacementCandidate(conditional, { ...updated, ...fields }), receipt: projected };
+    equal(replacementPublication(changed, conditional, options), undefined);
+  }
+});
+
 test("authoritative review binds the exact input, profile, connector scope, budget ceilings and skill pin", () => {
   const choice = taskReviewChoice(options, request);
   equal(matchesTaskReview(request, receipt, choice, task.workspaceId, task.organisationId), true);

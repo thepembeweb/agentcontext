@@ -23,7 +23,7 @@ export { InMemoryExecutionTraces } from "./execution-trace";
 import { InMemoryToolInvocationRepository } from "./tool-invocation";
 import { ExecutionJournal } from "./execution-journal";
 import { observedClock } from "./observed-clock";
-export { SyntheticLambdaData } from "./lambda-data";
+export { SyntheticLambdaData, syntheticLambdaMetrics } from "./lambda-data";
 export { SyntheticMetricsAdapter } from "./synthetic-metrics";
 export { InMemoryToolResults } from "./tool-result-store";
 export { ToolConnectorDirectory, type SyntheticConnectorScope } from "./tool-connectors";

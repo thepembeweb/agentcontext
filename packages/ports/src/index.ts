@@ -5,6 +5,7 @@ import type {
 } from "@agentcontext/domain";
 
 export type * from "./trigger";
+export type * from "./task-notifications";
 export type * from "./scout";
 export type * from "./artifact";
 export type * from "./approval";

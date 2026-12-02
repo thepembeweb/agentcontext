@@ -4,14 +4,11 @@ import {
 import { InvestigationInputDto, PublishedSearchInputDto, type InvestigationInput } from "@agentcontext/contracts/investigation";
 import { LambdaConfigInputDto, LambdaListInputDto, LambdaListOutputDto, LambdaLogsInputDto, LambdaMetricsV2InputDto } from "@agentcontext/contracts/lambda-tools";
 import { GraphExecutionError } from "@agentcontext/domain/execution";
-import { investigationObjective, investigationWindows } from "@agentcontext/domain";
+import { investigationObjective, investigationResourceVisible, investigationWindows } from "@agentcontext/domain";
 
 const hasWord = (sentence: string, word: string) => sentence.toLowerCase().split(/[^a-z0-9_-]+/u).includes(word.toLowerCase());
 export function assessTarget(input: InvestigationInput, inventory: ReturnType<typeof LambdaListOutputDto.parse> | null) {
-  const arns = input.question.match(/arn:[^\s,?!]+/gu) ?? [];
-  const regions = [...new Set([...(input.question.match(/\b[a-z]{2}(?:-[a-z]+)+-\d\b/gu) ?? []), ...(input.region ? [input.region] : [])])];
-  const visible = inventory?.functions.map(row => row.resource).filter(r =>
-    regions.every(region => region === r.region) && arns.every(arn => arn === r.resourceId)) ?? [];
+  const visible = inventory?.functions.map(row => row.resource).filter(r => investigationResourceVisible(input.question, r, input.region)) ?? [];
   const fleet = !input.resource && /\b(which|all|across)\b/i.test(input.question) && /functions|lambdas/i.test(input.question);
   const targets = visible.filter(r => input.resource ? [r.resourceId, r.name].includes(input.resource) :
     fleet || hasWord(input.question, r.name) || input.question.includes(r.resourceId));

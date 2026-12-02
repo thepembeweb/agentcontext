@@ -61,6 +61,18 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   private indexingFailureAfter: number | null = null;
   private migrationDependencies: (ws: string) => boolean = () => false;
   registerMigrationDependencies(check: (ws: string) => boolean) { this.migrationDependencies = check; }
+  observeAuthorityChanges(check: () => void) { this.state.observeAuthorityChange = check; }
+
+  /** Synchronous facts for checking authority again at an in-memory mutation boundary. */
+  workspaceAuthority(organisationId: string, ws: string, userId: string) {
+    const user = this.state.accounts.get(userId)?.user, organisation = this.state.organisations.get(organisationId);
+    const workspace = this.state.workspaces.get(ws);
+    if (!user || !organisation || !workspace) return null;
+    const membership = [...this.state.memberships.values()].find(m => m.workspaceId === ws && m.userId === userId) ?? null;
+    const grants = [...this.state.grants.values()].filter(g => g.workspaceId === ws);
+    return structuredClone({ user, organisation, workspace, membership, grants });
+  }
+
 
   migrationInventory(ws: string) {
     const shares = [...this.state.connectorShares.values()].filter(s => s.workspaceId === ws && s.status === "active");
@@ -1711,6 +1723,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       if (next) this.state.agents.set(next.id, next);
       this.state.auditEvents.set(audit.id, audit);
       boundary?.committed?.();
+      if (next || /^(agent:|skill:|tool-policy:)/u.test(audit.action)) this.state.observeAuthorityChange();
       return true;
     });
   }
@@ -1728,6 +1741,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       this.validateAudits(entries, workspace);
       if (!apply()) return false;
       for (const entry of entries) this.state.auditEvents.set(entry.id, entry);
+      if (entries.some(entry => entry.action === "task:blocked" || entry.action === "task:cancel")) this.state.observeAuthorityChange();
       return true;
     });
   }
@@ -1754,6 +1768,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     const failure = apply();
     if (failure !== null) return failure;
     this.state.auditEvents.set(entry.id, entry);
+    this.state.observeAuthorityChange();
     return null;
   }
 

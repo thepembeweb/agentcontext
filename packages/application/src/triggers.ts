@@ -1,4 +1,4 @@
-import { canChangeTask, canonicalJson, nextTriggerDue, occurrenceKey, taskLimits, taskTriggerId, taskVersionId, triggerLimits,
+import { canChangeTask, canonicalJson, nextTriggerDue, occurrenceKey, taskLimits, taskTriggerId, taskVersionId, triggerLimits, type TaskEvaluation,
   type AgentTaskConfiguration, type ModelJson, type TaskSource, type TriggerDefinition, type TriggerInput, type TriggerOccurrence } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator, TriggerRepository, TriggerState } from "@agentcontext/ports";
@@ -9,6 +9,7 @@ import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./auth
 import { InvalidCompositionError } from "./agent-composition";
 import { TriggerAuthority, triggerUnavailable } from "./trigger-authority";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+import { monitors, validateTaskMonitoring, type TaskMonitoring } from "./task-monitoring";
 
 const conflict = () => new PlatformConflictError("Trigger changed or capacity reached");
 type Caller = () => boolean;
@@ -18,6 +19,7 @@ type TaskChange = { id: string; expectedVersionId: string; configuration?: Agent
 type LockMode = "mutation" | "maintenance" | "occurrence";
 type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; executions: ExecutionRepository; service: ExecutionService;
   queue: ExecutionQueue; clock: Clock; ids: IdGenerator; audit: AuditService; generation: number; current(): boolean;
+  monitoring: TaskMonitoring; destinationGuard(actor: RequestActor, ws: string, configuration: AgentTaskConfiguration): Caller;
   dueReports(triggerId: string, version: number, now: number, owned: Caller): Promise<number>;
   scoutVersion(triggerId: string, triggerVersion?: number): { scoutId: string; scoutVersion: number } | undefined;
   observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
@@ -58,7 +60,7 @@ export class TriggerService {
     return row;
   }
   private async save(row: TriggerState, action: AuditInput["action"], requestId: string, current: Caller, correlationId?: string,
-    occurrence?: TriggerOccurrence, executionStatus?: ExecutionRecord["status"]) {
+    occurrence?: TriggerOccurrence, executionStatus?: ExecutionRecord["status"], evaluation?: TaskEvaluation) {
     const t = row.definition, expected = t.revision++;
     t.updatedAt = this.now().toISOString();
     const lifecycle = action === "trigger:version" || action === "trigger:resume" || action === "trigger:create";
@@ -78,11 +80,15 @@ export class TriggerService {
       outcome: action === "trigger:blocked" ? "denied" : "success",
       metadata: { revisionId: task ? taskVersionId(task.id, occurrence?.version ?? t.version) : String(t.version), ...(correlationId && { correlationId }),
         ...(executionStatus && { executionStatus }),
+        ...(evaluation && { conditionVerdict: evaluation.verdict, conditionTransition: evaluation.transition,
+          ...(evaluation.episodeId && { conditionEpisodeId: evaluation.episodeId }),
+          ...(evaluation.notificationId && { notificationId: evaluation.notificationId }) }),
         ...(task && { triggerId: t.id, taskGeneration: t.generation, taskRevision: t.revision, taskStatus: task.draft ? "draft" : t.status,
           ...(occurrence && { occurrenceId: occurrence.id, taskRunId: taskRunId(occurrence),
             ...(occurrence.executionId && { executionId: occurrence.executionId }) }) }),
         ...((t.reason || task?.unfulfilled || (task && occurrence?.reason)) &&
-          { reasonCode: t.reason ?? occurrence?.reason ?? "ONE_TIME_UNFULFILLED" }) } });
+          { reasonCode: t.reason ?? occurrence?.reason ?? "ONE_TIME_UNFULFILLED" }),
+        ...(evaluation && !t.reason && !task?.unfulfilled && !occurrence?.reason && { reasonCode: evaluation.reason }) } });
     if (!await this.d.repo.commit(row, expected, event, () => this.d.current() && current())) throw conflict();
     return event;
   }
@@ -121,6 +127,8 @@ export class TriggerService {
     if (existing) return recover(existing);
     const input = configuration.trigger;
     const pin = await this.d.auth.prepare(actor, ws, input, 1, true);
+    validateTaskMonitoring(configuration, pin.version, this.now().getTime());
+    const destination = this.d.destinationGuard(actor, ws, configuration);
     const now = this.now().toISOString();
     const id = this.d.ids.next("task") + "-g" + generation;
     const nextDue = firstTriggerDue(input, Date.parse(now));
@@ -136,7 +144,7 @@ export class TriggerService {
     try {
       await this.save(row, "task:create", actor.requestId, () => {
         const rows = actorTasks();
-        if (!caller() || !pin.current() || !this.scheduleCurrent(input) ||
+        if (!caller() || !pin.current() || !destination() || !this.scheduleCurrent(input) ||
             rows.some(r => r.definition.workspaceId === ws && r.definition.ownerId === actor.principalId && r.creationKey === operationId)) return false;
         quotaReached = rows.length >= taskLimits.perOrganisation || rows.filter(r => r.definition.ownerId === actor.principalId).length >= taskLimits.perOwner;
         return !quotaReached;
@@ -246,9 +254,14 @@ export class TriggerService {
     if (command === "version" && !input) throw new PlatformInvalidInputError("A configuration version requires reviewed input");
     const pin = command === "version" || command === "resume" ? await this.d.auth.prepare(actor, ws, command === "version" ? input! : previous.input,
       command === "version" ? t.version + 1 : t.version, !!task) : undefined;
+    let destination = () => true;
     if (pin) {
       const configuration = taskChange?.configuration ?? task?.versions[pin.version.version - 1]?.configuration;
-      if (configuration) this.d.service.validateTaskInput(pin.version.input, configuration.instructions);
+      if (configuration) {
+        this.d.service.validateTaskInput(pin.version.input, configuration.instructions);
+        validateTaskMonitoring(configuration, pin.version, this.now().getTime());
+        destination = this.d.destinationGuard(actor, ws, configuration);
+      }
       else this.d.service.validateTriggerInput(pin.version.input);
     }
     if (task && command === "resume" && JSON.stringify(pin?.version) !== JSON.stringify(previous)) throw triggerUnavailable();
@@ -285,7 +298,7 @@ export class TriggerService {
     t.nextDue = t.status === "active" ? nextDue : null;
     await this.save(row, wasDraft && command === "resume" ? "task:activate" :
       "trigger:" + command as AuditInput["action"], actor.requestId,
-      () => caller() && access() && (!pin || (pin.current() && this.scheduleCurrent(pin.version.input))));
+      () => caller() && access() && destination() && (!pin || (pin.current() && this.scheduleCurrent(pin.version.input))));
     this.retryAt.delete(t.id);
     if (task?.cancelling.length) await this.settleTask(row, () => this.d.current()).catch(() => {});
     this.d.wake();
@@ -355,6 +368,11 @@ export class TriggerService {
       const existing = row.occurrences.find(o => o.key === key);
       if (t.status !== "active" || (!existing && (t.revision !== expected.expectedRevision ||
           row.occurrences.some(o => o.status === "preparing")))) throw conflict();
+      if (!existing && monitors(task.versions.at(-1)!.configuration)) {
+        const last = [...row.occurrences].reverse().find(o => o.executionId);
+        if (last?.executionId && !task.settled.includes(last.executionId) &&
+            (await this.d.executions.findById(last.executionId))?.terminalOutcome) throw conflict();
+      }
       const now = this.now().getTime();
       if (request.source === "manual" && !existing &&
           task.runs.filter(r => r.source === "manual" && Date.parse(r.createdAt) > now - 60_000).length >= taskLimits.manualPerMinute) {
@@ -386,22 +404,25 @@ export class TriggerService {
         e = await this.d.service.cancelTaskExecution(e, current);
       }
       if (!e.terminalOutcome) continue;
+      const active = t.status === "active" && o.version === t.version;
+      const run = task.runs.find(r => r.occurrenceId === o.id)!;
+      const monitoring = await this.d.monitoring.settle(row, run, e, this.now().toISOString(),
+        active && !task.cancelling.includes(e.id), current);
       task.settled.push(e.id);
       task.cancelling = task.cancelling.filter(id => id !== e.id);
-      const active = t.status === "active" && o.version === t.version;
-      const scheduledOnce = task.runs.find(r => r.occurrenceId === o.id)?.source === "schedule" &&
+      const scheduledOnce = run.source === "schedule" &&
         row.versions.at(-1)?.input.schedule.kind === "once";
       let action: AuditInput["action"] = "task:settle";
       if (active && e.terminalOutcome.status === "failed" &&
           ["AUTHORIZATION_REVOKED", "TOOL_ACCESS_DENIED", "TOOL_POLICY_DENIED"].includes(e.terminalOutcome.code)) {
         t.status = "blocked"; t.reason = "AUTHORITY_UNAVAILABLE"; t.nextDue = null; action = "trigger:blocked";
-      } else if (active && scheduledOnce) {
+      } else if (active && (scheduledOnce || monitoring?.complete)) {
         t.status = e.terminalOutcome.status === "succeeded" ? "completed" : "blocked";
         task.unfulfilled = t.status === "blocked";
         t.nextDue = null;
         action = t.status === "completed" ? "task:complete" : "task:settle";
       }
-      await this.save(row, action, o.id, current, e.id, o, e.status);
+      await this.save(row, action, o.id, () => current() && (monitoring?.authorised() ?? true), e.id, o, e.status, monitoring?.evaluation);
     }
   }
   async tick(): Promise<number | null> {

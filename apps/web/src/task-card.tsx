@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentContextApiError, type AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
-import { TaskConfigurationDetails, TaskConfigurationForm, type TaskOptions } from "./task-configuration";
+import { taskConditionLabel, TaskConfigurationDetails, TaskConfigurationForm, taskNotificationLabel, type TaskOptions } from "./task-configuration";
 import type { TaskConfiguration } from "./task-intent";
 import { replacementCandidate, replacementPublication, taskPreconditions, type ReplacementReview, type Task } from "./task-replacement";
 import { sameTaskReview, taskReviewChoice } from "./task-review";
@@ -20,7 +20,7 @@ function TaskRunHistory({ client, ws, taskId, openRun }: Pick<Base, "client" | "
     {!runs.data ? <p role="status">{runs.isPending ? "Loading task runs…" : "Run history is unavailable."}</p> :
       runs.data.length === 0 ? <p>No visible runs.</p> : <ul className="clean-list">
         {runs.data.slice().reverse().map(run => <li key={run.id}>
-          <span>{run.source} · {run.status} · {run.dueAt} · {run.taskVersionId}</span>{" "}
+          <span>{run.source} · {run.status} · {run.dueAt} · {run.taskVersionId}{run.conditionVerdict && ` · Condition ${run.conditionVerdict}`}</span>{" "}
           {run.executionId && <button className="quiet" type="button" onClick={() => openRun(run.executionId!)}>Inspect execution</button>}
         </li>)}
       </ul>}
@@ -180,7 +180,8 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
     <p role="status">{task.status} · Version {version.ordinal} · {agentName} v{version.composition.agentProfileVersion}</p>
     <p>{scheduleLabel(version.configuration.trigger.schedule)} · {version.scope.resource.split(":").at(-1)} · {version.scope.region}</p>
     <p>Next run {task.nextRunAt ?? "none"} · Last run {task.lastRunAt ?? "none"}</p>
-    <p>{mode === "mock" ? "Browser replay" : "Simulated graph"} · No notification delivery</p>
+    <p>{mode === "mock" ? "Browser replay" : "Simulated graph"} · {taskNotificationLabel(version.configuration.notificationPolicy)}</p>
+    {version.configuration.condition.kind !== "unconditional" && <p>{taskConditionLabel(version.configuration.condition)}</p>}
     {task.reason && <p role="status">{task.reason.replaceAll("_", " ").toLowerCase()}</p>}
     <div className="actions">
       <button type="button" onClick={() => setOpen(true)}>Open task editor</button>

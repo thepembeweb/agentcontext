@@ -4,15 +4,51 @@ import { executionMutationActor, invalid, parseBody } from "../validation";
 
 export function taskOperations(deps: Pick<TransportDependencies, "investigationContext">) {
   async function context(request: TransportRequest, mutation: boolean) {
-    const { tasks, authentication } = await deps.investigationContext();
-    if (mutation) return { tasks, ...await executionMutationActor(request, authentication) };
+    const { tasks, notifications, authentication } = await deps.investigationContext();
+    if (mutation) return { tasks, notifications, ...await executionMutationActor(request, authentication) };
     const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-    return { tasks, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+    return { tasks, notifications, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
   }
   function reply(status: number, result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) {
     return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
   }
   return {
+    listTaskNotifications: async request => {
+      const { notifications, actor, current } = await context(request, false), route = apiContract.listTaskNotifications;
+      const params = route.pathParams.safeParse(request.params), query = route.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
+      return reply(200, await notifications.list(actor, params.data.id, query.data, current), current);
+    },
+    getTaskNotification: async request => {
+      const { notifications, actor, current } = await context(request, false);
+      const params = apiContract.getTaskNotification.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return reply(200, await notifications.read(actor, params.data.id, params.data.notificationId, current), current);
+    },
+    markTaskNotificationRead: async request => {
+      const { notifications, actor, current } = await context(request, true), route = apiContract.markTaskNotificationRead;
+      const params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return reply(200, await notifications.read(actor, params.data.id, params.data.notificationId, current, true), current);
+    },
+    createNotificationConversation: async request => {
+      const { notifications, actor, current } = await context(request, true), route = apiContract.createNotificationConversation;
+      const params = route.pathParams.safeParse(request.params), body = route.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      return reply(201, await notifications.createConversation(actor, params.data.id, current), current);
+    },
+    listConversationNotifications: async request => {
+      const { notifications, actor, current } = await context(request, false), route = apiContract.listConversationNotifications;
+      const params = route.pathParams.safeParse(request.params), query = route.query.safeParse(request.query ?? {});
+      if (!params.success || !query.success) return invalid();
+      return reply(200, await notifications.conversationMessages(actor, params.data.id, params.data.conversationId, query.data.after, current), current);
+    },
+    deleteNotificationConversation: async request => {
+      const { notifications, actor, current } = await context(request, true);
+      const params = apiContract.deleteNotificationConversation.pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      return reply(200, await notifications.deleteConversation(actor, params.data.id, params.data.conversationId, current), current);
+    },
     getTaskOptions: async request => {
       const { tasks, actor, current } = await context(request, false);
       const params = apiContract.getTaskOptions.pathParams.safeParse(request.params);
@@ -86,5 +122,6 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       return reply(202, await tasks.webhook(actor, params.data.id, params.data.taskId, body.data, current), current);
     }
   } satisfies Record<"getTaskOptions" | "recoverTaskCreation" | "listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
-    "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook", Handler>;
+    "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
+    "createNotificationConversation" | "listConversationNotifications" | "deleteNotificationConversation", Handler>;
 }

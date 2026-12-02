@@ -6,7 +6,7 @@ import { setFixtureMode, investigator, owner, workspace } from "./graph-test-fix
 import { simulatedGraphHandler } from "./simulated-graph";
 
 export const current = () => true;
-export async function triggerPlatform(templates?: TemplateRegistry) {
+export async function triggerPlatform(templates?: TemplateRegistry, scenario: "lambda-investigation" | "connector-outage" = "lambda-investigation") {
   const clock = new VirtualClock(new Date(Date.UTC(2026, 0, 1)));
   const hasher = { hash: async (s: string) => s, verify: async (s: string, h: string) => s === h };
   const provider = new SyntheticLambdaData();
@@ -14,7 +14,7 @@ export async function triggerPlatform(templates?: TemplateRegistry) {
   const configuration = vi.spyOn(provider, "configuration");
   const runtime = await createDemoRuntime({ clock, hasher, ...(templates && { templates }), syntheticLambdaData: provider, tokens: { ...hasher, issue: async () => { throw new Error("Unused"); } },
     executionHandlerFactory: (catalog, tools, approvals) => simulatedGraphHandler(clock, catalog, tools, undefined, approvals, barrier) });
-  await runtime.load("lambda-investigation");
+  await runtime.load(scenario);
   return { runtime, clock, provider, barrier, configuration };
 }
 export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
@@ -30,8 +30,8 @@ export async function setupTriggerAuthority(schedule: TriggerSchedule = { kind: 
   question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>, automatic = false) {
   const platform = existing ?? await triggerPlatform();
   const { runtime, clock, provider, barrier, configuration } = platform;
-  const time = clock.now().getTime();
   const s = runtime.state;
+  const time = s.clock.now().getTime();
   if (!automatic) await s.stopWorker(); // Most fixtures drive the same queue and native worker explicitly.
   const issuer = personal ? owner : { ...owner, principalId: "user-olivia" };
   const principal = personal ? { ...owner, principalId: "user-alex" } : owner;

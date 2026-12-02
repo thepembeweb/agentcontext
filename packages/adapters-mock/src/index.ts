@@ -3,6 +3,7 @@ import type { AgentRepository, Authorization, Clock, IdGenerator, WorkspaceRepos
 
 export { observedClock } from "./observed-clock";
 export * from "./trigger";
+export * from "./task-notifications";
 export * from "./scout";
 export * from "./artifact";
 export * from "./approval";

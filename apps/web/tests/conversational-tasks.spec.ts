@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiContract, TaskCreateDto, TaskReviewDto } from "@agentcontext/contracts";
+import { AgentTaskConfigurationDto, apiContract, TaskCreateDto, TaskReviewDto } from "@agentcontext/contracts";
 import { loadScenario, login, logout, navigate } from "./management-journeys";
 import { governance, grantCheckout, request, root } from "./trigger-journeys";
 
@@ -144,6 +144,7 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     const result = apiContract.getInvestigationResult.responses[200].parse((await request(page, root + "/investigations/" + run!.executionId + "/result")).body).data;
     expect(result.mode).toBe(info.project.name === "mock" ? "browser-replay" : "simulated-graph");
     expect(result.evidence).toHaveLength(info.project.name === "mock" ? 0 : 2);
+    expect((await request(page, root + "/notifications")).body).toEqual({ data: { items: [], next: null, unread: 0 } });
 
     await send(page, "Change this task to run at 9 AM");
     const editor = page.getByRole("dialog", { name: "Task editor" });
@@ -252,6 +253,84 @@ test("retries a lost draft and restores the original confirmation without activa
     expect(after).toHaveLength(1);
     expect(after[0]).toMatchObject({ id: draft!.id, triggerId: draft!.triggerId, currentVersionId: draft!.currentVersionId, status: "active" });
   } finally { await loadScenario(page, "healthy"); }
+});
+
+test("preserves a conditional version in the chat editor and delivers to its separate private destination", async ({ page }, info) => {
+  await setup(page);
+  try {
+    await send(page, "Review checkout Lambda configuration every 15 minutes.");
+    const proposal = page.getByRole("article", { name: "Proposed agent task" });
+    await proposal.getByRole("button", { name: "Review task configuration" }).click();
+    await proposal.getByRole("button", { name: "Save task as draft" }).click();
+    const card = page.getByRole("article", { name: "Committed agent task" });
+    await expect(card).toContainText("draft · Version 1");
+    const [draft] = await owned(page);
+    const path = tasksPath + "/" + draft!.id;
+    const destination = apiContract.createNotificationConversation.responses[201]
+      .parse((await request(page, root + "/notification-conversations", {})).body).data;
+    const original = draft!.version!.configuration;
+    const conditional = AgentTaskConfigurationDto.parse({ ...original, trigger: { ...original.trigger,
+      schedule: { kind: "calendar", weekday: "weekdays", timeZone: "Africa/Johannesburg", localTime: "08:00" },
+      investigation: { question: "What is the checkout Lambda duration?" } },
+      condition: { kind: "all", predicates: [
+        { kind: "threshold", metric: "lambda.duration.p95", operator: "gte", value: 0, unit: "ms" },
+        { kind: "threshold", metric: "lambda.duration.p95", operator: "lte", value: 60_000, unit: "ms" }
+      ] },
+      notificationPolicy: { kind: "on_match", cooldownMinutes: 30, destination: { kind: "conversation", conversationId: destination.id },
+        quietHours: { timeZone: "Africa/Johannesburg", start: "22:00", end: "07:00" } },
+      stopRule: { kind: "after_match" }
+    });
+    expect((await request(page, path + "/versions", { generation: draft!.generation, expectedRevision: draft!.revision,
+      expectedVersionId: draft!.currentVersionId, confirmed: true, configuration: conditional })).status).toBe(200);
+    const versioned = apiContract.getTask.responses[200].parse((await request(page, path)).body).data;
+    expect((await request(page, path + "/lifecycle", { generation: versioned.generation, expectedRevision: versioned.revision,
+      expectedVersionId: versioned.currentVersionId, action: "resume" })).status).toBe(200);
+    if (info.project.name === "simulated") await page.reload();
+    else await navigate(page, "Agents");
+    await openConversation(page);
+    await expect(card).toContainText("active · Version 2");
+    await expect(card).toContainText("Private notification conversation");
+    await expect(card).toContainText("Lambda p95 duration");
+    await card.getByRole("button", { name: "Open task editor" }).click();
+    const editor = page.getByRole("dialog", { name: "Task editor" });
+    await editor.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(editor.getByLabel("Repeat")).toHaveValue("weekdays");
+    await editor.getByLabel("Local time").fill("08:05");
+    const reviewRequest = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith(tasksPath + "/review"));
+    await editor.getByRole("button", { name: "Review task configuration" }).click();
+    const reviewed = TaskReviewDto.parse((await reviewRequest).postDataJSON());
+    expect(reviewed.configuration).toEqual({ ...conditional, trigger: { ...conditional.trigger,
+      schedule: { ...conditional.trigger.schedule, localTime: "08:05" } } });
+    await expect(editor).toContainText(destination.id);
+    await expect(editor).toContainText("22:00–07:00 · Africa/Johannesburg");
+    await expect(editor).toContainText("30 minutes");
+    await expect(editor).toContainText("After the first match");
+    const publication = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith(path + "/versions"));
+    await editor.getByRole("button", { name: "Publish replacement version" }).click();
+    expect(apiContract.versionTask.body.parse((await publication).postDataJSON()).configuration).toEqual(reviewed.configuration);
+    await expect(card).toContainText("paused · Version 3");
+    const versions = apiContract.listTaskVersions.responses[200].parse((await request(page, path + "/versions")).body).data;
+    expect(versions.map(v => v.configuration)).toEqual([original, conditional, reviewed.configuration]);
+    await editor.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect(card).toContainText("active · Version 3");
+    await page.keyboard.press("Escape");
+
+    await logout(page); await login(page, "olivia");
+    await advance(page, (18 * 60 + 5) * 60_000);
+    await logout(page); await login(page, "daniel");
+    await openConversation(page);
+    await expect(card).toContainText("completed · Version 3");
+    await card.getByRole("button", { name: "View run history" }).click();
+    await expect(card.getByRole("region", { name: "Task run history" })).toContainText("Condition match");
+    const messages = root + "/notification-conversations/" + destination.id + "/messages";
+    const delivered = async () => apiContract.listConversationNotifications.responses[200].parse((await request(page, messages)).body).data.items;
+    await expect.poll(delivered).toMatchObject([{ notification: { taskVersionId: versions[2]!.id, delivery: { status: "delivered", attempts: 1 } } }]);
+    const [message] = await delivered();
+    await expect(page.getByText(message!.notification.content, { exact: true })).toHaveCount(0);
+  } finally {
+    if (await page.getByRole("dialog", { name: "Task editor" }).isVisible()) await page.keyboard.press("Escape");
+    await loadScenario(page, "healthy");
+  }
 });
 
 test("clarifies incomplete schedules, rejects unsupported monitoring and preserves immediate investigations", async ({ page }) => {

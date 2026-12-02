@@ -78,6 +78,13 @@ export function investigationObjective(question: string) {
   if (/telemetry|sufficien|additional evidence|overview/i.test(question)) return "telemetry" as const;
   return "unsupported" as const;
 }
+
+export function investigationResourceVisible(question: string, resource: { resourceId: string; region: string }, region?: string) {
+  const arns = question.match(/arn:[^\s,?!]+/gu) ?? [];
+  const regions = question.match(/\b[a-z]{2}(?:-[a-z]+)+-\d\b/gu) ?? [];
+  return (!region || region === resource.region) && regions.every(value => value === resource.region) &&
+    arns.every(arn => arn === resource.resourceId);
+}
 export function knowledgeMessages(input: { question: string }, limits: RequestedExecutionLimits) {
   return [{ role: "system" as const, text: JSON.stringify({ maxSteps: limits.maxSteps, maxTools: limits.maxToolInvocations }) },
   { role: "user" as const, text: input.question }];

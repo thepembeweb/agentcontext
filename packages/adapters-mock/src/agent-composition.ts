@@ -192,7 +192,9 @@ export class InMemoryCompositionRepository implements CompositionRepository {
     return read(this.policies.get(key(organisationId, id))?.scope);
   }
 
-  async findProfile(workspaceId: string, profileId: string) {
+  async findProfile(workspaceId: string, profileId: string) { return this.readProfile(workspaceId, profileId); }
+
+  readProfile(workspaceId: string, profileId: string) {
     const profile = this.profiles.get(profileId);
     return profile?.workspaceId === workspaceId ? structuredClone(profile) : null;
   }

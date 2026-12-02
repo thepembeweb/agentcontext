@@ -7,6 +7,8 @@ export * from "./agent-template";
 import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplatePublicationDto, TemplateValidationDto } from "./agent-template";
 export * from "./trigger";
 export * from "./agent-task";
+export * from "./task-monitoring";
+import { ConversationNotificationPageDto, NotificationConversationDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
 import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
 import { taskLimits } from "@agentcontext/domain";
@@ -171,7 +173,25 @@ const taskParams = WorkspaceParams.extend({ taskId: TriggerIdDto });
 const taskOccurrenceReceipt = z.object({ runId: TriggerIdDto, occurrenceId: TriggerIdDto, taskVersionId: TriggerIdDto }).strict();
 const tasksPath = "/api/v1/workspaces/:id/tasks" as const;
 const taskPath = `${tasksPath}/:taskId` as const;
+const notificationsPath = "/api/v1/workspaces/:id/notifications" as const;
+const notificationPath = `${notificationsPath}/:notificationId` as const;
+const notificationParams = WorkspaceParams.extend({ notificationId: TriggerIdDto });
+const notificationConversations = "/api/v1/workspaces/:id/notification-conversations" as const;
+const conversationParams = WorkspaceParams.extend({ conversationId: TriggerIdDto });
 const taskContract = c.router({
+  listTaskNotifications: { method: "GET", path: notificationsPath, pathParams: WorkspaceParams, query: NotificationListQueryDto,
+    responses: { 200: z.object({ data: NotificationPageDto }).strict(), ...knowledgeErrors }, summary: "List permitted task notifications and unread counts" },
+  getTaskNotification: { method: "GET", path: notificationPath, pathParams: notificationParams,
+    responses: { 200: z.object({ data: TaskNotificationDto }).strict(), ...knowledgeErrors }, summary: "Read protected notification and delivery history" },
+  markTaskNotificationRead: { method: "POST", path: `${notificationPath}/read`, pathParams: notificationParams, body: z.object({}).strict(),
+    responses: { 200: z.object({ data: TaskNotificationDto }).strict(), ...knowledgeErrors }, summary: "Mark an owned task notification read" },
+  createNotificationConversation: { method: "POST", path: notificationConversations, pathParams: WorkspaceParams, body: z.object({}).strict(),
+    responses: { 201: z.object({ data: NotificationConversationDto }).strict(), ...knowledgeErrors }, summary: "Create a private conversation destination for task notifications" },
+  listConversationNotifications: { method: "GET", path: `${notificationConversations}/:conversationId/messages`, pathParams: conversationParams,
+    query: NotificationListQueryDto.pick({ after: true }), responses: { 200: z.object({ data: ConversationNotificationPageDto }).strict(), ...knowledgeErrors },
+    summary: "List current authorised task notification messages in a conversation" },
+  deleteNotificationConversation: { method: "DELETE", path: `${notificationConversations}/:conversationId`, pathParams: conversationParams, body: c.noBody(),
+    responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Delete a private task notification destination" },
   getTaskOptions: { method: "GET", path: `${tasksPath}/options`, pathParams: WorkspaceParams,
     responses: { 200: z.object({ data: TaskOptionsDto }).strict(), ...knowledgeErrors }, summary: "Discover consent-scoped task configurations" },
   recoverTaskCreation: { method: "GET", path: `${tasksPath}/confirmations/:operationId`, pathParams: WorkspaceParams.extend({ operationId: TriggerIdDto }),

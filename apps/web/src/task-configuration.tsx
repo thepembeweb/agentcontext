@@ -17,6 +17,22 @@ const budgetFields: [keyof Budgets, string][] = [
 const defaults: Budgets = { maxSteps: 20, maxToolInvocations: 5, maxDurationMs: 15_000, maxRetries: 0 };
 function choiceKey(choice: Pick<Choice, "consentIds">) { return choice.consentIds.join("/"); }
 
+const metricLabels = { "lambda.duration.p95": "Lambda p95 duration", "lambda.errorRate": "Lambda error rate" } as const;
+const operators = { gt: ">", gte: "≥", lt: "<", lte: "≤", eq: "=" } as const;
+const notificationLabels = { first_match: "First match", on_transition: "On transition", on_match: "On match", recurring_report: "Recurring report" } as const;
+
+export function taskConditionLabel(condition: TaskConfiguration["condition"]): string {
+  if (condition.kind === "unconditional") return "Unconditional";
+  if (condition.kind === "threshold") return `${metricLabels[condition.metric]} ${operators[condition.operator]} ${condition.value} ${condition.unit}`;
+  return `${condition.kind === "all" ? "All" : "Any"} of (${condition.predicates.map(taskConditionLabel).join(", ")})`;
+}
+
+export function taskNotificationLabel(policy: TaskConfiguration["notificationPolicy"]) {
+  if (policy.kind === "none") return "No notification delivery";
+  const destination = policy.destination.kind === "collection" ? "Notification collection" : "Private notification conversation";
+  return `${notificationLabels[policy.kind]} · ${destination}`;
+}
+
 function suggestedChoice(choices: Choice[], procedure: string) {
   const words = new Set(procedure.toLowerCase().match(/[a-z0-9_-]+/gu));
   const region = procedure.match(/\b[a-z]{2}-(?:[a-z]+-)+\d\b/iu)?.[0];
@@ -51,6 +67,10 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
   const choice = scope === undefined ? suggestedChoice(choices, procedure) : choices.find(row => choiceKey(row) === scope);
   const proposedName = name ?? (choice ? `${choice.resource.split(":").at(-1)} Lambda investigation` : "");
   const proposedQuestion = question ?? (choice ? lambdaTaskQuestion(procedure, choice.resource) : "");
+  const condition = original?.condition ?? { kind: "unconditional" };
+  const notificationPolicy = original?.notificationPolicy ?? { kind: "none" };
+  const stopRule = original?.stopRule ?? { kind: "schedule" };
+  const monitoring = condition.kind !== "unconditional" || notificationPolicy.kind !== "none";
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,7 +82,7 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
     const { agentProfileId, agentProfileVersionId, selectionRevision, consentIds } = choice;
     const config = AgentTaskConfigurationDto.safeParse({ name: proposedName, instructions: procedure,
       trigger: { agentProfileId, agentProfileVersionId, selectionRevision, consentIds, schedule: schedule.data, investigation: { question: proposedQuestion } },
-      condition: { kind: "unconditional" }, notificationPolicy: { kind: "none" }, stopRule: { kind: "schedule" },
+      condition, notificationPolicy, stopRule,
       requestedBudgets: Object.fromEntries(Object.entries(budgets).filter(([, value]) => value !== "").map(([key, value]) => [key, Number(value)])) });
     if (!config.success) {
       setError(config.error.issues[0]?.path[0] === "requestedBudgets" ? "Enter whole-number budgets within the supported limits." :
@@ -89,7 +109,8 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
       <label>Investigation procedure<textarea required maxLength={2400} rows={3} value={procedure} onChange={event => setProcedure(event.target.value)} /></label>
       <label>Schedule<select value={kind} required onChange={event => setKind(event.target.value)}>
         <option value="">Choose a schedule</option><option value="interval">Interval</option><option value="calendar">Calendar</option>
-        <option value="once">One time</option><option value="webhook">Authenticated demo webhook</option>
+        {stopRule.kind !== "after_match" && notificationPolicy.kind !== "recurring_report" && <option value="once">One time</option>}
+        {!monitoring && <option value="webhook">Authenticated demo webhook</option>}
       </select></label>
       {kind === "interval" && <label>Interval<select value={minutes} required onChange={event => setMinutes(event.target.value)}>
         <option value="">Choose a frequency</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option>
@@ -103,6 +124,7 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
         <label>IANA timezone<input required maxLength={80} placeholder="Africa/Johannesburg" value={zone} onChange={event => setZone(event.target.value)} /></label>
       </>}
       {kind === "once" && <label>Run once at (UTC)<input required placeholder="2026-12-03T06:00:00Z" value={once} onChange={event => setOnce(event.target.value)} /></label>}
+      {monitoring && <p>Monitoring, notification and stop settings are preserved. Review their values before publishing.</p>}
       <details><summary>Requested execution budgets</summary>
         {budgetFields.map(([key, label], index) => <label key={key}>{label}
           <input type="number" step={1} min={key === "maxRetries" ? 0 : 1} required={index < 4} value={budgets[key] ?? ""}
@@ -128,6 +150,7 @@ export function TaskConfigurationDetails({ configuration, composition, scope, ef
   agentName: string;
 }) {
   const budgets = (value: Budgets) => budgetFields.flatMap(([key, label]) => value[key] === undefined ? [] : [`${label} ${value[key]}`]).join(" · ");
+  const policy = configuration.notificationPolicy;
   return <dl className="task-details">
     <dt>Agent</dt><dd>{agentName} · v{composition.agentProfileVersion} · {composition.agentProfileVersionId}</dd>
     <dt>Schedule</dt><dd>{scheduleLabel(configuration.trigger.schedule)}</dd>
@@ -137,9 +160,13 @@ export function TaskConfigurationDetails({ configuration, composition, scope, ef
     <dt>Selected private skill</dt><dd>{privateSkill ? `${privateSkill.id} v${privateSkill.version}` : "None"}</dd>
     <dt>Investigation question</dt><dd>{question}</dd>
     <dt>Investigation procedure</dt><dd>{procedure}</dd>
-    <dt>Condition</dt><dd>Unconditional</dd>
-    <dt>Notification policy</dt><dd>None. Delivery is unavailable.</dd>
-    <dt>Stop rule</dt><dd>Schedule</dd>
+    <dt>Condition</dt><dd>{taskConditionLabel(configuration.condition)}</dd>
+    <dt>Notification policy</dt><dd>{taskNotificationLabel(policy)}</dd>
+    {policy.kind === "on_match" && <><dt>Cooldown</dt><dd>{policy.cooldownMinutes} minutes</dd></>}
+    {policy.kind !== "none" && policy.destination.kind === "conversation" && <><dt>Notification conversation ID</dt><dd>{policy.destination.conversationId}</dd></>}
+    {policy.kind !== "none" && policy.quietHours && <><dt>Quiet hours</dt>
+      <dd>{policy.quietHours.start}–{policy.quietHours.end} · {policy.quietHours.timeZone}</dd></>}
+    <dt>Stop rule</dt><dd>{configuration.stopRule.kind === "after_match" ? "After the first match" : "Schedule"}</dd>
     <dt>Background consent</dt><dd>Verified for this version and scope</dd>
     <dt>Execution mode</dt><dd>{mode === "mock" ? "Browser replay · No collected provider evidence" : "Simulated graph · Scripted providers"}</dd>
     <dt>Requested budgets</dt><dd>{budgets(configuration.requestedBudgets)}</dd>

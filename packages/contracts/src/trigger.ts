@@ -5,14 +5,15 @@ import { InvestigationInputDto } from "./investigation";
 export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const revision = z.number().int().positive().safe();
 const instant = z.string().datetime();
-const zone = z.string().min(1).max(80).refine(value => {
+export const IanaTimeZoneDto = z.string().min(1).max(80).refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return !/^[+-]/u.test(value); } catch { return false; }
 });
+export const LocalMinuteDto = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u);
 export const TriggerScheduleDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("webhook") }).strict(),
   z.object({ kind: z.literal("once"), at: instant }).strict(),
   z.object({ kind: z.literal("interval"), minutes: z.union([z.literal(15), z.literal(60)]) }).strict(),
-  z.object({ kind: z.literal("calendar"), timeZone: zone, localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u),
+  z.object({ kind: z.literal("calendar"), timeZone: IanaTimeZoneDto, localTime: LocalMinuteDto,
     weekday: z.union([z.number().int().min(0).max(6), z.literal("weekdays")]).optional() }).strict()
 ]);
 export const TriggerBindingDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,

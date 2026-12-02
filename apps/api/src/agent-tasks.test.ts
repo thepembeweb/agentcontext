@@ -33,7 +33,7 @@ async function fixture(schedule?: TriggerSchedule, personal = false, platform?: 
   return { ...f, tasks, triggers, taskConfiguration: configuration, input, create, inspect, run, history, lifecycle, version, audit, settle };
 }
 
-it("validates the narrow task contract and rejects unknown authority and conditional behaviour", async () => {
+it("validates the task contract and rejects unknown authority and malformed monitoring", async () => {
   const f = await fixture();
   const cfg = f.taskConfiguration;
   for (const configuration of [
@@ -704,7 +704,11 @@ it("keeps a reviewed private skill version in actual model messages and requires
   };
   await select(0, 1);
   const trigger = await consent(1);
-  const { task } = await f.create({ configuration: { ...f.taskConfiguration, trigger } });
+  const configuration = { ...f.taskConfiguration, trigger };
+  const review = await s.tasks.review(principal, workspace, { generation: s.simulationGeneration, configuration }, current);
+  expect(review.data.privateSkill).toEqual({ id: skill.id, version: 1 });
+  const { task } = await f.create({ configuration });
+  expect((await f.inspect(task.id)).version?.privateSkill).toEqual(review.data.privateSkill);
   const nextText = "Inspect configuration changes before comparing intervals.";
   await s.management.saveSkill(principal, workspace, { ...privateDraft, skillId: skill.id, expectedVersion: 1, instructions: nextText });
   const model = vi.spyOn(ScriptedModelAdapter.prototype, "invoke");
@@ -718,6 +722,7 @@ it("keeps a reviewed private skill version in actual model messages and requires
     expect(blocked.status).toBe("blocked");
     await f.version(blocked, await consent(2));
     const revised = await f.inspect(task.id);
+    expect(revised.version?.privateSkill).toEqual({ id: skill.id, version: 2 });
     await f.lifecycle(revised, "resume");
     model.mockClear();
     await f.run(await f.inspect(task.id), "reviewed-selection"); await f.settle();

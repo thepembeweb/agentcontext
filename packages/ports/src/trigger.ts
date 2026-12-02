@@ -1,4 +1,5 @@
 import type { AgentTaskConfiguration, AuditEvent, TaskRunReservation, TriggerDefinition, TriggerOccurrence, TriggerSchedulePhase, TriggerVersion } from "@agentcontext/domain";
+import type { NotificationIntent, TaskConditionState, TaskEvaluation } from "@agentcontext/domain";
 export interface TaskState {
   id: string;
   creationKey: string;
@@ -9,6 +10,11 @@ export interface TaskState {
   runs: TaskRunReservation[];
   settled: string[];
   cancelling: string[];
+  monitoring?: {
+    states: Record<string, TaskConditionState>;
+    evaluations: Record<string, TaskEvaluation>;
+    intents: NotificationIntent[];
+  };
 }
 export interface TriggerState {
   definition: TriggerDefinition;

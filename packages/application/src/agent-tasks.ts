@@ -1,9 +1,12 @@
-import { canChangeTask, inspectJson, taskLimits, taskOperations, taskVersionId, type AgentTask, type AgentTaskConfiguration, type TaskRun, type TriggerVersion } from "@agentcontext/domain";
+import { canChangeTask, inspectJson, taskConditionMetrics, taskLimits, taskOperations, taskVersionId, type AgentTask,
+  type AgentTaskConfiguration, type TaskRun, type TriggerVersion } from "@agentcontext/domain";
 import type { TriggerRepository, TriggerState } from "@agentcontext/ports";
 import type { ExecutionDecoder, ExecutionService } from "./execution-service";
 import { firstTriggerDue, type TaskPrecondition, type TriggerService } from "./triggers";
 import type { TriggerAuthority } from "./trigger-authority";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
+import { monitors, validateTaskMonitoring } from "./task-monitoring";
+import type { TaskNotifications } from "./task-notifications";
 
 type Current = () => boolean;
 const unavailable = () => new PlatformNotFoundError("Task unavailable");
@@ -23,6 +26,7 @@ function taskOf(row: TriggerState): AgentTask {
 export class AgentTasks {
   constructor(private readonly d: {
     repo: TriggerRepository; triggers: TriggerService; auth: TriggerAuthority; executions: ExecutionService;
+    notifications: TaskNotifications;
     configuration: ExecutionDecoder<AgentTaskConfiguration>; generation: number; current: Current; now(): number;
     minimumIntervalMinutes?: number;
   }) {}
@@ -90,11 +94,16 @@ export class AgentTasks {
     const configuration = this.configuration(input.configuration);
     const executionInput = this.d.executions.validateTaskInput(configuration.trigger, configuration.instructions);
     const pin = await this.d.auth.prepare(actor, ws, configuration.trigger, 1, true);
+    validateTaskMonitoring(configuration, pin.version, this.d.now());
+    const destination = this.d.notifications.configurationGuard(actor, ws, configuration);
     const nextRunAt = firstTriggerDue(configuration.trigger, this.d.now());
-    const current = () => caller() && this.d.current() && pin.current();
+    const current = () => caller() && this.d.current() && pin.current() && destination();
     if (!current()) throw unavailable();
-    return { data: { nextRunAt, composition: pin.version.composition, privateSkill: pin.privateSkill,
-      executionInput, ...this.reviewedScope(pin.version, configuration) }, current };
+    const policy = configuration.notificationPolicy;
+    return { data: { nextRunAt, composition: pin.version.composition, privateSkill: pin.privateSkill, executionInput,
+      ...this.reviewedScope(pin.version, configuration),
+      ...(monitors(configuration) && { monitoring: { metrics: [...new Set(taskConditionMetrics(configuration.condition))],
+        destination: policy.kind === "none" ? null : policy.destination.kind } }) }, current };
   }
 
   async create(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown; operationId: string;
@@ -184,17 +193,24 @@ export class AgentTasks {
       const pin = pins.get(o.version)!;
       if (!pin()) continue;
       const base = { ...r, taskId: id, workspaceId: ws, organisationId: t.organisationId, generation: t.generation,
-        triggerId: t.id, triggerVersion: o.version, reason: o.reason, conditionVerdict: null };
+        triggerId: t.id, triggerVersion: o.version, reason: o.reason };
       if (!o.executionId) {
         if (o.status === "dispatched") continue;
-        data.push({ ...base, status: o.status, executionId: null, startedAt: null, completedAt: null });
+        data.push({ ...base, status: o.status, executionId: null, startedAt: null, completedAt: null, conditionVerdict: null });
       } else {
         try {
           const observe = await this.d.executions.observation(actor, ws, o.executionId, undefined, caller, execution =>
             execution.trigger?.triggerId === t.id && execution.trigger.occurrenceId === o.id && execution.trigger.version === o.version &&
             execution.simulationGeneration === t.generation && execution.compositionSnapshot.agentProfileVersionId === row.versions[o.version - 1]!.composition.agentProfileVersionId);
           const { run } = observe();
-          data.push({ ...base, status: run.status, executionId: run.id, startedAt: run.startedAt, completedAt: run.completedAt });
+          let evaluation = row.task!.monitoring?.evaluations[r.id];
+          if (evaluation?.evidence.length) {
+            const result = await this.d.executions.resultDisclosure(actor, ws, run.id, "investigation", access).catch(() => null);
+            if (result?.current()) guards.push(result.current);
+            else evaluation = undefined;
+          }
+          data.push({ ...base, status: run.status, executionId: run.id, startedAt: run.startedAt, completedAt: run.completedAt,
+            conditionVerdict: evaluation?.verdict ?? null, ...(evaluation && { conditionEvaluation: evaluation }) });
           guards.push(() => { try { observe(); return true; } catch { return false; } });
         } catch { continue; }
       }

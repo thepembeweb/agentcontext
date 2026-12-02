@@ -18,9 +18,12 @@ export function taskReviewChoice(options: TaskOptions | undefined, request: Task
 
 export function matchesTaskReview(request: TaskReviewRequest, receipt: TaskReviewReceipt, choice: TaskChoice | undefined,
   workspaceId: string, organisationId?: string) {
-  const { composition, executionInput, scope, privateSkill, effectiveBudgets } = receipt;
-  const { trigger, instructions, requestedBudgets } = request.configuration;
+  const { composition, executionInput, scope, privateSkill, effectiveBudgets, monitoring } = receipt;
+  const { trigger, instructions, requestedBudgets, condition, notificationPolicy } = request.configuration;
+  const destination = notificationPolicy.kind === "none" ? null : notificationPolicy.destination.kind;
+  const monitored = condition.kind !== "unconditional" || destination !== null;
   return !!choice && scope.connectorId === choice.connectorId && scope.resource === choice.resource && scope.region === choice.region &&
+    (monitored ? monitoring?.destination === destination : monitoring === undefined) &&
     composition.workspaceId === workspaceId && (organisationId === undefined || composition.organisationId === organisationId) &&
     composition.agentProfileId === trigger.agentProfileId && composition.agentProfileVersionId === trigger.agentProfileVersionId &&
     composition.connectorBindings.some(binding => binding.connectorId === scope.connectorId &&

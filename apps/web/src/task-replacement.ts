@@ -20,9 +20,12 @@ type Candidate = ReturnType<typeof replacementCandidate>;
 export type ReplacementReview = Candidate & { receipt: TaskReviewReceipt };
 
 export function sameReplacementBase(candidate: Candidate, task: Task) {
-  return task.id === candidate.taskId && task.workspaceId === candidate.workspaceId && task.organisationId === candidate.organisationId &&
+  const original = task.version?.configuration;
+  return !!original && task.id === candidate.taskId && task.workspaceId === candidate.workspaceId && task.organisationId === candidate.organisationId &&
     task.ownerId === candidate.ownerId && task.generation === candidate.body.generation && task.revision === candidate.body.expectedRevision &&
-    task.currentVersionId === candidate.body.expectedVersionId && task.status === candidate.status && task.actions.includes("version") && !!task.version;
+    task.currentVersionId === candidate.body.expectedVersionId && task.status === candidate.status && task.actions.includes("version") &&
+    (["condition", "notificationPolicy", "stopRule"] as const).every(field =>
+      JSON.stringify(original[field]) === JSON.stringify(candidate.body.configuration[field]));
 }
 
 export function replacementPublication(review: ReplacementReview | undefined, task: Task, options: TaskOptions | undefined) {
