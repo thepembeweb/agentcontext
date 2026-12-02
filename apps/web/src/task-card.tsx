@@ -5,6 +5,8 @@ import { taskConditionLabel, TaskConfigurationDetails, TaskConfigurationForm, ta
 import type { TaskConfiguration } from "./task-intent";
 import { replacementCandidate, replacementPublication, taskPreconditions, type ReplacementReview, type Task } from "./task-replacement";
 import { sameTaskReview, taskReviewChoice } from "./task-review";
+import { taskHref } from "./task-links";
+import { taskMetricLabels } from "./task-monitoring-editor";
 import { scheduleLabel, useCommand } from "./triggers";
 import { Dialog } from "./ui";
 
@@ -13,30 +15,65 @@ type Base = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulat
 const labels = { pause: "Pause", resume: "Resume", cancel: "Cancel task", "run-now": "Run now" } as const;
 const changedReview = "Task changed. Review the current revision before publishing a replacement.";
 
-function TaskRunHistory({ client, ws, taskId, openRun }: Pick<Base, "client" | "ws" | "openRun"> & { taskId: string }) {
-  const runs = useCurrentRead(["conversation-task-runs", ws, taskId], true, signal => client.listTaskRuns(ws, taskId, signal));
+export function TaskRunHistory({ client, ws, taskId, openRun, generation, selected, linkRuns }: Pick<Base, "client" | "ws" | "openRun"> & {
+  taskId: string; generation: number; selected?: string | undefined; linkRuns?: boolean | undefined;
+}) {
+  const runs = useCurrentRead(["task-runs", ws, taskId, String(generation)], true, async signal =>
+    (await client.listTaskRuns(ws, taskId, signal)).filter(run => run.generation === generation));
+  const visible = runs.data?.filter(run => !selected || run.id === selected).slice().reverse();
   return <section className="stack" aria-label="Task run history">
     <h4>Run history</h4>
-    {!runs.data ? <p role="status">{runs.isPending ? "Loading task runs…" : "Run history is unavailable."}</p> :
-      runs.data.length === 0 ? <p>No visible runs.</p> : <ul className="clean-list">
-        {runs.data.slice().reverse().map(run => <li key={run.id}>
-          <span>{run.source} · {run.status} · {run.dueAt} · {run.taskVersionId}{run.conditionVerdict && ` · Condition ${run.conditionVerdict}`}</span>{" "}
-          {run.executionId && <button className="quiet" type="button" onClick={() => openRun(run.executionId!)}>Inspect execution</button>}
-        </li>)}
-      </ul>}
+    {!visible ? <p role="status">{runs.isPending ? "Loading task runs…" : "Run history is unavailable."}</p> :
+      visible.length === 0 ? <p>{selected ? "Task run unavailable." : "No visible runs."}</p> : visible.map(run => {
+        const evaluation = run.conditionEvaluation;
+        return <details className="card" key={run.id} open={selected === run.id ? true : undefined}>
+          <summary>{run.source} · {run.status} · {run.dueAt}{run.conditionVerdict && ` · Condition ${run.conditionVerdict}`}</summary>
+          <dl className="task-details">
+            <dt>Occurrence</dt><dd>{run.occurrenceId}</dd>
+            <dt>Task version</dt><dd>{run.taskVersionId}</dd>
+            <dt>Started (UTC)</dt><dd>{run.startedAt ?? "—"}</dd>
+            <dt>Completed (UTC)</dt><dd>{run.completedAt ?? "—"}</dd>
+            <dt>Execution status</dt><dd>{run.status}{run.reason ? ` · ${run.reason.replaceAll("_", " ").toLowerCase()}` : ""}</dd>
+            {evaluation ? <>
+              <dt>Condition verdict</dt><dd>{evaluation.verdict} · {evaluation.reason.replaceAll("_", " ").toLowerCase()}</dd>
+              <dt>Evaluated (UTC)</dt><dd>{evaluation.evaluatedAt}</dd>
+              <dt>Transition</dt><dd>{evaluation.transition.replaceAll("_", " ")}{evaluation.episodeId && ` · ${evaluation.episodeId}`}</dd>
+              {evaluation.predicates.length > 0 && <><dt>Observed predicates</dt><dd><ul className="clean-list">
+                {evaluation.predicates.map((predicate, index) => <li key={index}>
+                  {taskMetricLabels[predicate.metric]} · {predicate.observed === null ? "Unavailable" :
+                    `${predicate.observed} ${predicate.metric === "lambda.errorRate" ? "ratio" : "ms"}`} · {predicate.verdict}
+                </li>)}
+              </ul></dd></>}
+              {evaluation.evidence.length > 0 && <><dt>Evidence references</dt><dd><ul className="clean-list">
+                {evaluation.evidence.map((evidence, index) => <li key={index}>
+                  {evidence.source === "browser-replay" ? "Browser replay" : "Simulated tool evidence"} · {evidence.ref} · {evidence.observedAt}
+                </li>)}
+              </ul></dd></>}
+              {evaluation.notificationId && <><dt>Notification</dt><dd><a href={taskHref({
+                kind: "notification", ws, generation, id: evaluation.notificationId
+              })}>Inspect notification and delivery</a></dd></>}
+            </> : <><dt>Condition evaluation</dt><dd>No evaluation available</dd></>}
+          </dl>
+          <div className="actions">
+            {run.executionId && <button className="quiet" type="button" onClick={() => openRun(run.executionId!)}>Inspect execution</button>}
+            {linkRuns && !selected && <a href={taskHref({ kind: "task", ws, id: taskId, generation, run: run.id })}>Open task run</a>}
+          </div>
+        </details>;
+      })}
   </section>;
 }
 
-function ReplacementEditor({ client, ws, task, version, mode, options, optionsCurrent, agentName, nextTime, current, refreshed, consent, notice }:
+function ReplacementEditor({ client, ws, task, version, mode, options, optionsCurrent, agentName, nextTime, current, refreshed, consent, notice, management }:
   Pick<Base, "client" | "ws" | "mode" | "agentName"> & { task: Task; version: NonNullable<Task["version"]>;
     options: TaskOptions | undefined; nextTime?: string | undefined; current(): boolean; refreshed(): void; consent(): void;
-    optionsCurrent(): boolean; notice(message?: { text: string; error: boolean }): void }) {
+    optionsCurrent(): boolean; notice(message?: { text: string; error: boolean }): void; management?: boolean | undefined }) {
   const active = useRef<AbortController | null>(null);
   const latest = useRef({ task, options, optionsCurrent, current });
   const accepted = useRef<ReplacementReview | undefined>(undefined);
   const [review, setReview] = useState<ReplacementReview>();
   const [edited, setEdited] = useState<TaskConfiguration>();
   const [busy, setBusy] = useState(false);
+  const [monitoringEdit, setMonitoringEdit] = useState(false);
   useLayoutEffect(() => () => active.current?.abort(), []);
   useLayoutEffect(() => { latest.current = { task, options, optionsCurrent, current }; });
   useEffect(() => {
@@ -73,7 +110,7 @@ function ReplacementEditor({ client, ws, task, version, mode, options, optionsCu
   async function reviewReplacement(configuration: TaskConfiguration, generation: number) {
     if (active.current || accepted.current || generation !== task.generation || !current() || !optionsCurrent() ||
         !task.actions.includes("version")) return;
-    const candidate = replacementCandidate(task, configuration);
+    const candidate = replacementCandidate(task, configuration, monitoringEdit);
     const request = { generation, configuration: candidate.body.configuration };
     if (!taskReviewChoice(options, request)) return;
     await perform(async signal => {
@@ -121,9 +158,16 @@ function ReplacementEditor({ client, ws, task, version, mode, options, optionsCu
         </button>
         <button className="secondary" disabled={busy} onClick={() => { if (!active.current) invalidate(review); }}>Edit replacement</button>
       </div>
-    </> : <TaskConfigurationForm key={task.revision} busy={busy} original={edited ?? version.configuration} nextTime={edited ? undefined : nextTime}
-      profile={version.configuration.trigger.agentProfileId} options={options?.generation === task.generation ? options : undefined} consent={consent}
-      review={(configuration, generation) => { void reviewReplacement(configuration, generation); }} />)}
+    </> : <>
+      {management && <label className="check-row"><input type="checkbox" checked={monitoringEdit} disabled={busy}
+        onChange={event => { setMonitoringEdit(event.target.checked); if (!event.target.checked && edited) setEdited({
+          ...edited, condition: version.configuration.condition, notificationPolicy: version.configuration.notificationPolicy, stopRule: version.configuration.stopRule
+        }); }} /> Edit condition, notification and stop rule</label>}
+      <TaskConfigurationForm key={task.revision} busy={busy} original={edited ?? version.configuration} nextTime={edited ? undefined : nextTime}
+        profile={version.configuration.trigger.agentProfileId} options={options?.generation === task.generation ? options : undefined} consent={consent}
+        monitoringEditor={monitoringEdit ? { client, ws, current: () => current() && optionsCurrent() } : undefined}
+        review={(configuration, generation) => { void reviewReplacement(configuration, generation); }} />
+    </>)}
   </section>;
 }
 
@@ -136,24 +180,33 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
   consent(): void;
   closeHandoff(): void;
 }) {
-  const { client, ws, mode, agentName } = props;
+  const { client, ws } = props;
   const checked = useCurrentRead(["conversation-task", ws, reference.operationId], true, async signal => {
     const receipt = await client.recoverTaskCreation(ws, reference.operationId, signal);
     if (receipt?.task.id !== reference.taskId || receipt.task.generation !== reference.generation) return null;
     return client.getTask(ws, reference.taskId, signal);
   });
-  const task = checked.data;
-  const version = task?.version;
+  if (!checked.data?.version) return <article className="card"><p role="status">{checked.isPending ? "Checking task access…" : "Task unavailable."}</p></article>;
+  return <TaskPanel {...props} task={checked.data} version={checked.data.version} current={checked.isCurrent} refresh={() => { void checked.refetch(); }}
+    handoff={handoff} suggestedTime={suggestedTime} options={options} optionsCurrent={optionsCurrent} consent={consent} closeHandoff={closeHandoff} />;
+}
+
+export function TaskPanel({ task, version, current, refresh, handoff, suggestedTime, options, optionsCurrent, consent, closeHandoff, management, ...props }: Base & {
+  task: Task; version: NonNullable<Task["version"]>; current(): boolean; refresh(): void;
+  options: TaskOptions | undefined; optionsCurrent(): boolean; consent(): void;
+  handoff?: { localTime: string | undefined } | undefined; suggestedTime?: string | undefined; closeHandoff?(): void;
+  management?: { selectedRun?: string | undefined } | undefined;
+}) {
+  const { client, ws, mode, agentName } = props;
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [cancel, setCancel] = useState(false);
   const [editNotice, setEditNotice] = useState<{ text: string; error: boolean }>();
   const manual = useRef<{ version: string; operationId: string } | undefined>(undefined);
-  const refresh = () => { void checked.refetch(); };
   const command = useCommand(refresh, "Task action was interrupted or unavailable. Check the current task state before trying again.");
 
   function change(action: keyof typeof labels) {
-    if (!task || !checked.isCurrent() || !task.actions.includes(action)) return;
+    if (!current() || !task.actions.includes(action)) return;
     if (action === "run-now") {
       if (manual.current?.version !== task.currentVersionId) manual.current = { version: task.currentVersionId, operationId: crypto.randomUUID() };
       const { operationId } = manual.current;
@@ -167,13 +220,17 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
     }
   }
 
-  if (!task || !version) return <article className="card"><p role="status">{checked.isPending ? "Checking task access…" : "Task unavailable."}</p></article>;
   const actions = <div className="actions">
     {task.actions.filter(action => action !== "version").map(action => <button key={action} className="secondary" type="button" disabled={command.busy}
       onClick={() => action === "cancel" ? setCancel(true) : change(action)}>{action === "resume" && task.status === "draft" ? "Activate draft" : labels[action]}</button>)}
     {command.error && <p role="alert">{command.error}</p>}
   </div>;
-  function closeEditor() { setOpen(false); setEditNotice(undefined); closeHandoff(); }
+  function closeEditor() { setOpen(false); setEditNotice(undefined); closeHandoff?.(); }
+  const configuration = <TaskConfigurationDetails {...version} nextRunAt={task.nextRunAt} mode={mode} agentName={agentName}
+    question={version.configuration.trigger.investigation.question} procedure={version.configuration.instructions} />;
+  const policy = version.configuration.notificationPolicy;
+  const destination = policy.kind === "none" ? undefined : policy.destination;
+  const historyPanel = <TaskRunHistory {...props} taskId={task.id} generation={task.generation} selected={management?.selectedRun} linkRuns={!!management} />;
 
   return <article className="card stack" aria-label="Committed agent task">
     <h3>{version.configuration.name}</h3>
@@ -184,24 +241,29 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
     {version.configuration.condition.kind !== "unconditional" && <p>{taskConditionLabel(version.configuration.condition)}</p>}
     {task.reason && <p role="status">{task.reason.replaceAll("_", " ").toLowerCase()}</p>}
     <div className="actions">
-      <button type="button" onClick={() => setOpen(true)}>Open task editor</button>
-      <button type="button" className="secondary" aria-expanded={history} onClick={() => setHistory(value => !value)}>{history ? "Hide run history" : "View run history"}</button>
+      {(!management || task.actions.includes("version") || task.status === "active") && <button type="button" onClick={() => setOpen(true)}>Open task editor</button>}
+      {!management && <button type="button" className="secondary" aria-expanded={history} onClick={() => setHistory(value => !value)}>{history ? "Hide run history" : "View run history"}</button>}
       {!open && !handoff && actions}
+      {management && <a href={taskHref({ kind: "inbox", ws, task: task.id })}>Task notifications</a>}
+      {destination?.kind === "conversation" && <a href={taskHref({ kind: "conversation", ws, id: destination.conversationId })}>
+        Open private notification conversation
+      </a>}
     </div>
-    {history && <TaskRunHistory {...props} taskId={task.id} />}
+    {management && <>
+      {editNotice && !open && <p role={editNotice.error ? "alert" : "status"}>{editNotice.text}</p>}
+      {!management.selectedRun && <details><summary>Current version configuration</summary>{configuration}</details>}
+    </>}
+    {(history || management) && historyPanel}
     {(open || handoff) && <Dialog title="Task editor" onClose={closeEditor}>
       <div className="stack">
         <h4>{version.configuration.name}</h4>
         <p>{task.id} · {task.status} · Version {version.ordinal} · Revision {task.revision}</p>
-        <details><summary>Current version configuration</summary>
-          <TaskConfigurationDetails {...version} nextRunAt={task.nextRunAt} mode={mode} agentName={agentName}
-            question={version.configuration.trigger.investigation.question} procedure={version.configuration.instructions} />
-        </details>
+        <details><summary>Current version configuration</summary>{configuration}</details>
         {actions}
         {editNotice && <p role={editNotice.error ? "alert" : "status"}>{editNotice.text}</p>}
         <ReplacementEditor key={task.currentVersionId} {...props} task={task} version={version} options={options} optionsCurrent={optionsCurrent} nextTime={handoff?.localTime ?? suggestedTime}
-          current={checked.isCurrent} refreshed={refresh} consent={consent} notice={setEditNotice} />
-        <TaskRunHistory {...props} taskId={task.id} />
+          current={current} refreshed={refresh} consent={consent} notice={setEditNotice} management={!!management} />
+        {!management && historyPanel}
       </div>
     </Dialog>}
     {cancel && <Dialog title="Cancel agent task" onClose={() => setCancel(false)}>
