@@ -20,6 +20,7 @@ export function credentialKey(key: string): boolean {
   return credentialNames.has(key.replace(/[^a-z0-9]/giu, "").toLowerCase());
 }
 const credentials = [
+  /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/u,
   /-----BEGIN (?:[A-Z0-9 ]{1,24} )?PRIVATE KEY-----/u,
   /\bauthorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+[a-z0-9._~+/-]{8,}/iu,
   /\bbearer[ \t]+(?=[a-z0-9._~+/-]{8,})[a-z0-9]*[0-9_~+/-][a-z0-9._~+/-]+/iu,

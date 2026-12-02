@@ -6345,6 +6345,11 @@
                                   "modelConfiguration": {
                                     "type": "object",
                                     "properties": {
+                                      "providerConfigurationVersion": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
                                       "providerId": {
                                         "type": "string",
                                         "minLength": 1,
@@ -9536,6 +9541,11 @@
                             "modelConfiguration": {
                               "type": "object",
                               "properties": {
+                                "providerConfigurationVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
                                 "providerId": {
                                   "type": "string",
                                   "minLength": 1,
@@ -11476,6 +11486,11 @@
                                 "modelConfiguration": {
                                   "type": "object",
                                   "properties": {
+                                    "providerConfigurationVersion": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9007199254740991
+                                    },
                                     "providerId": {
                                       "type": "string",
                                       "minLength": 1,
@@ -13322,6 +13337,11 @@
                               "modelConfiguration": {
                                 "type": "object",
                                 "properties": {
+                                  "providerConfigurationVersion": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
                                   "providerId": {
                                     "type": "string",
                                     "minLength": 1,
@@ -36648,6 +36668,11 @@
                             "model": {
                               "type": "object",
                               "properties": {
+                                "providerConfigurationVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
                                 "providerId": {
                                   "type": "string",
                                   "minLength": 1,
@@ -37839,6 +37864,11 @@
                               "model": {
                                 "type": "object",
                                 "properties": {
+                                  "providerConfigurationVersion": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
                                   "providerId": {
                                     "type": "string",
                                     "minLength": 1,
@@ -39041,6 +39071,11 @@
                             "model": {
                               "type": "object",
                               "properties": {
+                                "providerConfigurationVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
                                 "providerId": {
                                   "type": "string",
                                   "minLength": 1,
@@ -64618,6 +64653,11 @@
                             "modelConfiguration": {
                               "type": "object",
                               "properties": {
+                                "providerConfigurationVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
                                 "providerId": {
                                   "type": "string",
                                   "minLength": 1,
@@ -66335,6 +66375,11 @@
                                 "modelConfiguration": {
                                   "type": "object",
                                   "properties": {
+                                    "providerConfigurationVersion": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9007199254740991
+                                    },
                                     "providerId": {
                                       "type": "string",
                                       "minLength": 1,
@@ -70941,6 +70986,11 @@
                                   "modelConfiguration": {
                                     "type": "object",
                                     "properties": {
+                                      "providerConfigurationVersion": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
                                       "providerId": {
                                         "type": "string",
                                         "minLength": 1,
@@ -72800,6 +72850,11 @@
                                   "modelConfiguration": {
                                     "type": "object",
                                     "properties": {
+                                      "providerConfigurationVersion": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
                                       "providerId": {
                                         "type": "string",
                                         "minLength": 1,
@@ -73737,6 +73792,11 @@
                       "modelConfiguration": {
                         "type": "object",
                         "properties": {
+                          "providerConfigurationVersion": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
                           "providerId": {
                             "type": "string",
                             "minLength": 1,
@@ -75134,6 +75194,11 @@
                           "modelConfiguration": {
                             "type": "object",
                             "properties": {
+                              "providerConfigurationVersion": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
                               "providerId": {
                                 "type": "string",
                                 "minLength": 1,

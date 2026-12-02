@@ -27,6 +27,7 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
+    "@agentcontext/adapters-openai": "workspace:*",
     "@agentcontext/mock-handlers": "workspace:*",
     "msw": "2.11.3",
     "@types/node": "22.18.11",

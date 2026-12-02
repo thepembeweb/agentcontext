@@ -47,6 +47,8 @@ export async function fixture(options: {
   delegatePersonalSession?: boolean;
   configure?: (state: DemoRuntimeState, advance: (ms: number) => void) => Promise<void>;
   modelUsage?: import("@agentcontext/domain").ModelUsage;
+  modelGateway?: (catalog: import("@agentcontext/ports").CompositionDefinitions, clock: import("@agentcontext/ports").Clock, scheduler: ModelScheduler) => ModelGateway;
+  modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   modelExposure?: import("@agentcontext/domain").ModelExposure;
   script?: (request: ModelRequest) => ProviderModelOutcome;
   lambdaData?: LambdaDataProvider;
@@ -62,6 +64,7 @@ export async function fixture(options: {
   let modelCatalog: import("@agentcontext/ports").CompositionDefinitions | undefined;
   const model: ModelGateway = { invoke: (request, controls) => {
     requests.push(request);
+    if (options.modelGateway && modelCatalog) return options.modelGateway(modelCatalog, clock, scheduler).invoke(request, controls);
     const scenario = request.modelCallId === "turn-1" ? options.first ?? "multiple-tools" : "structured";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
     const scripted = options.script && { ...assignment, exposure: options.modelExposure ?? assignment.exposure, steps: [{ result: {
@@ -84,7 +87,7 @@ export async function fixture(options: {
       modelCatalog = catalog;
       const approvals = options.approvals ? approvalService : undefined;
       const handler = options.normalEntry ? simulatedGraphHandler(clock, catalog, tools, scheduler, approvals,options.barrier) :
-        new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
+        new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(options.modelCallCeiling && { modelCallCeiling: options.modelCallCeiling }), ...(options.recursionCeiling && { recursionCeiling: options.recursionCeiling }), ...(options.barrier && { barrier: options.barrier }) });
       return { execute: (run) => { runs.push(run); return handler.execute(run); } };
     }
   });

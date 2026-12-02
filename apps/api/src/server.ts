@@ -13,7 +13,9 @@ import { runRefineryGraph } from "@agentcontext/agent-framework";
 const demoHasher = new ScryptPasswordHasher();
 const demoTokens = new CryptoSessionTokenProvider();
 
-export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; webPort?: number } & Pick<DemoRuntimeOptions, "executionHandlerFactory" | "jiraFaults" | "beforeTraceAppend"> = {}) {
+export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; trustedWebPort?: number } & Pick<DemoRuntimeOptions, "executionHandlerFactory" | "jiraFaults" | "beforeTraceAppend"> = {}) {
+  const port = options.trustedWebPort ?? 5173;
+  const trustedOrigins = [`http://localhost:${port}`, `http://127.0.0.1:${port}`];
   const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, genReqId: () => crypto.randomUUID() });
   let identities: Awaited<ReturnType<typeof openIdentityStore>> | undefined;
   const runtime = (async () => {
@@ -64,7 +66,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
           sessionToken: readSessionCookie(request.headers.cookie),
           csrfToken: typeof request.headers["x-csrf-token"] === "string" ? request.headers["x-csrf-token"] : null,
           clientKey: request.ip,
-            trustedOrigin: (!request.headers.origin || [`http://localhost:${options.webPort ?? 5173}`, `http://127.0.0.1:${options.webPort ?? 5173}`].includes(request.headers.origin)) &&
+          trustedOrigin: (!request.headers.origin || trustedOrigins.includes(request.headers.origin)) &&
             request.headers["sec-fetch-site"] !== "cross-site",
           body: typeof request.body === "string" ? request.body : undefined,
           requestId: request.id

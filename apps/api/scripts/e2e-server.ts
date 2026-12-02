@@ -14,7 +14,7 @@ try { await writeFile(`${path}.owned`, shutdownToken, { encoding: "utf8", flag: 
 catch (error) { await unlink(path); throw error; }
 // Exercise a lost provider reply through the existing native fault seam in this isolated test server.
 let loseNextReply = false, awaitingTerminal = false;
-const app = buildServer(undefined, { identityPath: path,webPort: Number(process.env.AGENTCONTEXT_E2E_WEB_PORT ?? 5173),
+const app = buildServer(undefined, { identityPath: path, trustedWebPort: Number(process.env.AGENTCONTEXT_E2E_WEB_PORT ?? 5173),
   beforeTraceAppend(detail) {
     if (detail.kind === "execution" && detail.state === "failed" && detail.failure === "TOOL_OUTCOME_UNKNOWN") awaitingTerminal = false;
   }, jiraFaults: {

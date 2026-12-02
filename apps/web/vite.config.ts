@@ -1,6 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+import { apiOrigin } from "./e2e-ports";
+
 export default defineConfig(({ mode, command }) => ({
   publicDir: command === "build" && mode !== "mock" ? false : "public",
   plugins: [react(), {
@@ -8,7 +10,9 @@ export default defineConfig(({ mode, command }) => ({
     generateBundle(_options,bundle) {
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk" && Object.keys(output.modules).some(id =>
-          /\/(?:mongodb|adapters-mongodb)\//u.test(id.replaceAll("\\","/")))) this.error("MongoDB in browser chunk " + output.fileName);
+          /[/\\](?:openai|mongodb|adapters-openai|adapters-mongodb)[/\\]/u.test(id))) {
+          this.error("Server-only provider module in browser bundle: " + output.fileName);
+        }
       }
       if (command !== "build" || mode === "mock" || mode === "simulated") return;
       for (const output of Object.values(bundle)) {
@@ -20,7 +24,7 @@ export default defineConfig(({ mode, command }) => ({
   }],
   server: {
     proxy: {
-      "/api": `http://127.0.0.1:${Number(process.env.AGENTCONTEXT_E2E_API_PORT ?? 3001)}`
+      "/api": apiOrigin
     }
   },
   define: {

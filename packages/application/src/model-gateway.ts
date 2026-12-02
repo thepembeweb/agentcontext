@@ -89,10 +89,14 @@ export class DefaultModelGateway implements ModelGateway {
     try {
       const prepared = await deadline.run(() => this.prepare(request, ceiling, trustedText));
       if ("kind" in prepared) return finish(prepared);
+      const configurationError = provider.validate?.(structuredClone(prepared.providerRequest));
+      if (configurationError) return finish(failure(configurationError));
       for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
         deadline.check();
         const permitted = this.permitAttempt(prepared.providerRequest, provider, budget);
         if ("kind" in permitted) return finish(permitted);
+        const incompatible = permitted.request.maxOutputTokens === prepared.providerRequest.maxOutputTokens ? null : provider.validate?.(structuredClone(permitted.request));
+        if (incompatible) return finish(failure(incompatible));
         deadline.check();
         const result = await this.dispatch(provider, permitted, prepared, deadline, attempt, budget, controls.dispatchGuard, safeTraceObserver(controls.traceModel, controls.traceModelLost));
         attempts.push(result.metadata);
@@ -294,6 +298,7 @@ export class DefaultModelGateway implements ModelGateway {
     const aggregate = sumUsage(observed, allAttemptsReportedUsage);
     const metadata = { modelCallId: request.modelCallId, executionId: request.executionId, organisationId, workspaceId,
       agentProfileId, agentProfileVersionId, agentProfileVersion, providerId: modelConfiguration.providerId,
+      ...(modelConfiguration.providerConfigurationVersion !== undefined && { providerConfigurationVersion: modelConfiguration.providerConfigurationVersion }),
       modelId: modelConfiguration.modelId, startedAt: new Date(startedAt).toISOString(), completedAt: new Date(completedAt).toISOString(),
       latencyMs: Math.max(0, completedAt - startedAt) };
     const resolvedOutcome = aggregate.kind === "overflow" ? failure("usage_overflow") : outcome;

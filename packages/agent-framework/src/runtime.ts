@@ -26,6 +26,7 @@ const same = (left: VersionedReference, right: VersionedReference) => left.id ==
 interface Dependencies {
   readonly catalog: CompositionDefinitions;
   readonly model: ModelGateway;
+  readonly modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   readonly tools: ToolGateway;
   /** Trusted per-invocation defence in addition to the persisted execution step allowance. */
   readonly recursionCeiling?: number;
@@ -132,7 +133,7 @@ function compile(run: GraphRun, deps: Dependencies, tools: readonly VersionedRef
         const checked = await Promise.all(tools.map(t => deps.tools.eligible(context,t,scope)));
         available = tools.filter((_,i) => checked[i]);
       }
-      const data = await runModelNode(run, deps.model, current, available, trustedSystemMessages, deps.barrier);
+      const data = await runModelNode(run, deps.model, current, available, trustedSystemMessages, deps.barrier, deps.modelCallCeiling);
       if (data.outcome.kind === "tool-calls") {
         if (current.steps >= run.execution.effectiveLimits.maxSteps) throw new GraphExecutionError("GRAPH_STEP_LIMIT");
         const logical = await run.toolLedger.invocationBudget();

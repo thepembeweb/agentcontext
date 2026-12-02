@@ -23,6 +23,8 @@ export interface ModelGateway {
 }
 
 export interface ModelProviderAdapter {
+  /** Local compatibility check on the final, budget-limited request, before issuing an attempt. */
+  validate?(request: ProviderModelRequest): "unsupported_model_configuration" | "budget_exhausted" | null;
   /** Trusted, synchronous exposure estimate for one dispatch. Null means the estimate is unavailable. */
   estimate(request: ProviderModelRequest): ModelExposure | null;
   /** Translate the request and return the normalised provider attempt. The gateway validates this boundary. */

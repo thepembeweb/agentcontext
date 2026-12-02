@@ -1,4 +1,5 @@
 import { readFile, unlink } from "node:fs/promises";
+import { apiOrigin } from "../e2e-ports";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 
@@ -17,7 +18,7 @@ export default async function teardown(): Promise<void> {
     throw new Error("Invalid isolated E2E identity path");
   }
   try {
-    const response = await fetch(`http://127.0.0.1:${Number(process.env.AGENTCONTEXT_E2E_API_PORT ?? 3001)}/__e2e/shutdown`, {
+    const response = await fetch(apiOrigin + "/__e2e/shutdown", {
       method: "POST", headers: { "x-e2e-shutdown-token": token }, signal: AbortSignal.timeout(2000)
     });
     if (response.status !== 204) console.warn(`E2E shutdown returned ${response.status}`);

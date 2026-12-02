@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fitsUtf8, guardrailLimits, inspectJson, ModelFailureCodes, ModelUsageSources, ProviderFailureCodes } from "@agentcontext/domain";
+import { fitsUtf8, guardrailLimits, inspectJson, ModelFailureCodes, ModelUsageSources, ProviderAttemptFailureCodes } from "@agentcontext/domain";
 import type { ModelExposure, ModelJson, ModelJsonObject, ModelLimits, ModelResult, ProviderModelAttempt } from "@agentcontext/domain";
 import { CompositionSnapshotDto, ModelCapabilitiesDto, ToolDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 
@@ -117,7 +117,7 @@ const structured = z.object({ kind: z.literal("structured"), value: ModelJsonDto
 const toolCalls = z.object({ kind: z.literal("tool-calls"), calls: z.array(proposal).min(1).max(guardrailLimits.proposals), text: text.optional() }).strict();
 const providerOutcome = z.discriminatedUnion("kind", [
   textOutcome, refusal, incomplete, structured, toolCalls,
-  z.object({ kind: z.literal("failure"), code: z.enum(ProviderFailureCodes), retryAfterMs: uint.optional() }).strict()
+  z.object({ kind: z.literal("failure"), code: z.enum(ProviderAttemptFailureCodes), retryAfterMs: uint.optional() }).strict()
 ]);
 export const ProviderModelAttemptDto = envelope(guardrailLimits.providerBytes).pipe(z.object({ outcome: providerOutcome, usage: ModelUsageDto.optional() }).strict() satisfies z.ZodType<ProviderModelAttempt>);
 
@@ -129,7 +129,7 @@ export const ModelAttemptMetadataDto = z.object({
 const callMetadata = z.object({
   modelCallId: id, executionId: id, organisationId: id, workspaceId: id,
   agentProfileId: id, agentProfileVersionId: id, agentProfileVersion: VersionedReferenceDto.shape.version,
-  providerId: id, modelId: z.string().min(1).max(256),
+  providerId: id, modelId: z.string().min(1).max(256), providerConfigurationVersion: VersionedReferenceDto.shape.version.optional(),
   startedAt: timestamp, completedAt: timestamp, latencyMs: uint
 }).strict();
 export const ModelResultDto = z.object({
