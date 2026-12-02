@@ -127,7 +127,7 @@ export class TaskNotifications {
     const destination = () => n.destination.kind !== "conversation" || this.conversation(n, n.destination.conversationId);
     const taskCurrent = () => {
       const row = this.d.tasks.task(n.taskId);
-      return this.d.current() && !!row && !["cancelled", "blocked"].includes(row.definition.status);
+      return this.d.current() && !!row && row.definition.status !== "cancelled" && row.definition.reason !== "AUTHORITY_UNAVAILABLE";
     };
     const blocked = () => this.save(n, this.status(progress, "blocked", now, {
       reason: destination() ? "AUTHORITY_UNAVAILABLE" : "DESTINATION_UNAVAILABLE"

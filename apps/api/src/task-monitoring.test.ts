@@ -98,7 +98,7 @@ it("rejects incompatible stop, report, webhook and objective combinations at rev
   expect(await f.rows()).toEqual([]);
 });
 
-it("keeps no-match and indeterminate silent, preserves an episode through uncertainty, and opens a new episode after recovery", async () => {
+it("keeps no-match and indeterminate silent and preserves a matching episode through uncertainty", async () => {
   const f = await fixture(), task = await f.create();
   f.sample(100); await f.run();
   expect((await f.history(task))[0]).toMatchObject({ status: "succeeded", conditionVerdict: "no-match" });
@@ -109,29 +109,44 @@ it("keeps no-match and indeterminate silent, preserves an episode through uncert
   f.sample(null); await f.run();
   expect((await f.history(task)).at(-1)).toMatchObject({ conditionVerdict: "indeterminate" });
   expect(f.row(task).task!.monitoring!.states[task.currentVersionId]).toMatchObject({ definitive: "match", episodeId: first.episodeId, previous: first.previous });
-  f.sample(620); await f.run();
+  expect(f.row(task).task!.monitoring!.intents).toHaveLength(1);
+  expect(f.messages()).toHaveLength(1);
+});
+
+it("deduplicates repeated matches and opens a new episode after a definitive no-match", async () => {
+  const f = await fixture(), task = await f.create();
+  await f.run();
+  const firstEpisode = f.row(task).task!.monitoring!.states[task.currentVersionId]!.episodeId;
+  await f.run();
   expect(f.messages()).toHaveLength(1);
   f.sample(100); await f.run();
   f.sample(620); await f.run();
   expect(f.row(task).task!.monitoring!.intents).toHaveLength(2);
   expect(f.messages()).toHaveLength(2);
-  expect(f.row(task).task!.monitoring!.states[task.currentVersionId]!.episodeId).not.toBe(first.episodeId);
+  expect(f.row(task).task!.monitoring!.states[task.currentVersionId]!.episodeId).not.toBe(firstEpisode);
 });
 
-it("enforces cooldown and keeps first-match state scoped to the immutable version", async () => {
+it("enforces cooldown across consecutive matching occurrences", async () => {
   const f = await fixture({ collection: true });
   const destination = { kind: "collection" } as const;
   const task = await f.create({ notificationPolicy: { kind: "on_match", cooldownMinutes: 30, destination } });
   await f.run(); await f.run(); await f.run();
   expect(f.row(task).task!.monitoring!.intents).toHaveLength(2);
+});
+
+it("keeps first-match state scoped to the immutable version", async () => {
+  const f = await fixture({ collection: true });
+  const policy = { kind: "first_match", destination: { kind: "collection" } } as const;
+  const task = await f.create({ notificationPolicy: policy });
+  await f.run();
   const get = () => f.s.tasks.inspect(f.principal, workspace, task.id, current).then(r => r.data);
   const change = (command: Parameters<typeof f.s.tasks.change>[3]) => f.s.tasks.change(f.principal, workspace, task.id, command, current);
   await change({ ...pre(await get()), action: "pause" });
   await change({ ...pre(await get()), action: "version", confirmed: true,
-    configuration: { ...f.config, notificationPolicy: { kind: "first_match", destination } } });
+    configuration: { ...f.config, notificationPolicy: policy } });
   await change({ ...pre(await get()), action: "resume" });
   await f.run(); f.sample(100); await f.run(); f.sample(620); await f.run();
-  expect(f.row(task).task!.monitoring!.intents).toHaveLength(3);
+  expect(f.row(task).task!.monitoring!.intents).toHaveLength(2);
   expect(Object.keys(f.row(task).task!.monitoring!.states)).toHaveLength(2);
 });
 
