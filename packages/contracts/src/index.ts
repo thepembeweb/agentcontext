@@ -9,7 +9,6 @@ export * from "./trigger";
 export * from "./agent-task";
 import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
-import { CompositionSnapshotDto } from "./agent-composition";
 import { taskLimits } from "@agentcontext/domain";
 export * from "./scout";
 export * from "./artifact";
