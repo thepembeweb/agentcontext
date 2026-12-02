@@ -755,7 +755,9 @@ for (const mode of ["mock", "simulated"] as const) {
         requestedBudgets: { maxSteps: 20, maxToolInvocations: 5, maxDurationMs: 15_000, maxRetries: 0 } };
       const reviewed = { generation: f.generation, configuration };
       const confirmed = { ...reviewed, confirmed: true, activate: false, operationId: "checkout-task" };
-      await check("reviewTask", 200, { ...f.route, body: JSON.stringify(reviewed) });
+      const review = apiContract.reviewTask.responses[200].parse(await check("reviewTask", 200, { ...f.route, body: JSON.stringify(reviewed) })).data;
+      expect(review.executionInput).toEqual({ agentProfileId: f.input.agentProfileId,
+        investigation: { ...configuration.trigger.investigation, taskInstructions: configuration.instructions } });
       await check("createTask", 403, { cookie: f.route.cookie, body: JSON.stringify(confirmed) });
       await check("createTask", 400, { ...f.route, body: JSON.stringify({ ...confirmed, confirmed: false }) });
       const create = { ...f.route, body: JSON.stringify(confirmed) };
@@ -782,8 +784,10 @@ for (const mode of ["mock", "simulated"] as const) {
       const history = async () => apiContract.listTaskRuns.responses[200].parse(await check("listTaskRuns", 200, route)).data;
       await vi.waitFor(async () => expect(await history()).toMatchObject([{ status: "succeeded", conditionVerdict: null }]));
       const [run] = await history();
+      expect(await check("getRunQuestion", 200, { ...route, executionId: run!.executionId! })).toEqual({ data: review.executionInput.investigation });
       const result = apiContract.getInvestigationResult.responses[200].parse(await check("getInvestigationResult", 200, { ...route, executionId: run!.executionId! })).data;
       expect(result.mode).toBe(mode === "mock" ? "browser-replay" : "simulated-graph");
+      if (mode === "mock") expect(result.evidence).toEqual([]);
       await check("getTask", 404, { ...await f.login("olivia"), taskId: made.task.id });
       const grant = f.access.grants.find(g => g.id === f.input.consentIds[0])!;
       await check("revokeConnectorGrant", 200, { ...f.issuer, grantId: grant.id, body: JSON.stringify({ expectedRevision: f.access.revision }) });

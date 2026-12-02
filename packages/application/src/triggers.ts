@@ -105,6 +105,7 @@ export class TriggerService {
   async createForTask(actor: RequestActor, ws: string, configuration: AgentTaskConfiguration, operationId: string,
     generation: number, activate: boolean, caller: Caller) {
     if (generation !== this.d.generation || !this.d.current()) throw conflict();
+    this.d.service.validateTaskInput(configuration.trigger, configuration.instructions);
     const actorTasks = () => this.d.repo.taskSummaries().filter(r => r.definition.organisationId === actor.organisationId && r.definition.generation === generation);
     const previous = () => {
       const match = actorTasks().find(r => r.definition.workspaceId === ws &&
@@ -120,7 +121,6 @@ export class TriggerService {
     if (existing) return recover(existing);
     const input = configuration.trigger;
     const pin = await this.d.auth.prepare(actor, ws, input, 1, true);
-    this.d.service.validateTriggerInput(input);
     const now = this.now().toISOString();
     const id = this.d.ids.next("task") + "-g" + generation;
     const nextDue = firstTriggerDue(input, Date.parse(now));
@@ -245,7 +245,11 @@ export class TriggerService {
     if (command === "version" && !input) throw new PlatformInvalidInputError("A configuration version requires reviewed input");
     const pin = command === "version" || command === "resume" ? await this.d.auth.prepare(actor, ws, command === "version" ? input! : previous.input,
       command === "version" ? t.version + 1 : t.version, !!task) : undefined;
-    if (pin) this.d.service.validateTriggerInput(pin.version.input);
+    if (pin) {
+      const configuration = taskChange?.configuration ?? task?.versions[pin.version.version - 1]?.configuration;
+      if (configuration) this.d.service.validateTaskInput(pin.version.input, configuration.instructions);
+      else this.d.service.validateTriggerInput(pin.version.input);
+    }
     if (task && command === "resume" && JSON.stringify(pin?.version) !== JSON.stringify(previous)) throw triggerUnavailable();
     if (command === "resume" && !this.scheduleCurrent(previous.input)) {
       throw new PlatformConflictError("One-time schedule has passed. Save a future schedule before resuming.");
@@ -402,13 +406,14 @@ export class TriggerService {
   async tick(): Promise<number | null> {
     const now = this.now().getTime();
     let count = 0, next = Infinity;
+    let pendingSettlement = false;
     const candidates = this.d.repo.all();
     const start = candidates.findIndex(t => t.id === this.lastBatchEnd) + 1;
     for (let offset = 0; offset < candidates.length; offset++) {
       const { id } = candidates[(start + offset) % candidates.length]!;
       if (!this.d.current()) break;
       const retry = this.retryAt.get(id) ?? 0;
-      const lock = retry > now ? null : this.acquire(id, "maintenance");
+      const lock = this.acquire(id, "maintenance");
       if (!lock) {
         next = Math.min(next, retry > now ? retry : now + retryDelayMs);
         continue;
@@ -416,6 +421,10 @@ export class TriggerService {
       try {
         const before = this.d.repo.get(id);
         if (!before) continue;
+        if (retry > now && !before.task) {
+          next = Math.min(next, retry);
+          continue;
+        }
         if (before.versions.at(-1)?.input.monitoring && ["active", "completed"].includes(before.definition.status)) {
           const reportDue = await this.d.dueReports(id, before.definition.version, now, lock.current).catch(() => now + 60000);
           next = Math.min(next, reportDue);
@@ -426,8 +435,19 @@ export class TriggerService {
           next = Math.min(next, now + retryDelayMs);
           continue;
         }
-        if (row.task) await this.settleTask(row, lock.current);
+        if (row.task) {
+          try { await this.settleTask(row, lock.current); }
+          catch {
+            pendingSettlement = true;
+            continue;
+          }
+          pendingSettlement ||= row.task.cancelling.length > 0;
+        }
         if (!lock.current() || row.definition.status !== "active") continue;
+        if (retry > now) {
+          next = Math.min(next, retry);
+          continue;
+        }
         lock.owner.mode = "occurrence";
         const t = row.definition;
         const pending = row.occurrences.find(o => o.status === "preparing");
@@ -445,7 +465,10 @@ export class TriggerService {
         next = Math.min(next, retry);
       } finally { lock.release(); }
     }
-    return Number.isFinite(next) ? Math.max(0, Math.min(2_147_000_000, next - this.now().getTime())) : null;
+    const scheduleDelay = Number.isFinite(next) ? Math.max(0, Math.min(2_147_000_000, next - this.now().getTime())) : Infinity;
+    // Settlement is already due; use the pump's elapsed timer, independent of advancing operational time.
+    const delay = pendingSettlement ? Math.min(retryDelayMs, scheduleDelay) : scheduleDelay;
+    return Number.isFinite(delay) ? delay : null;
   }
   private async dispatch(row: TriggerState, o: TriggerOccurrence, current: Caller) {
     const t = row.definition, v = row.versions.at(-1)!, actor = actorOf(t, o.id);
@@ -465,7 +488,7 @@ export class TriggerService {
           if (v.input.monitoring && !scout) throw triggerUnavailable();
           execution = await this.d.service.admitTrigger(t, v, o, id, () => prepared() && pin.current() &&
             (!scout || this.d.scoutVersion(t.id, v.version)?.scoutVersion === scout.scoutVersion), scout,
-            row.task?.versions[o.version - 1]?.configuration.requestedBudgets);
+            row.task?.versions[o.version - 1]!.configuration);
         }
       } catch (error) {
         // Admission can commit before an audit or queue acknowledgement fails.

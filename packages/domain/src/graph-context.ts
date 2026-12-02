@@ -55,13 +55,18 @@ export function investigationWindows(input: WindowInput, anchor: string, compare
   return { valid: true as const, requestedTimeframe, incident, baseline, periodSeconds };
 }
 
-export function investigationMessages(input: WindowInput, observedAt: string, limits: RequestedExecutionLimits, incidentOnly = false): { role: "system" | "user"; text: string }[] {
-  const { question, ...scope } = input;
+export function investigationMessages(input: WindowInput & { taskInstructions?: string }, observedAt: string,
+  limits: RequestedExecutionLimits, incidentOnly = false): { role: "system" | "user"; text: string }[] {
+  const { question, taskInstructions, ...scope } = input;
   const objective = investigationObjective(question);
   const observation = investigationWindows(input, observedAt, objective === "duration");
-  return [{ role: "system", text: JSON.stringify({ scope, observedAt, objective, observation, ...(incidentOnly && { incidentOnly }),
+  const messages: { role: "system" | "user"; text: string }[] = [
+    { role: "system", text: JSON.stringify({ scope, observedAt, objective, observation, ...(incidentOnly && { incidentOnly }),
     maxTools: limits.maxToolInvocations, maxSteps: limits.maxSteps }) },
-  { role: "user", text: question }];
+    { role: "user", text: question }
+  ];
+  if (taskInstructions !== undefined) messages.push({ role: "user", text: taskInstructions });
+  return messages;
 }
 export function investigationObjective(question: string) {
   if (/runbook|published|knowledge/i.test(question)) return "knowledge" as const;

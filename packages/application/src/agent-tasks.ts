@@ -43,13 +43,12 @@ export class AgentTasks {
     const parsed = this.d.configuration.safeParse(value);
     if (!parsed.success || inspectJson(value, 8_192, { content: true, optionalFields: true }) !== "allow")
       throw new PlatformInvalidInputError("Invalid task configuration");
-    const { trigger, name, instructions } = parsed.data;
-    if ([name, instructions, trigger.investigation.question].some(text => /https?:\/\/|javascript:|```|<script\b/iu.test(text)))
+    const { trigger, name } = parsed.data;
+    if ([name, trigger.investigation.question].some(text => /https?:\/\/|javascript:|```|<script\b/iu.test(text)))
       throw new PlatformInvalidInputError("Task text must use plain instructions and reviewed resource bindings");
     const minimum = Math.max(taskLimits.minimumIntervalMinutes, this.d.minimumIntervalMinutes ?? 0);
     if (trigger.schedule.kind === "interval" && trigger.schedule.minutes < minimum)
       throw new PlatformInvalidInputError("Task interval is below the minimum");
-    this.d.executions.validateTriggerInput(trigger);
     return parsed.data;
   }
 
@@ -77,11 +76,12 @@ export class AgentTasks {
   async review(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown }, caller: Current) {
     this.generation(input.generation);
     const configuration = this.configuration(input.configuration);
+    const executionInput = this.d.executions.validateTaskInput(configuration.trigger, configuration.instructions);
     const pin = await this.d.auth.prepare(actor, ws, configuration.trigger, 1, true);
     const nextRunAt = firstTriggerDue(configuration.trigger, this.d.now());
     const current = () => caller() && this.d.current() && pin.current();
     if (!current()) throw unavailable();
-    return { data: { nextRunAt, composition: pin.version.composition }, current };
+    return { data: { nextRunAt, composition: pin.version.composition, executionInput }, current };
   }
 
   async create(actor: RequestActor, ws: string, input: { generation: number; configuration: unknown; operationId: string;

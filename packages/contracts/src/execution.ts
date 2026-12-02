@@ -1,6 +1,6 @@
 import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
-import { InvestigationInputDto } from "./investigation";
+import { InvestigationInputDto, TaskInvestigationInputDto } from "./investigation";
 import { z } from "zod";
 import { ApprovalSuspensionDto } from "./approval";
 import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/execution";
@@ -108,5 +108,8 @@ export const CreateExecutionInputDto = z.object({
   agentProfileId: identifier, expectedProfileVersionId: identifier.optional(), expectedPersonalSkill: VersionedReferenceDto.optional(), expectedGeneration: uint.positive().optional(), idempotencyKey: identifier.optional(),
   jiraTask: JiraTaskRequestDto.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional()
 }).strict();
+export const TaskExecutionInputDto = CreateExecutionInputDto.pick({ agentProfileId: true }).extend({
+  investigation: TaskInvestigationInputDto
+});
 export type ExecutionRecordDtoType = z.infer<typeof ExecutionRecordDto>;
 export type ExecutionStatusDtoType = z.infer<typeof ExecutionStatusDto>;

@@ -6,7 +6,7 @@ import { isJiraCreate, jiraTaskAckSchema } from "@agentcontext/domain";
 import { KnowledgeDecisionDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeContext, validateKnowledgeCalls } from "./knowledge-plan";
 import { buildKnowledgeAnswer } from "./knowledge-answer";
-import { InvestigationDecisionDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
+import { InvestigationDecisionDto, ProtectedInvestigationInputDto } from "@agentcontext/contracts/investigation";
 import { investigationContext, validateInvestigationCalls } from "./investigation-plan";
 import { buildInvestigationReport } from "./investigation-report";
 import { Annotation, Command, END, GraphRecursionError, START, StateGraph } from "@langchain/langgraph";
@@ -66,7 +66,7 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
     const input = KnowledgeQuestionDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...knowledgeMessages(input,run.execution.effectiveLimits));
   } else if (graph.kind === "investigation") {
-    const input = InvestigationInputDto.parse((await run.graphAccess()).protectedInput());
+    const input = ProtectedInvestigationInputDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits,isScoutInvestigation(run.execution)));
   } else if (graph.kind !== "monitoring") messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");

@@ -2068,7 +2068,7 @@
     },
     "/api/v1/workspaces/{id}/tasks/review": {
       "post": {
-        "summary": "Review task eligibility and exact composition",
+        "summary": "Review task eligibility, composition, and effective execution input",
         "tags": [],
         "parameters": [
           {
@@ -2837,11 +2837,47 @@
                             "graph"
                           ],
                           "additionalProperties": false
+                        },
+                        "executionInput": {
+                          "type": "object",
+                          "properties": {
+                            "agentProfileId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "investigation": {
+                              "type": "object",
+                              "properties": {
+                                "question": {
+                                  "type": "string",
+                                  "maxLength": 1200,
+                                  "minLength": 1
+                                },
+                                "taskInstructions": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 2400
+                                }
+                              },
+                              "required": [
+                                "question",
+                                "taskInstructions"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "agentProfileId",
+                            "investigation"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
                         "nextRunAt",
-                        "composition"
+                        "composition",
+                        "executionInput"
                       ],
                       "additionalProperties": false
                     }
@@ -46320,6 +46356,26 @@
                           },
                           "required": [
                             "question"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "question": {
+                              "type": "string",
+                              "maxLength": 1200,
+                              "minLength": 1
+                            },
+                            "taskInstructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2400
+                            }
+                          },
+                          "required": [
+                            "question",
+                            "taskInstructions"
                           ],
                           "additionalProperties": false
                         },

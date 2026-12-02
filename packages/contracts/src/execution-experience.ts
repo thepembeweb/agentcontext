@@ -2,7 +2,7 @@ import { z } from "zod";
 import { executionActivity, executionCursor, executionReplayLimit } from "@agentcontext/domain/execution";
 import { ExecutionRecordDto, ExecutionFailureCodeDto, CreateExecutionInputDto } from "./execution";
 import { LambdaMonitoringInputDto } from "./lambda-scout";
-import { InvestigationInputDto } from "./investigation";
+import { ProtectedInvestigationInputDto } from "./investigation";
 import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 
@@ -71,6 +71,6 @@ export const RunStartDto = z.union([
   CreateExecutionInputDto.omit({ investigation:true, knowledgeQuestion:true }).required({jiraTask:true,idempotencyKey:true}),
   CreateExecutionInputDto.omit({ investigation: true, jiraTask:true }).required({ knowledgeQuestion: true, idempotencyKey: true })
 ]);
-export const RunInputDto = z.union([InvestigationInputDto, KnowledgeQuestionDto,JiraTaskRequestDto,LambdaMonitoringInputDto]);
+export const RunInputDto = z.union([...ProtectedInvestigationInputDto.options, KnowledgeQuestionDto,JiraTaskRequestDto,LambdaMonitoringInputDto]);
 export type RunPage = z.infer<typeof RunPageDto>;
 export type RunSummary = z.infer<typeof RunSummaryDto>;

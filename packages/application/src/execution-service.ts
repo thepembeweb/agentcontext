@@ -47,6 +47,16 @@ function triggerExecutionInput(input: TriggerInput) {
   return { agentProfileId: input.agentProfileId, ...(input.investigation && { investigation: input.investigation }) };
 }
 
+function taskExecutionInput(input: TriggerInput, taskInstructions: string) {
+  if (!input.investigation || input.monitoring) throw new PlatformInvalidInputError("Tasks require an investigation");
+  return { agentProfileId: input.agentProfileId, investigation: { question: input.investigation.question, taskInstructions } };
+}
+
+type TaskExecutionConfiguration = Pick<import("@agentcontext/domain").AgentTaskConfiguration, "instructions" | "requestedBudgets">;
+type ExecutionAdmission = { agentProfileId: string; expectedProfileVersionId?: string | undefined;
+  expectedPersonalSkill?: import("@agentcontext/domain").VersionedReference | undefined; expectedGeneration?: number | undefined;
+  idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown };
+
 export class ExecutionCancellationRegistry {
   private readonly active = new Map<string, Set<AbortController>>();
 
@@ -90,7 +100,8 @@ interface ExecutionServiceDependencies {
   readonly refreshContent?: (e: ExecutionRecord) => Promise<void>;
   readonly protectedContentCurrent: (execution: ExecutionRecord, time: number) => boolean;
   readonly codecs: {
-    readonly create: ExecutionDecoder<{ agentProfileId: string; expectedProfileVersionId?: string | undefined; expectedPersonalSkill?: import("@agentcontext/domain").VersionedReference | undefined; expectedGeneration?: number | undefined; idempotencyKey?: string | undefined; investigation?: unknown; knowledgeQuestion?: unknown; jiraTask?: unknown }>;
+    readonly create: ExecutionDecoder<ExecutionAdmission>;
+    readonly taskCreate: ExecutionDecoder<ReturnType<typeof taskExecutionInput>>;
     readonly record: ExecutionDecoder<ExecutionRecord>;
     readonly checkpointNamespace: ExecutionDecoder<string>;
     readonly checkpoint: ExecutionDecoder<ExecutionCheckpoint>;
@@ -129,23 +140,27 @@ export class ExecutionService {
     return this.admit(actor, workspaceId, input, admission, session);
   }
 
-  private admissionInput(input: unknown) {
+  private admissionInput<T>(input: unknown, decoder: ExecutionDecoder<T>) {
     const decision = inspectJson(input, guardrailLimits.admissionBytes, { content: true });
     if (decision === "allow" || decision === "instruction-like") {
-      const parsed = this.deps.codecs.create.safeParse(input);
+      const parsed = decoder.safeParse(input);
       if (parsed.success) return { data: parsed.data, decision };
     }
     throw new PlatformInvalidInputError("Invalid execution creation request");
   }
 
   validateTriggerInput(input: TriggerInput) {
-    this.admissionInput(triggerExecutionInput(input));
+    this.admissionInput(triggerExecutionInput(input), this.deps.codecs.create);
   }
 
-  /** Internal scheduler entry. Identity and input come exclusively from the committed trigger configuration. */
+  validateTaskInput(input: TriggerInput, instructions: string) {
+    return this.admissionInput(taskExecutionInput(input, instructions), this.deps.codecs.taskCreate).data;
+  }
+
+  /** Internal scheduler entry. Identity and input come from the committed occurrence's version. */
   admitTrigger(t: import("@agentcontext/domain").TriggerDefinition, v: import("@agentcontext/domain").TriggerVersion,
     o: import("@agentcontext/domain").TriggerOccurrence, executionId: string, current: () => boolean,
-    scout?: { scoutId: string; scoutVersion: number }, requestedLimits?: import("@agentcontext/domain").RequestedExecutionLimits) {
+    scout?: { scoutId: string; scoutVersion: number }, task?: TaskExecutionConfiguration) {
     if (t.generation !== this.deps.simulationGeneration() || t.id !== o.triggerId || t.version !== v.version ||
         o.version !== v.version || t.ownerId !== t.principalId || !current()) throw new ExecutionProfileUnavailableError();
     const binding = v.bindings[0];
@@ -153,8 +168,8 @@ export class ExecutionService {
       triggerVersion: v.version, occurrenceId: o.id, window: scoutWindow(o.dueAt, v.input.monitoring.lookbackMinutes),
       target: { connectorId: binding.connectorId, region: binding.region, resourceId: binding.providerResourceId } } : undefined;
     return this.admit({ organisationId: t.organisationId, principalId: t.principalId, requestId: o.id }, t.workspaceId,
-      triggerExecutionInput(v.input), undefined, undefined,
-      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring, requestedLimits });
+      task ? taskExecutionInput(v.input, task.instructions) : triggerExecutionInput(v.input), undefined, undefined,
+      { origin: { triggerId: t.id, occurrenceId: o.id, version: v.version }, executionId, version: v, current, monitoring, task });
   }
 
   admitScoutInvestigation(intent: import("@agentcontext/domain").ScoutInvestigationIntent, destination: import("@agentcontext/domain").TriggerVersion,
@@ -172,9 +187,9 @@ export class ExecutionService {
   private async admit(actor: RequestActor, workspaceId: string, input: unknown, admission?: () => Promise<() => boolean>,
     session?: ExecutionWriteGuard, background?: { origin: NonNullable<ExecutionRecord["trigger"]>;
       monitoring?: LambdaMonitoringInput | undefined; executionId: string; version: import("@agentcontext/domain").TriggerVersion;
-      requestedLimits?: import("@agentcontext/domain").RequestedExecutionLimits | undefined; current(): boolean }): Promise<ExecutionRecord> {
+      task?: TaskExecutionConfiguration | undefined; current(): boolean }): Promise<ExecutionRecord> {
     let parsed;
-    try { parsed = this.admissionInput(input); }
+    try { parsed = this.admissionInput<ExecutionAdmission>(input, background?.task ? this.deps.codecs.taskCreate : this.deps.codecs.create); }
     catch (error) {
       await this.rejectedAdmission(actor, workspaceId, input, session ?? (() => true)).catch(() => {});
       throw error;
@@ -253,7 +268,7 @@ export class ExecutionService {
     if (!Number.isFinite(now.getTime())) throw new Error("Invalid execution clock");
     const createdAt = now.toISOString();
     const profileLimits = effectiveExecutionLimits(compositionSnapshot.executionLimits, this.deps.executionCeilings);
-    const effectiveLimits = background?.requestedLimits ? effectiveExecutionLimits(background.requestedLimits, profileLimits) : profileLimits;
+    const effectiveLimits = background?.task ? effectiveExecutionLimits(background.task.requestedBudgets, profileLimits) : profileLimits;
     const execution = this.readRecord({
       id: background?.executionId ?? this.deps.ids.next("execution") + (protectedInput === undefined ? "" : "-g" + simulationGeneration),
       ...(background && { trigger: background.origin }),

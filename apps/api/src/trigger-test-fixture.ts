@@ -27,12 +27,12 @@ export async function setupTrigger(schedule: TriggerSchedule = { kind: "interval
 }
 
 export async function setupTriggerAuthority(schedule: TriggerSchedule = { kind: "interval", minutes: 15 }, personal = false,
-  question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>) {
+  question = "What is the configuration of checkout?", existing?: Awaited<ReturnType<typeof triggerPlatform>>, automatic = false) {
   const platform = existing ?? await triggerPlatform();
   const { runtime, clock, provider, barrier, configuration } = platform;
   const time = clock.now().getTime();
   const s = runtime.state;
-  await s.stopWorker(); // Manual deterministic driving of the same queue and native worker.
+  if (!automatic) await s.stopWorker(); // Most fixtures drive the same queue and native worker explicitly.
   const issuer = personal ? owner : { ...owner, principalId: "user-olivia" };
   const principal = personal ? { ...owner, principalId: "user-alex" } : owner;
   await s.workspaces.addMember(owner, workspace, "olivia@example.test", "editor");

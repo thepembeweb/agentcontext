@@ -1,14 +1,15 @@
 import { z } from "zod";
 import { taskLimits, taskSources, taskStatuses, triggerReasons, type AgentTaskConfiguration } from "@agentcontext/domain";
 import { CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
-import { ExecutionStatusDto } from "./execution";
+import { ExecutionStatusDto, TaskExecutionInputDto } from "./execution";
+import { TaskInstructionsDto } from "./investigation";
 import { InvestigationTriggerInputDto, TriggerIdDto, TriggerRevisionDto } from "./trigger";
 
 const instant = z.string().datetime();
 const positive = z.number().int().positive().safe();
 export const AgentTaskConfigurationDto = z.object({
   name: z.string().trim().min(1).max(160),
-  instructions: z.string().trim().min(1).max(2400),
+  instructions: TaskInstructionsDto,
   trigger: InvestigationTriggerInputDto,
   condition: z.object({ kind: z.literal("unconditional") }).strict(),
   notificationPolicy: z.object({ kind: z.literal("none") }).strict(),
@@ -35,6 +36,9 @@ export const TaskRunDto = z.object({
   reason: z.enum(triggerReasons).nullable(), executionId: TriggerIdDto.nullable(), conditionVerdict: z.null()
 }).strict();
 export const TaskReviewDto = z.object({ generation: positive, configuration: AgentTaskConfigurationDto }).strict();
+export const TaskReviewReceiptDto = z.object({
+  nextRunAt: instant.nullable(), composition: CompositionSnapshotDto, executionInput: TaskExecutionInputDto
+}).strict();
 export const TaskCreateDto = TaskReviewDto.extend({ confirmed: z.literal(true), operationId: TriggerIdDto, activate: z.boolean() });
 export const TaskCommandDto = TriggerRevisionDto.extend({ expectedVersionId: TriggerIdDto });
 export const TaskVersionDto = TaskCommandDto.extend({ confirmed: z.literal(true), configuration: AgentTaskConfigurationDto });

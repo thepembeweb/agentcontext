@@ -40,7 +40,7 @@ import { jiraSeed, jiraProfile, jiraReviewPolicy, jiraOutput } from "./jira-task
 import { KnowledgeHitsDto, KnowledgeQuestionDto } from "@agentcontext/contracts/knowledge-assistant";
 import { knowledgeSearch, knowledgeTools } from "./knowledge-tools";
 import { seedKnowledgeScenario, knowledgeReplay } from "./knowledge-scenario";
-import { InvestigationReportDto, InvestigationInputDto } from "@agentcontext/contracts/investigation";
+import { InvestigationReportDto, ProtectedInvestigationInputDto } from "@agentcontext/contracts/investigation";
 import { investigationReplay } from "./investigation-replay";
 import { publishedKnowledgeTool } from "./published-tool";
 import {
@@ -395,7 +395,7 @@ async function buildState(
       if (!parsed.success) return null;
       text.push(knowledgeMessages(parsed.data, e.effectiveLimits)[0]!.text);
     } else if (graph.id === "graph-investigator" && graph.version === 2) {
-      const parsed = InvestigationInputDto.safeParse(input);
+      const parsed = ProtectedInvestigationInputDto.safeParse(input);
       if (!parsed.success) return null;
       text.push(investigationMessages(parsed.data, e.createdAt, e.effectiveLimits, isScoutInvestigation(e))[0]!.text);
     }
