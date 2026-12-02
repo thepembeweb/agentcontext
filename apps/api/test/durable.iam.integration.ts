@@ -7,38 +7,13 @@ import type { Organisation,Permission,ResourceGrant,Session,User,Workspace,Works
 import type { AccountRecord } from "@agentcontext/ports";
 import { IamState,IamPlatform,MongoInfrastructure,WriteBoundary,MongoResourceGroups } from "@agentcontext/adapters-mongodb";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
-import { actor,clock,event,group,original,destination,review } from "../../../packages/adapters-mongodb/test/fixtures";
-import { firstOwner } from "../src/iam-operator";
+import { clock,event,group,original,destination,review } from "../../../packages/adapters-mongodb/test/fixtures";
+import { bootstrap,counts,fixture,identity,latch,options,org } from "./iam-fixture";
 import { openDurableIam } from "../src/durable-iam";
 import type { PermissionPin } from "../src/current-iam";
-import { CryptoSessionTokenProvider,ScryptPasswordHasher } from "../src/security";
+import { ScryptPasswordHasher } from "../src/security";
 import { credentials,email,iamConformance,login,password } from "./iam-conformance";
 
-const org = actor.organisationId;
-const options = { organisationId: org,origin: "https://iam.example.test",clock };
-const ids = { next: (p: string) => p === "user" ? actor.principalId : p+"-"+randomUUID() };
-const bootstrap = (r: MongoInfrastructure) => firstOwner(r,org,email,"Operator",password,clock,ids,new ScryptPasswordHasher());
-async function fixture() {
-  const f = await testDatabase();
-  try {
-    await bootstrap(f.runtime);
-    const config = testSettings(f.database), host = await openDurableIam(config,options);
-    return { ...f,host,config,app: host.app,close: async () => { await host.close(); await f.close(); } };
-  } catch (e) { await f.close(); throw e; }
-}
-async function counts(f: Awaited<ReturnType<typeof testDatabase>>,expected: Record<string,number>) {
-  for (const [name,total] of Object.entries(expected)) expect(await f.db.collection(name).countDocuments({}),name).toBe(total);
-}
-function latch() {
-  let release!: () => void;
-  const wait = new Promise<void>(resolve => { release = resolve; });
-  return { release,wait };
-}
-async function identity(f: Awaited<ReturnType<typeof fixture>>,cookie: string,workspaceId: string) {
-  const secretHash = await new CryptoSessionTokenProvider().hash(cookie.slice(cookie.indexOf("=")+1));
-  const session = await f.db.collection("iam_sessions").findOne({ organisationId: org,secretHash });
-  return { organisationId: org,workspaceId,principalId: String(session!.userId),sessionId: String(session!.id) };
-}
 it("serialises concurrent operator bootstrap and recovers one outcome",async () => {
   const f = await testDatabase(), other = await MongoInfrastructure.open(testSettings(f.database));
   try {
@@ -255,6 +230,9 @@ it("distinguishes restrictive ancestry, scoped grant loss, unrelated changes, ex
       parentResource: { type: "knowledge-collection" as const,id: "collection",workspaceId: ws } };
     const disclose = () => f.host.current.disclose(a,"knowledge:read",async () => ({ scope,value: "entitled" }));
     const pin = (await disclose()).pin;
+    expect(pin.actor).not.toBe(a);
+    expect(pin.scope.resource).not.toBe(scope.resource);
+    expect(Object.isFrozen(pin)).toBe(true);
     const members = "/api/v1/workspaces/"+ws+"/members";
     expect((await f.app.inject({ method: "DELETE",url: members+"/"+membership,headers })).statusCode).toBe(204);
     expect(await f.host.current.changesSince(pin)).toEqual([]);

@@ -2,14 +2,17 @@ import { evaluateOrganisationPermission, evaluateScopedPermission } from "@agent
 import { memberKey, permitsCredential, sourceAuthentication, type Permission, type ResourceType } from "@agentcontext/domain";
 import { IamState, IamPlatform, PersistenceError, type Authority, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import type { Clock } from "@agentcontext/ports";
+import { captureActor } from "./permission-pin";
 
 // The target is supplied by the repository after validating the group's or assessed plan's canonical representation.
 export function durableAuthority(runtime: MongoInfrastructure, organisationId: string, clock: Clock): Authority {
-  return { evaluate(actor,intent,id,target) {
+  return { evaluate(attribution,intent,id,requestedTarget) {
+    const actor = captureActor(attribution);
     if (actor.organisationId !== organisationId) return Promise.resolve(null);
+    const target = requestedTarget && structuredClone(requestedTarget);
     return runtime.transaction("iam-authority",async tx => {
       const state = new IamState(tx,organisationId), platform = new IamPlatform(state);
-      const now = clock.now(), workspaceId = actor.workspaceId;
+      const now = new Date(clock.now().getTime()), workspaceId = actor.workspaceId;
       const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
       const account = await state.account({ id: actor.principalId });
       const organisation = await state.organisation(), workspace = await state.workspace(workspaceId);

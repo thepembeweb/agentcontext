@@ -11,6 +11,7 @@ export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";
 export { advanceWorkspaceRevision } from "./records";
 export type { Attribution, Reviewed, Scope } from "./schema";
+export { attribution as attributionSchema, revision as revisionSchema } from "./schema";
 export { IamState, bootstrapIdentity } from "./iam-state";
 export { IamAuthentication, loginThrottle, clearThrottle } from "./iam-auth";
 export { IamPlatform } from "./iam-platform";
