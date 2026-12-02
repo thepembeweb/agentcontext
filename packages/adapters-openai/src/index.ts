@@ -6,7 +6,8 @@ import type { Clock, CompositionDefinitions, ModelProviderAdapter, ModelSchedule
 import { capabilities, profile, quote } from "./catalog";
 import { translate } from "./request";
 import { record } from "./schema";
-import { failureCode, invalid, normalise, retryHint, usageOf } from "./response";
+import { failureCode, normalise, retryHint, usageOf } from "./response";
+import { InvalidResponseBody, readResponseBody } from "./response-body";
 export { capabilities, modelId, profile, quote } from "./catalog";
 
 export type CredentialSource = () => string | undefined;
@@ -21,13 +22,14 @@ interface Options {
 }
 
 export function createOpenAIAdapter(options: Options): ModelProviderAdapter {
+  const dispatch = options.fetch ?? globalThis.fetch;
   let client: OpenAI;
   try {
     const apiKey = options.credential();
     if (!apiKey || !/^\S+$/.test(apiKey) || process.env.OPENAI_CUSTOM_HEADERS) throw new Error();
     client = new OpenAI({ apiKey, adminAPIKey: null, baseURL: "https://api.openai.com/v1", project: null,
       organization: null, webhookSecret: null, logLevel: "off", maxRetries: 0, timeout: 30_000,
-      fetchOptions: { redirect: "error" }, ...(options.fetch && { fetch: options.fetch }) });
+      fetchOptions: { redirect: "error" } });
   } catch { throw new Error("Invalid trusted OpenAI server configuration"); }
 
   function validate(request: ProviderModelRequest) {
@@ -41,26 +43,41 @@ export function createOpenAIAdapter(options: Options): ModelProviderAdapter {
     async invoke(request, control): Promise<ProviderModelAttempt> {
       if (control.signal.aborted) return { outcome: { kind: "failure", code: "cancelled" } };
       if (!(control.timeoutMs > 0)) return { outcome: { kind: "failure", code: "timeout" } };
+      const timeout = Math.min(control.timeoutMs, 30_000);
+      const expiresAt = options.clock.now().getTime() + timeout;
+      const deadlineSignal = AbortSignal.timeout(Math.ceil(timeout));
+      const signal = AbortSignal.any([control.signal, deadlineSignal]);
+      const interrupted = () => control.signal.aborted ? "cancelled" as const :
+        deadlineSignal.aborted || options.clock.now().getTime() >= expiresAt ? "timeout" as const : undefined;
+      const checkActive = () => { if (interrupted()) throw new Error("OpenAI attempt interrupted"); };
       let translated: ReturnType<typeof translate>;
       try { translated = translate(request, options.schemas); }
       catch { return { outcome: { kind: "failure", code: "unsupported_model_configuration" } }; }
-      const timeout = Math.min(control.timeoutMs, 30_000);
-      const deadlineSignal = AbortSignal.timeout(Math.ceil(timeout));
-      const signal = AbortSignal.any([control.signal, deadlineSignal]);
       try {
-        const response = await client.responses.create(translated.body, {
+        if (process.env.OPENAI_CUSTOM_HEADERS) throw new Error("Invalid trusted OpenAI server configuration");
+        // The SDK reads HTTP errors internally, before asResponse() can return them.
+        const scoped = client.withOptions({ fetch: async (url, init) => {
+          checkActive();
+          const response = await dispatch(url, init);
+          if (response.ok) return response;
+          const text = await readResponseBody(response, signal, checkActive);
+          return new Response(response.body ? text : null, { status: response.status, headers: response.headers });
+        } });
+        const response = await scoped.responses.create(translated.body, {
           maxRetries: 0, signal, timeout
         }).asResponse();
-        const raw: unknown = await response.json();
-        if (deadlineSignal.aborted) return { outcome: { kind: "failure", code: "timeout" } };
-        if (control.signal.aborted) return { outcome: { kind: "failure", code: "cancelled" } };
-        return normalise(raw, translated);
+        const text = await readResponseBody(response, signal, checkActive);
+        checkActive();
+        const raw: unknown = JSON.parse(text);
+        const result = normalise(raw, translated);
+        const stopped = interrupted();
+        return stopped ? { outcome: { kind: "failure", code: stopped }, usage: result.usage } : result;
       } catch (error) {
-        if (error instanceof SyntaxError) return { outcome: invalid() };
-        const code = control.signal.aborted ? "cancelled" : deadlineSignal.aborted ? "timeout" :
-          error instanceof OpenAI.APIUserAbortError ? "cancelled" :
+        const malformed = error instanceof SyntaxError || error instanceof InvalidResponseBody ||
+          (error instanceof OpenAI.APIConnectionError && error.cause instanceof InvalidResponseBody);
+        const code = interrupted() ?? (malformed ? "invalid_provider_response" : error instanceof OpenAI.APIUserAbortError ? "cancelled" :
           error instanceof OpenAI.APIConnectionTimeoutError ? "timeout" : error instanceof OpenAI.APIError
-            ? failureCode(error.code, error.status) : "permanent_provider_failure";
+            ? failureCode(error.code, error.status) : "permanent_provider_failure");
         const delay = error instanceof OpenAI.APIError && (code === "rate_limited" || code === "transient_provider_failure")
           ? retryHint(error.headers, options.clock.now().getTime()) : undefined;
         const usage = error instanceof OpenAI.APIError && record(error.error) ? usageOf(error.error.usage) : undefined;

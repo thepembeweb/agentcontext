@@ -9,12 +9,16 @@ function budget(key: string, maximum: number) {
   return value;
 }
 
-async function main() {
+function requireOperatorSettings() {
   if (process.env.AGENTCONTEXT_OPENAI_LIVE !== "1") throw new Error("Explicit AGENTCONTEXT_OPENAI_LIVE=1 required");
   if (process.env.AGENTCONTEXT_OPENAI_MODEL !== modelId) throw new Error("Explicit allowlisted snapshot required");
+  if (!environmentCredential()) throw new Error("Trusted OPENAI_API_KEY required");
+}
+
+async function main() {
+  requireOperatorSettings();
   let tokens = budget("AGENTCONTEXT_OPENAI_TOKEN_BUDGET", 1_400_000);
   let micros = budget("AGENTCONTEXT_OPENAI_COST_MICROS", 300_000);
-  if (!environmentCredential()) throw new Error("Trusted OPENAI_API_KEY required");
   const gateway = createOpenAIGateway({ clock: { now: () => new Date() }, credential: environmentCredential,
     tools: createDemoModelCatalog(), schemas: modelFixtureSchemas, scheduler: { schedule(ms, fn) {
       const timer = setTimeout(fn, ms); return () => clearTimeout(timer);
@@ -27,6 +31,7 @@ async function main() {
   const user = (text: string): ModelMessage[] => [{ role: "user", text }];
   async function probe(name: string, messages: ModelMessage[], tools: readonly VersionedReference[] = [],
     structured = false, reasoning = false) {
+    requireOperatorSettings();
     if (++started > 5 || tokens < exposure.maxInputTokens + cap ||
         micros < exposure.maxBaseCostUsdMicros! + cap * exposure.maxOutputTokenCostUsdMicros!) throw new Error("Insufficient approved probe budget");
     const request: ModelRequest = { ...base, modelCallId: name, messages, tools,
@@ -41,16 +46,21 @@ async function main() {
     }
     const result = await gateway.invoke(request, controls);
     const u = result.usage;
-    console.log(JSON.stringify({ probe: name, attempts: result.attempts.length, outcome: result.outcome.kind,
+    const settled = result.usageComplete && u && u.costUsdMicros !== undefined && Number.isSafeInteger(u.costUsdMicros) &&
+      result.attempts.length === 1 && u.inputTokens <= exposure.maxInputTokens && u.outputTokens <= cap &&
+      u.costUsdMicros <= exposure.maxBaseCostUsdMicros! + u.outputTokens * exposure.maxOutputTokenCostUsdMicros! &&
+      u.costUsdMicros === costMicros(modelId, u.inputTokens, u.outputTokens, u.cachedInputTokens ?? 0);
+    if (settled) {
+      tokens -= u.totalTokens;
+      micros -= u.costUsdMicros!;
+    }
+    console.log(JSON.stringify({ probe: name, model: modelId, providerConfigurationVersion: profile.version,
+      maxInputTokens: exposure.maxInputTokens, maxOutputTokens: cap, attempts: result.attempts.length, outcome: result.outcome.kind,
       failure: result.outcome.kind === "failure" ? result.outcome.code : undefined,
       input: u?.inputTokens ?? null, output: u?.outputTokens ?? null, cached: u?.cachedInputTokens ?? null,
-      reasoning: u?.reasoningTokens ?? null, estimatedUsdMicros: u?.costUsdMicros ?? null }));
-    if (!result.usageComplete || !u || u.costUsdMicros == null || !Number.isSafeInteger(u.costUsdMicros) ||
-        result.attempts.length !== 1 || u.inputTokens > exposure.maxInputTokens || u.outputTokens > cap ||
-        u.costUsdMicros > exposure.maxBaseCostUsdMicros! + u.outputTokens * exposure.maxOutputTokenCostUsdMicros! ||
-        u.costUsdMicros !== costMicros(modelId, u.inputTokens, u.outputTokens, u.cachedInputTokens ?? 0)) throw new Error("Unknown or inconsistent probe spend");
-    tokens -= u.totalTokens;
-    micros -= u.costUsdMicros;
+      reasoning: u?.reasoningTokens ?? null, total: u?.totalTokens ?? null, estimatedUsdMicros: u?.costUsdMicros ?? null,
+      remainingTokens: settled ? tokens : null, remainingUsdMicros: settled ? micros : null }));
+    if (!settled) throw new Error("Unknown or inconsistent probe spend");
     if (tokens < 0 || micros < 0) throw new Error("Probe budget exceeded");
     return result.outcome;
   }

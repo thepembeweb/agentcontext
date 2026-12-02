@@ -10,6 +10,7 @@ import { costMicros } from "./catalog";
 import { functionName } from "./request";
 import { project } from "./schema";
 import { retryHint } from "./response";
+import { responseBodyLimit } from "./response-body";
 
 const config: ModelConfiguration = { providerId: "openai", modelId, providerConfigurationVersion: 1, maxOutputTokens: 128 };
 const tool = { id: "lambda-metrics", version: 1 };
@@ -231,6 +232,142 @@ describe("SDK failures and control", () => {
     for (const credential of [() => "", () => { throw new Error("test-secret"); }]) {
       expect(() => createOpenAIAdapter({ ...options, credential })).toThrow(/^Invalid trusted OpenAI server configuration$/);
     }
+  });
+});
+
+describe("bounded Fetch bodies through SDK and gateway", () => {
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const accepted = { outcome: { kind: "text", text: "done" }, usageComplete: true,
+    usage: { totalTokens: 48, costUsdMicros: 17 }, attempts: [{ attempt: 1 }] };
+  function streamed(chunks: Uint8Array[], init: ResponseInit = {}) {
+    const cancel = vi.fn();
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    });
+    const stream = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+    return { response: new Response(stream, init), stream, pull, cancel };
+  }
+  it.each(["small", "exact ceiling"])("accepts %s and settles its reported usage once", async size => {
+    const body = JSON.stringify(success);
+    const { response, cancel, stream } = streamed([encode(size === "small" ? body : body.padEnd(responseBodyLimit))]);
+    const f = setup([response]);
+    expect(await f.invoke()).toMatchObject(accepted);
+    expect(f.bodies).toHaveLength(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(stream.locked).toBe(false);
+  });
+  it("rejects an oversized length hint before the first read", async () => {
+    const s = streamed([encode(JSON.stringify(success))], { headers: { "content-length": String(responseBodyLimit + 1) } });
+    const f = setup([s.response]);
+    expect(await f.invoke()).toMatchObject({ outcome: { code: "invalid_provider_response" }, usageComplete: false });
+    expect(s.pull).not.toHaveBeenCalled();
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(s.stream.locked).toBe(false);
+    expect(f.bodies).toHaveLength(1);
+  });
+  it.each(["absent", "small", "invalid", "compressed"])("counts actual chunks with %s length information", async hint => {
+    const headers = new Headers();
+    if (hint !== "absent") headers.set("content-length", hint === "invalid" ? "-7" : "12");
+    if (hint === "compressed") headers.set("content-encoding", "gzip"); // Fetch exposes decoded bytes.
+    const s = streamed([encode(JSON.stringify(success).padEnd(responseBodyLimit)), encode(" "), encode(" ")], { headers });
+    const f = setup([s.response]);
+    const r = await f.invoke();
+    expect(r).toMatchObject({ outcome: { code: "invalid_provider_response" }, usageComplete: false });
+    expect(r.usage).toBeUndefined();
+    expect(s.pull).toHaveBeenCalledTimes(2);
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(s.stream.locked).toBe(false);
+    expect(f.bodies).toHaveLength(1);
+  });
+  it("counts multibyte UTF-8 split across chunks", async () => {
+    const body = JSON.stringify(raw([outputText("done")], { metadata: { value: "界" } }));
+    const split = encode(body.slice(0, body.indexOf("界"))).length + 1;
+    const bytes = encode(body + " ".repeat(responseBodyLimit - encode(body).length));
+    const first = bytes.subarray(0, split), rest = bytes.subarray(split);
+    const f = setup([streamed([first, rest]).response, streamed([first, rest, encode(" ")]).response]);
+    expect(await f.invoke()).toMatchObject(accepted);
+    expect((await f.invoke()).outcome).toMatchObject({ code: "invalid_provider_response" });
+    expect(f.bodies).toHaveLength(2);
+  });
+  it.each([200, 400, 401, 429, 500, 503])("bounds HTTP %s before adapter or SDK parsing and stops retries", async status => {
+    const s = streamed([new Uint8Array(responseBodyLimit), encode(" "), encode(" ")], { status });
+    const f = setup([s.response]);
+    const r = await f.invoke();
+    expect(r.outcome).toMatchObject({ code: "invalid_provider_response" });
+    expect(r.usage).toBeUndefined();
+    expect(r.attempts).toHaveLength(1);
+    expect(s.pull).toHaveBeenCalledTimes(2);
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(s.stream.locked).toBe(false);
+    expect(f.bodies).toHaveLength(1);
+  });
+  it("halts a funded call with unknown spend without using a partial usage field", async () => {
+    const s = streamed([encode(JSON.stringify(success).padEnd(responseBodyLimit)), encode(" ")], { status: 429 });
+    const f = setup([s.response]);
+    const r = await f.invoke({ ...f.request, limits: { maxTotalTokens: 300000, maxCostUsdMicros: 60000 } });
+    expect(r).toMatchObject({ outcome: { code: "usage_unavailable" }, usageComplete: false, attempts: [{ attempt: 1 }] });
+    expect(r.usage).toBeUndefined();
+    expect(r.attempts[0]?.usage).toBeUndefined();
+    expect(f.bodies).toHaveLength(1);
+  });
+  it("rejects incomplete JSON and invalid UTF-8, and settles valid JSON with rejected output", async () => {
+    const f = setup([new Response('{"usage":'), new Response(new Uint8Array([0xff])),
+      Response.json(raw([{ type: "unsupported" }]))]);
+    for (let i = 0; i < 2; i++) {
+      const r = await f.invoke();
+      expect(r).toMatchObject({ outcome: { code: "invalid_provider_response" }, usageComplete: false });
+      expect(r.usage).toBeUndefined();
+    }
+    expect(await f.invoke()).toMatchObject({ outcome: { code: "invalid_provider_response" },
+      usageComplete: true, usage: { totalTokens: 48, costUsdMicros: 17 } });
+    expect(f.bodies).toHaveLength(3);
+  });
+  it.each([[200, "cancelled"], [429, "cancelled"], [200, "timeout"], [503, "timeout"]] as const)(
+    "interrupts a stalled HTTP %s body on %s and fences late producer activity", async (status, code) => {
+      let entered!: () => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const cancel = vi.fn();
+      let producer!: ReadableStreamDefaultController<Uint8Array>;
+      const stream = new ReadableStream<Uint8Array>({ start(controller) { producer = controller; },
+        pull() { entered(); }, cancel }, { highWaterMark: 0 });
+      const f = setup([new Response(stream, { status })]);
+      const caller = new AbortController();
+      const result = f.gateway.invoke({ ...f.request, limits: { timeoutMs: code === "timeout" ? 300 : 5000 } },
+        { ...controls, signal: caller.signal });
+      await reading;
+      if (code === "cancelled") caller.abort();
+      const r = await result;
+      expect(r).toMatchObject({ outcome: { code }, usageComplete: false });
+      expect(r.usage).toBeUndefined();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(stream.locked).toBe(false);
+      expect(() => producer.enqueue(encode("late"))).toThrow();
+      producer.error(new Error("late fixture error"));
+      expect(f.bodies).toHaveLength(1);
+    });
+  it.each(["cancelled", "timeout"])("settles the adapter itself on %s even if source cleanup stalls", async code => {
+    let entered!: () => void, failCleanup!: (error: Error) => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const cancel = vi.fn(() => new Promise<void>((_, reject) => { failCleanup = reject; }));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(encode('{"usage":')); }, pull() { entered(); }, cancel
+    }, { highWaterMark: 0 });
+    const fetch = vi.fn(async () => new Response(stream));
+    const adapter = createOpenAIAdapter({ ...options, fetch });
+    const caller = new AbortController();
+    const result = adapter.invoke({
+      identity: { modelCallId: "call", executionId: "execution", organisationId: "org", workspaceId: "ws" },
+      model: config, messages: [{ role: "user", text: "hello" }], tools: [], maxOutputTokens: 128
+    }, { attempt: 1, signal: caller.signal, timeoutMs: code === "timeout" ? 100 : 5000 });
+    await reading;
+    if (code === "cancelled") caller.abort();
+    expect(await result).toEqual({ outcome: { kind: "failure", code } });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+    failCleanup(new Error("late fixture cleanup"));
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
 
