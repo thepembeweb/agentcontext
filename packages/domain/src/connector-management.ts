@@ -41,6 +41,20 @@ export const migrationBlockers = ["ORGANISATION_POLICY", "MANAGEMENT_AUTHORITY",
   "PAUSE_JOBS", "ACTIVE_WORK", "STALE_REVIEW", "SCOPE_LIMIT", "PERSONAL_SCOPE"] as const;
 export type MigrationBlocker = typeof migrationBlockers[number];
 export interface MigrationMapping { source: GroupMember; destination: GroupMember; capabilities: readonly string[] }
+/** M5.9 group review and commit share the same stable, exact-destination de-duplication. */
+export function mappedGroup(group: ResourceGroup, replacements: ReadonlyMap<string,GroupMember>, action: MigrationPlan["groupAction"]) {
+  const targets = group.members.flatMap(member => replacements.get(memberKey(member)) ?? []);
+  if (!targets.length) return null;
+  const transformed = group.members.flatMap(member => {
+    const destination = replacements.get(memberKey(member));
+    if (!destination || action === "retain") return [member];
+    return action === "map" ? [destination] : [];
+  });
+  const members = [...new Map(transformed.map(member => [memberKey(member),member])).values()];
+  const mapped = new Set(targets.map(memberKey));
+  return { members, summary: { id: group.id, name: group.name, eligibleMembers: targets.length,
+    mergedMembers: transformed.length - members.length, mappedDestinations: action === "map" ? members.filter(m => mapped.has(memberKey(m))) : [] } };
+}
 export interface KnowledgeMigrationWrites {
   connectors: import("./knowledge-resources").Connector[]; installations: import("./knowledge-resources").ConnectorInstallation[];
   resources: import("./knowledge-resources").ConnectorResource[]; shares: import("./knowledge-resources").ConnectorWorkspaceShare[];

@@ -6,6 +6,10 @@ export default defineConfig(({ mode, command }) => ({
   plugins: [react(), {
     name: "verify-live-composition",
     generateBundle(_options,bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type === "chunk" && Object.keys(output.modules).some(id =>
+          /\/(?:mongodb|adapters-mongodb)\//u.test(id.replaceAll("\\","/")))) this.error("MongoDB in browser chunk " + output.fileName);
+      }
       if (command !== "build" || mode === "mock" || mode === "simulated") return;
       for (const output of Object.values(bundle)) {
         if (output.fileName === "mockServiceWorker.js" || (output.type === "chunk" && Object.keys(output.modules).some(id =>

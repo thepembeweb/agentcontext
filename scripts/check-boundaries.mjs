@@ -7,6 +7,7 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
+  "@agentcontext/adapters-mongodb": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
     "@agentcontext/adapters-mock",
     "@agentcontext/agent-framework",
@@ -59,6 +60,7 @@ const allowedDependencies = {
   ]
 };
 const allowedDevDependencies = {
+  "@agentcontext/adapters-mongodb": ["@agentcontext/adapters-mock"],
   "@agentcontext/api": ["@agentcontext/mock-handlers"],
   "@agentcontext/application": ["@agentcontext/adapters-mock"]
 };
@@ -180,6 +182,7 @@ for (const { directory, manifest } of workspacePackages.values()) {
         visitedBrowserPackages.has(manifest.name) && !testFile &&
         (specifier.startsWith("node:") ||
         nodeBuiltins.has(moduleName) ||
+        /^(?:mongodb|@agentcontext\/adapters-mongodb)(?:\/|$)/u.test(moduleName) ||
         moduleName === "fastify" ||
         moduleName.startsWith("@langchain/"))
       ) {
