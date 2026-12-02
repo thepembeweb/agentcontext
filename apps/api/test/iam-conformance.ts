@@ -34,6 +34,9 @@ export async function iamConformance(app: FastifyInstance) {
   const active = credentials(rotate);
   expect((await app.inject({ method: "GET",url: apiContract.currentUser.path,headers: restricted })).statusCode).toBe(401);
   expect((await app.inject({ method: "DELETE",url: members+"/"+first.membership.id,headers })).statusCode).toBe(204);
+  const listed = await app.inject({ method: "GET",url: members,headers });
+  expect(listed.statusCode).toBe(200);
+  expect(apiContract.listMembers.responses[200].parse(listed.json()).data.some(item => item.membership.id === first.membership.id)).toBe(false);
   const restored = await app.inject(add);
   expect(restored.statusCode,restored.body).toBe(201);
   const second = apiContract.addMember.responses[201].parse(restored.json()).data;

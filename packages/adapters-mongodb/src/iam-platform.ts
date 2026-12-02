@@ -24,7 +24,7 @@ export class IamPlatform implements PlatformTransactions, UserTransactions {
       const { organisationId: _o,schemaVersion: _v,...member } = row;
       return member;
     },
-    listByWorkspace: async workspaceId => (await this.state.list("iam_memberships",{ workspaceId }))
+    listByWorkspace: async workspaceId => (await this.state.list("iam_memberships",{ workspaceId,status: "active" }))
       .map(({ organisationId: _o,schemaVersion: _v,...m }) => m)
   };
   readonly grants: ResourceGrantRepository = {

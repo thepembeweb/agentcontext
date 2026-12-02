@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
+import { InMemoryPlatformStore } from "@agentcontext/adapters-mock";
+import { evaluateScopedPermission } from "@agentcontext/application";
+import type { Organisation,Permission,ResourceGrant,Session,User,Workspace,WorkspaceMembership } from "@agentcontext/domain";
+import type { AccountRecord } from "@agentcontext/ports";
 import { IamState,IamPlatform,MongoInfrastructure,WriteBoundary,MongoResourceGroups } from "@agentcontext/adapters-mongodb";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { actor,clock,event,group,original,destination,review } from "../../../packages/adapters-mongodb/test/fixtures";
 import { firstOwner } from "../src/iam-operator";
 import { openDurableIam } from "../src/durable-iam";
+import type { PermissionPin } from "../src/current-iam";
 import { CryptoSessionTokenProvider,ScryptPasswordHasher } from "../src/security";
 import { credentials,email,iamConformance,login,password } from "./iam-conformance";
 
@@ -54,7 +59,80 @@ it("runs shared IAM conformance and retains scoped revocation/restoration and ex
     expect(await f.db.collection("iam_credentials").findOne({ userId: result.user })).toMatchObject({ credentialVersion: 3 });
     const all = await f.db.collection("audit_events").find({}).toArray();
     expect(all.filter(e => e.action === "password:reset" && e.outcome === "success")).toHaveLength(1);
+    expect(all.filter(e => e.action === "permission:deny" && e.outcome === "denied" && e.metadata.permission === "organisation:user:manage")).toHaveLength(1);
     expect(JSON.stringify(all)).not.toContain("scrypt$");
+  } finally { await f.close(); }
+},30000);
+
+it("matches the memory repository for session, role, grant, ancestor and workspace scope",async () => {
+  const f = await fixture();
+  try {
+    const headers = await login(f.app);
+    const ws = (await f.app.inject({ method: "POST",url: apiContract.createWorkspace.path,headers,
+      payload: { name: "Parity",description: "",type: "knowledge" } })).json().data.id;
+    const actor = await identity(f,headers.cookie,ws);
+    const base = await f.runtime.transaction("read-parity-fixture",async tx => {
+      const s = new IamState(tx,org);
+      return { organisation: (await s.organisation())!,workspace: (await s.workspace(ws))!,account: (await s.account({ id: actor.principalId }))!,
+        session: (await s.session({ id: actor.sessionId },clock.now()))!,
+        membership: (await new IamPlatform(s).memberships.findByWorkspaceAndUser(ws,actor.principalId))! };
+    });
+    class Memory extends InMemoryPlatformStore {
+      install(organisation: Organisation,workspace: Workspace,account: AccountRecord,session: Session,member: WorkspaceMembership,grants: ResourceGrant[]) {
+        this.state.organisations.set(organisation.id,organisation);
+        this.state.workspaces.set(ws,workspace);
+        this.state.accounts.set(account.user.id,account);
+        this.state.sessions.set(session.id,session);
+        this.state.memberships.set(member.id,member);
+        for (const grant of grants) this.state.grants.set(grant.id,grant);
+      }
+    }
+    const grant = (id: string,effect: ResourceGrant["effect"],type: ResourceGrant["resourceType"] = "knowledge-document"): ResourceGrant => ({
+      id,workspaceId: ws,resourceType: type,resourceId: type === "knowledge-document" ? "doc" : "parent",subjectType: "user",
+      subjectId: actor.principalId,actions: ["knowledge:update"],effect,expiresAt: null,createdBy: actor.principalId,createdAt: clock.now().toISOString() });
+    const doc: PermissionPin["scope"] = { resource: { id: "doc",workspaceId: ws,type: "knowledge-document" },
+      parentResource: { id: "parent",workspaceId: ws,type: "knowledge-collection" } };
+    type Case = { label: string; expected: boolean; role?: WorkspaceMembership["role"]; removed?: boolean; orgRole?: User["organisationRole"];
+      grants?: ResourceGrant[]; scope?: PermissionPin["scope"]; action?: Permission; disabled?: boolean; expired?: boolean; archived?: boolean };
+    const cases: Case[] = [
+      { label: "workspace owner",role: "owner",expected: true },{ label: "editor",role: "editor",expected: true },
+      { label: "viewer",expected: false },
+      { label: "organisation owner outside workspace",orgRole: "organisation-owner",removed: true,expected: false },
+      { label: "non-member with allow",removed: true,grants: [grant("allow","allow")],expected: false },
+      { label: "explicit allow",grants: [grant("allow","allow")],expected: true },
+      { label: "deny precedes allow",grants: [grant("allow","allow"),grant("deny","deny")],expected: false },
+      { label: "restrictive ancestor",role: "editor",grants: [grant("deny","deny","knowledge-collection")],expected: false },
+      { label: "wrong workspace",role: "owner",scope: { ...doc,resource: { ...doc.resource!,workspaceId: "foreign" } },expected: false },
+      { label: "archived workspace mutation",role: "owner",archived: true,expected: false },
+      { label: "disabled owner",role: "owner",disabled: true,expected: false },
+      { label: "expired session",role: "owner",expired: true,expected: false }
+    ];
+    for (const c of cases) {
+      const user: User = { ...base.account.user,status: c.disabled ? "disabled" : "active",organisationRole: c.orgRole ?? "organisation-member" };
+      const member: WorkspaceMembership = { ...base.membership,role: c.role ?? "viewer",status: c.removed ? "removed" : "active" };
+      const workspace: Workspace = { ...base.workspace,status: c.archived ? "archived" : "active" };
+      const grants = c.grants ?? [],scope = c.scope ?? doc,action = c.action ?? "knowledge:update";
+      const time = c.expired ? new Date(base.session.expiresAt) : clock.now();
+      const memory = new Memory();
+      memory.install(base.organisation,workspace,{ ...base.account,user },base.session,member,grants);
+      const context = memory.workspaceAuthority(org,ws,user.id)!;
+      const active = await memory.sessions.findActiveBySecretHash(base.session.secretHash,time);
+      expect(!!active && evaluateScopedPermission({ ...context,...scope,action,now: time }).decision.allowed,c.label).toBe(c.expected);
+      await f.runtime.transaction("install-parity-case",async tx => {
+        const s = new IamState(tx,org);
+        await tx.collection("iam_accounts").updateOne({ organisationId: org,id: user.id },{ $set: { status: user.status,organisationRole: user.organisationRole } });
+        await tx.collection("iam_memberships").updateOne({ organisationId: org,id: member.id },{ $set: { role: member.role,status: member.status } });
+        await tx.collection("workspace_modes").updateOne({ organisationId: org,workspaceId: ws },{ $set: { status: workspace.status } });
+        for (const id of ["allow","deny"]) await tx.collection("iam_grants").deleteOne({ organisationId: org,workspaceId: ws,id });
+        for (const value of grants) await s.insert("iam_grants",{ organisationId: org,workspaceId: ws,id: value.id,schemaVersion: 1,value });
+      });
+      const host = c.expired ? await openDurableIam(f.config,{ ...options,clock: { now: () => time } }) : f.host;
+      try {
+        const result = host.current.disclose(actor,action,async () => ({ scope,value: true }));
+        if (c.expected) expect((await result).value,c.label).toBe(true);
+        else await expect(result,c.label).rejects.toThrow("not_found");
+      } finally { if (host !== f.host) await host.close(); }
+    }
   } finally { await f.close(); }
 },30000);
 

@@ -68,7 +68,9 @@ export class IamAuthentication {
           session.userId !== id || session.credentialVersion !== version) return null;
       if (previous) await this.sessions.revoke(previous,now);
       await this.state.insertSession(session);
-      const user: User = { ...account.user, lastLoginAt: now.toISOString() };
+      const timestamp = now.toISOString();
+      const user: User = { ...account.user, lastLoginAt: account.user.lastLoginAt && account.user.lastLoginAt > timestamp
+        ? account.user.lastLoginAt : timestamp };
       await this.state.tx.collection("iam_accounts").updateOne({ organisationId: this.state.organisationId,id },
         { $set: { lastLoginAt: user.lastLoginAt } });
       return user;
