@@ -5,6 +5,8 @@ import { LambdaWindowDto } from "./lambda-tools";
 import { awsRegions, lambdaResourcePattern } from "@agentcontext/domain";
 import { IanaTimeZoneDto, LocalMinuteDto, TriggerIdDto } from "./trigger";
 
+export { deliveryStatuses, taskConditionMetrics, taskMetricUnits, taskMonitoringLimits } from "@agentcontext/domain";
+
 const instant = z.string().datetime();
 const metric = z.enum(taskMetrics);
 const verdict = z.enum(taskVerdicts);

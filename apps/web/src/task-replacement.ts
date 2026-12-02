@@ -9,10 +9,17 @@ export const taskPreconditions = (task: Task) => ({
   generation: task.generation, expectedRevision: task.revision, expectedVersionId: task.currentVersionId
 });
 
-export function replacementCandidate(task: Task, configuration: TaskConfiguration) {
+function monitoringConfiguration(configuration: TaskConfiguration) {
+  const { condition, notificationPolicy, stopRule } = configuration;
+  return JSON.stringify({ condition, notificationPolicy, stopRule });
+}
+
+export function replacementCandidate(task: Task, configuration: TaskConfiguration, explicitMonitoringEdit = false) {
+  const body = TaskVersionDto.parse({ ...taskPreconditions(task), configuration, confirmed: true });
   return {
     taskId: task.id, workspaceId: task.workspaceId, organisationId: task.organisationId, ownerId: task.ownerId, status: task.status,
-    body: TaskVersionDto.parse({ ...taskPreconditions(task), configuration, confirmed: true })
+    originalMonitoring: task.version && monitoringConfiguration(task.version.configuration),
+    explicitMonitoringEdit, capturedBody: JSON.stringify(body), body
   };
 }
 
@@ -24,8 +31,8 @@ export function sameReplacementBase(candidate: Candidate, task: Task) {
   return !!original && task.id === candidate.taskId && task.workspaceId === candidate.workspaceId && task.organisationId === candidate.organisationId &&
     task.ownerId === candidate.ownerId && task.generation === candidate.body.generation && task.revision === candidate.body.expectedRevision &&
     task.currentVersionId === candidate.body.expectedVersionId && task.status === candidate.status && task.actions.includes("version") &&
-    (["condition", "notificationPolicy", "stopRule"] as const).every(field =>
-      JSON.stringify(original[field]) === JSON.stringify(candidate.body.configuration[field]));
+    candidate.originalMonitoring === monitoringConfiguration(original) && candidate.capturedBody === JSON.stringify(candidate.body) &&
+    (candidate.explicitMonitoringEdit || candidate.originalMonitoring === monitoringConfiguration(candidate.body.configuration));
 }
 
 export function replacementPublication(review: ReplacementReview | undefined, task: Task, options: TaskOptions | undefined) {

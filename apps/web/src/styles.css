@@ -103,6 +103,22 @@ dialog::backdrop { background: #0f172a99; }
 .task-details { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr); gap: 8px 16px; margin: 0; }
 .task-details dt { font-weight: 600; }
 .task-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.task-metrics { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); margin: 0; }
+.task-metrics .metric { padding: 12px 16px; }
+.task-filters { display: grid; align-items: end; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 12px; }
+.task-filters button { justify-self: start; }
+.task-status { display: inline-block; width: max-content; border-radius: 999px; padding: 3px 9px; background: #e7eefb; color: #294e82; font-weight: 650; }
+.task-status:is([data-status="active"], [data-status="delivered"], [data-status="completed"]) { background: #e0f4eb; color: #1a6045; }
+.task-status:is([data-status="blocked"], [data-status="failed"]) { background: #fde9ec; color: #8e2539; }
+.task-status:is([data-status="paused"], [data-status="deferred"], [data-status="retry_scheduled"]) { background: #fbefda; color: #795012; }
+.notification-entry { display: inline-flex; align-items: center; gap: 8px; }
+.notification-count { background: #284a87; color: white; min-width: 1.5rem; padding: 0 5px; border-radius: 999px; font-size: .8rem; }
+.notification-list li > .card { margin: 0; }
+.notification-list time { color: #52657c; font-size: .85rem; }
+.check-row { display: flex; align-items: center; gap: 8px; }
+.task-filters legend { font-weight: 650; }
+.actions a { padding: 6px 0; }
+a:focus-visible { outline: 3px solid #7ba7ed; outline-offset: 3px; }
 @media (max-width: 480px) {
   .task-details { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .task-details dd { margin-bottom: 8px; }

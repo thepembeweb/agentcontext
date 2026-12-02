@@ -208,6 +208,47 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async listTasks(id: string, signal?: AbortSignal) {
+    const response = await this.client.listTasks({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async listTaskVersions(id: string, taskId: string, signal?: AbortSignal) {
+    const response = await this.client.listTaskVersions({ params: { id, taskId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async listTaskNotifications(id: string, query: z.infer<typeof apiContract.listTaskNotifications.query>, signal?: AbortSignal) {
+    const response = await this.client.listTaskNotifications({ params: { id }, query, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async getTaskNotification(id: string, notificationId: string, signal?: AbortSignal) {
+    const response = await this.client.getTaskNotification({ params: { id, notificationId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async markTaskNotificationRead(id: string, notificationId: string, signal?: AbortSignal) {
+    const response = await this.client.markTaskNotificationRead({ params: { id, notificationId }, body: {}, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async createNotificationConversation(id: string, signal?: AbortSignal) {
+    const response = await this.client.createNotificationConversation({ params: { id }, body: {}, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async listConversationNotifications(id: string, conversationId: string, query: z.infer<typeof apiContract.listConversationNotifications.query>, signal?: AbortSignal) {
+    const response = await this.client.listConversationNotifications({ params: { id, conversationId }, query, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async getTaskOptions(id: string, signal?: AbortSignal) {
     const response = await this.client.getTaskOptions({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

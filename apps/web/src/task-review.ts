@@ -1,4 +1,5 @@
 import type { AgentContextApiClient } from "@agentcontext/api-client";
+import { taskConditionMetrics } from "@agentcontext/contracts";
 import { RequestedExecutionLimitsDto } from "@agentcontext/contracts/agent-composition";
 import type { TaskOptions } from "./task-configuration";
 
@@ -22,8 +23,10 @@ export function matchesTaskReview(request: TaskReviewRequest, receipt: TaskRevie
   const { trigger, instructions, requestedBudgets, condition, notificationPolicy } = request.configuration;
   const destination = notificationPolicy.kind === "none" ? null : notificationPolicy.destination.kind;
   const monitored = condition.kind !== "unconditional" || destination !== null;
+  const metrics = new Set(taskConditionMetrics(condition));
   return !!choice && scope.connectorId === choice.connectorId && scope.resource === choice.resource && scope.region === choice.region &&
-    (monitored ? monitoring?.destination === destination : monitoring === undefined) &&
+    (monitored ? monitoring?.destination === destination && monitoring.metrics.length === metrics.size &&
+      monitoring.metrics.every(metric => metrics.has(metric)) : monitoring === undefined) &&
     composition.workspaceId === workspaceId && (organisationId === undefined || composition.organisationId === organisationId) &&
     composition.agentProfileId === trigger.agentProfileId && composition.agentProfileVersionId === trigger.agentProfileVersionId &&
     composition.connectorBindings.some(binding => binding.connectorId === scope.connectorId &&

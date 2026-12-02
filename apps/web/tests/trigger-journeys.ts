@@ -12,12 +12,12 @@ export async function request(page: Page, path: string, body?: unknown, csrf = t
     return { status: response.status, body: await response.json() as unknown };
   }, { path, body, csrf, method });
 }
-export async function grantCheckout(page: Page, principalId: string) {
+export async function grantCheckout(page: Page, principalId: string, lifetimeMs = 86_400_000) {
   let access = apiContract.inspectConnectorGovernance.responses[200].parse((await request(page, governance)).body).data;
   for (const target of access.targets.filter(t => t.providerResourceId.endsWith(":checkout"))) {
     const response = await request(page, governance + "/grants", { expectedRevision: access.revision, principalId,
       authorisation: { kind: "background-consent", agentProfileId: "agent-lambda-investigator", agentProfileVersionId: "agent-lambda-investigator-v2",
-        selectionRevision: 0, delegationId: null }, expiresAt: access.observedAt + 86_400_000, target });
+        selectionRevision: 0, delegationId: null }, expiresAt: access.observedAt + lifetimeMs, target });
     expect(response.status).toBe(201);
     access = apiContract.createConnectorGrant.responses[201].parse(response.body).data;
   }

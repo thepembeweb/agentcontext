@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
@@ -7,6 +7,7 @@ import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
 import { useBuilderPublication } from "./builder-publication";
+import { readTaskLink } from "./task-links";
 const ScenarioLab = import.meta.env.VITE_RUNTIME_MODE === "live" ? null : lazy(() => import("./scenario-lab"));
 const SkillAuthoring = lazy(() => import("./skill-authoring"));
 const AgentBuilder = lazy(() => import("./agent-builder"));
@@ -14,6 +15,13 @@ const AgentBuilder = lazy(() => import("./agent-builder"));
 const Artifacts = lazy(() => import("./artifacts"));
 const Scouts = lazy(() => import("./scouts"));
 const Triggers = lazy(() => import("./triggers"));
+const TaskManagement = lazy(() => import("./task-management").then(m => ({ default: m.TaskManagement })));
+const TaskDetails = lazy(() => import("./task-management").then(m => ({ default: m.TaskDetails })));
+const TaskExecution = lazy(() => import("./task-management").then(m => ({ default: m.TaskExecution })));
+const NotificationEntry = lazy(() => import("./task-notifications").then(m => ({ default: m.NotificationEntry })));
+const NotificationCentre = lazy(() => import("./task-notifications").then(m => ({ default: m.NotificationCentre })));
+const NotificationDetails = lazy(() => import("./task-notifications").then(m => ({ default: m.NotificationDetails })));
+const PrivateNotificationConversation = lazy(() => import("./task-notifications").then(m => ({ default: m.PrivateNotificationConversation })));
 const AgentEvals = lazy(() => import("./agent-evals"));
 const TraceExplorer = lazy(() => import("./trace-explorer"));
 const ToolPolicies = lazy(() => import("./tool-policies"));
@@ -56,13 +64,13 @@ function createRealm() {
 const navigation = [
   { heading: "Platform", items: ["Overview"] },
   { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
-  { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Executions", "Trace Explorer", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
+  { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Tasks", "Executions", "Trace Explorer", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
   { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Agent Evals", "Audit logs", "Usage"] },
-  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Notifications", ...(ScenarioLab ? ["Demo environment"] : [])] }
+  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", ...(ScenarioLab ? ["Demo environment"] : [])] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
   "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
-  "Skill Authoring", "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts"]);
+  "Skill Authoring", "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts", "Tasks", "Notifications", "Task execution"]);
 
 export default function App({ runtimeMode }: AppProps) {
   const [realm, setRealm] = useState(createRealm);
@@ -86,7 +94,22 @@ export default function App({ runtimeMode }: AppProps) {
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
   const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
   const [authoringStart,setAuthoringStart] = useState<{ws:string; base:import("./builder-fields").Pin | null; profile?:string}>();
-  const [active, setActive] = useState("Agents");
+  const [page, setPage] = useState("Agents");
+  const [taskHash, setTaskHash] = useState(() => window.location.hash);
+  const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
+  const active = !taskLink ? page : taskLink.kind === "task" ? "Tasks" : taskLink.kind === "execution" ? "Task execution" : "Notifications";
+  useEffect(() => {
+    const sync = () => setTaskHash(window.location.hash);
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+  function setActive(next: string) {
+    if (readTaskLink(window.location.hash)) {
+      window.history.pushState(null, "", window.location.pathname + window.location.search);
+      setTaskHash("");
+    }
+    setPage(next);
+  }
   const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);
   const [launch,setLaunch]=useState<{ws:string;id:string}|null>(null);
   const [template, setTemplate] = useState<{ ws: string; value: Selection }>();
@@ -114,7 +137,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
     refetchInterval: 3000, refetchIntervalInBackground: true,
     enabled: !!user.data && !user.data.mustChangePassword
   });
-  const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === workspaceId)
+  const selectedWorkspace = workspaces.data?.find((workspace) => workspace.id === (workspaceId || taskLink?.ws))
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
   const publication = useBuilderPublication(user.data?.organisationId, selectedWorkspace?.id);
   const signOut = () => logout.mutate();
@@ -157,7 +180,11 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   const pages = governancePages(workspace, orgOwner);
   const available = (item: string) => item === "AWS connectors"
     ? orgOwner || (workspace?.type === "agent" && workspace.access.canAccessResources)
+    : item === "Tasks" ? runtimeMode !== "live"
     : !Object.hasOwn(pages, item) || pages[item as keyof typeof pages];
+  const taskWorkspace = workspace?.type === "agent" && workspace.status === "active" && workspace.access.canAccessResources ? workspace.id : undefined;
+  const taskScope = JSON.stringify([currentUser.organisationId, currentUser.id, taskWorkspace]);
+  const taskPage = ["Tasks", "Notifications", "Task execution"].includes(active);
   const panels = {
     client, workspace
   };
@@ -179,10 +206,17 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <header className="topbar">
         <div><p className="topbar-label">Organisation</p><strong>{currentUser.organisationId}</strong></div>
         <div className="topbar-actions">
-          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => {setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);setWorkspaceId(event.target.value);}}>
+          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => {
+            setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);
+            if (taskLink) setActive(taskLink.kind === "task" || taskLink.kind === "execution" ? "Tasks" : "Notifications");
+            setWorkspaceId(event.target.value);
+          }}>
             {!workspace && <option value="">No accessible workspace</option>}
             {workspaces.data?.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.access.canAccessResources ? " (admin only)" : ""}</option>)}
           </select></label>
+          {runtimeMode !== "live" && <Suspense fallback={null}>
+            <NotificationEntry key={taskScope} client={client} ws={taskWorkspace} active={active === "Notifications"} open={() => setActive("Notifications")} />
+          </Suspense>}
           <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
           <details className="profile-menu"><summary>{currentUser.displayName}</summary>
             <div className="profile-popover"><p>Signed in as {currentUser.displayName}</p><p>{currentUser.email}</p>
@@ -197,6 +231,20 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         <ErrorMessage error={logout.error || workspaces.error} />
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         <Suspense fallback={<p>Loading workspace panel...</p>}>
+        {taskPage && runtimeMode !== "live" && (taskWorkspace && (!taskLink || taskLink.ws === taskWorkspace) ? (() => {
+          const scope = { client, ws: taskWorkspace };
+          const props = { ...scope, mode: runtimeMode, owner: currentUser.displayName, storageKey: `agentcontext-task-management/v1/${runtimeMode}/${taskScope}`,
+            consent: () => setActive("AWS connectors") };
+          if (taskLink?.kind === "task") return <TaskDetails key={taskScope + taskHash} {...props} link={taskLink} back={() => setActive("Tasks")} />;
+          if (taskLink?.kind === "notification") return <NotificationDetails key={taskScope + taskHash} {...scope} link={taskLink} />;
+          if (taskLink?.kind === "conversation") return <PrivateNotificationConversation key={taskScope + taskHash} {...scope} link={taskLink} />;
+          if (taskLink?.kind === "execution") return <TaskExecution key={taskScope + taskHash} {...scope} mode={runtimeMode} link={taskLink} />;
+          if (active === "Tasks") return <TaskManagement key={taskScope} {...props} />;
+          return <NotificationCentre key={taskScope + taskHash} {...scope} initialTask={taskLink?.task} />;
+        })() : !workspaces.isLoading && <section className="stack"><h2>{active}</h2>
+          <p role="status">{taskLink ? "This link is unavailable in the current workspace." : workspace?.type === "agent" && !workspace.access.canAccessResources ?
+            "Access is denied in this workspace." : "Select an available Agent Workspace."}</p>
+        </section>)}
         {active === "Overview" && workspaces.data && <OverviewPanel client={client} workspaces={workspaces.data}
           workspace={workspace} user={currentUser} navigate={setActive} />}
         {active === "Knowledge" && <KnowledgeOverviewPanel client={client} workspace={workspace} navigate={setActive} />}

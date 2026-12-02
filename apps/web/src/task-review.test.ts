@@ -4,6 +4,8 @@ import { AgentTaskInspectionDto, TaskOptionsDto, TaskReviewDto, TaskReviewReceip
 import { reviewedTaskOperation, taskConfirmationRequest } from "./task-confirmation";
 import { replacementCandidate, replacementPublication } from "./task-replacement";
 import { matchesTaskReview, sameTaskReview, taskReviewChoice } from "./task-review";
+import { taskPolicyKinds, taskScheduleKinds, taskStopAllowed, thresholdInput } from "./task-monitoring-editor";
+import { readTaskLink, taskHref } from "./task-links";
 
 const scope = { connectorId: "connector", resource: "checkout", region: "eu-west-1" };
 const pin = { agentProfileId: "agent", agentProfileVersionId: "agent-v2", selectionRevision: 3, consentIds: ["consent"] };
@@ -113,4 +115,38 @@ test("a fresh review can shift the next instant but cannot replace the reviewed 
   equal(sameTaskReview(receipt, { ...receipt, nextRunAt: "2026-01-16T06:15:00.000Z" }), true);
   equal(sameTaskReview(receipt, { ...receipt, effectiveBudgets: { ...budgets, maxSteps: 9 } }), false);
   equal(sameTaskReview(receipt, { ...receipt, privateSkill: null }), false);
+});
+
+test("explicit monitoring edits bind the new condition to the original immutable version and captured request", () => {
+  const condition = { kind: "threshold", metric: "lambda.errorRate", operator: "gte", unit: "ratio", value: 0.02 } as const;
+  const configuration = { ...task.version!.configuration, condition };
+  const projected = TaskReviewReceiptDto.parse({ ...receipt, monitoring: { metrics: ["lambda.errorRate"], destination: null } });
+  const review = { ...replacementCandidate(task, configuration, true), receipt: projected };
+  equal(replacementPublication(review, task, options), review.body);
+  equal(replacementPublication({ ...review, body: { ...review.body, configuration: { ...configuration,
+    condition: { ...condition, value: 0.03 } } } }, task, options), undefined);
+  equal(replacementPublication(review, { ...task, version: { ...task.version!, configuration } }, options), undefined);
+  equal(replacementPublication({ ...review, receipt: { ...projected, monitoring: { metrics: ["lambda.duration.p95"], destination: null } } },
+    task, options), undefined);
+});
+
+test("task monitoring controls pair canonical units with compatible schedules and policy choices", () => {
+  const condition = { kind: "threshold", metric: "lambda.errorRate", operator: "gt", unit: "ratio", value: thresholdInput(2, "ratio") } as const;
+  const report = { kind: "recurring_report", destination: { kind: "collection" } } as const;
+  const match = { ...report, kind: "first_match" } as const;
+  equal(condition.value, 0.02);
+  equal(thresholdInput(350, "ms"), 350);
+  deepStrictEqual(taskPolicyKinds({ kind: "unconditional" }, "calendar"), ["none", "recurring_report"]);
+  deepStrictEqual(taskPolicyKinds(condition, "webhook"), ["none"]);
+  deepStrictEqual(taskScheduleKinds({ kind: "unconditional" }, report, { kind: "schedule" }), ["interval", "calendar"]);
+  deepStrictEqual(taskScheduleKinds(condition, match, { kind: "after_match" }), ["interval", "calendar"]);
+  equal(taskStopAllowed(condition, match, "interval"), true);
+  equal(taskStopAllowed(condition, match, "once"), false);
+});
+
+test("protected links carry the workspace and generation and reject incomplete or malformed identifiers", () => {
+  const link = { kind: "task", ws: "workspace", id: "task", generation: 7, run: "run" } as const;
+  deepStrictEqual(readTaskLink(taskHref(link)), link);
+  equal(readTaskLink("#/notification?ws=workspace&id=notice"), undefined);
+  equal(readTaskLink("#/execution?ws=workspace&id=../execution&generation=7"), undefined);
 });
