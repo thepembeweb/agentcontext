@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiContract } from "@agentcontext/contracts";
+import { apiContract, TaskCreateDto, TaskReviewDto } from "@agentcontext/contracts";
 import { loadScenario, login, logout, navigate } from "./management-journeys";
 import { governance, grantCheckout, request, root } from "./trigger-journeys";
 
@@ -36,6 +36,42 @@ async function owned(page: Page) {
   return apiContract.listTasks.responses[200].parse((await request(page, tasksPath)).body).data;
 }
 
+async function loseCreationAcknowledgements(page: Page, count: number) {
+  const submissions: ReturnType<typeof TaskCreateDto.parse>[] = [];
+  let held = 0, released = 0;
+  await page.exposeFunction("recordTaskConfirmation", (body: unknown) => { submissions.push(TaskCreateDto.parse(body)); });
+  await page.exposeFunction("recordHeldConfirmation", () => { held++; });
+  await page.evaluate(({ path, count }) => {
+    const original = window.fetch;
+    let lost = 0;
+    window.fetch = async (input, init) => {
+      if (typeof input !== "string" || !input.endsWith(path) || init?.method !== "POST" || typeof init.body !== "string") return original(input, init);
+      const hooks = window as unknown as { recordTaskConfirmation(body: unknown): Promise<void>; recordHeldConfirmation(): Promise<void> };
+      await hooks.recordTaskConfirmation(JSON.parse(init.body));
+      const response = await original(input, init);
+      if (lost < count && response.status === 201) {
+        lost++;
+        await new Promise<void>(resolve => {
+          window.addEventListener("release-task-acknowledgement", () => resolve(), { once: true });
+          void hooks.recordHeldConfirmation();
+        });
+        throw new TypeError("Synthetic lost acknowledgement");
+      }
+      return response;
+    };
+  }, { path: tasksPath, count });
+  return { submissions, async release() {
+    await expect.poll(() => held).toBe(++released);
+    await page.evaluate(() => window.dispatchEvent(new Event("release-task-acknowledgement")));
+  } };
+}
+
+async function expectAlternateUnavailable(page: Page, action: string) {
+  await expect(page.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+  await send(page, "Review checkout configuration every 15 minutes.");
+  await expect(page.getByText("Finish or dismiss the current proposal before starting another task.")).toBeVisible();
+}
+
 async function advance(page: Page, milliseconds: number) {
   const status = await request(page, apiContract.listDemoScenarios.path);
   const { generation, revision } = apiContract.listDemoScenarios.responses[200].parse(status.body).data;
@@ -68,36 +104,27 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     await confirm.evaluate(button => (button as HTMLButtonElement).click());
     expect(await owned(page)).toEqual([]);
 
-    await page.evaluate(path => {
-      const original = window.fetch;
-      let lost = false;
-      window.fetch = async (input, init) => {
-        const response = await original(input, init);
-        if (!lost && typeof input === "string" && input.endsWith(path) && init?.method === "POST" && response.status === 201) {
-          lost = true;
-          await new Promise<void>(resolve => window.addEventListener("release-task-acknowledgement", () => resolve(), { once: true }));
-          throw new TypeError("Synthetic lost acknowledgement");
-        }
-        return response;
-      };
-    }, tasksPath);
+    const { submissions, release } = await loseCreationAcknowledgements(page, 1);
     await confirm.focus();
     await confirm.press("Enter");
     await expect(page.getByText("Confirming task creation…", { exact: true })).toBeVisible();
     await expect.poll(() => owned(page)).toHaveLength(1);
     await expect(page.getByRole("article", { name: "Committed agent task" })).toHaveCount(0);
-    await page.evaluate(() => window.dispatchEvent(new Event("release-task-acknowledgement")));
+    await expectAlternateUnavailable(page, "Save task as draft");
+    await release();
     const recovery = page.getByRole("article", { name: "Task confirmation recovery" });
     await expect(recovery).toBeVisible();
-    if (info.project.name === "simulated") {
-      await page.reload();
-      await openConversation(page);
-      await recovery.getByRole("button", { name: "Check confirmation" }).click();
-    } else await recovery.getByRole("button", { name: "Retry same confirmation" }).click();
+    await expect(recovery).toContainText("Submitted action Confirm and activate");
+    await expectAlternateUnavailable(page, "Save task as draft");
+    expect(submissions).toHaveLength(1);
+    await recovery.getByRole("button", { name: "Retry same confirmation" }).click();
 
     const card = page.getByRole("article", { name: "Committed agent task" });
     await expect(card).toContainText("active · Version 1");
     const [task] = await owned(page);
+    expect(submissions).toHaveLength(2);
+    expect(submissions[1]).toEqual(submissions[0]);
+    expect(submissions[0]).toMatchObject({ activate: true, operationId: expect.stringMatching(/-activate$/u) });
     const path = tasksPath + "/" + task!.id;
     const history = async () => apiContract.listTaskRuns.responses[200].parse((await request(page, path + "/runs")).body).data;
     expect(await history()).toEqual([]);
@@ -124,10 +151,24 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     await expect(editor.getByRole("button", { name: "Publish replacement version" })).toHaveCount(0);
     await editor.getByRole("button", { name: "Pause", exact: true }).click();
     await expect(editor.getByLabel("Local time")).toHaveValue("09:00");
-    await editor.getByLabel("Investigation procedure").fill("Summarise the memory limit first, then the timeout and evidence gaps.");
+    await editor.getByLabel("Investigation procedure").fill("Summarise the memory limit first.");
     await editor.getByRole("button", { name: "Review task configuration" }).click();
+    await expect(editor.getByRole("button", { name: "Publish replacement version" })).toBeVisible();
+    const publicationRequests: string[] = [];
+    page.on("request", observed => {
+      if (observed.method() === "POST" && observed.url().endsWith(path + "/versions")) publicationRequests.push(observed.postData() ?? "");
+    });
+    await editor.getByRole("button", { name: "Edit replacement" }).click();
+    await editor.getByLabel("Investigation procedure").fill("Summarise the memory limit first, then the timeout and evidence gaps.");
+    await expect(editor.getByRole("button", { name: "Publish replacement version" })).toHaveCount(0);
+    expect(publicationRequests).toEqual([]);
+    const reviewRequest = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith(tasksPath + "/review"));
+    await editor.getByRole("button", { name: "Review task configuration" }).click();
+    const reviewed = TaskReviewDto.parse((await reviewRequest).postDataJSON());
     await editor.getByRole("button", { name: "Publish replacement version" }).click();
     await expect(card).toContainText("paused · Version 2");
+    expect(publicationRequests).toHaveLength(1);
+    expect(apiContract.versionTask.body.parse(JSON.parse(publicationRequests[0]!)).configuration).toEqual(reviewed.configuration);
     if (process.env.AGENTCONTEXT_TASK_EVIDENCE === "1" && info.project.name === "simulated") {
       await editor.evaluate(dialog => { dialog.scrollTop = 0; });
       await editor.screenshot({ path: "../../docs/screenshots/m5.13-task-editor.png" });
@@ -139,6 +180,7 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     const versions = apiContract.listTaskVersions.responses[200].parse((await request(page, path + "/versions")).body).data;
     expect(versions).toHaveLength(2);
     expect(versions[0]!.configuration.instructions).toBe(procedure);
+    expect(versions[1]!.configuration).toEqual(reviewed.configuration);
     expect(await history()).toMatchObject([{ id: run!.id, taskVersionId: run!.taskVersionId }]);
 
     await logout(page); await login(page, "olivia");
@@ -157,6 +199,59 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     if (await page.getByRole("dialog", { name: "Task editor" }).isVisible()) await page.keyboard.press("Escape");
     await loadScenario(page, "healthy");
   }
+});
+
+test("retries a lost draft and restores the original confirmation without activating it", async ({ page }, info) => {
+  await setup(page);
+  try {
+    await send(page, "Review checkout configuration every 15 minutes.");
+    const proposal = page.getByRole("article", { name: "Proposed agent task" });
+    await proposal.getByRole("button", { name: "Review task configuration" }).click();
+    const { submissions, release } = await loseCreationAcknowledgements(page, 2);
+    await proposal.getByRole("button", { name: "Save task as draft" }).click();
+    await expect(page.getByText("Confirming task creation…", { exact: true })).toBeVisible();
+    await expect.poll(() => owned(page)).toMatchObject([{ status: "draft", nextRunAt: null }]);
+    await expectAlternateUnavailable(page, "Confirm and activate");
+    await release();
+    const recovery = page.getByRole("article", { name: "Task confirmation recovery" });
+    await expect(recovery).toContainText("Submitted action Save task as draft");
+    await expectAlternateUnavailable(page, "Confirm and activate");
+    expect(submissions).toHaveLength(1);
+    await recovery.getByRole("button", { name: "Retry same confirmation" }).click();
+    await expect(page.getByText("Confirming task creation…", { exact: true })).toBeVisible();
+    await expect.poll(() => submissions.length).toBe(2);
+    expect(submissions[1]).toEqual(submissions[0]);
+    expect(submissions[0]).toMatchObject({ activate: false, operationId: expect.stringMatching(/-draft$/u) });
+    await release();
+    await expect(recovery).toBeVisible();
+
+    if (info.project.name === "simulated") await page.reload();
+    else {
+      await navigate(page, "Agents");
+      await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
+      await expect(recovery).toHaveCount(0);
+    }
+    await openConversation(page);
+    await expect(recovery).toContainText("Submitted action Save task as draft");
+    await expect(recovery.getByRole("button", { name: "Retry same confirmation" })).toHaveCount(0);
+    await expect(page.getByRole("article", { name: "Committed agent task" })).toHaveCount(0);
+    await recovery.getByRole("button", { name: "Check confirmation" }).click();
+    const card = page.getByRole("article", { name: "Committed agent task" });
+    await expect(card).toContainText("draft · Version 1");
+    const [draft] = await owned(page);
+    expect(submissions).toHaveLength(2);
+    await logout(page); await login(page, "olivia");
+    await advance(page, 30 * 60 * 1000);
+    await logout(page); await login(page, "daniel");
+    await openConversation(page);
+    expect((await request(page, `${tasksPath}/${draft!.id}/runs`)).body).toEqual({ data: [] });
+    await expect(card).toContainText("draft · Version 1");
+    await card.getByRole("button", { name: "Activate draft" }).click();
+    await expect(card).toContainText("active · Version 1");
+    const after = await owned(page);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: draft!.id, triggerId: draft!.triggerId, currentVersionId: draft!.currentVersionId, status: "active" });
+  } finally { await loadScenario(page, "healthy"); }
 });
 
 test("clarifies incomplete schedules, rejects unsupported monitoring and preserves immediate investigations", async ({ page }) => {
@@ -243,6 +338,11 @@ test("recovers a review error, saves an inactive draft and rejects a stale repla
     await expect(card).toContainText("draft · Version 2");
     await expect(editor.getByRole("button", { name: "Publish replacement version" })).toHaveCount(0);
     await expect(editor.getByLabel("Investigation procedure")).toHaveValue("Review memory allocation and record missing evidence.");
+    const versionsPath = `${tasksPath}/${task!.id}/versions`;
+    const versions = apiContract.listTaskVersions.responses[200].parse((await request(page, versionsPath)).body).data;
+    expect(versions).toHaveLength(2);
+    expect(versions[0]!.configuration).toEqual(task!.version!.configuration);
+    expect((await request(page, `${tasksPath}/${task!.id}/runs`)).body).toEqual({ data: [] });
     await editor.getByRole("button", { name: "Activate draft" }).click();
     await expect(card).toContainText("active · Version 2");
   } finally {

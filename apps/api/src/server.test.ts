@@ -784,6 +784,10 @@ for (const mode of ["mock", "simulated"] as const) {
       await check("listTaskVersions", 200, route);
       await check("changeTaskLifecycle", 200, { ...route, body: JSON.stringify({ ...pre(draft), action: "resume" }) });
       const active = await read();
+      const replayed = await check("createTask", 201, create);
+      expect(replayed).toMatchObject({ data: { task: { id: made.task.id, triggerId: made.task.triggerId, status: "active" }, versionId: made.versionId } });
+      expect(await check("recoverTaskCreation", 200, recovery)).toEqual(replayed);
+      await check("createTask", 409, { ...f.route, body: JSON.stringify({ ...confirmed, activate: true }) });
       const event = { ...route, body: JSON.stringify({ ...pre(active), triggerId: active.triggerId, triggerVersion: 2, eventId: "checkout-updated" }) };
       await check("simulateTriggerWebhook", 404, { ...route, triggerId: active.triggerId, body: JSON.stringify({
         generation: active.generation, triggerId: active.triggerId, version: 2, eventId: "bypass" }) });

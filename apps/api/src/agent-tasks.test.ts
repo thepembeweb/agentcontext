@@ -77,29 +77,66 @@ it("commits one task, version and trigger across concurrent confirmations and re
     metadata: { taskStatus: "active", revisionId: versionId, triggerId: task.triggerId } }]);
 });
 
-it("keeps preparation nonoperational and recovers a committed task after loss of acknowledgement", async () => {
+it.each([true, false])("replays a lost creation acknowledgement with activate=%s and rejects the other mode", async activate => {
   const f = await fixture(), repo = f.s.triggerRepository;
+  const metrics = vi.spyOn(f.provider, "metrics"), logs = vi.spyOn(f.provider, "logs");
   const commit = repo.commit.bind(repo);
   const hook = vi.spyOn(repo, "commit");
   hook.mockRejectedValueOnce(new Error("Commit unavailable"));
-  await expect(f.create()).rejects.toThrow("Commit unavailable");
+  await expect(f.create({ activate })).rejects.toThrow("Commit unavailable");
   expect(repo.all()).toHaveLength(0);
   await f.triggers.tick();
   expect(f.enqueue).not.toHaveBeenCalled();
   expect((await f.audit()).filter(e => e.action === "task:create")).toHaveLength(0);
   hook.mockImplementationOnce(async (...args) => {
     await commit(...args);
-    throw new Error("Lost activation acknowledgement");
+    throw new Error("Lost creation acknowledgement");
   });
-  const receipt = await f.create();
-  expect(await f.create()).toEqual(receipt);
+  const committed = await f.create({ activate }); // The application recovers the commit failure before returning its HTTP receipt.
+  const receipt = await f.create({ activate });
+  expect(receipt).toEqual(committed);
+  expect(receipt.task.status).toBe(activate ? "active" : "draft");
+  await expect(f.create({ activate: !activate })).rejects.toThrow();
   expect((await f.tasks.recoverCreation(f.principal, workspace, f.input.operationId, current)).data).toEqual(receipt);
   expect((await f.tasks.recoverCreation({ ...f.principal, principalId: "user-olivia" }, workspace, f.input.operationId, current)).data).toBeNull();
+  if (!activate) {
+    f.advance(2 * interval);
+    await f.triggers.tick();
+    expect(await f.inspect(receipt.task.id)).toMatchObject({ status: "draft", nextRunAt: null });
+  }
+  expect(repo.task(receipt.task.id)?.occurrences).toEqual([]);
+  expect(await f.history(receipt.task.id)).toEqual([]);
   expect(await f.rows()).toHaveLength(0);
+  expect(f.enqueue).not.toHaveBeenCalled();
   expect(f.configuration).not.toHaveBeenCalled();
+  expect(metrics).not.toHaveBeenCalled();
+  expect(logs).not.toHaveBeenCalled();
+  if (!activate) {
+    await f.lifecycle(receipt.task, "resume");
+    expect(await f.inspect(receipt.task.id)).toMatchObject({ status: "active", currentVersionId: receipt.versionId });
+    expect((await f.audit()).filter(e => e.action === "task:activate")).toHaveLength(1);
+    // The original draft mode is still the identity, even after the explicit lifecycle transition.
+    await expect(f.create({ activate: true })).rejects.toThrow();
+    expect((await f.create({ activate: false })).task).toMatchObject({ id: receipt.task.id, status: "active" });
+  }
   expect(repo.all()).toHaveLength(1);
+  expect(repo.taskSummaries()).toHaveLength(1);
   expect(repo.task(receipt.task.id)?.task?.versions).toHaveLength(1);
   expect((await f.audit()).filter(e => e.action === "task:create")).toHaveLength(1);
+});
+
+it("rechecks consent when explicitly activating a recovered draft", async () => {
+  const f = await fixture(), receipt = await f.create({ activate: false });
+  expect((await f.tasks.recoverCreation(f.principal, workspace, f.input.operationId, current)).data).toEqual(receipt);
+  await f.revoke();
+  await expect(f.lifecycle(receipt.task, "resume")).rejects.toThrow();
+  expect(f.s.triggerRepository.task(receipt.task.id)).toMatchObject({ task: { draft: true }, occurrences: [] });
+  expect(f.s.triggerRepository.task(receipt.task.id)?.task?.versions).toHaveLength(1);
+  expect(f.s.triggerRepository.all()).toHaveLength(1);
+  expect(await f.rows()).toEqual([]);
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.configuration).not.toHaveBeenCalled();
+  expect((await f.audit()).filter(e => e.action === "task:activate")).toEqual([]);
 });
 
 it("fences a reviewed task commit held across reset and permits its key in the replacement generation", async () => {
@@ -248,19 +285,28 @@ it("pins each version's exact procedure to its model messages and preserves the 
     const [completed] = await f.rows();
     const previous = await f.s.executionService.question(f.principal, workspace, completed!.id, current);
     await f.lifecycle(await f.inspect(task.id), "pause");
-    const configuration = { ...f.taskConfiguration, instructions: second };
-    await f.tasks.review(f.principal, workspace, { ...f.input, configuration }, current);
+    const configuration = { ...f.taskConfiguration, instructions: second,
+      trigger: { ...f.taskConfiguration.trigger, schedule: { kind: "interval", minutes: 60 } as const } };
+    const reviewed = await f.tasks.review(f.principal, workspace, { ...f.input, configuration }, current);
     const paused = await f.inspect(task.id);
+    const initial = f.s.triggerRepository.task(task.id)!.task!.versions[0];
     await f.tasks.change(f.principal, workspace, task.id, { ...pre(paused), action: "version", confirmed: true, configuration }, current);
-    await f.lifecycle(await f.inspect(task.id), "resume");
-    const revised = await f.inspect(task.id), b = await f.run(revised, "second-version");
+    const published = await f.inspect(task.id);
+    expect(published).toMatchObject({ status: "paused", nextRunAt: null, version: { ordinal: 2, configuration } });
+    expect(await f.history(task.id)).toHaveLength(1);
+    await f.lifecycle(published, "resume");
+    const revised = await f.inspect(task.id);
+    expect(revised.nextRunAt).toBe(reviewed.data.nextRunAt);
+    f.advance(4 * interval);
+    await f.triggers.tick();
     await f.settle();
     const runs = await f.history(task.id);
     expect(runs).toMatchObject([{ id: a.runId, taskVersionId: task.currentVersionId, status: "succeeded" },
-      { id: b.runId, taskVersionId: revised.currentVersionId, status: "succeeded" }]);
+      { source: "schedule", taskVersionId: revised.currentVersionId, status: "succeeded" }]);
     const backing = f.s.triggerRepository.task(task.id)!;
     expect(backing.task!.versions.map(v => v.configuration.instructions)).toEqual([first, second]);
-    expect(backing.versions.map(v => [v.version, v.input])).toEqual([[1, configuration.trigger], [2, configuration.trigger]]);
+    expect(backing.task!.versions[0]).toEqual(initial);
+    expect(backing.versions.map(v => [v.version, v.input])).toEqual([[1, f.taskConfiguration.trigger], [2, configuration.trigger]]);
     for (const [index, text] of [first, second].entries()) {
       const executionId = runs[index]!.executionId!;
       const calls = model.mock.calls.filter(([request]) => request.identity.executionId === executionId);
@@ -274,6 +320,33 @@ it("pins each version's exact procedure to its model messages and preserves the 
     expect(f.configuration).toHaveBeenCalledTimes(2);
   } finally { model.mockRestore(); }
 });
+
+it.each(["overlapping revision", "different version", "withdrawn consent", "reset scenario"] as const)(
+  "rejects a reviewed replacement after %s without publishing or issuing work", async change => {
+    const f = await fixture(), { task } = await f.create();
+    await f.lifecycle(task, "pause");
+    const paused = await f.inspect(task.id);
+    const configuration = { ...f.taskConfiguration, instructions: "Review timeout and note any missing evidence." };
+    await f.tasks.review(f.principal, workspace, { generation: paused.generation, configuration }, current);
+    const command = { ...pre(paused), action: "version", confirmed: true, configuration } as const;
+    if (change === "overlapping revision") {
+      await f.lifecycle(paused, "resume");
+      await f.lifecycle(await f.inspect(task.id), "pause");
+    }
+    if (change === "withdrawn consent") await f.revoke();
+    if (change === "reset scenario") await f.runtime.load("lambda-investigation");
+    const active = f.runtime.state;
+    const before = f.s.triggerRepository.task(task.id)!.task!.versions;
+    await expect(active.tasks.change(f.principal, workspace, task.id,
+      change === "different version" ? { ...command, expectedVersionId: "other-version" } : command, current)).rejects.toThrow();
+    expect(f.s.triggerRepository.task(task.id)?.task?.versions).toEqual(before);
+    expect(before).toHaveLength(1);
+    expect(active.triggerRepository.all()).toHaveLength(change === "reset scenario" ? 0 : 1);
+    expect(await active.executionRepository.listByWorkspace(workspace)).toEqual([]);
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.configuration).not.toHaveBeenCalled();
+    expect((await f.audit()).filter(e => e.action === "trigger:version")).toEqual([]);
+  });
 
 it.each(["another Lambda", "undeclared tool"] as const)("rejects a model proposal for %s even when task instructions request it", async target => {
   const f = await fixture();

@@ -1,18 +1,17 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentContextApiError, type AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
 import { TaskConfigurationDetails, TaskConfigurationForm, type TaskOptions } from "./task-configuration";
 import type { TaskConfiguration } from "./task-intent";
+import { replacementCandidate, replacementPublication, taskPreconditions, type ReplacementReview, type Task } from "./task-replacement";
+import { sameTaskReview, taskReviewChoice } from "./task-review";
 import { scheduleLabel, useCommand } from "./triggers";
 import { Dialog } from "./ui";
 
 export type TaskReference = { operationId: string; generation: number; taskId: string };
-type Task = Awaited<ReturnType<AgentContextApiClient["getTask"]>>;
 type Base = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated"; agentName: string; openRun(id: string): void };
-type Review = { configuration: TaskConfiguration; receipt: Awaited<ReturnType<AgentContextApiClient["reviewTask"]>>;
-  base: ReturnType<typeof preconditions> };
-const preconditions = (task: Task) => ({ generation: task.generation, expectedRevision: task.revision, expectedVersionId: task.currentVersionId });
 const labels = { pause: "Pause", resume: "Resume", cancel: "Cancel task", "run-now": "Run now" } as const;
+const changedReview = "Task changed. Review the current revision before publishing a replacement.";
 
 function TaskRunHistory({ client, ws, taskId, openRun }: Pick<Base, "client" | "ws" | "openRun"> & { taskId: string }) {
   const runs = useCurrentRead(["conversation-task-runs", ws, taskId], true, signal => client.listTaskRuns(ws, taskId, signal));
@@ -28,49 +27,85 @@ function TaskRunHistory({ client, ws, taskId, openRun }: Pick<Base, "client" | "
   </section>;
 }
 
-function ReplacementEditor({ client, ws, task, version, mode, options, agentName, nextTime, current, refreshed, consent, notice }:
+function ReplacementEditor({ client, ws, task, version, mode, options, optionsCurrent, agentName, nextTime, current, refreshed, consent, notice }:
   Pick<Base, "client" | "ws" | "mode" | "agentName"> & { task: Task; version: NonNullable<Task["version"]>;
     options: TaskOptions | undefined; nextTime?: string | undefined; current(): boolean; refreshed(): void; consent(): void;
-    notice(message?: { text: string; error: boolean }): void }) {
+    optionsCurrent(): boolean; notice(message?: { text: string; error: boolean }): void }) {
   const active = useRef<AbortController | null>(null);
-  const [review, setReview] = useState<Review>();
+  const latest = useRef({ task, options, optionsCurrent, current });
+  const accepted = useRef<ReplacementReview | undefined>(undefined);
+  const [review, setReview] = useState<ReplacementReview>();
   const [edited, setEdited] = useState<TaskConfiguration>();
   const [busy, setBusy] = useState(false);
   useLayoutEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => { latest.current = { task, options, optionsCurrent, current }; });
+  useEffect(() => {
+    if (review && !busy && options && !replacementPublication(review, task, options)) invalidate(review, changedReview);
+  }, [review, busy, task, options]);
 
-  async function submit(configuration: TaskConfiguration, confirm: boolean) {
-    if (active.current || !current()) return;
+  function accept(value?: ReplacementReview) {
+    accepted.current = value;
+    setReview(value);
+  }
+
+  function invalidate(value: ReplacementReview, text?: string) {
+    if (accepted.current !== value) return;
+    setEdited(value.body.configuration);
+    accept();
+    if (text) notice({ text, error: true });
+  }
+
+  function currentPublication(value: ReplacementReview) {
+    const context = latest.current;
+    if (!context.current() || !context.optionsCurrent() || value.workspaceId !== ws) return undefined;
+    return replacementPublication(value, context.task, context.options);
+  }
+
+  async function perform(operation: (signal: AbortSignal) => Promise<void>, onError: (error: unknown) => void) {
     const controller = new AbortController(); active.current = controller;
     setBusy(true); notice();
     const signal = controller.signal;
-    const base = preconditions(task);
-    try {
-      if (confirm) {
-        if (!review || review.base.expectedRevision !== base.expectedRevision) {
-          setEdited(configuration); setReview(undefined); refreshed();
-          notice({ error: true, text: "Task changed. Review the current revision before publishing a replacement." });
-          return;
-        }
-        await client.versionTask(ws, task.id, { ...review.base, configuration, confirmed: true }, signal);
-        if (!signal.aborted) {
-          setReview(undefined);
-          notice({ error: false, text: "Replacement version published. Resume explicitly when the task is ready to run." });
-          refreshed();
-        }
-      } else {
-        const receipt = await client.reviewTask(ws, { generation: task.generation, configuration }, signal);
-        if (!signal.aborted) setReview({ configuration, receipt, base });
-      }
-    } catch (error) {
+    try { await operation(signal); }
+    catch (error) { if (!signal.aborted) onError(error); }
+    finally { if (!signal.aborted) { active.current = null; setBusy(false); } }
+  }
+
+  async function reviewReplacement(configuration: TaskConfiguration, generation: number) {
+    if (active.current || accepted.current || generation !== task.generation || !current() || !optionsCurrent() ||
+        !task.actions.includes("version")) return;
+    const candidate = replacementCandidate(task, configuration);
+    const request = { generation, configuration: candidate.body.configuration };
+    if (!taskReviewChoice(options, request)) return;
+    await perform(async signal => {
+      const receipt = await client.reviewTask(ws, request, signal);
       if (signal.aborted) return;
-      if (confirm) { setEdited(configuration); setReview(undefined); refreshed(); }
-      const text = error instanceof AgentContextApiError ? (confirm && error.details.code === "CONFLICT"
-        ? "Task changed. Review the current revision before publishing a replacement." : error.details.message) :
-        confirm ? "Publication was interrupted. Refresh the task and review its current version before making another change." : "Review could not be completed. Try again.";
-      notice({ text, error: true });
-    } finally {
-      if (!signal.aborted) { active.current = null; setBusy(false); }
-    }
+      const next = { ...candidate, receipt };
+      if (currentPublication(next)) accept(next);
+      else notice({ error: true, text: "Replacement review does not match the current task or configuration. Review it again." });
+    }, error => notice({ error: true, text: error instanceof AgentContextApiError ? error.details.message : "Review could not be completed. Try again." }));
+  }
+
+  async function publishReviewedReplacement() {
+    if (active.current || !review || accepted.current !== review) return;
+    const body = currentPublication(review);
+    if (!body) { invalidate(review, changedReview); refreshed(); return; }
+    await perform(async signal => {
+      const fresh = await client.reviewTask(review.workspaceId, { generation: body.generation, configuration: body.configuration }, signal);
+      if (signal.aborted || accepted.current !== review) return;
+      if (!currentPublication(review) || !sameTaskReview(review.receipt, fresh)) {
+        invalidate(review, changedReview); refreshed(); return;
+      }
+      await client.versionTask(review.workspaceId, review.taskId, body, signal);
+      if (!signal.aborted) {
+        accept();
+        notice({ error: false, text: "Replacement version published. Resume explicitly when the task is ready to run." });
+        refreshed();
+      }
+    }, error => {
+      const text = error instanceof AgentContextApiError ? (error.details.code === "CONFLICT" ? changedReview : error.details.message) :
+        "Publication was interrupted. Refresh the task and review its current version before making another change.";
+      invalidate(review, text); refreshed();
+    });
   }
 
   const mayEdit = task.actions.includes("version");
@@ -78,23 +113,24 @@ function ReplacementEditor({ client, ws, task, version, mode, options, agentName
     <h4>Replacement version</h4>
     {task.status === "active" && <p>Pause this task before publishing a replacement. Resume explicitly when it is ready to run.</p>}
     {mayEdit && (review ? <>
-      <TaskConfigurationDetails {...review.receipt} configuration={review.configuration} mode={mode} agentName={agentName}
+      <TaskConfigurationDetails {...review.receipt} configuration={review.body.configuration} mode={mode} agentName={agentName}
         question={review.receipt.executionInput.investigation.question} procedure={review.receipt.executionInput.investigation.taskInstructions} />
       <div className="actions">
-        <button disabled={busy} onClick={event => { if (event.nativeEvent.isTrusted) void submit(review.configuration, true); }}>
+        <button disabled={busy || !options} onClick={event => { if (event.nativeEvent.isTrusted) void publishReviewedReplacement(); }}>
           {busy ? "Publishing…" : "Publish replacement version"}
         </button>
-        <button className="secondary" disabled={busy} onClick={() => { setEdited(review.configuration); setReview(undefined); }}>Edit replacement</button>
+        <button className="secondary" disabled={busy} onClick={() => { if (!active.current) invalidate(review); }}>Edit replacement</button>
       </div>
     </> : <TaskConfigurationForm key={task.revision} busy={busy} original={edited ?? version.configuration} nextTime={edited ? undefined : nextTime}
       profile={version.configuration.trigger.agentProfileId} options={options?.generation === task.generation ? options : undefined} consent={consent}
-      review={configuration => { void submit(configuration, false); }} />)}
+      review={(configuration, generation) => { void reviewReplacement(configuration, generation); }} />)}
   </section>;
 }
 
-export function CommittedTaskCard({ reference, handoff, suggestedTime, options, consent, closeHandoff, ...props }: Base & {
+export function CommittedTaskCard({ reference, handoff, suggestedTime, options, optionsCurrent, consent, closeHandoff, ...props }: Base & {
   reference: TaskReference;
   options: TaskOptions | undefined;
+  optionsCurrent(): boolean;
   handoff?: { localTime: string | undefined } | undefined;
   suggestedTime?: string | undefined;
   consent(): void;
@@ -122,12 +158,12 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
       if (manual.current?.version !== task.currentVersionId) manual.current = { version: task.currentVersionId, operationId: crypto.randomUUID() };
       const { operationId } = manual.current;
       void command.submit(async signal => {
-        await client.runTaskNow(ws, task.id, { ...preconditions(task), operationId }, signal);
+        await client.runTaskNow(ws, task.id, { ...taskPreconditions(task), operationId }, signal);
         manual.current = undefined;
       });
     } else {
       setEditNotice(undefined);
-      void command.submit(signal => client.changeTaskLifecycle(ws, task.id, { ...preconditions(task), action }, signal));
+      void command.submit(signal => client.changeTaskLifecycle(ws, task.id, { ...taskPreconditions(task), action }, signal));
     }
   }
 
@@ -162,7 +198,7 @@ export function CommittedTaskCard({ reference, handoff, suggestedTime, options, 
         </details>
         {actions}
         {editNotice && <p role={editNotice.error ? "alert" : "status"}>{editNotice.text}</p>}
-        <ReplacementEditor key={task.currentVersionId} {...props} task={task} version={version} options={options} nextTime={handoff?.localTime ?? suggestedTime}
+        <ReplacementEditor key={task.currentVersionId} {...props} task={task} version={version} options={options} optionsCurrent={optionsCurrent} nextTime={handoff?.localTime ?? suggestedTime}
           current={checked.isCurrent} refreshed={refresh} consent={consent} notice={setEditNotice} />
         <TaskRunHistory {...props} taskId={task.id} />
       </div>

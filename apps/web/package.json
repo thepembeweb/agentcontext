@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "lint": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx/esm --test src/task-intent.test.ts",
+    "test": "node --import tsx/esm --test src/task-intent.test.ts src/task-review.test.ts",
     "test:e2e:mock": "cross-env AGENTCONTEXT_E2E_MODE=mock playwright test --config=playwright.config.ts --project=mock",
     "test:e2e:simulated": "cross-env AGENTCONTEXT_E2E_MODE=simulated playwright test --config=playwright.config.ts --project=simulated"
   },

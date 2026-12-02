@@ -5,12 +5,12 @@ import { CommittedTaskCard, type TaskReference } from "./task-card";
 import { useCurrentRead } from "./current-connector-read";
 import { clarifySchedule, taskIntent, type TaskConfiguration } from "./task-intent";
 import { TaskConfigurationDetails, TaskConfigurationForm, type TaskSeed } from "./task-configuration";
+import { reviewedTaskOperation, taskConfirmationRequest, type CreationRequest, type ReviewedOperation } from "./task-confirmation";
+import { matchesTaskReview, taskReviewChoice, type TaskReviewReceipt, type TaskReviewRequest } from "./task-review";
 
-type CreationRequest = Parameters<AgentContextApiClient["createTask"]>[1];
 type Receipt = Awaited<ReturnType<AgentContextApiClient["createTask"]>>;
-type Reviewed = { request: CreationRequest; receipt: Awaited<ReturnType<AgentContextApiClient["reviewTask"]>> };
-type Confirmation = Pick<CreationRequest, "operationId" | "generation">;
-type ReviewedOperation = Confirmation & { fingerprint: string };
+type Reviewed = { request: TaskReviewRequest; receipt: TaskReviewReceipt; operation: ReviewedOperation };
+type Confirmation = Pick<CreationRequest, "operationId" | "generation"> & { activate?: boolean };
 type Stored = { references: TaskReference[]; pending?: Confirmation | undefined;
   draft?: (TaskSeed & { generation: number; operation?: ReviewedOperation | undefined }) | undefined };
 type Proposal = { kind: "draft"; seed: TaskSeed; configuration?: TaskConfiguration | undefined; version: number } |
@@ -20,10 +20,13 @@ type Proposal = { kind: "draft"; seed: TaskSeed; configuration?: TaskConfigurati
 function generation(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
 function confirmation(value: unknown): value is Confirmation {
   return typeof value === "object" && value !== null && "operationId" in value && TriggerIdDto.safeParse(value.operationId).success &&
-    "generation" in value && generation(value.generation);
+    "generation" in value && generation(value.generation) && (!("activate" in value) || typeof value.activate === "boolean");
 }
 function reviewedOperation(value: unknown): value is ReviewedOperation {
-  return confirmation(value) && "fingerprint" in value && typeof value.fingerprint === "string" && /^[0-9a-f]{64}$/u.test(value.fingerprint);
+  return typeof value === "object" && value !== null && "seed" in value &&
+    typeof value.seed === "string" && /^[a-f0-9-]{36}$/u.test(value.seed) &&
+    "generation" in value && generation(value.generation) &&
+    "fingerprint" in value && typeof value.fingerprint === "string" && /^[0-9a-f]{64}$/u.test(value.fingerprint);
 }
 function read(key: string): Stored {
   try {
@@ -140,28 +143,26 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
   }
 
   async function review(configuration: TaskConfiguration, generation: number) {
-    if (transaction.current || proposal?.kind !== "draft" || !options.isCurrent() || draftGeneration.current !== generation) return;
+    if (transaction.current || proposal?.kind !== "draft" || !options.isCurrent() || draftGeneration.current !== generation ||
+        configuration.trigger.agentProfileId !== profile) return;
+    const request = { generation, configuration };
+    const choice = taskReviewChoice(options.data, request);
+    if (!choice) return;
     const controller = new AbortController(); transaction.current = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
     setBusy(true); setMessage("");
     try {
-      const receipt = await client.reviewTask(ws, { generation, configuration }, signal);
+      const receipt = await client.reviewTask(ws, request, signal);
       if (signal.aborted) return;
-      if (receipt.executionInput.agentProfileId !== profile || receipt.composition.agentProfileVersionId !== configuration.trigger.agentProfileVersionId ||
-          receipt.executionInput.investigation.question !== configuration.trigger.investigation.question ||
-          receipt.executionInput.investigation.taskInstructions !== configuration.instructions) {
+      if (!matchesTaskReview(request, receipt, choice, ws)) {
         setMessage("Review returned a different configuration. Check the selected profile and review again.");
         return;
       }
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ generation, configuration })));
+      const operation = await reviewedTaskOperation(request, storageKey, storedRef.current.draft?.operation);
       if (signal.aborted) return;
-      const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-      const prior = storedRef.current.draft?.operation;
-      const operationId = prior?.fingerprint === fingerprint && prior.generation === generation ? prior.operationId : crypto.randomUUID();
-      const request = TaskCreateDto.parse({ generation, configuration, operationId, confirmed: true, activate: true });
-      setProposal({ kind: "reviewed", version: proposal.version, review: { request, receipt } });
+      setProposal({ kind: "reviewed", version: proposal.version, review: { request, receipt, operation } });
       save({ ...storedRef.current, draft: { name: configuration.name, question: configuration.trigger.investigation.question,
-        procedure: configuration.instructions, schedule: configuration.trigger.schedule, generation, operation: { operationId, generation, fingerprint } } });
+        procedure: configuration.instructions, schedule: configuration.trigger.schedule, generation, operation } });
       requestAnimationFrame(() => card.current?.focus());
     } catch (error) {
       if (!controller.signal.aborted) setMessage(error instanceof AgentContextApiError ? error.details.message : "Task review was interrupted. Try again.");
@@ -172,18 +173,27 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
 
   function complete(confirmed: Confirmation, receipt: Receipt) {
     if (receipt.task.generation !== confirmed.generation || receipt.task.workspaceId !== ws) return false;
-    const reference = { ...confirmed, taskId: receipt.task.id };
+    const reference = { operationId: confirmed.operationId, generation: confirmed.generation, taskId: receipt.task.id };
     save({ references: [...storedRef.current.references.filter(item => item.operationId !== reference.operationId), reference].slice(-16) });
     setProposal(undefined); setMessage("");
     return true;
   }
 
-  async function confirm(reviewedRequest: CreationRequest, retry: boolean, activate = reviewedRequest.activate) {
-    if (transaction.current || (retry ? proposal?.kind !== "unknown" || reviewedRequest !== proposal.request :
-      proposal?.kind !== "reviewed" || reviewedRequest !== proposal.review.request || !options.isCurrent())) return;
-    const request = reviewedRequest.activate === activate ? reviewedRequest : { ...reviewedRequest, activate };
-    const { generation, operationId } = request;
-    const confirmation = { generation, operationId };
+  function confirm(activate: boolean) {
+    if (transaction.current || storedRef.current.pending || !reviewed || storedRef.current.draft?.operation !== reviewed.operation ||
+        !stillEligible || !options.isCurrent()) return;
+    void submitConfirmation(taskConfirmationRequest(reviewed.request, reviewed.operation, activate), false);
+  }
+
+  function retryConfirmation() {
+    if (transaction.current || proposal?.kind !== "unknown" || !proposal.request || optionsGeneration !== proposal.confirmation.generation ||
+        storedRef.current.pending?.operationId !== proposal.request.operationId) return;
+    void submitConfirmation(proposal.request, true);
+  }
+
+  async function submitConfirmation(request: CreationRequest, retry: boolean) {
+    const { generation, operationId, activate } = request;
+    const confirmation = { generation, operationId, activate };
     const controller = new AbortController(); transaction.current = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
     save({ ...storedRef.current, draft: undefined, pending: confirmation });
@@ -210,7 +220,7 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
   }
 
   async function recover(confirmation: Confirmation) {
-    if (transaction.current || proposal?.kind !== "unknown") return;
+    if (transaction.current || proposal?.kind !== "unknown" || storedRef.current.pending?.operationId !== confirmation.operationId) return;
     const controller = new AbortController(); transaction.current = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
     setBusy(true); setMessage("");
@@ -228,10 +238,7 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
   const currentDraft = proposal?.kind === "draft";
   const retiredDraft = currentDraft && optionsGeneration !== undefined && draftGeneration.current !== undefined && draftGeneration.current !== optionsGeneration;
   const reviewed = proposal?.kind === "reviewed" ? proposal.review : undefined;
-  const stillEligible = reviewed && options.data?.generation === reviewed.request.generation && options.data.choices.some(choice =>
-    choice.agentProfileId === profile && choice.agentProfileVersionId === reviewed.request.configuration.trigger.agentProfileVersionId &&
-    choice.selectionRevision === reviewed.request.configuration.trigger.selectionRevision &&
-    reviewed.request.configuration.trigger.consentIds.every(id => choice.consentIds.includes(id)));
+  const stillEligible = reviewed && matchesTaskReview(reviewed.request, reviewed.receipt, taskReviewChoice(options.data, reviewed.request), ws);
   const dismiss = () => {
     if (transaction.current) return;
     save({ ...storedRef.current, draft: undefined }); setProposal(undefined); setMessage("Proposal dismissed.");
@@ -264,8 +271,8 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
         <TaskConfigurationDetails {...reviewed.receipt} configuration={reviewed.request.configuration} mode={mode} agentName={agentName}
           question={reviewed.receipt.executionInput.investigation.question} procedure={reviewed.receipt.executionInput.investigation.taskInstructions} />
         <div className="actions">
-          <button type="button" onClick={event => { if (event.nativeEvent.isTrusted) void confirm(reviewed.request, false); }}>Confirm and activate</button>
-          <button type="button" className="secondary" onClick={event => { if (event.nativeEvent.isTrusted) void confirm(reviewed.request, false, false); }}>Save task as draft</button>
+          <button type="button" onClick={event => { if (event.nativeEvent.isTrusted) confirm(true); }}>Confirm and activate</button>
+          <button type="button" className="secondary" onClick={event => { if (event.nativeEvent.isTrusted) confirm(false); }}>Save task as draft</button>
         </div>
       </> : <p role="status">The reviewed profile or consent is unavailable. Edit and review the current configuration.</p>)}
       <div className="actions">
@@ -276,12 +283,13 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
     {proposal?.kind === "confirming" && <article className="card"><p role="status">Confirming task creation…</p></article>}
     {proposal?.kind === "unknown" && <article className="card stack" aria-label="Task confirmation recovery">
       <h3>Confirmation outcome unknown</h3>
+      {proposal.confirmation.activate !== undefined && <p>Submitted action {proposal.confirmation.activate ? "Confirm and activate" : "Save task as draft"}</p>}
       <p role="status">{optionsGeneration !== undefined && optionsGeneration !== proposal.confirmation.generation ?
         "This confirmation belongs to a retired demo scenario." : "Check the original confirmation to recover a committed receipt."}</p>
       <div className="actions">
         <button type="button" disabled={busy} onClick={() => { void recover(proposal.confirmation); }}>{busy ? "Checking…" : "Check confirmation"}</button>
         {proposal.request && options.data?.generation === proposal.confirmation.generation && <button type="button" className="secondary" disabled={busy}
-          onClick={event => { if (event.nativeEvent.isTrusted && proposal.request) void confirm(proposal.request, true); }}>Retry same confirmation</button>}
+          onClick={event => { if (event.nativeEvent.isTrusted) retryConfirmation(); }}>Retry same confirmation</button>}
         {optionsGeneration !== undefined && optionsGeneration !== proposal.confirmation.generation &&
           <button type="button" className="secondary" disabled={busy} onClick={() => {
             save({ ...storedRef.current, pending: undefined }); setProposal(undefined); setMessage("");
@@ -289,7 +297,7 @@ export function TaskConversation({ client, ws, profile, agentName, investigator,
       </div>
     </article>}
     {stored.references.map(reference => <CommittedTaskCard key={reference.operationId} client={client} ws={ws} mode={mode} agentName={agentName}
-      reference={reference} options={options.data} consent={consent} openRun={openRun} handoff={editTask?.taskId === reference.taskId ? editTask : undefined}
+      reference={reference} options={options.data} optionsCurrent={options.isCurrent} consent={consent} openRun={openRun} handoff={editTask?.taskId === reference.taskId ? editTask : undefined}
       suggestedTime={chooseTask?.localTime} closeHandoff={() => { setEditTask(undefined); setChooseTask(undefined); }} />)}
   </>;
 }
