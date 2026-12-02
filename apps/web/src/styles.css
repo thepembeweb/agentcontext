@@ -171,3 +171,5 @@ label.check input { flex: 0 0 auto; width: auto; }
 .policy-form .panel-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); margin: 0; }
 .policy-form label { min-width: 0; }
 .selected-scope { overflow-wrap: anywhere; }
+
+.originating-notifications { min-width: 0; overflow-wrap: anywhere; }

@@ -237,7 +237,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
             consent: () => setActive("AWS connectors") };
           if (taskLink?.kind === "task") return <TaskDetails key={taskScope + taskHash} {...props} link={taskLink} back={() => setActive("Tasks")} />;
           if (taskLink?.kind === "notification") return <NotificationDetails key={taskScope + taskHash} {...scope} link={taskLink} />;
-          if (taskLink?.kind === "conversation") return <PrivateNotificationConversation key={taskScope + taskHash} {...scope} link={taskLink} />;
+          if (taskLink?.kind === "conversation") return <PrivateNotificationConversation key={taskScope + taskHash} {...scope} link={taskLink} openOrigin={id => { setLaunch({ ws: taskWorkspace, id }); setActive("My Agents"); }} />;
           if (taskLink?.kind === "execution") return <TaskExecution key={taskScope + taskHash} {...scope} mode={runtimeMode} link={taskLink} />;
           if (active === "Tasks") return <TaskManagement key={taskScope} {...props} />;
           return <NotificationCentre key={taskScope + taskHash} {...scope} initialTask={taskLink?.task} />;

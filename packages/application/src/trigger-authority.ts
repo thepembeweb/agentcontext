@@ -29,6 +29,17 @@ export class TriggerAuthority {
     return () => this.d.generationCurrent() && proofs.every(p => p.decision.allowed && this.d.current(p, this.d.clock.now().getTime()));
   }
 
+  async interactionAccess(actor: RequestActor, ws: string, profileId: string) {
+    const access = await this.access(actor, ws, profileId);
+    if (!access()) throw triggerUnavailable();
+    const revision = this.d.repo.profileRevision?.(profileId);
+    const profile = await this.d.repo.findProfile(ws, profileId);
+    const version = profile?.currentVersionId && await this.d.repo.findProfileVersion(profileId, profile.currentVersionId);
+    const archetype = version && await this.d.repo.findArchetype(version.archetype);
+    if (profile?.status !== "active" || !archetype || archetype.graph.id !== "graph-investigator" || archetype.graph.version !== 2) throw triggerUnavailable();
+    return () => access() && revision === this.d.repo.profileRevision?.(profileId);
+  }
+
   async prepare(actor: RequestActor, ws: string, input: TriggerInput, version: number, requireCurrentProfile = false) {
     const access = await this.access(actor, ws, input.agentProfileId);
     if (!access()) throw triggerUnavailable();

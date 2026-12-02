@@ -31,10 +31,17 @@ export class InMemoryTaskNotifications implements TaskNotificationRepository {
     });
   }
   conversation(id: string) { return structuredClone(this.conversations.get(id)?.info ?? null); }
+  interaction(org: string, ws: string, owner: string, profile: string, generation: number) {
+    for (const { info } of this.conversations.values()) {
+      if (info.organisationId === org && info.workspaceId === ws && info.ownerId === owner &&
+          info.origin?.agentProfileId === profile && info.origin.generation === generation) return structuredClone(info);
+    }
+    return null;
+  }
   createConversation(conversation: NotificationConversation, event: AuditEvent, current: () => boolean) {
     const info = structuredClone(conversation);
     return this.audited(event, () => {
-      if (!current() || this.conversations.has(info.id) || this.conversations.size >= taskMonitoringLimits.conversations ||
+      if (!current() || (info.origin && this.interaction(info.organisationId, info.workspaceId, info.ownerId, info.origin.agentProfileId, info.origin.generation)) || this.conversations.has(info.id) || this.conversations.size >= taskMonitoringLimits.conversations ||
           [...this.conversations.values()].filter(row => row.info.organisationId === info.organisationId && row.info.ownerId === info.ownerId)
             .length >= taskLimits.perOwner) return false;
       this.conversations.set(info.id, { info, messages: new Map() });

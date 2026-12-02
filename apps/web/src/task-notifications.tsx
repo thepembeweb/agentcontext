@@ -168,23 +168,45 @@ export function NotificationDetails({ link, ...props }: TaskWorkspace & { link: 
   </section>;
 }
 
-export function PrivateNotificationConversation({ link, ...props }: TaskWorkspace & { link: Extract<TaskLink, { kind: "conversation" }> }) {
-  const { client, ws } = props;
-  const pages = usePagination();
-  const messages = useCurrentRead(["private-task-notifications", ws, link.id, pages.after ?? ""], true,
-    signal => client.listConversationNotifications(ws, link.id, { after: pages.after }, signal));
-  const unique = new Map(messages.data?.items.map(message => [message.notificationId, message]));
-  const agents = useTaskAgents(props);
+export function OriginatingNotifications({ client, ws, profile, agentName, canInvestigate }: TaskWorkspace & { profile: string; agentName: string; canInvestigate: boolean }) {
+  const destination = useCurrentRead(["interaction-destination", ws, profile], true, signal => client.getInteractionDestination(ws, profile, signal));
+  const id = destination.data?.id;
+  if (!id) return destination.isError ? <p role="status">Notification destination unavailable.</p> : null;
+  return <section className="stack originating-notifications" aria-label="Delivered messages in this chat">
+    <h3>Notifications in this chat</h3>
+    <a href={taskHref({ kind: "inbox", ws })}>Open notification centre</a>
+    <ConversationMessages key={id} client={client} ws={ws} id={id} agentName={agentName} />
+    {canInvestigate && <button className="secondary" onClick={() => document.getElementById("agent-interaction-question")?.focus()}>Ask a follow-up investigation question</button>}
+  </section>;
+}
+
+export function PrivateNotificationConversation({ link, openOrigin, ...props }: TaskWorkspace & {
+  link: Extract<TaskLink, { kind: "conversation" }>; openOrigin(profile: string): void
+}) {
   return <section className="stack">
-    <div><a href={taskHref({ kind: "inbox", ws })}>Back to Notifications</a></div>
+    <div><a href={taskHref({ kind: "inbox", ws: props.ws })}>Back to Notifications</a></div>
     <h2>Private notification conversation</h2>
     <p>This conversation shows delivered task messages addressed to you.</p>
+    <ConversationMessages {...props} id={link.id} openOrigin={openOrigin} />
+  </section>;
+}
+
+function ConversationMessages({ id, agentName, openOrigin, ...props }: TaskWorkspace & { id: string; agentName?: string; openOrigin?(profile: string): void }) {
+  const { client, ws } = props;
+  const pages = usePagination();
+  const messages = useCurrentRead(["private-task-notifications", ws, id, pages.after ?? ""], true,
+    signal => client.listConversationNotifications(ws, id, { after: pages.after }, signal));
+  const unique = new Map(messages.data?.items.map(message => [message.notificationId, message]));
+  const agents = useTaskAgents(props);
+  const origin = messages.data?.origin;
+  return <section className="stack">
+    {openOrigin && origin && <button type="button" onClick={() => openOrigin(origin.agentProfileId)}>Open originating My Agents conversation</button>}
     {!messages.data ? <NotificationState loading={messages.isPending} error={messages.error} subject="Private notification conversation" /> :
       unique.size === 0 ? <p role="status">No delivered messages on this page.</p> : [...unique.values()].map(message => {
         const { notification: n } = message;
         return <article className="card stack" key={message.notificationId}>
           <h3>{n.content}</h3>
-          <p>{agents.get(n.agentProfileId) ?? "Task agent"} · Delivered · {message.createdAt}</p>
+          <p>{agentName ?? agents.get(n.agentProfileId) ?? n.agentProfileId} · Delivered · {message.createdAt}</p>
           <p>Task {n.taskId} · Version {n.taskVersionId} · Run {n.taskRunId}</p>
           <a href={taskHref({ kind: "notification", ws, generation: n.generation, id: n.id })}>Inspect notification and delivery</a>
           <SourceLinks notification={n} />

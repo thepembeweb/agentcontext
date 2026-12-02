@@ -2,14 +2,14 @@ import { useState, type FormEvent } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { AgentTaskConfigurationDto, TriggerScheduleDto } from "@agentcontext/contracts";
 import { scheduleLabel, weekdays } from "./triggers";
-import { lambdaTaskQuestion, type ScheduleSuggestion, type TaskConfiguration } from "./task-intent";
+import { lambdaTaskQuestion, type MonitoringSuggestion, type ScheduleSuggestion, type TaskConfiguration } from "./task-intent";
 import { TaskMonitoringEditor, taskMetricLabels, taskPolicyLabels, taskScheduleKinds } from "./task-monitoring-editor";
 
 export type TaskOptions = Awaited<ReturnType<AgentContextApiClient["getTaskOptions"]>>;
 type Choice = TaskOptions["choices"][number];
 type Budgets = TaskConfiguration["requestedBudgets"];
 type Review = Awaited<ReturnType<AgentContextApiClient["reviewTask"]>>;
-export type TaskSeed = { procedure: string; schedule: ScheduleSuggestion | undefined; name?: string | undefined; question?: string | undefined };
+export type TaskSeed = { monitoring?: MonitoringSuggestion | undefined; procedure: string; schedule: ScheduleSuggestion | undefined; name?: string | undefined; question?: string | undefined };
 
 const budgetFields: [keyof Budgets, string][] = [
   ["maxSteps", "Steps"], ["maxToolInvocations", "Tool invocations"], ["maxDurationMs", "Duration (ms)"],
@@ -48,10 +48,10 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
   busy: boolean;
   review(configuration: TaskConfiguration, generation: number): void;
   consent(): void;
-  monitoringEditor?: { client: AgentContextApiClient; ws: string; current(): boolean } | undefined;
+  monitoringEditor?: { client: AgentContextApiClient; ws: string; current(): boolean; origin?: { agentProfileId: string; generation: number } | undefined } | undefined;
 }) {
   const choices = options?.choices.filter(choice => choice.agentProfileId === profile) ?? [];
-  const [scope, setScope] = useState<string | undefined>(original && choiceKey(original.trigger));
+  const [scope, setScope] = useState<string | undefined>(original ? choiceKey(original.trigger) : seed?.monitoring ? "" : undefined);
   const [procedure, setProcedure] = useState(original?.instructions ?? seed?.procedure ?? "");
   const [question, setQuestion] = useState(original?.trigger.investigation.question ?? seed?.question);
   const [name, setName] = useState(original?.name ?? seed?.name);
@@ -67,9 +67,12 @@ export function TaskConfigurationForm({ options, profile, original, seed, nextTi
   const choice = scope === undefined ? suggestedChoice(choices, procedure) : choices.find(row => choiceKey(row) === scope);
   const proposedName = name ?? (choice ? `${choice.resource.split(":").at(-1)} Lambda investigation` : "");
   const proposedQuestion = question ?? (choice ? lambdaTaskQuestion(procedure, choice.resource) : "");
-  const [editedCondition, setCondition] = useState<TaskConfiguration["condition"]>(original?.condition ?? { kind: "unconditional" });
-  const [editedPolicy, setPolicy] = useState<TaskConfiguration["notificationPolicy"]>(original?.notificationPolicy ?? { kind: "none" });
-  const [editedStop, setStop] = useState<TaskConfiguration["stopRule"]>(original?.stopRule ?? { kind: "schedule" });
+  const suggested = seed?.monitoring;
+  const [editedCondition, setCondition] = useState<TaskConfiguration["condition"]>(original?.condition ?? (suggested?.metric
+    ? { kind: "threshold", metric: suggested.metric, unit: suggested.metric === "lambda.errorRate" ? "ratio" : "ms",
+      operator: suggested.operator ?? "gt", value: suggested.value ?? NaN } : { kind: "unconditional" }));
+  const [editedPolicy, setPolicy] = useState<TaskConfiguration["notificationPolicy"]>(original?.notificationPolicy ?? (suggested ? { kind: suggested.policy, destination: { kind: "collection" } } : { kind: "none" }));
+  const [editedStop, setStop] = useState<TaskConfiguration["stopRule"]>(original?.stopRule ?? { kind: suggested?.stop ?? "schedule" });
   const [creatingDestination, setCreatingDestination] = useState(false);
   const [destinationChosen, setDestinationChosen] = useState(!!original && original.notificationPolicy.kind !== "none");
   const condition = monitoringEditor ? editedCondition : original?.condition ?? { kind: "unconditional" };

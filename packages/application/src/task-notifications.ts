@@ -1,5 +1,5 @@
 import { quietHoursEnd, taskMonitoringLimits, taskVersionId, type AgentTaskConfiguration, type ConversationNotificationMessage, type NotificationDelivery,
-  type NotificationIntent, type TaskNotification } from "@agentcontext/domain";
+  type NotificationIntent, type TaskInteractionOrigin, type TaskNotification } from "@agentcontext/domain";
 import type { NotificationProgress, TaskNotificationRepository, TriggerRepository } from "@agentcontext/ports";
 import type { TriggerVersion } from "@agentcontext/domain";
 import type { AuditInput, AuditService } from "./audit";
@@ -58,7 +58,9 @@ export class TaskNotifications {
     if (policy.kind === "none" || policy.destination.kind !== "conversation") return this.d.current;
     const { conversationId } = policy.destination;
     const scope = { organisationId: actor.organisationId, workspaceId: ws, recipientId: actor.principalId };
-    const current = () => this.d.current() && this.conversation(scope, conversationId);
+    const origin = this.d.repo.conversation(conversationId)?.origin;
+    const current = () => this.d.current() && this.conversation(scope, conversationId) &&
+      (!origin || (origin.generation === this.d.generation && origin.agentProfileId === config.trigger.agentProfileId));
     if (!current()) throw unavailable();
     return current;
   }
@@ -270,18 +272,41 @@ export class TaskNotifications {
     return this.visible(n, access);
   }
 
-  async createConversation(actor: RequestActor, ws: string, session: Current) {
-    const current = await this.access(actor, ws, session);
-    const scope = { organisationId: actor.organisationId, workspaceId: ws, recipientId: actor.principalId };
-    const data = { id: this.d.nextId(), organisationId: actor.organisationId, workspaceId: ws, ownerId: actor.principalId, createdAt: iso(this.d.now()) };
-    if (!await this.d.repo.createConversation(data, this.event(scope, "notification:conversation_create", data.id, actor.requestId), current)) throw conflict();
+  async interactionDestination(actor: RequestActor, ws: string, agentProfileId: string, session: Current) {
+    const access = await this.access(actor, ws, session);
+    const profile = await this.d.auth.interactionAccess(actor, ws, agentProfileId);
+    const find = () => this.d.repo.interaction(actor.organisationId, ws, actor.principalId, agentProfileId, this.d.generation);
+    const data = find();
+    const current = () => access() && profile() && data?.id === find()?.id;
+    if (!current()) throw unavailable();
     return { data, current };
+  }
+
+  async createConversation(actor: RequestActor, ws: string, session: Current, origin?: TaskInteractionOrigin) {
+    if (origin && origin.generation !== this.d.generation) throw conflict();
+    const access = await this.access(actor, ws, session);
+    const profile = origin && await this.d.auth.interactionAccess(actor, ws, origin.agentProfileId);
+    const current = () => access() && (!profile || profile());
+    const existing = origin && this.d.repo.interaction(actor.organisationId, ws, actor.principalId, origin.agentProfileId, origin.generation);
+    if (existing) return { data: existing, current: () => current() && !!this.d.repo.conversation(existing.id) };
+    const scope = { organisationId: actor.organisationId, workspaceId: ws, recipientId: actor.principalId };
+    const data = { id: this.d.nextId(), organisationId: actor.organisationId, workspaceId: ws, ownerId: actor.principalId, createdAt: iso(this.d.now()), ...(origin && { origin }) };
+    if (!await this.d.repo.createConversation(data, this.event(scope, "notification:conversation_create", data.id, actor.requestId), current)) {
+      // A competing selection may have committed the same unique origin while this operation awaited its transaction.
+      const committed = origin && await this.interactionDestination(actor, ws, origin.agentProfileId, session);
+      if (committed?.data) return { data: committed.data, current: committed.current };
+      throw conflict();
+    }
+    return { data, current: () => current() && !!this.d.repo.conversation(data.id) };
   }
 
   async conversationMessages(actor: RequestActor, ws: string, id: string, after: string | undefined, session: Current) {
     const access = await this.access(actor, ws, session);
     const scope = { organisationId: actor.organisationId, workspaceId: ws, recipientId: actor.principalId };
-    const current = () => access() && this.conversation(scope, id);
+    if (!this.conversation(scope, id)) throw unavailable();
+    const origin = this.d.repo.conversation(id)?.origin;
+    const profile = origin && await this.d.auth.interactionAccess(actor, ws, origin.agentProfileId);
+    const current = () => access() && this.conversation(scope, id) && (!profile || profile());
     if (!current()) throw unavailable();
     const intents = new Map(this.intents(scope).map(n => [n.id, n]));
     const allowed: { message: ConversationNotificationMessage; data: TaskNotification; current: Current }[] = [];
@@ -292,7 +317,7 @@ export class TaskNotifications {
       if (view?.current() && view.data.delivery.status === "delivered") allowed.push({ ...view, message });
     }
     const data = allowed.map(({ message, data: notification }) => ({ ...message, notification }));
-    return { data: pageOf(data, after), current: () => current() && allowed.every(v => v.current()) };
+    return { data: { ...pageOf(data, after), ...(origin && { origin }) }, current: () => current() && allowed.every(v => v.current()) };
   }
 
   async deleteConversation(actor: RequestActor, ws: string, id: string, session: Current) {

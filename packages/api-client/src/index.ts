@@ -238,8 +238,14 @@ export class AgentContextApiClient {
     return response.body.data;
   }
 
-  async createNotificationConversation(id: string, signal?: AbortSignal) {
-    const response = await this.client.createNotificationConversation({ params: { id }, body: {}, ...(signal && { fetchOptions: { signal } }) });
+  async getInteractionDestination(id: string, agentId: string, signal?: AbortSignal) {
+    const response = await this.client.getInteractionDestination({ params: { id, agentId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async createNotificationConversation(id: string, signal?: AbortSignal, origin?: z.infer<typeof apiContract.createNotificationConversation.body>["origin"]) {
+    const response = await this.client.createNotificationConversation({ params: { id }, body: { origin }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }

@@ -52,13 +52,14 @@ export const TaskNotificationDto = z.object({ id: TriggerIdDto, generation: z.nu
   taskRunId: TriggerIdDto, occurrenceId: TriggerIdDto, executionId: TriggerIdDto, destination: NotificationDestinationDto,
   evidence, verdict: z.literal("match"), content: z.string().min(1).max(taskMonitoringLimits.content), createdAt: instant,
   delivery: NotificationDeliveryDto, readAt: instant.nullable() }).strict();
+export const TaskInteractionOriginDto = z.object({ agentProfileId: TriggerIdDto, generation: z.number().int().positive().safe() }).strict();
 export const NotificationConversationDto = z.object({ id: TriggerIdDto, workspaceId: TriggerIdDto, organisationId: TriggerIdDto,
-  ownerId: TriggerIdDto, createdAt: instant }).strict();
+  ownerId: TriggerIdDto, createdAt: instant, origin: TaskInteractionOriginDto.optional() }).strict();
 export const ConversationNotificationMessageDto = z.object({ id: TriggerIdDto, kind: z.literal("task_notification"),
   conversationId: TriggerIdDto, notificationId: TriggerIdDto, createdAt: instant, notification: TaskNotificationDto }).strict();
 export const NotificationListQueryDto = z.object({ after: TriggerIdDto.optional(), taskId: TriggerIdDto.optional(),
   status: deliveryStatus.optional(), unread: z.enum(["true", "false"]).optional() }).strict();
 export const NotificationPageDto = z.object({ items: z.array(TaskNotificationDto).max(taskMonitoringLimits.page),
   next: TriggerIdDto.nullable(), unread: z.number().int().nonnegative() }).strict();
-export const ConversationNotificationPageDto = z.object({ items: z.array(ConversationNotificationMessageDto).max(taskMonitoringLimits.page),
+export const ConversationNotificationPageDto = z.object({ origin: TaskInteractionOriginDto.optional(), items: z.array(ConversationNotificationMessageDto).max(taskMonitoringLimits.page),
   next: TriggerIdDto.nullable() }).strict();

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AgentContextApiError, type AgentContextApiClient } from "@agentcontext/api-client";
 import { AgentTaskConfigurationDto, TaskCreateDto, TriggerIdDto, TriggerScheduleDto } from "@agentcontext/contracts";
+import { OriginatingNotifications } from "./task-notifications";
 import { CommittedTaskCard, type TaskReference } from "./task-card";
 import { useCurrentRead } from "./current-connector-read";
 import { clarifySchedule, taskIntent, type TaskConfiguration } from "./task-intent";
@@ -44,8 +45,10 @@ function read(key: string): Stored {
     const question = TaskCreateDto.shape.configuration.shape.trigger.shape.investigation.shape.question.safeParse("question" in draft ? draft.question : undefined);
     const configuration = AgentTaskConfigurationDto.safeParse("configuration" in draft ? draft.configuration : undefined);
     const operation = "operation" in draft && reviewedOperation(draft.operation) && draft.operation.generation === draft.generation ? draft.operation : undefined;
+    const intent = procedure.success ? taskIntent(procedure.data, true) : undefined;
+    const proposal = intent?.kind === "proposal" ? intent : undefined;
     return { references, pending, draft: { generation: draft.generation, procedure: procedure.success ? procedure.data : "",
-      schedule: schedule.success ? schedule.data : undefined, name: name.success ? name.data : undefined, question: question.success ? question.data : undefined,
+      monitoring: proposal?.monitoring, schedule: schedule.success ? schedule.data : proposal?.schedule, name: name.success ? name.data : undefined, question: question.success ? question.data : undefined,
       configuration: configuration.success ? configuration.data : undefined, operation } };
   } catch { return { references: [] }; }
 }
@@ -57,12 +60,11 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
   mode: "mock" | "simulated";
   consent(): void;
 } & ({
-  profile: string; agentName: string; investigator: boolean;
+  profile: string; agentName: string; investigator: boolean; canInvestigate: boolean;
   children(route: (message: string) => boolean): ReactNode;
   openRun(id: string): void;
 } | { management: { committed(reference: TaskReference): void } })) {
   const management = "management" in surface ? surface.management : undefined;
-  const managed = !!management;
   const chat = "children" in surface ? surface : undefined;
   const [stored, setStored] = useState(() => read(storageKey));
   const storedRef = useRef(stored);
@@ -106,11 +108,11 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
     const original = storedRef.current;
     const verdict = AgentTaskConfigurationDto.shape.instructions.safeParse(proposal.seed.procedure);
     const next = { ...original, draft: { ...proposal.seed, procedure: verdict.success ? verdict.data : "", generation: optionsGeneration,
-      configuration: managed ? proposal.configuration : undefined,
+      configuration: proposal.configuration,
       operation: original.draft?.generation === optionsGeneration ? original.draft.operation : undefined } };
     storedRef.current = next;
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Storage may be unavailable in this browser. */ }
-  }, [managed, optionsGeneration, proposal, storageKey]);
+  }, [optionsGeneration, proposal, storageKey]);
 
   function draft(seed: TaskSeed, version: number, configuration?: TaskConfiguration) {
     setProposal({ kind: "draft", seed, configuration, version });
@@ -145,7 +147,7 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
     setRestored(true);
     draftGeneration.current = optionsGeneration;
     const instructions = AgentTaskConfigurationDto.shape.instructions.safeParse(intent.procedure);
-    draft({ procedure: instructions.success ? instructions.data : "", schedule: intent.schedule }, 1);
+    draft({ procedure: instructions.success ? instructions.data : "", schedule: intent.schedule, monitoring: intent.monitoring }, 1);
     setMessage(instructions.success ? "" : "Describe the investigation procedure in plain text.");
     requestAnimationFrame(() => card.current?.focus());
     return true;
@@ -172,7 +174,7 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
       setProposal({ kind: "reviewed", version: proposal.version, review: { request, receipt, operation } });
       save({ ...storedRef.current, draft: { name: configuration.name, question: configuration.trigger.investigation.question,
         procedure: configuration.instructions, schedule: configuration.trigger.schedule, generation, operation,
-        configuration: management ? configuration : undefined } });
+        configuration } });
       requestAnimationFrame(() => card.current?.focus());
     } catch (error) {
       if (!controller.signal.aborted) setMessage(error instanceof AgentContextApiError ? error.details.message : "Task review was interrupted. Try again.");
@@ -290,7 +292,8 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
           <button className="secondary" onClick={consent}>Open AWS connectors</button></p>}
         {(!management || agents.has(profile)) && <TaskConfigurationForm key={proposal.version} profile={profile} seed={proposal.seed} original={proposal.configuration}
           options={options.data} busy={busy} consent={consent} review={(configuration, generation) => { void review(configuration, generation); }}
-          monitoringEditor={management ? { client, ws, current: options.isCurrent } : undefined} />}
+          monitoringEditor={{ client, ws, current: options.isCurrent,
+            origin: chat && optionsGeneration ? { agentProfileId: profile, generation: optionsGeneration } : undefined }} />}
       </>}
       {reviewed && (stillEligible ? <>
         <h4>{reviewed.request.configuration.name}</h4>
@@ -323,6 +326,7 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
           }}>Close retired confirmation</button>}
       </div>
     </article>}
+    {chat?.investigator && <OriginatingNotifications client={client} ws={ws} profile={profile} agentName={agentName} canInvestigate={chat.canInvestigate} />}
     {chat && stored.references.map(reference => <CommittedTaskCard key={reference.operationId} client={client} ws={ws} mode={mode} agentName={agentName}
       reference={reference} options={options.data} optionsCurrent={options.isCurrent} consent={consent} openRun={chat.openRun} handoff={editTask?.taskId === reference.taskId ? editTask : undefined}
       suggestedTime={chooseTask?.localTime} closeHandoff={() => { setEditTask(undefined); setChooseTask(undefined); }} />)}

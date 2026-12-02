@@ -10,6 +10,7 @@ export interface TaskNotificationRepository {
   get(id: string): NotificationProgress | null;
   commit(next: NotificationProgress, expected: number, event: AuditEvent, current: () => boolean): Promise<boolean>;
   conversation(id: string): NotificationConversation | null;
+  interaction(organisationId: string, workspaceId: string, ownerId: string, agentProfileId: string, generation: number): NotificationConversation | null;
   createConversation(conversation: NotificationConversation, event: AuditEvent, current: () => boolean): Promise<boolean>;
   deleteConversation(id: string, event: AuditEvent, current: () => boolean): Promise<boolean>;
   messages(id: string): ConversationNotificationMessage[];

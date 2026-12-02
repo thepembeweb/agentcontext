@@ -810,6 +810,25 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(await history()).toEqual([]);
     });
 
+    it("binds the interaction destination to the authenticated owner, eligible profile and current generation", async () => {
+      const { route, issuer, login, generation } = await configureWebhookScout();
+      const origin = { agentProfileId: "agent-lambda-investigator", generation };
+      const body = JSON.stringify({ origin });
+      expect(await check("getInteractionDestination", 200, route)).toEqual({ data: null });
+      await check("createNotificationConversation", 409, { ...route, body: JSON.stringify({ origin: { ...origin, generation: generation + 1 } }) });
+      await check("createNotificationConversation", 404, { ...route, body: JSON.stringify({ origin: { ...origin, agentProfileId: "missing" } }) });
+      const { data } = apiContract.createNotificationConversation.responses[201].parse(await check("createNotificationConversation", 201, { ...route, body }));
+      expect(data).toMatchObject({ origin, ownerId: "user-daniel" });
+      expect(await check("createNotificationConversation", 201, { ...route, body })).toEqual({ data });
+      expect(await check("getInteractionDestination", 200, route)).toEqual({ data });
+      expect(await check("getInteractionDestination", 200, issuer)).toEqual({ data: null });
+      await check("listConversationNotifications", 404, { ...issuer, conversationId: data.id });
+      await check("getInteractionDestination", 404, await login("taylor"));
+      await check("deleteNotificationConversation", 200, { ...route, conversationId: data.id });
+      expect(await check("getInteractionDestination", 200, route)).toEqual({ data: null });
+      await check("listConversationNotifications", 404, { ...route, conversationId: data.id });
+    });
+
     it("shares private notification routes, CSRF and destination deletion across transports", async () => {
       const actor = session(await checkResponse("login", 200, { body: JSON.stringify({ email: "daniel@example.test", password: demoPassword }) }));
       expect(await check("listTaskNotifications", 200, actor)).toEqual({ data: { items: [], next: null, unread: 0 } });
@@ -1020,7 +1039,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "getTaskOptions", "recoverTaskCreation", "listTasks", "reviewTask", "createTask", "getTask", "listTaskVersions", "versionTask", "changeTaskLifecycle", "runTaskNow", "listTaskRuns", "simulateTaskWebhook",
-        "listTaskNotifications", "getTaskNotification", "markTaskNotificationRead", "createNotificationConversation", "listConversationNotifications", "deleteNotificationConversation",
+        "listTaskNotifications", "getTaskNotification", "markTaskNotificationRead", "getInteractionDestination", "createNotificationConversation", "listConversationNotifications", "deleteNotificationConversation",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
         "listWorkspaces", "createWorkspace", "getWorkspace", "updateWorkspace", "archiveWorkspace",
