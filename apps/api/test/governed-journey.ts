@@ -3,11 +3,12 @@ import type { TraceEventDto } from "@agentcontext/contracts";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
+import { ExecutionLeaseDto } from "@agentcontext/contracts/execution";
 import { JiraTaskResultDto } from "@agentcontext/contracts/jira-write";
 import { IamPlatform,IamState,MongoExecutionOutbox } from "@agentcontext/adapters-mongodb";
 import { jiraCreate } from "@agentcontext/domain";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
-import { clock,timestamp } from "../../../packages/adapters-mongodb/test/fixtures";
+import { timestamp } from "../../../packages/adapters-mongodb/test/fixtures";
 import { verifyPopulatedQueueUpgrade } from "../../../packages/adapters-mongodb/test/queue-upgrade-check";
 import { fixture as gatewayFixture,owner,workspace } from "../src/graph-test-fixture";
 import { openDurableExecution } from "../src/durable-execution";
@@ -19,22 +20,29 @@ import { modelFixtureSchemas } from "@agentcontext/demo-runtime/model-gateway";
 import { credentials,email,login,password } from "./iam-conformance";
 
 import type { SqsExecutionQueue } from "@agentcontext/adapters-sqs";
-import { consumeOne,publishOne,ServiceSettings } from "../src/queue-services";
+import { consumeOne,publishOne,reconcileSuspensions,ServiceSettings,type WorkerDependencies } from "../src/queue-services";
 
-export async function governedJourney(scenario: string,queue?: SqsExecutionQueue) {
+type GovernedHost = Awaited<ReturnType<typeof openDurableExecution>>;
+export type SuspendedFixture = {
+  f: Awaited<ReturnType<typeof testDatabase>>; host: GovernedHost; review: GovernedHost; services: WorkerDependencies;
+  id: string; approvalId: string; suspendAnother(key: string): Promise<string>; setTime(ms: number): void; entries(): number; issues(): number;
+};
+export async function governedJourney(scenario: string,queue?: SqsExecutionQueue,inspect?: (s: SuspendedFixture) => Promise<void>) {
+  let now = Date.parse(timestamp);
+  const clock = { now: () => new Date(now) };
   const f = await testDatabase();
   let issued!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { issued = resolve; }), acknowledged = new Promise<void>(resolve => { release = resolve; });
-  const holdEffect = scenario === "logout-after-issue" || scenario === "cancel-after-issue";
+  const holdEffect = scenario === "logout-after-issue" || scenario === "cancel-after-issue" || scenario === "unknown-tool";
   const demo = await gatewayFixture({ jira: true,approvals: true,...(holdEffect && {
-    jiraFaults: { afterMutation: async effect => { issued(); await acknowledged; return effect; } } }) });
+    jiraFaults: { afterMutation: async effect => { issued(); await acknowledged; if (scenario === "unknown-tool") throw Error("Lost external acknowledgement"); return effect; },lookupUnavailable: () => scenario === "unknown-tool" } }) });
   const organisationId = owner.organisationId,workspaceId = workspace;
   const ids = { next: (p: string) => p+"-"+randomUUID() };
   const config = testSettings(f.database), catalog = demo.state.compositionRepository;
   const e = demo.record, snapshot = e.compositionSnapshot, connectorId = snapshot.tools[0]!.connectorId!;
   const projectId = "project-checkout", provider = demo.state.jira!;
   const modelConfiguration = { ...snapshot.modelConfiguration,modelId,providerId: "openai",providerConfigurationVersion: 1,maxOutputTokens: 128 };
-  const ceilings = { ...e.effectiveLimits,maxTotalTokens: 600000,maxCostUsdMicros: 1000000 };
+  const ceilings = { ...e.effectiveLimits,...(inspect && { maxDurationMs: 120000 }),maxTotalTokens: 600000,maxCostUsdMicros: 1000000 };
   const iam = await (async () => {
     try {
     await firstOwner(f.runtime,organisationId,email,"Operator",password,clock,{ next: p => p === "user" ? owner.principalId : ids.next(p) },new ScryptPasswordHasher());
@@ -81,6 +89,7 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
       await s.insert("connector_shares",{ ...scope,id: "synthetic-share",revision: 1,connectorId,status: "active" });
       const value = { id: "controlled-jira-policy",organisationId,workspaceId,name: "Review before issue",revision: 1,status: "active",expiresAt: null,
         subject: { kind: "members" },tool: { kind: "exact",...jiraCreate.tool },scope: { kind: "jira-project",projectKey: "CHECKOUT",connectorId,capability: jiraCreate.capability },
+        ...(inspect && { approval: { minimumRole: "owner",lifetimeMs: 90000 } }),
         agentProfileId: e.agentProfileId,effect: "approval-required",createdAt: timestamp,updatedAt: timestamp,createdBy: actor.principalId,updatedBy: actor.principalId };
       await s.insert("exec_policy_current",{ ...scope,epoch: 1,value });
       await s.insert("exec_policies",{ ...scope,epoch: 1,value });
@@ -91,8 +100,9 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
         const body = JSON.parse(String(init?.body));
         expect(body.model).toBe(modelId);
         requests++;
-        if (requests === 2) expect(body.input).toContainEqual(expect.objectContaining({ type: "function_call_output",call_id: "call_followup" }));
-        const output = requests === 1 ? [{ type: "function_call",name: body.tools[0].name,call_id: "call_followup",
+        const continued = body.input.some((item: { type?: string }) => item.type === "function_call_output");
+        if (continued) expect(body.input).toContainEqual(expect.objectContaining({ type: "function_call_output",call_id: "call_followup" }));
+        const output = !continued ? [{ type: "function_call",name: body.tools[0].name,call_id: "call_followup",
           arguments: JSON.stringify({ projectKey: "CHECKOUT",summary: "Investigate checkout latency",description: "Review the synthetic checkout investigation." }) }] :
           [{ type: "message",role: "assistant",status: "completed",content: [{ type: "output_text",text: '{"complete":true}' }] }];
         return Response.json({ object: "response",model: modelId,status: "completed",output,usage: { input_tokens: 40,output_tokens: 8,total_tokens: 48,
@@ -119,12 +129,28 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
       if (!services) return target.run(id,workerId,1000,new AbortController().signal);
       expect(await publishOne(services)).toBe(true);
       const results: string[] = [];
-      await consumeOne({ ...services,event: (name,fields) => { if (name === "worker_outcome" && fields?.classification) results.push(fields.classification); } },
+      const dispositions: string[] = [];
+      await consumeOne({ ...services,event: (name,fields) => { dispositions.push(name); if (name === "worker_outcome" && fields?.classification) results.push(fields.classification); } },
         new AbortController().signal);
+      expect(dispositions).toContain("acknowledged");
       expect(results).toEqual(["updated"]);
       return { status: results[0],execution: await target.store.findById(id) };
     }
     expect(await host.store.content(admitted.id,"input")).toEqual(input.jiraTask);
+    if (services && scenario === "registration-rollback") {
+      await f.db.command({ collMod: "exec_records",validator: { recovery: { $exists: false } } });
+      expect(await publishOne(services)).toBe(true);
+      const dispositions: string[] = [];
+      await consumeOne({ ...services,event(name) { dispositions.push(name); } },new AbortController().signal);
+      expect(dispositions).toContain("worker_failure");
+      expect(dispositions).not.toContain("acknowledged");
+      expect(await f.db.collection("exec_records").findOne({ executionId: id })).toMatchObject({ value: { status: "running",revision: 2 } });
+      expect(await f.db.collection("exec_records").countDocuments({ recovery: { $exists: true } })).toBe(0);
+      expect(await f.db.collection("exec_events").countDocuments({ executionId: id,"value.type": "waiting-human" })).toBe(0);
+      await expect.poll(async () => !!await services.queue.poll(),{ timeout: 6500 }).toBe(true);
+      expect(provider.createdIssues()).toHaveLength(0);
+      return;
+    }
     const waiting = await segment(host,"first");
     const activities = async () => ({
       events: (await host.store.observe(admitted.id,0)).page?.events.map(event => event.type),
@@ -136,6 +162,32 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
     const approval = await f.db.collection("exec_approvals").findOne({ executionId: admitted.id });
     expect(approval?.value.status).toBe("pending");
     expect(requests).toBe(1);
+    if (services && inspect) {
+      const review = await openDurableExecution(f.runtime,reviewerActor,e.simulationGeneration,deps);
+      await inspect({ f,host,review,services,id,approvalId: String(approval!.value.id),setTime(ms) { now = ms; },
+        async suspendAnother(key) {
+          const other = await host.admit({ ...input,idempotencyKey: key });
+          expect(await publishOne(services)).toBe(true);
+          await consumeOne(services,new AbortController().signal);
+          expect(await host.store.findById(other.id)).toMatchObject({ status: "waiting-human",revision: 3 });
+          return other.id;
+        },entries: () => requests,issues: () => provider.createdIssues().length });
+      return;
+    }
+    if (services && scenario === "denied") {
+      const review = await openDurableExecution(f.runtime,reviewerActor,e.simulationGeneration,deps);
+      await review.resolve(id,String(approval!.value.id),{ expectedRevision: 1,decision: "denied",reason: "insufficient-evidence" });
+      expect(await f.db.collection("exec_checkpoints").countDocuments({ executionId: id })).toBeGreaterThan(0);
+      expect(await f.db.collection("exec_approvals").findOne({ executionId: id })).toMatchObject({ value: { status: "denied" } });
+      expect(await publishOne(services)).toBe(false);
+      expect(await consumeOne(services,new AbortController().signal)).toBe(false);
+      expect(await host.store.findById(id)).toMatchObject({ status: "waiting-human",revision: 3 });
+      expect(await f.db.collection("exec_attempts").countDocuments({ executionId: id })).toBe(0);
+      await reconcileSuspensions(services,new AbortController().signal);
+      expect(await host.store.findById(id)).toMatchObject({ status: "failed",revision: 4,terminalOutcome: { code: "APPROVAL_DENIED" } });
+      expect(provider.createdIssues()).toHaveLength(0);
+      return;
+    }
     if (services && scenario === "cancel-suspended") {
       expect(await host.store.requestCancellation(id,3)).toMatchObject({ status: "updated",execution: { status: "cancelled" } });
       const initial = await f.db.collection("exec_outbox").findOne({ executionId: id });
@@ -160,7 +212,8 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
         else expect(await platform.removeGrant(workspaceId,grant.id,event,revision)).toBe("updated");
       });
       const restored = await openDurableExecution(f.runtime,actor,e.simulationGeneration,deps);
-      expect(await restored.store.recoverEligibility(admitted.id)).toBe("terminal");
+      if (services) await reconcileSuspensions(services,new AbortController().signal);
+      else expect(await restored.store.recoverEligibility(admitted.id)).toBe("terminal");
       expect((await restored.store.findById(admitted.id)).terminalOutcome).toMatchObject({ code: "AUTHORIZATION_REVOKED" });
       expect(await f.db.collection("exec_attempts").countDocuments({ executionId: admitted.id })).toBe(0);
       expect(provider.createdIssues()).toHaveLength(0);
@@ -199,13 +252,51 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
         await consumeOne({ ...services,event(name,fields) { outcomes.push(fields?.classification ?? name); } },new AbortController().signal);
         expect(outcomes).toEqual(expect.arrayContaining(["waiting-tool","acknowledged"]));
         expect(await worker.store.resume(id,suspended.execution.revision)).toMatchObject({ status: "invocation_unresolved" });
-        expect(await worker.store.reconcileDelivery(id,1,"inspect-tool")).toBe("waiting-tool");
+        const invocation = await f.db.collection("exec_invocations").findOne({ executionId: id });
+        await reconcileSuspensions(services,new AbortController().signal);
+        expect(await worker.store.findById(id)).toMatchObject({ status: "waiting-tool" });
+        now = (await f.db.collection("exec_records").findOne({ executionId: id }))!.deadlineMs;
+        await reconcileSuspensions(services,new AbortController().signal);
+        expect(await worker.store.findById(id)).toMatchObject({ status: "failed",terminalOutcome: { code: "EXECUTION_TIMEOUT" } });
+        expect(await f.db.collection("exec_invocations").findOne({ executionId: id })).toEqual(invocation);
         expect(await f.db.collection("exec_invocations").countDocuments({ executionId: id })).toBe(1);
         expect(await f.db.collection("exec_attempts").countDocuments({ executionId: id })).toBe(0);
         expect(await f.db.collection("exec_outbox").countDocuments({ executionId: id })).toBe(2);
         expect(provider.counters.entries).toBe(0);
         return;
       }
+    }
+    if (services && scenario === "unknown-tool") {
+      expect(await publishOne(services)).toBe(true);
+      const signal = new AbortController().signal,scope = { executionId: id };
+      const processing = consumeOne(services,signal);
+      try {
+        await Promise.race([entered,processing.then(() => { throw Error("Provider issue missing"); })]);
+        const running = (await f.db.collection("exec_records").findOne(scope))!;
+        expect((await worker.store.transition(ExecutionLeaseDto.parse(running.lease),running.value.revision,"waiting-tool",null)).status).toBe("updated");
+        expect((await f.db.collection("exec_attempts").findOne(scope))!.issuedAt).not.toBeNull();
+      } finally { release(); await processing; }
+      const dispositions: string[] = [];
+      await expect.poll(async () => {
+        await consumeOne({ ...services,event(name) { dispositions.push(name); } },signal);
+        return dispositions.includes("acknowledged");
+      },{ timeout: 6500 }).toBe(true);
+      await reconcileSuspensions(services,signal);
+      const suspended = (await f.db.collection("exec_records").findOne(scope))!;
+      expect(suspended.value.status).toBe("waiting-tool");
+      const original = (await f.db.collection("exec_attempts").findOne(scope))!;
+      const consumed = (await f.db.collection("exec_approvals").findOne(scope))!;
+      expect(consumed.value.status).toBe("consumed");
+      now = suspended.deadlineMs;
+      await reconcileSuspensions(services,signal);
+      expect(await worker.store.findById(id)).toMatchObject({ status: "failed",terminalOutcome: { code: "EXECUTION_TIMEOUT" } });
+      expect(await f.db.collection("exec_invocations").findOne(scope)).toMatchObject({ value: { status: "outcome-unknown" } });
+      expect(await f.db.collection("exec_attempts").findOne(scope)).toMatchObject({ issueDigest: original.issueDigest,issueBinding: original.issueBinding,
+        issuedAt: original.issuedAt,outcome: { effect: "unknown" } });
+      expect(await f.db.collection("exec_approvals").findOne(scope)).toEqual(consumed);
+      expect(await f.db.collection("exec_attempts").countDocuments(scope)).toBe(1);
+      expect(requests).toBe(1); expect(provider.counters.entries).toBe(1); expect(provider.createdIssues()).toHaveLength(1);
+      return;
     }
     if (services && scenario === "cancel-after-issue") {
       let ownershipEnded!: () => void;

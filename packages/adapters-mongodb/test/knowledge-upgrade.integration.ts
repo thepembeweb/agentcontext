@@ -29,7 +29,7 @@ it("installs knowledge 004 over populated 001–003 without changing their check
     expect(await snapshot()).toEqual(before);
     expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({
       version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" }),
-      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "c10991e446b8efb2771ce477d959b70f1d524afbca2731ba7fd47dcce95ad1d9" })]);
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

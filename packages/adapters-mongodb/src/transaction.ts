@@ -41,11 +41,11 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
       return {
         findOne: (filter: Filter<T>) => run(o => c.findOne(filter,{ ...o,signal: controller.signal })),
         list: (filter: Filter<T>, limit: number) => run(o => c.find(filter,{ ...o,signal: controller.signal }).sort({ id: 1 }).limit(limit).toArray()),
-        page: (filter: Filter<T>, sort: Record<string, 1 | -1>, limit: number) => {
+        page: (filter: Filter<T>, sort: Record<string, 1 | -1>, limit: number, indexName?: string) => {
           if (!Number.isSafeInteger(limit) || limit < 1 || limit > 257) fail("invalid_input");
-          return run(o => c.find(filter,{ ...o,signal: controller.signal }).sort(sort).limit(limit).toArray());
+          return run(o => c.find(filter,{ ...o,signal: controller.signal,...(indexName && { hint: indexName }) }).sort(sort).limit(limit).toArray());
         },
-        count: (filter: Filter<T>, limit: number) => run(o => c.countDocuments(filter,{ ...o,limit })),
+        count: (filter: Filter<T>, limit: number,indexName?: string) => run(o => c.countDocuments(filter,{ ...o,limit,...(indexName && { hint: indexName }) })),
         insertOne: (value: OptionalUnlessRequiredId<T>) => run(o => c.insertOne(value,o)),
         replaceOne: (filter: Filter<T>, value: WithoutId<T>) => run(o => c.replaceOne(filter,value,o)),
         updateOne: (filter: Filter<T>, update: UpdateFilter<T>) => run(o => c.updateOne(filter,update,o)),

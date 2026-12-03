@@ -6,6 +6,7 @@ import type { Clock } from "@agentcontext/ports";
 import { type MongoInfrastructure } from "./connection";
 import { classify, fail, safe } from "./errors";
 import { executionIndexes } from "./execution-schema";
+import { suspensionIndex } from "./suspension-recovery";
 import { outboxIndexes } from "./outbox-schema";
 import { decode, fingerprint, parse, revision, schemas, type CollectionName } from "./schema";
 
@@ -47,6 +48,7 @@ const iamIndexes = [
   index("iam_changes","authority_order",["organisationId","revision"]),
   index("iam_receipts","iam_operation",["organisationId","principalId","sessionId","operationId"])
 ];
+const queueIndexes = [...outboxIndexes,suspensionIndex];
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
   checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
@@ -55,8 +57,8 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
   checksum: fingerprint({ version: 3, codecVersion: 2, indexes: executionIndexes }) },
 { version: 4, id: "004-durable-knowledge-workspace", indexes: knowledgeIndexes,
   checksum: fingerprint({ version: 4, codecVersion: 2, indexes: knowledgeIndexes }) },
-{ version: 5, id: "005-sqs-execution-workers", indexes: outboxIndexes,
-  checksum: fingerprint({ version: 5, codecVersion: 1, indexes: outboxIndexes }) }];
+{ version: 5, id: "005-sqs-execution-workers", indexes: queueIndexes,
+  checksum: fingerprint({ version: 5, codecVersion: 2, indexes: queueIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -131,8 +133,15 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
       if (!before) fail("migration_failed");
       if (before.applied.length >= migration.version) continue;
       try {
-        const missing = await pendingIndexes(db,migration.indexes);
         if (!validated) { await validateRecords(db); validated = true; }
+        // MongoDB permits transactional index builds only on a collection created in that transaction.
+        // Prebuild this additive index on published execution data. A restart verifies its specification
+        // before the registry transaction can expose the new version to a service.
+        if (migration.indexes.includes(suspensionIndex) && (await pendingIndexes(db,[suspensionIndex])).length) {
+          await db.collection(suspensionIndex.collection).createIndex(Object.fromEntries(suspensionIndex.keys.map(k => [k,1])),
+            { name: suspensionIndex.name,unique: suspensionIndex.unique });
+        }
+        const missing = await pendingIndexes(db,migration.indexes);
         await runtime.transaction("schema-migration",async tx => {
           const current = await readRegistry(tx);
           if (!current) fail("migration_failed");

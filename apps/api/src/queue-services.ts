@@ -1,10 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { MongoExecutionOutbox, PersistenceError, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { MongoExecutionOutbox, MongoSuspensionRecovery, PersistenceError, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { QueueFailure } from "@agentcontext/adapters-sqs";
 import { ExecutionQueueMessageDto, LogicalDeliveryIdDto } from "@agentcontext/contracts/execution";
 import type { ExecutionNotificationQueue, NotificationDelivery } from "@agentcontext/ports/execution";
 import { z } from "zod";
-import { openDurableExecution, type DurableExecutionDependencies } from "./durable-execution";
+import { executionAuthority, openDurableExecution, type DurableExecutionDependencies, type RecoveryDependencies } from "./durable-execution";
 
 const integer = (lower: number,upper: number) => z.coerce.number().int().min(lower).max(upper);
 export const ServiceSettings = z.object({
@@ -12,6 +12,9 @@ export const ServiceSettings = z.object({
   visibilitySeconds: integer(2,43200).default(30),visibilityRenewMs: integer(100,60000).default(8000),
   publisherClaimMs: integer(200,300000).default(30000),publicationAttempts: integer(1,100).default(8),
   backoffMs: integer(100,60000).default(500),maxBackoffMs: integer(100,900000).default(30000),
+  suspensionCandidates: integer(1,64).default(8),suspensionConcurrency: integer(1,8).default(1),
+  suspensionIntervalMs: integer(100,900000).default(5000),suspensionClaimMs: integer(100,300000).default(30000),
+  suspensionPages: integer(1,8).default(1),
   shutdownMs: integer(100,120000).default(15000),recoveryBudget: integer(1,256).default(32)
 }).strict().refine(c => c.renewMs < c.leaseMs && c.visibilityRenewMs < c.visibilitySeconds*1000 && c.backoffMs <= c.maxBackoffMs);
 type Settings = z.output<typeof ServiceSettings>;
@@ -124,6 +127,39 @@ async function handleDelivery(d: WorkerDependencies,shutdown: AbortSignal,receip
   }
 }
 
+// One pass consumes a fixed candidate budget across all slots. The caller paces successive passes.
+export async function reconcileSuspensions(d: Pick<WorkerDependencies,"runtime"|"config"|"event"|"barrier"> & {execution: RecoveryDependencies},signal: AbortSignal) {
+  const { config,event,barrier } = d;
+  const recovery = new MongoSuspensionRecovery(d.runtime,d.execution.clock,d.execution.ids);
+  const authority = executionAuthority(d.execution,true);
+  const timing = { intervalMs: config.suspensionIntervalMs,retryMs: config.backoffMs,maxBackoffMs: config.maxBackoffMs,pages: config.suspensionPages };
+  let remaining = config.suspensionCandidates;
+  async function slot() {
+    while (!signal.aborted && remaining-- > 0) {
+      await barrier?.("before-suspension-select");
+      if (signal.aborted) return;
+      const claim = await recovery.claim(config.suspensionClaimMs);
+      if (!claim) return;
+      event("suspension_attempt");
+      await barrier?.("after-suspension-claim");
+      if (signal.aborted) return;
+      try {
+        const outcome = await recovery.reconcile(claim,timing,authority,barrier && (() => barrier("before-suspension-commit")));
+        event("suspension_"+outcome);
+        await barrier?.("after-suspension-commit");
+      } catch (error) {
+        event("suspension_failure",{ classification: error instanceof PersistenceError ? error.code : "unavailable" });
+      }
+    }
+  }
+  const slots = await Promise.allSettled(Array.from({ length: config.suspensionConcurrency },slot));
+  for (const result of slots) if (result.status === "rejected") {
+    event("suspension_selection_failure",{ classification: result.reason instanceof PersistenceError ? result.reason.code : "unavailable" });
+    throw result.reason;
+  }
+  return false;
+}
+
 export async function serve(slots: number,signal: AbortSignal,idleMs: number,step: () => Promise<boolean>,event: Event) {
   async function loop() {
     let failures = 0;
@@ -134,7 +170,7 @@ export async function serve(slots: number,signal: AbortSignal,idleMs: number,ste
         if (handled) continue;
       } catch (error) {
         if (signal.aborted) return;
-        event("service_error",{ classification: error instanceof QueueFailure ? error.kind : "unavailable" });
+        event("service_error",{ classification: error instanceof QueueFailure ? error.kind : error instanceof PersistenceError ? error.code : "unavailable" });
         if (error instanceof QueueFailure && error.kind === "configuration") throw error;
         failures = Math.min(failures+1,8);
       }

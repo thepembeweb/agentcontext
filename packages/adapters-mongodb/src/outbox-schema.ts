@@ -9,7 +9,7 @@ export const outboxSchema = QueueNotificationDto.unwrap().extend({
   status: z.enum(["pending","claimed","published","failed","obsolete"]),
   createdMs: n, dueMs: n, attempts: n, budgetStart: n, epoch: n, owner: key.nullable(), attemptedMs: n.nullable(),
   error: z.enum(["unknown_send","configuration","budget"]).nullable(),
-  providerId: key.nullable(), publishedMs: n.nullable(), repairOperation: key.nullable()
+  settledOwner: key.optional(),providerId: key.nullable(), publishedMs: n.nullable(), repairOperation: key.nullable()
 }).strict().refine(r => (r.status === "claimed") === (r.owner !== null) &&
   (r.status !== "published" || r.providerId !== null && r.publishedMs !== null) && r.budgetStart <= r.attempts);
 

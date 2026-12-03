@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MongoExecutionOutbox, MongoInfrastructure, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { MongoExecutionOutbox, MongoSuspensionRecovery, MongoInfrastructure, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { queueSettings, SqsExecutionQueue } from "@agentcontext/adapters-sqs";
 import { openDurableExecution, type DurableExecutionDependencies } from "./durable-execution";
-import { ServiceSettings,consumeOne,publishOne,serve } from "./queue-services";
+import { ServiceSettings,consumeOne,publishOne,reconcileSuspensions,serve } from "./queue-services";
 
 async function main() {
   const [role,executionId,generation,epoch,operation] = process.argv.slice(2);
@@ -16,6 +16,8 @@ async function main() {
   const config = ServiceSettings.parse({ concurrency: env.WORKER_CONCURRENCY,leaseMs: env.WORKER_LEASE_MS,renewMs: env.WORKER_RENEW_MS,
     visibilitySeconds: queue.config.visibilitySeconds,visibilityRenewMs: env.QUEUE_RENEW_MS,publisherClaimMs: env.PUBLISHER_CLAIM_MS,
     publicationAttempts: env.PUBLISHER_ATTEMPTS,backoffMs: env.QUEUE_BACKOFF_MS,maxBackoffMs: env.QUEUE_MAX_BACKOFF_MS,
+    suspensionCandidates: env.SUSPENSION_CANDIDATES,suspensionConcurrency: env.SUSPENSION_CONCURRENCY,
+    suspensionIntervalMs: env.SUSPENSION_INTERVAL_MS,suspensionPages: env.SUSPENSION_HISTORY_PAGES,suspensionClaimMs: env.SUSPENSION_CLAIM_MS,
     shutdownMs: env.WORKER_SHUTDOWN_MS,recoveryBudget: env.WORKER_RECOVERY_BUDGET });
   if (config.publisherClaimMs <= queue.config.timeoutMs) throw Error("Publisher claim must cover send timeout");
   const shutdown = new AbortController();
@@ -50,7 +52,8 @@ async function main() {
     event("queue_ready",health);
     const clock = { now: () => new Date() };
     const outbox = new MongoExecutionOutbox(runtime,clock);
-    if (role === "health") { event("outbox_health",await outbox.health()); return; }
+    if (role === "health") { event("outbox_health",await outbox.health());
+      event("suspension_health",await new MongoSuspensionRecovery(runtime,clock,{ next: () => randomUUID() }).health()); return; }
     const common = { outbox,queue,config,identity,random: Math.random,event };
     if (role === "publisher") {
       event("publisher_ready");
@@ -62,6 +65,7 @@ async function main() {
     const execution: DurableExecutionDependencies = await module.composeExecution(runtime);
     if (typeof execution?.model?.invoke !== "function" || typeof execution.clock?.now !== "function" ||
         typeof execution.ids?.next !== "function" || !execution.providerId || !execution.modelId || !execution.ceilings) throw Error("Invalid execution composition");
+    if (execution.jira && (!execution.jira.provider || typeof execution.jira.gateway?.forDurableExecution !== "function")) throw Error("Incomplete Jira installation");
     if (role === "reconcile") {
       if (!executionId || !operation || !Number.isSafeInteger(Number(generation)) || !Number.isSafeInteger(Number(epoch))) throw Error("Missing repair identity");
       const actor = await outbox.origin(executionId,Number(generation));
@@ -71,7 +75,11 @@ async function main() {
       return;
     }
     event("worker_ready",{ slots: config.concurrency });
-    await serve(config.concurrency,shutdown.signal,config.backoffMs,() => consumeOne({ ...common,runtime,execution },shutdown.signal),event);
+    const worker = { ...common,runtime,execution };
+    event("suspension_ready",{ slots: config.suspensionConcurrency,candidates: config.suspensionCandidates });
+    const loops = [serve(config.concurrency,shutdown.signal,config.backoffMs,() => consumeOne(worker,shutdown.signal),event),
+      serve(1,shutdown.signal,config.suspensionIntervalMs,() => reconcileSuspensions(worker,shutdown.signal),event)];
+    try { await Promise.all(loops); } finally { shutdown.abort(); await Promise.allSettled(loops); }
   } finally {
     shutdown.abort();
     queue.close();

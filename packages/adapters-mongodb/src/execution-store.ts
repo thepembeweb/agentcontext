@@ -7,10 +7,9 @@ import type { ExecutionMutationResult } from "@agentcontext/ports/execution";
 import type { ModelJson, WorkspaceRole } from "@agentcontext/domain";
 import type { ApprovalSuspension } from "@agentcontext/domain";
 import { NativeApprovalInterruptDto, ApprovalSuspensionDto } from "@agentcontext/contracts";
-import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
-import { canonicalJson, effectiveApprovalStatus, sha256 } from "@agentcontext/domain";
+import { recoverExecution, suspendedApproval } from "./execution-recovery";
 import type { MongoInfrastructure } from "./connection";
-import { fail, PersistenceError } from "./errors";
+import { fail } from "./errors";
 import { scanExecutionHistory, verifiedThrough } from "./execution-history";
 import { insertIntent, currentIntent } from "./outbox";
 import { closeRunningAttempts, invocation } from "./execution-tools";
@@ -212,49 +211,8 @@ export class MongoExecutionStore {
   /** Internal worker recovery. The outcome contains no historical protected data. */
   recoverEligibility(executionId: string) {
     return this.runtime.transaction("execution-recovery",async tx => {
-      const row = await this.row(tx,executionId), e = row.value, now = this.clock.now().getTime();
-      if (row.principalId !== this.actor.principalId || row.sessionId !== this.actor.sessionId) fail("not_found");
-      if (e.completedAt) return "terminal" as const;
-      if (row.lease && Date.parse(row.lease.expiresAt) > now) return "busy" as const;
-      let pinChanged = false;
-      let revoked: boolean;
-      let rejected: "APPROVAL_DENIED" | "APPROVAL_EXPIRED" | "APPROVAL_INVALIDATED" | undefined;
-      try {
-        // Current authority may still hold after a connector revision changes. Continuity then needs independent evidence.
-        const proof = await this.authority.check(tx,this.actor,row.value,"work");
-        revoked = now >= proof.validUntil;
-        pinChanged = (proof.dependencyPin ?? null) !== (row.dependencyPin ?? null);
-      }
-      catch (error) { if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error; revoked = true; }
-      const expired = row.deadlineMs !== null && now >= row.deadlineMs;
-      if (!revoked && !expired && !e.cancellationRequestedAt) {
-        const progress = await scanExecutionHistory(tx,row);
-        if (progress.outcome === "complete") {
-          if (pinChanged || now >= row.authorityUntil) return "unproven" as const;
-          if (e.status !== "waiting-human") return e.status === "waiting-tool" ? "waiting-tool" as const : "complete" as const;
-          const approval = row.suspension && await suspendedApproval(unit(tx,row,now),row.suspension);
-          if (!approval) return "unproven" as const;
-          const status = effectiveApprovalStatus(approval,now,await policyEpoch(tx,executionScope(e)));
-          if (status === "pending" || status === "approved") return "waiting-human" as const;
-          rejected = status === "denied" ? "APPROVAL_DENIED" : status === "expired" ? "APPROVAL_EXPIRED" : "APPROVAL_INVALIDATED";
-        } else {
-          if (progress.outcome !== "interrupted") return progress.outcome;
-          revoked = true;
-        }
-      }
-      const u = unit(tx,row,now), ts = new Date(now).toISOString();
-      const failure = rejected ?? (revoked ? "AUTHORIZATION_REVOKED" : "EXECUTION_TIMEOUT");
-      row.value = parse(ExecutionRecordDto,e.cancellationRequestedAt ? transitionExecutionRecord(e,"cancelled",ts,{ status: "cancelled" }) :
-        transitionExecutionRecord(e,"failed",ts,{ status: "failed",code: failure,message: rejected ? "The approval no longer permits this operation." : revoked ? "Execution authority was lost." : "Execution deadline elapsed." }));
-      await closeRunningAttempts(u);
-      await appendAudit(tx,{ id: "execution-recovery-"+fingerprint([u.scope,e.revision]),organisationId: row.organisationId,workspaceId: row.workspaceId,
-        actorId: row.principalId,requestId: e.correlationId,timestamp: ts,resourceType: "execution",resourceId: row.executionId,action: "execution:recover",
-        outcome: "success",metadata: { correlationId: e.correlationId,executionStatus: row.value.status } });
-      row.lease = null; row.claimed = false; row.suspension = null;
-      await u.activity(row.value.status);
-      await u.trace({ kind: "execution",state: row.value.status,revision: row.value.revision,workerAttempt: e.workerAttempts });
-      if (!(await tx.collection("exec_records").replaceOne({ ...u.scope,epoch: row.epoch,"value.revision": e.revision },decode("exec_records",row))).modifiedCount) fail("conflict");
-      return "terminal" as const;
+      const row = await this.row(tx,executionId);
+      return recoverExecution(tx,row,this.clock.now().getTime(),this.authority,this.actor);
     });
   }
   observe(executionId: string, after: number) {
@@ -375,7 +333,8 @@ export class MongoExecutionStore {
       if (!claim && !row.claimed) return { status: "stale_lease" };
       if ((status === "running" || isSuccessfulExecutionAdvance(status)) && row.deadlineMs !== null && row.deadlineMs <= now) return { status: "deadline_elapsed" };
       if (!claim && !(LegalExecutionTransitions[current.status] as readonly string[]).includes(status)) return { status: "invalid_transition" };
-      if (status === "waiting-human" && (!suspension || !await suspendedApproval(u,suspension))) return { status: "invalid_transition" };
+      const approval = status === "waiting-human" && suspension ? await suspendedApproval(u,suspension) : null;
+      if (status === "waiting-human" && !approval) return { status: "invalid_transition" };
       if (status === "succeeded" && row.hasInput && !await u.tx.collection("exec_content").findOne({ ...u.scope,kind: "result",epoch: row.epoch })) return { status: "result_unavailable" };
       if (status === "succeeded" && await u.tx.collection("exec_invocations").findOne({ ...u.scope,"value.status": { $in: ["pending","running","outcome-unknown"] } })) return { status: "invocation_unresolved" };
       const ts = new Date(now).toISOString();
@@ -387,6 +346,9 @@ export class MongoExecutionStore {
         row.deadlineMs ??= now + current.effectiveLimits.maxDurationMs;
         row.lease!.expiresAt = new Date(Math.min(expires,row.deadlineMs)).toISOString();
       } else { row.claimed = false; row.lease = null; row.suspension = status === "waiting-human" ? structuredClone(suspension!) : null; }
+      if (status === "waiting-human" || status === "waiting-tool") {
+        row.recovery = { dueMs: now,attempts: 0,failures: 0,claimId: null,expiryMs: approval ? Date.parse(approval.expiresAt) : null };
+      } else delete row.recovery;
       const state = claim && row.value.workerAttempts > 1 ? "recovered" : status;
       await u.activity(state);
       await u.trace({ kind: "execution",state,workerAttempt: row.value.workerAttempts,revision: row.value.revision,fence: row.epoch });
@@ -404,7 +366,7 @@ export class MongoExecutionStore {
       const pending = current.status === "running" && row.lease && now < Date.parse(row.lease.expiresAt);
       row.value = parse(ExecutionRecordDto,pending ? { ...current,revision: next(current.revision),cancellationRequestedAt: ts,updatedAt: ts } :
         transitionExecutionRecord(current,"cancelled",ts,{ status: "cancelled" }));
-      if (!pending) { await closeRunningAttempts(u); row.lease = null; row.claimed = false; row.suspension = null; }
+      if (!pending) { await closeRunningAttempts(u); row.lease = null; row.claimed = false; row.suspension = null; delete row.recovery; }
       await u.activity(pending ? "cancellation-requested" : "cancelled");
       await appendAudit(u.tx,{ id: "execution-cancel-"+fingerprint(u.scope),organisationId: row.organisationId,workspaceId: row.workspaceId,
         actorId: this.actor.principalId,requestId: current.correlationId,timestamp: ts,resourceId: executionId,resourceType: "execution",action: "execution:cancel",
@@ -452,6 +414,7 @@ export class MongoExecutionStore {
             Date.parse(approval.expiresAt) <= this.clock.now().getTime()) return { status: "invalid_transition" };
       }
       r.value = parse(ExecutionRecordDto,transitionExecutionRecord(e,"queued",new Date(u.now).toISOString()));
+      delete r.recovery;
       r.plannedResumes = next(r.plannedResumes);
       await insertIntent(u,"resume");
       await u.activity("resume-queued");
@@ -462,22 +425,3 @@ export class MongoExecutionStore {
   }
 }
 function validDuration(ms: number) { return Number.isSafeInteger(ms) && ms > 0 && ms <= maxExecutionLeaseMs; }
-
-async function suspendedApproval(u: ExecutionUnit, ref: ApprovalSuspension) {
-  const [head] = await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": "" },{ "value.sequence": -1 },1);
-  if (!head) return null;
-  const cp = decode("exec_checkpoints",head).value;
-  if (cp.id !== ref.checkpointId) return null;
-  const writes = await u.tx.collection("exec_pending").page({ ...u.scope,checkpointId: cp.id,"write.channel": "__interrupt__" },{ "write.index": 1 },2);
-  const native = writes.length === 1 && NativeApprovalInterruptDto.safeParse(decode("exec_pending",writes[0]).write.value);
-  if (!native || !native.success || fingerprint(native.data.value) !== fingerprint(ref)) return null;
-  const approval = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.id": ref.approvalId,"value.binding.invocationId": ref.invocationId });
-  const invocation = await u.tx.collection("exec_invocations").findOne({ ...u.scope,"value.invocationId": ref.invocationId,"value.checkpointId": cp.id });
-  if (!invocation || !approval) return null;
-  const r = decode("exec_invocations",invocation).value, envelope = parse(NativeGraphEnvelopeDto,cp.state);
-  const state = parse(RuntimeGraphStateDto,envelope.checkpoint.channel_values.data);
-  const call = state.outcome?.kind === "tool-calls" && state.outcome.calls[r.occurrence.ordinal];
-  return call && state.executionId === u.row.executionId && r.occurrence.occurrence === "turn-"+state.turn &&
-    fingerprint(call.tool) === fingerprint(r.tool) && await sha256(canonicalJson(call.arguments)) === r.argumentsHash ?
-    decode("exec_approvals",approval).value : null;
-}

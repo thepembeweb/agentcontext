@@ -14,6 +14,7 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   // Recreate the published 004 catalogue in this disposable database. All prior rows and indexes stay live.
   await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 5 } } });
   await db.collection("exec_outbox").drop();
+  await db.collection("exec_records").dropIndex("suspension_due");
   const previous = (await migrationStatus(db))!.applied;
   expect(previous.find(m => m.version === 3)?.checksum).toBe("7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67");
   expect(previous.at(-1)).toMatchObject({ version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" });
@@ -22,7 +23,7 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   await applyMigrations(runtime,clock);
   await verifyFoundation(db);
   expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",
-    checksum: "c10991e446b8efb2771ce477d959b70f1d524afbca2731ba7fd47dcce95ad1d9" })]);
+    checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" })]);
   expect(await db.collection("exec_outbox").countDocuments({})).toBe(0);
   expect(await history()).toEqual(before);
 }

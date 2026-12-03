@@ -1,4 +1,4 @@
-import { durableApprovals, jiraAuthority, jiraDisclosure, workerJira, type DurableJiraControls } from "./durable-jira";
+import { durableApprovals, jiraAuthority, matchesJiraInstallation, jiraDisclosure, workerJira, type DurableJiraControls, type JiraAuthorityControls } from "./durable-jira";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, PersistenceError, fingerprint, verifyFoundation,
   type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";
@@ -32,8 +32,16 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
   return { profile,snapshot: CompositionSnapshotDto.parse({ ...fields,schemaVersion: 1,organisationId: actor.organisationId,workspaceId,
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
-function executionAuthority(deps: DurableExecutionDependencies): ExecutionAuthority {
+export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> & { jira?: JiraAuthorityControls };
+export function executionAuthority(input: RecoveryDependencies,inspection = false): ExecutionAuthority {
+  const { providerId,modelId,clock,jira } = input;
+  const deps = { providerId,modelId,clock,ceilings: structuredClone(input.ceilings),jira: jira && { connectorId: jira.connectorId,projectKey: jira.projectKey,
+    provider: { id: jira.provider.id,kind: jira.provider.kind,guarantee: jira.provider.guarantee,capability: jira.provider.capability } } };
   return { async check(tx,actor,record,operation) {
+    const pinned = record.compositionSnapshot;
+    // A worker with a different installation cannot testify to loss of the original authority.
+    if (inspection && (pinned.modelConfiguration.providerId !== deps.providerId || pinned.modelConfiguration.modelId !== deps.modelId ||
+        pinned.graph.id === "graph-workflow" && (!deps.jira || !matchesJiraInstallation(pinned,deps.jira)))) throw new PersistenceError("unavailable");
     const { workspaceId } = actor, scope = { resource: { type: "agent" as const,id: record.agentProfileId,workspaceId } };
     const review = operation === "review" || operation === "policy";
     const requirements: ScopedRequirement[] = [];

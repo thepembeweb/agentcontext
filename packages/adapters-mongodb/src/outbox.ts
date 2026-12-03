@@ -1,4 +1,5 @@
 import { LogicalDeliveryIdDto, QueueNotificationDto } from "@agentcontext/contracts/execution";
+import { z } from "zod";
 import type { Clock } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import type { TransactionContext } from "./transaction";
@@ -24,10 +25,12 @@ export async function currentIntent(tx: TransactionContext, scope: Scope) {
 }
 
 export type PublicationClaim = Readonly<Pick<Intent,"executionId"|"simulationGeneration"|"logicalId"|"epoch"|"attempts"> & { owner: string }>;
-type Settlement = { status: "published"; providerId: string } | { status: "failed"|"pending"; error: "configuration"|"unknown_send"; delayMs: number };
+const settlement = z.union([z.object({ status: z.literal("published"),providerId: id }).strict(),
+  z.object({ status: z.enum(["failed","pending"]),error: z.enum(["configuration","unknown_send"]),delayMs: z.number().int().min(0).max(900000) }).strict()]);
+type Settlement = z.infer<typeof settlement>;
 
 export class MongoExecutionOutbox {
-  constructor(private readonly runtime: MongoInfrastructure, private readonly clock: Clock) {}
+  constructor(private readonly runtime: MongoInfrastructure, private readonly clock: Clock,private readonly afterSettlementWrite?: () => Promise<void>) {}
 
   claim(owner: string, ttlMs: number, budget: number) {
     parse(id,owner);
@@ -55,8 +58,9 @@ export class MongoExecutionOutbox {
   }
 
   settle(command: PublicationClaim, outcome: Settlement) {
-    const { logicalId,epoch,owner } = command;
-    const result = { ...outcome };
+    const logicalId = parse(LogicalDeliveryIdDto,command.logicalId),owner = parse(id,command.owner);
+    const epoch = parse(z.number().int().safe().positive(),command.epoch);
+    const result = parse(settlement,outcome);
     return this.runtime.transaction("outbox-settle",async tx => {
       const now = this.clock.now().getTime();
       const filter = { logicalId,epoch,owner,status: "claimed",dueMs: { $gt: now } };
@@ -64,14 +68,18 @@ export class MongoExecutionOutbox {
       if (!found) {
         if (result.status !== "published") return false;
         // A lost commit response can replay the identical settlement after ownership was cleared.
-        const committed = await tx.collection("exec_outbox").findOne({ logicalId,epoch,status: "published",providerId: result.providerId });
+        const committed = await tx.collection("exec_outbox").findOne({ logicalId,epoch,status: "published",settledOwner: owner,providerId: result.providerId });
         return committed !== null;
       }
       const previous = decode("exec_outbox",found);
       const row = decode("exec_outbox",result.status === "published" ?
-        { ...previous,status: result.status,owner: null,publishedMs: now,providerId: result.providerId,error: null } :
+        { ...previous,status: result.status,owner: null,settledOwner: owner,publishedMs: now,providerId: result.providerId,error: null } :
         { ...previous,status: result.status,owner: null,dueMs: now+result.delayMs,error: result.error });
-      return (await tx.collection("exec_outbox").replaceOne(filter,row)).matchedCount === 1;
+      if (!(await tx.collection("exec_outbox").replaceOne(filter,row)).matchedCount) return false;
+      await this.afterSettlementWrite?.();
+      const end = this.clock.now().getTime();
+      if (end < now || end >= previous.dueMs) fail("conflict");
+      return true;
     });
   }
 
