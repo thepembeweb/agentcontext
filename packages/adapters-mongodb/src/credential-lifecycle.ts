@@ -111,7 +111,7 @@ export class MongoCredentialLifecycle {
       const old = await state.one("connector_credential_operations",{ ...key,operationId: command.operationId });
       if (old) {
         requireMatch(old.proof === proof && fingerprint(old.command) === fingerprint(command) &&
-          fingerprint(old.original) === fingerprint(attribution(actor)));
+          old.original.workspaceId === actor.workspaceId);
         if (!["admitted","unknown","failed"].includes(old.state)) return { state: old.state, retry: false };
       }
       assertLive(this.clock.now().getTime(),command.expiresAt);
@@ -121,7 +121,7 @@ export class MongoCredentialLifecycle {
       if (!credential) assertLive(now,await this.permission.fence(tx,actor,binding,"bind"));
       if (!credential) await state.insert("connector_credentials",{ schemaVersion: 1,...key,binding,revision: 0,
         activeVersion: null,initialOperation: command.operationId,createdBy: actor.principalId,createdAt: now,revokedAt: null,cleanup: "none" });
-      if (old) await this.update(tx,old,{ attempts: old.attempts+1,state: "admitted",failure: null });
+      if (old) await this.update(tx,old,{ attempts: old.attempts+1,state: "admitted",failure: null,recoveredBy: attribution(actor) });
       else await state.insert("connector_credential_operations",{ schemaVersion: 1,...key,command,operationId: command.operationId,proof,
         original: attribution(actor),recoveredBy: null,ref,createdAt: now,attempts: 1,state: "admitted",failure: null,verifiedAt: null,
         authorityRevision: null,dependencyRevision: null,targets: null });
@@ -270,6 +270,29 @@ export class MongoCredentialLifecycle {
       await this.audit(tx,actor,key.credentialId,"delegation-revoked",id);
     });
   }
+  private async status(state: IamState,credential: Credential,policy: OrganisationConnectorPolicy) {
+      const selected = credential.activeVersion === null ? null : await state.one("connector_credential_versions",{
+        credentialId: credential.credentialId,"ref.versionId": credential.activeVersion });
+      const activated = selected && await this.operation(state,credential.binding,selected.operationId);
+      return credential.revokedAt !== null ? "revoked" : selected && activated?.targets ?
+        credentialStatus(asAuthority(credential.binding,credential.revision,selected.createdAt,selected.expiresAt,activated.targets),
+          policy,false,this.clock.now().getTime()) : "pending";
+  }
+  metrics(who: Attribution,input: CredentialBinding) {
+    return this.transaction(who,input,"recover",async ({ state,key,credential,policy }) => {
+      if (!credential) fail("not_found");
+      const rows = await state.bounded("connector_credential_operations",key,256);
+      const status = await this.status(state,credential,policy);
+      const pending = rows.filter(op => ["admitted","unknown","stored","verified"].includes(op.state) &&
+        credential.revokedAt === null && op.command.expectedRevision === credential.revision);
+      const storage = rows.filter(op => op.state === "admitted" || op.state === "unknown");
+      return { active: Number(status === "active"),expired: Number(status === "expired"),revoked: Number(status === "revoked"),
+        pendingStorage: storage.length,pendingVerification: pending.filter(op => op.state === "stored").length,
+        pendingRotations: pending.filter(op => op.command.expectedRevision > 0).length,
+        recoveryBacklog: storage.length,failedOperations: rows.filter(op => op.state === "failed").length,
+        oldestPendingAgeMs: pending.length ? Math.max(0,this.clock.now().getTime()-Math.min(...pending.map(op => op.createdAt))) : null };
+    });
+  }
   inspect(who: Attribution,input: CredentialBinding,id: string) {
     return this.transaction(who,input,"recover",async ({ state,binding,credential,policy }) => {
       const op = await this.operation(state,binding,id);
@@ -278,16 +301,33 @@ export class MongoCredentialLifecycle {
       const relationship = op.ref.versionId === credential.activeVersion ? "active" : op.state === "activated" ? "historical" :
         installed && (op.state === "orphan" || credential.revokedAt !== null || credential.revision !== op.command.expectedRevision) ? "confirmed-orphan" :
         ["unknown","failed"].includes(op.state) ? "unknown" : "pending";
-      const selected = credential.activeVersion === null ? null : await state.one("connector_credential_versions",{
-        credentialId: credential.credentialId,"ref.versionId": credential.activeVersion });
-      const activated = selected && await this.operation(state,binding,selected.operationId);
-      const status = credential.revokedAt !== null ? "revoked" : selected && activated?.targets ?
-        credentialStatus(asAuthority(binding,credential.revision,selected.createdAt,selected.expiresAt,activated.targets),
-          policy,false,this.clock.now().getTime()) : "pending";
+      const status = await this.status(state,credential,policy);
       return { credentialId: credential.credentialId,revision: credential.revision,provider: binding.provider,relationship,status,
         authentication: binding.authentication,active: status === "active",revokedAt: credential.revokedAt,
         cleanup: credential.cleanup,state: op.state,operationId: op.operationId,expiresAt: op.command.expiresAt,
         originalActor: op.original.principalId,recoveryActor: op.recoveredBy?.principalId ?? null,failure: op.failure };
+    });
+  }
+  async retireOrphan(who: Attribution,input: CredentialBinding,id: string,expectedRevision: number,retirement: SecretRetirement) {
+    const actor = actorOf(who),binding = parse(credentialBinding,input),operationId = parse(internalId,id);
+    const inspect = () => this.transaction(actor,binding,"recover",async ({ state,credential,key }) => {
+      const op = await this.operation(state,binding,operationId);
+      requireMatch(credential && credential.revision === expectedRevision && credential.activeVersion !== op.ref.versionId &&
+        credential.initialOperation !== operationId && op.state !== "activated" &&
+        (credential.revokedAt !== null || credential.revision !== op.command.expectedRevision) &&
+        await state.one("connector_credential_versions",{ ...key,operationId,"ref.versionId": op.ref.versionId }));
+      return op;
+    });
+    const op = await inspect();
+    if (op.state === "retired-orphan") return;
+    await retirement.retire(op.ref);
+    await this.transaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
+      const current = await this.operation(state,binding,operationId);
+      requireMatch(credential && credential.activeVersion !== op.ref.versionId && current.state !== "activated" &&
+        (credential.revokedAt !== null || credential.revision !== op.command.expectedRevision));
+      if (current.state === "retired-orphan") return;
+      await this.update(tx,current,{ state: "retired-orphan" });
+      await this.audit(tx,actor,key.credentialId,"orphan-retired",operationId);
     });
   }
   async cleanup(who: Attribution,input: CredentialBinding,expectedRevision: number,retirement: SecretRetirement) {

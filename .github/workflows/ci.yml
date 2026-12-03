@@ -97,7 +97,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:secrets:conformance
+      - run: pnpm test:integration:secrets:live plan
       - run: docker compose -p agentcontext-m611a -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:secrets:mongodb
       - run: pnpm test:secrets:integration
       - if: always()
         run: docker compose -p agentcontext-m611a -f compose.secrets.yml down

@@ -10,9 +10,10 @@ const common = z.object({ binding: credentialBinding, workspaceId: internalId,
 const op = common.extend({ operationId: internalId });
 const input = z.discriminatedUnion("action",[
   common.extend({ action: z.literal("submit"),command: storageCommand,material: materialSchema }),
-  op.extend({ action: z.literal("inspect") }),op.extend({ action: z.literal("reconcile") }),
+  common.extend({ action: z.literal("metrics") }),op.extend({ action: z.literal("inspect") }),op.extend({ action: z.literal("reconcile") }),
   op.extend({ action: z.literal("verify-synthetic") }),op.extend({ action: z.literal("activate") }),
   op.extend({ action: z.literal("revoke"),expectedRevision: z.number().int().nonnegative() }),
+  op.extend({ action: z.literal("retire-orphan"),expectedRevision: z.number().int().positive() }),
   op.extend({ action: z.literal("cleanup"),expectedRevision: z.number().int().positive() })
 ]);
 async function readCommand() {
@@ -48,6 +49,7 @@ async function run() {
     const actor = { organisationId: c.binding.organisationId,workspaceId: c.workspaceId,principalId: session.userId,sessionId: session.id };
     const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex"));
     switch (c.action) {
+      case "metrics": return await service.metrics(actor,c.binding);
       case "inspect": return await service.inspect(actor,c.binding,c.operationId);
       case "revoke": await service.revoke(actor,c.binding,c.expectedRevision,c.operationId); break;
       case "activate": await service.activate(actor,c.binding,c.operationId); break;
@@ -71,9 +73,13 @@ async function run() {
         } finally { reader.close(); }
         break;
       }
+      case "retire-orphan":
       case "cleanup": {
         const retirement = secretRetirement(config);
-        try { await service.cleanup(actor,c.binding,c.expectedRevision,retirement); } finally { retirement.close(); }
+        try {
+          if (c.action === "retire-orphan") await service.retireOrphan(actor,c.binding,c.operationId,c.expectedRevision,retirement);
+          else await service.cleanup(actor,c.binding,c.expectedRevision,retirement);
+        } finally { retirement.close(); }
         break;
       }
     }

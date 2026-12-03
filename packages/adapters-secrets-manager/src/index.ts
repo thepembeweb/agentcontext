@@ -30,7 +30,7 @@ async function safe<T>(write: boolean, work: () => Promise<T>): Promise<T> {
 }
 const operations = ["CreateSecret","PutSecretValue","GetSecretValue","DescribeSecret","ListSecretVersionIds",
   "UpdateSecretVersionStage","DeleteSecret"] as const;
-export type SecretDiagnostic = { operation: typeof operations[number]; outcome: "success" | "failure" };
+export type SecretDiagnostic = { operation: typeof operations[number]; outcome: "success" | "failure"; durationMs: number };
 type Observer = (event: SecretDiagnostic) => void;
 function scoped(configured: Settings, observe?: Observer) {
   const result = config.safeParse(configured);
@@ -46,6 +46,7 @@ function scoped(configured: Settings, observe?: Observer) {
     endpoint: c.mode === "live" ? "https://secretsmanager."+c.region+".amazonaws.com" : "http://127.0.0.1:51161",
     ...(c.mode === "local-test" && { credentials: { accessKeyId: "testing",secretAccessKey: "testing" } }) });
   if (observe) client.middlewareStack.add((next,context) => async args => {
+    const started = performance.now();
     const operation = operations.find(op => op+"Command" === context.commandName);
     let outcome: SecretDiagnostic["outcome"] = "failure";
     try {
@@ -54,7 +55,7 @@ function scoped(configured: Settings, observe?: Observer) {
       return response;
     } finally {
       if (operation) {
-        try { observe({ operation,outcome }); } catch { /* Diagnostics cannot change a provider result. */ }
+        try { observe({ operation,outcome,durationMs: Math.max(0,performance.now()-started) }); } catch { /* Diagnostics cannot change a provider result. */ }
       }
     }
   },{ step: "initialize",name: "safeOperationCount" });
@@ -145,8 +146,16 @@ export function secretRetirement(settings: Settings, observe?: Observer): Secret
   const { client,target,options,close } = scoped(settings,observe);
   return { close, async retire(input) {
     const { ref,name,verify,stage } = target(input);
-    await safe(true,async () => verify(await client.send(new UpdateSecretVersionStageCommand({
-      SecretId: name,VersionStage: stage,RemoveFromVersionId: ref.versionId }),options())));
+    await safe(true,async () => {
+      const metadata = await client.send(new DescribeSecretCommand({ SecretId: name }),options());
+      verify(metadata);
+      if (!metadata.ARN || metadata.DeletedDate) throw new SecretFailure("unsupported-state");
+      const holder = Object.entries(metadata.VersionIdsToStages ?? {}).find(([,stages]) => stages.includes(stage));
+      if (!holder) return;
+      if (holder[0] !== ref.versionId) throw new SecretFailure("conflict");
+      verify(await client.send(new UpdateSecretVersionStageCommand({ SecretId: metadata.ARN,
+        VersionStage: stage,RemoveFromVersionId: ref.versionId }),options()));
+    });
   }, async scheduleDeletion(input) {
     const { ref,name,verify } = target(input);
     await safe(true,async () => {

@@ -30,3 +30,14 @@ it("declares orchestration denial and limits each allow to the account, environm
     }
   }
 });
+
+it("grants optional KMS permissions only through regional Secrets Manager and the assigned tenant encryption context",() => {
+  for (const [role,actions] of [["AdministrationPolicy",["kms:GenerateDataKey","kms:Decrypt"]],["ActionPolicy",["kms:Decrypt"]]] as const) {
+    expect(template.Resources[role]!.Properties.PolicyDocument.Statement.at(-1)).toEqual({
+      "Fn::If": ["UseCustomerKey",{ Effect: "Allow",Action: actions,Resource: { Ref: "KmsKeyArn" },Condition: {
+        StringEquals: { "kms:ViaService": { "Fn::Sub": "secretsmanager.${AWS::Region}.${AWS::URLSuffix}" } },
+        StringLike: { "kms:EncryptionContext:SecretARN": { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:agentcontext/${Namespace}/${TenantHex}/*" } }
+      } },{ Ref: "AWS::NoValue" }]
+    });
+  }
+});

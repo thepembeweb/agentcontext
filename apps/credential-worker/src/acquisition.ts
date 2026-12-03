@@ -46,8 +46,11 @@ export class CredentialAcquisition {
     const before = await current();
     const value = await this.reader.readExact(before.reference,before.credential.authentication);
     const after = await current();
-    if (after.reference.versionId !== before.reference.versionId || after.sourceId !== before.sourceId ||
-      this.clock.now().getTime() >= after.validUntil) throw new SecretFailure("access-denied");
+    const until = Math.min(after.validUntil,after.credential.expiresAt ?? Infinity,
+      value.authentication === "temporary-session" ? value.expiresAt : Infinity);
+    if (after.reference.versionId !== before.reference.versionId || after.reference.credentialId !== before.reference.credentialId ||
+      after.sourceId !== before.sourceId || value.authentication !== after.credential.authentication ||
+      !(this.clock.now().getTime() < until)) throw new SecretFailure("access-denied");
     try { await this.provider.acquire(p.jobId,after.sourceId,value); }
     catch { throw new SecretFailure("unknown-outcome"); }
   }

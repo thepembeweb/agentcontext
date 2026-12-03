@@ -27,8 +27,28 @@ export interface ActionProvider {
 }
 export class ActionBoundary {
   constructor(private readonly authority: ActionAuthority, private readonly reader: SecretReader,
-    private readonly provider: ActionProvider, private readonly clock: Clock) {}
+    private readonly provider: ActionProvider, private readonly clock: Clock,
+    private readonly observe?: (outcome: "resolution-denied" | "resolution-permitted") => void) {}
+  private record(outcome: "resolution-denied" | "resolution-permitted") {
+    try { this.observe?.(outcome); } catch { /* Metrics do not control dispatch. */ }
+  }
   async execute(input: ActionIdentity): Promise<void> {
+    const material = await this.authorize(input).catch(error => {
+      this.record("resolution-denied");
+      throw error;
+    });
+    if (!(this.clock.now().getTime() < material.validUntil)) {
+      this.record("resolution-denied");
+      throw new SecretFailure("access-denied");
+    }
+    try {
+      const dispatched = this.provider.dispatch(material.identity,material.value);
+      this.record("resolution-permitted");
+      await dispatched;
+    }
+    catch { throw new SecretFailure("unknown-outcome"); }
+  }
+  private async authorize(input: ActionIdentity) {
     const parsed = actionIdentity.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
     const identity = parsed.data;
@@ -50,7 +70,7 @@ export class ActionBoundary {
       after.use.providerResourceId !== before.use.providerResourceId || after.use.capability !== before.use.capability ||
       after.use.region !== before.use.region || after.use.purpose !== before.use.purpose ||
       (material.authentication === "temporary-session" && this.clock.now().getTime() >= material.expiresAt)) throw new SecretFailure("access-denied");
-    try { await this.provider.dispatch(identity,material); }
-    catch { throw new SecretFailure("unknown-outcome"); }
+    return { identity,value: material,validUntil: Math.min(after.validUntil,after.credential.expiresAt ?? Infinity,
+      material.authentication === "temporary-session" ? material.expiresAt : Infinity) };
   }
 }

@@ -4,7 +4,7 @@ import { expect,it } from "vitest";
 import { validateRecords,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
 import { secretAdministration,secretInspection,secretResolution,secretRetirement,type SecretDiagnostic } from "@agentcontext/adapters-secrets-manager";
 import { SecretFailure, versionReference } from "@agentcontext/credential-management";
-import { aws,clock,openFixture,target,value } from "./fixture";
+import { aws,clock,crashMaterial,openFixture,target,value } from "./fixture";
 
 const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,targets: [target] }) };
 it("durable lifecycle preserves continuity, journals uncertain writes, fences competing rotation and excludes material",async () => {
@@ -69,18 +69,26 @@ it("durable lifecycle preserves continuity, journals uncertain writes, fences co
     console.log("Credential evidence",JSON.stringify({ ...counts,providerCalls }));
   } finally { writer.close(); inspector.close(); reader.close(); retirement.close(); await f.close(); }
 },30000);
-it("durable independent-process recovery preserves original attribution after session revocation",async () => {
+it.each(["before-storage","after-storage","before-install","after-commit"])("durable independent-process recovery at %s preserves attribution after session revocation",async cut => {
   const f = await openFixture(), inspector = secretInspection(aws),retirement = secretRetirement(aws);
-  const child = fork(new URL("./storage-child.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
+  const child = fork(new URL("./storage-child.ts",import.meta.url),[f.database,cut],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
   const exit = once(child,"exit");
   try {
-    expect(await Promise.race([once(child,"message").then(([m]) => m),exit.then(() => "premature-exit")])).toBe("stored-before-install");
+    expect(await Promise.race([once(child,"message").then(([m]) => m),exit.then(() => "premature-exit")])).toBe(cut);
     child.kill(); await exit;
-    expect(await f.db.collection("connector_credential_versions").countDocuments()).toBe(0);
+    expect(await f.db.collection("connector_credential_versions").countDocuments()).toBe(cut === "after-commit" ? 1 : 0);
     await f.db.collection("iam_sessions").updateOne({ id: f.actor.sessionId },{ $set: { revokedAt: clock.now().toISOString() } });
     await expect(f.service.reconcile(f.actor,f.binding,"crash",inspector)).rejects.toThrow();
-    expect(await f.service.reconcile(f.second,f.binding,"crash",inspector)).toBe("stored");
-    expect(await f.service.inspect(f.second,f.binding,"crash")).toMatchObject({ active: false,originalActor: "manager",recoveryActor: "replacement" });
+    const state = await f.service.reconcile(f.second,f.binding,"crash",inspector);
+    if (cut === "before-storage") {
+      expect(state).toBe("unknown");
+      const writer = secretAdministration(aws);
+      try {
+        await f.service.submit(f.second,f.binding,{ operationId: "crash",connectorId: f.binding.connectorId,expectedRevision: 0,expiresAt: null },
+          crashMaterial(f.database),writer,inspector);
+      } finally { writer.close(); }
+    } else expect(state).toBe("stored");
+    expect(await f.service.inspect(f.second,f.binding,"crash")).toMatchObject({ active: false,originalActor: "manager",recoveryActor: cut === "after-commit" ? "manager" : "replacement" });
     await expect(f.service.activate(f.second,f.binding,"crash")).rejects.toThrow();
     await f.service.revoke(f.second,f.binding,0,"revoke-pending"); await f.service.cleanup(f.second,f.binding,1,retirement);
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill(); inspector.close(); retirement.close(); await f.close(); }

@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { expect,it } from "vitest";
 import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { ActionBoundary, type CredentialBinding } from "@agentcontext/credential-management";
+import { IamState } from "@agentcontext/adapters-mongodb";
+import { CredentialAcquisition } from "../src/acquisition";
 import { aws,clock,openFixture,target,value } from "./fixture";
 
 it("durable independent personal credentials require exact delegation and an eligible owner at final issue",async () => {
@@ -45,6 +47,48 @@ it("durable independent personal credentials require exact delegation and an eli
     expect(dispatched).toBe(false);
     await service.cleanup(actor,binding,2,retirement);
   } finally { reader.close(); writer.close(); inspector.close(); retirement.close(); await f.close(); }
+},30000);
+
+it("durable acquisition checks the admitted source stage and fences a binding change during an exact read",async () => {
+  const f = await openFixture(), { actor,second,binding,service } = f;
+  const writer = secretAdministration(aws), inspector = secretInspection(aws), reader = secretResolution(aws), retirement = secretRetirement(aws);
+  const canary = value(), now = clock.now().toISOString();
+  try {
+    await f.db.collection("iam_workspaces").updateOne({ id: actor.workspaceId },{ $set: { type: "knowledge" } });
+    await f.runtime.transaction("seed-acquisition",async tx => {
+      const state = new IamState(tx,actor.organisationId);
+      const base = { organisationId: actor.organisationId,workspaceId: actor.workspaceId,schemaVersion: 1 as const,revision: 1 };
+      await state.insert("source_bindings",{ ...base,id: "source",value: { id: "source",workspaceId: actor.workspaceId,
+        name: "Source",type: "git",connectorId: binding.connectorId,configuration: { repository: "sample",branch: "main",directory: "",filePaths: [],extensions: [] },
+        syncStatus: "syncing",currentSnapshotIds: [],lastSyncedAt: null,lastSuccessfulSyncAt: null,createdBy: actor.principalId,createdAt: now,updatedAt: now } });
+      await state.insert("knowledge_jobs",{ ...base,id: "job",stageOperationId: "fetch",bindingVersion: 1,createdBy: actor.principalId,updatedBy: null,updatedAt: now,
+        value: { id: "job",sourceId: "source",workspaceId: actor.workspaceId,snapshotIds: [],status: "running",currentStage: "fetching",attempt: 1,
+          progress: 0,error: null,createdAt: now,startedAt: now,completedAt: null } });
+    });
+    await service.submit(actor,binding,{ operationId: "store",expectedRevision: 0,connectorId: binding.connectorId,expiresAt: null },canary,writer,inspector);
+    await service.verify(actor,binding,"store",reader,{ verify: async challenge => ({ challenge,targets: [target] }) });
+    await service.activate(actor,binding,"store");
+    const pin = { jobId: "job",stageOperationId: "fetch",bindingRevision: 1,credentialRevision: 1 };
+    let dispatches = 0;
+    const provider = { async acquire(job: string,source: string,material: unknown) {
+      expect([job,source]).toEqual(["job","source"]);
+      expect(JSON.stringify(material) === JSON.stringify(canary)).toBe(true);
+      dispatches++;
+    } };
+    const acquisition = new CredentialAcquisition(f.runtime,service,reader,clock,provider);
+    await expect(acquisition.execute(second,pin)).rejects.toThrow();
+    await expect(acquisition.execute(actor,{ ...pin,stageOperationId: "other-stage" })).rejects.toThrow();
+    await acquisition.execute(actor,pin);
+    const crossing = new CredentialAcquisition(f.runtime,service,{ async readExact(...params) {
+      const result = await reader.readExact(...params);
+      await f.db.collection("source_bindings").updateOne({ id: "source" },{ $inc: { revision: 1 } });
+      return result;
+    } },clock,provider);
+    await expect(crossing.execute(actor,pin)).rejects.toThrow();
+    expect(dispatches).toBe(1);
+    await service.revoke(actor,binding,1,"cleanup");
+    await service.cleanup(actor,binding,2,retirement);
+  } finally { writer.close(); reader.close(); inspector.close(); retirement.close(); await f.close(); }
 },30000);
 
 it("durable recovery classifies orphaned material after rollback and a revocation races pending storage",async () => {

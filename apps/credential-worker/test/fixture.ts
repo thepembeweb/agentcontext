@@ -58,3 +58,7 @@ export async function openFixture() {
 }
 export const openChild = (database: string) => MongoInfrastructure.open(testSettings(database));
 export const value = () => ({ authentication: "github-installation" as const,privateKey: "synthetic-canary-"+randomBytes(32).toString("hex") });
+
+// Deterministically reproduce the synthetic input in separate disposable test processes.
+export const crashMaterial = (database: string) => ({ authentication: "github-installation" as const,
+  privateKey: "synthetic-canary-"+createHash("sha256").update("synthetic-test-value/"+database).digest("hex") });

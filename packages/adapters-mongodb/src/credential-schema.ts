@@ -17,7 +17,7 @@ export const credentialSchemas = {
     createdAt: time, createdBy: internalId }).refine(r => r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId),
   connector_credential_operations: base.extend({ command: storageCommand, operationId: internalId, proof: digest,
     original: actor, recoveredBy: actor.nullable(), ref: reference, createdAt: time, attempts: time,
-    state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan"]),
+    state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan","retired-orphan"]),
     failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
     authorityRevision: time.nullable(), dependencyRevision: time.nullable()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)

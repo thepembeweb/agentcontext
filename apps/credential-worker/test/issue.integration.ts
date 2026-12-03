@@ -12,7 +12,8 @@ it("durable action requires the actual M6.4 attempt, tool, arguments, approval a
   const f = await openFixture(), { actor,binding,service } = f;
   const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
   try {
-    await service.submit(actor,binding,{ operationId: "store",connectorId: binding.connectorId,expectedRevision: 0,expiresAt: null },value(),writer,inspector);
+    const canary = value();
+    await service.submit(actor,binding,{ operationId: "store",connectorId: binding.connectorId,expectedRevision: 0,expiresAt: null },canary,writer,inspector);
     await service.verify(actor,binding,"store",reader,{ verify: async challenge => ({ challenge,targets: [target] }) });
     await service.activate(actor,binding,"store");
     const now = clock.now().getTime(), timestamp = clock.now().toISOString();
@@ -26,7 +27,7 @@ it("durable action requires the actual M6.4 attempt, tool, arguments, approval a
     await f.db.collection("exec_definitions").insertOne({ ...tenant,schemaVersion: 1,kind: "tool",value: { ...tool,createdBy: actor.principalId,
       createdAt: timestamp,name: "Synthetic read",description: "",status: "active",inputSchema: jiraCreate.inputSchema,
       outputSchema: jiraCreate.outputSchema,capabilities: ["external-read"],sideEffect: "read-only",timeoutMs: 1000,maxAttempts: 1 } });
-    expect(await store.create(execution)).toBe("created");
+    expect(await store.create(execution,"synthetic-start",{ question: "Read the selected repository" })).toBe("created");
     const lease = await store.acquireLease(execution.id,"worker",100);
     if (lease.status !== "acquired") throw Error("Missing lease");
     await store.transition(lease.lease,1,"running",null);
@@ -48,7 +49,10 @@ it("durable action requires the actual M6.4 attempt, tool, arguments, approval a
     if (claimed.status !== "admitted") throw Error("Missing attempt");
     const identity = { ...actor,receipt: claimed.receipt,credentialRevision: 1 };
     let dispatches = 0;
-    const provider = { async dispatch() { dispatches++; } };
+    const provider = { async dispatch(_identity: unknown,material: unknown) {
+      expect(JSON.stringify(material) === JSON.stringify(canary)).toBe(true);
+      dispatches++;
+    } };
     const authority = gateway.credentialAction(service,tool,"read",args);
     const changing = new ActionBoundary(authority,{ async readExact(...params) {
       const material = await reader.readExact(...params); approvalRequired = true; return material;
@@ -62,6 +66,11 @@ it("durable action requires the actual M6.4 attempt, tool, arguments, approval a
     expect(dispatches).toBe(1);
     expect(await f.db.collection("exec_invocations").countDocuments({ credentialPin: { $type: "string" } })).toBe(1);
     expect(await f.db.collection("exec_attempts").countDocuments({ issuedAt: { $ne: null } })).toBe(1);
+    for (const table of ["exec_records","exec_checkpoints","exec_invocations","exec_attempts","exec_traces","exec_content","exec_outbox","audit_events"]) {
+      const rows = await f.db.collection(table).find({}).toArray();
+      expect(rows.length,table).toBeGreaterThan(0);
+      expect(JSON.stringify(rows).includes(canary.privateKey),table).toBe(false);
+    }
     await service.revoke(actor,binding,1,"cleanup"); await service.cleanup(actor,binding,2,cleanup);
   } finally { writer.close(); reader.close(); inspector.close(); cleanup.close(); await f.close(); }
 },30000);
