@@ -5,9 +5,11 @@ import { openRepositories } from "../src";
 import { decode, type CollectionName } from "../src/schema";
 import { actor,clock,destination,group,original,tenant,timestamp,workspace } from "./fixtures";
 
-const uri = "mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true";
+const isolatedQueueSuite = process.env.AGENTCONTEXT_MONGO_TEST === "m65-local-replica";
+const uri = isolatedQueueSuite ? "mongodb://127.0.0.1:27165/?replicaSet=acrs&directConnection=true" :
+  "mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true";
 export function testSettings(database: string) {
-  if (process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica" || !/^ac_m61_test_[a-f0-9]{32}$/u.test(database) ||
+  if ((!isolatedQueueSuite && process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica") || !/^ac_m61_test_[a-f0-9]{32}$/u.test(database) ||
     (process.env.MONGODB_URI !== undefined && process.env.MONGODB_URI !== uri)) throw new Error("Unsafe integration target");
   return { uri,database,environment: "test" as const,appName: "ac-m61-integration",retries: 8 };
 }

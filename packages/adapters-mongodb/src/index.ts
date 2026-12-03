@@ -6,6 +6,7 @@ import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } 
 
 export { MongoInfrastructure, settings } from "./connection";
 export { PersistenceError } from "./errors";
+export { MongoExecutionOutbox } from "./outbox";
 export { applyMigrations, migrationStatus, verifyFoundation, verifyIndexes, validateRecords } from "./migrations";
 export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";

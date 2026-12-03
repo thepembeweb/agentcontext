@@ -1,0 +1,34 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { MongoInfrastructure,MongoExecutionOutbox } from "@agentcontext/adapters-mongodb";
+import { SqsExecutionQueue,queueSettings } from "@agentcontext/adapters-sqs";
+import { testSettings } from "../../../packages/adapters-mongodb/test/database";
+import { composeExecution } from "./queue-model";
+import { consumeOne,publishOne,ServiceSettings } from "../src/queue-services";
+
+const [database,configJson,role,cut,advance] = process.argv.slice(2);
+if (!database || !configJson || !["worker","publisher"].includes(role ?? "")) throw Error("Expected queue fixture arguments");
+const runtime = await MongoInfrastructure.open(testSettings(database));
+const config = queueSettings(JSON.parse(configJson));
+if (config.localEndpoint !== "http://127.0.0.1:9325") throw Error("Expected disposable emulator");
+const queue = new SqsExecutionQueue(config);
+const shutdown = new AbortController();
+async function barrier(point: string) {
+  if (point !== cut) return;
+  const resumed = once(process,"message");
+  process.send?.({ point });
+  await resumed;
+}
+const execution = composeExecution(runtime,Number(advance),barrier);
+const events: string[] = [];
+const report = (name: string,fields?: { classification?: string }) => {
+  events.push(name);
+  if (fields?.classification) events.push(name+"-"+fields.classification);
+  if (name === "lease_renewed" || name === "visibility_renewed") process.send?.({ event: name });
+};
+const deps = { config: ServiceSettings.parse({ leaseMs: 1000,renewMs: 250,visibilitySeconds: 2,visibilityRenewMs: 400,publisherClaimMs: 1000 }),
+  execution,runtime,queue,identity: role+"-"+randomUUID(),random: () => 0.5,event: report,barrier,outbox: new MongoExecutionOutbox(runtime,execution.clock) };
+try {
+  const handled = role === "publisher" ? await publishOne(deps) : await consumeOne(deps,shutdown.signal);
+  process.send?.({ handled,events });
+} finally { queue.close(); await runtime.close(); process.disconnect?.(); }

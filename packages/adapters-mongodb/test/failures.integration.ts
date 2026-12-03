@@ -8,7 +8,8 @@ import { actor,clock,review,tenant } from "./fixtures";
 
 it("rejects a reachable standalone and closes a failed startup",async () => {
   const settings = testSettings(databaseName());
-  await expect(MongoInfrastructure.open({ ...settings,uri: "mongodb://127.0.0.1:27162/?directConnection=true" }))
+  const port = process.env.AGENTCONTEXT_MONGO_TEST === "m65-local-replica" ? 27166 : 27162;
+  await expect(MongoInfrastructure.open({ ...settings,uri: "mongodb://127.0.0.1:"+port+"/?directConnection=true" }))
     .rejects.toMatchObject({ code: "unsupported_topology" });
 });
 
@@ -66,7 +67,7 @@ it("interrupts transactional DDL and restarts the failed migration from a fresh 
     expect(await migrationStatus(f.db)).toMatchObject({ outcome: "failed",applied: [] });
     expect(await f.db.listCollections({ name: "workspace_modes" }).hasNext()).toBe(false);
     await applyMigrations(f.runtime,clock);
-    expect(await migrationStatus(f.db)).toMatchObject({ outcome: "applied",applied: [{ version: 1 },{ version: 2 },{ version: 3 }] });
+    expect(await migrationStatus(f.db)).toMatchObject({ outcome: "applied",applied: [{ version: 1 },{ version: 2 },{ version: 3 },{ version: 4 }] });
   } finally {
     await admin.command({ configureFailPoint: "failCommand",mode: "off" });
     await other.close(); await f.close();

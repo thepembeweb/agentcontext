@@ -26,14 +26,14 @@ it("upgrades the published 001 registry with populated review, activation, recei
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
     expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" }),
-      expect.objectContaining({ version: 3,id: "003-durable-execution-state" })]);
+      expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),expect.objectContaining({ version: 4,id: "004-sqs-execution-workers" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
   } finally { await f.close(); }
 });
 
-it("applies only 003 to a populated published 002 registry and preserves both checksums",async () => {
+it("applies the pending execution and queue migrations to published 002 and preserves both checksums",async () => {
   const f = await testDatabase(false);
   try {
     const previous = indexes.filter(i => !i.collection.startsWith("exec_"));
@@ -51,7 +51,8 @@ it("applies only 003 to a populated published 002 registry and preserves both ch
       actions: ["agent:execute"],effect: "allow",expiresAt: null,createdAt: timestamp,createdBy: actor.principalId } });
     const grants = await f.db.collection("iam_grants").find({}).toArray();
     await applyMigrations(f.runtime,clock);
-    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({ version: 3,id: "003-durable-execution-state" })]);
+    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),
+      expect.objectContaining({ version: 4,id: "004-sqs-execution-workers" })]);
     expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

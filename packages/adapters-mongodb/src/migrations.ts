@@ -5,6 +5,7 @@ import type { Clock } from "@agentcontext/ports";
 import { type MongoInfrastructure } from "./connection";
 import { classify, fail, safe } from "./errors";
 import { executionIndexes } from "./execution-schema";
+import { outboxIndexes } from "./outbox-schema";
 import { decode, fingerprint, parse, revision, schemas, type CollectionName } from "./schema";
 
 const tenant = ["organisationId","workspaceId"];
@@ -50,7 +51,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
   checksum: fingerprint({ version: 2, codecVersion: 1, indexes: iamIndexes }) },
 { version: 3, id: "003-durable-execution-state", indexes: executionIndexes,
-  checksum: fingerprint({ version: 3, codecVersion: 2, indexes: executionIndexes }) }];
+  checksum: fingerprint({ version: 3, codecVersion: 2, indexes: executionIndexes }) },
+{ version: 4, id: "004-sqs-execution-workers", indexes: outboxIndexes,
+  checksum: fingerprint({ version: 4, codecVersion: 1, indexes: outboxIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {

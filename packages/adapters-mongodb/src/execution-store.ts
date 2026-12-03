@@ -12,6 +12,7 @@ import { canonicalJson, effectiveApprovalStatus, sha256 } from "@agentcontext/do
 import type { MongoInfrastructure } from "./connection";
 import { fail, PersistenceError } from "./errors";
 import { scanExecutionHistory, verifiedThrough } from "./execution-history";
+import { insertIntent, currentIntent } from "./outbox";
 import { closeRunningAttempts, invocation } from "./execution-tools";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, id, parse, type Attribution } from "./schema";
@@ -37,7 +38,7 @@ export class MongoExecutionStore {
   // execution to avoid self-contention. Independent hosts still compete on the database fences.
   private readonly pending = new Map<string,Promise<void>>();
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly generation: number,
-    readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator) {
+    readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator, private readonly workSignal?: AbortSignal) {
     this.#actor = Object.freeze(actorOf(actor));
     if (!Number.isSafeInteger(generation) || generation < 1) fail("invalid_input");
   }
@@ -70,6 +71,8 @@ export class MongoExecutionStore {
     fence = fence && captureFence(fence);
     const prior = this.pending.get(executionId) ?? Promise.resolve();
     const operation = prior.then(() => this.runtime.transaction("execution-"+purpose,async tx => {
+      const workerMutation = purpose === "work" || purpose === "tool";
+      if (workerMutation && this.workSignal?.aborted) fail("conflict");
       const row = await this.row(tx,executionId);
       const proof = await this.authorized(tx,row,purpose);
       const now = this.clock.now().getTime();
@@ -87,6 +90,7 @@ export class MongoExecutionStore {
         if (replaced.matchedCount !== 1) fail("conflict");
       }
       const end = this.clock.now().getTime();
+      if (workerMutation && this.workSignal?.aborted) fail("conflict");
       if (end < now || end >= proof.validUntil) fail("not_found");
       if (fence && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
@@ -130,6 +134,7 @@ export class MongoExecutionStore {
         deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
         logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0 };
       const u = unit(tx,row,this.clock.now().getTime());
+      await insertIntent(u,"admission");
       await u.activity("queued");
       await u.trace({ kind: "execution",state: "queued",revision: 1,workerAttempt: 0 });
       await tx.collection("exec_records").insertOne(decode("exec_records",row));
@@ -300,12 +305,15 @@ export class MongoExecutionStore {
       await u.trace({ kind: "result",stage: "staged",fence: fence.fencingToken });
     },fence);
   }
-  acquireLease(executionId: string, workerId: string, durationMs: number) {
+  acquireLease(executionId: string, workerId: string, durationMs: number, logicalId?: string, recoveryBudget?: number) {
+    if (recoveryBudget !== undefined && (!Number.isSafeInteger(recoveryBudget) || recoveryBudget < 1 || recoveryBudget > 256)) fail("invalid_input");
     const leaseId = this.ids.next("execution-lease");
-    return this.withExecution(executionId,"work",async ({ row,now,trace }) => {
+    return this.withExecution(executionId,"work",async ({ tx,scope,row,now,trace }) => {
+      if (logicalId !== undefined && (await currentIntent(tx,scope))?.logicalId !== logicalId) return { status: "obsolete" } as const;
       if (!validDuration(durationMs) || !["queued","running"].includes(row.value.status) || row.value.cancellationRequestedAt ||
           row.deadlineMs !== null && now >= row.deadlineMs) return { status: "unavailable" } as const;
       if (row.lease && now < Date.parse(row.lease.expiresAt)) return { status: "busy" } as const;
+      if (recoveryBudget !== undefined && row.value.workerAttempts-row.plannedResumes >= recoveryBudget) return { status: "recovery_exhausted" } as const;
       const epoch = nextFencingToken(row.epoch);
       if (epoch === null) return { status: "fence_exhausted" } as const;
       const ts = new Date(now).toISOString();
@@ -393,12 +401,40 @@ export class MongoExecutionStore {
       return { status: "updated",execution: row.value };
     });
   }
+  /** Operator CAS. Repeating an operation can never reopen a later publication epoch. */
+  async reconcileDelivery(executionId: string, expectedEpoch: number, operationId: string) {
+    parse(id,operationId);
+    if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) fail("invalid_input");
+    const eligibility = await this.recoverEligibility(executionId);
+    if (eligibility !== "complete") return eligibility;
+    return this.withExecution(executionId,"work",async u => {
+      const { row,scope,tx,now } = u;
+      if (row.value.completedAt || row.value.cancellationRequestedAt || !["queued","running"].includes(row.value.status) ||
+          row.lease && Date.parse(row.lease.expiresAt) > now || row.deadlineMs !== null && row.deadlineMs <= now) return "ineligible";
+      if (await tx.collection("exec_models").findOne({ ...scope,settlement: null }) ||
+          await tx.collection("exec_invocations").findOne({ ...scope,"value.status": { $in: ["running","outcome-unknown"] } })) return "unresolved";
+      const intent = await currentIntent(tx,scope);
+      if (!intent) {
+        if (expectedEpoch !== 0) return "stale";
+        await insertIntent(u,"recovery");
+        return "pending";
+      }
+      if (intent.repairOperation === operationId || intent.status === "pending") return intent.status;
+      if (intent.epoch !== expectedEpoch || intent.status === "claimed" && intent.dueMs > now) return "stale";
+      const repair = decode("exec_outbox",{ ...intent,status: "pending",owner: null,epoch: intent.epoch+1,dueMs: now,
+        budgetStart: intent.attempts,error: null,repairOperation: operationId });
+      if (!(await tx.collection("exec_outbox").replaceOne({ logicalId: intent.logicalId,epoch: expectedEpoch },repair)).matchedCount) fail("conflict");
+      return "pending";
+    });
+  }
   resume(executionId: string, expectedRevision: number): Promise<ExecutionMutationResult> {
     return this.withExecution(executionId,"work",async u => {
       const r = u.row, e = r.value;
       if (e.revision !== expectedRevision) return { status: "stale" };
       if (!["waiting-human","waiting-tool"].includes(e.status) || r.lease || e.cancellationRequestedAt) return { status: "invalid_transition" };
       if (r.deadlineMs === null || r.deadlineMs <= u.now) return { status: "deadline_elapsed" };
+      if (e.status === "waiting-tool" && await u.tx.collection("exec_invocations").findOne({ ...u.scope,
+        "value.status": { $in: ["pending","running","outcome-unknown"] } })) return { status: "invocation_unresolved" };
       if (e.status === "waiting-human") {
         const approval = r.suspension && await suspendedApproval(u,r.suspension);
         if (!approval || approval.status !== "approved" || approval.epoch !== await policyEpoch(u.tx,u.scope) ||
@@ -406,6 +442,7 @@ export class MongoExecutionStore {
       }
       r.value = parse(ExecutionRecordDto,transitionExecutionRecord(e,"queued",new Date(u.now).toISOString()));
       r.plannedResumes = next(r.plannedResumes);
+      await insertIntent(u,"resume");
       await u.activity("resume-queued");
       await u.trace({ kind: "execution",state: "queued",revision: r.value.revision,workerAttempt: e.workerAttempts });
       if (this.clock.now().getTime() >= r.deadlineMs) fail("conflict");

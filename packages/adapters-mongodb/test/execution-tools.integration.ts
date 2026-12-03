@@ -136,6 +136,7 @@ it.each(["before-issue","after-issue","review-denied"])("recovers the exact cons
     const controlled = ledger(b,second);
     expect(await approvals(b).consume(second,approval.id,receipt,() => { throw Error("Historical witness repeated"); })).toMatchObject({ kind: "historical" });
     ms += 101;
+    expect(await a.reconcileDelivery(e.id,0,"redrive-unresolved-tool")).toBe("unresolved");
     const third = await claim(a,"worker-c",5), recovery = ledger(a,third);
     await expect(controlled.markIssue(receipt,idempotencyKey,args)).rejects.toMatchObject({ code: "conflict" });
     const decision = await recovery.recover(invocationId);

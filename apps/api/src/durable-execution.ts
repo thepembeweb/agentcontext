@@ -12,7 +12,7 @@ import { fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
 import { captureActor } from "./permission-pin";
 
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
-type Dependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
+export type DurableExecutionDependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
   jira?: DurableJiraControls; providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   barrier?: (point: string) => Promise<void> };
 async function definition(tx: TransactionContext, actor: Attribution, kind: "archetype" | "skill" | "tool", ref: VersionedReference) {
@@ -32,7 +32,7 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
   return { profile,snapshot: CompositionSnapshotDto.parse({ ...fields,schemaVersion: 1,organisationId: actor.organisationId,workspaceId,
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
-function executionAuthority(deps: Dependencies): ExecutionAuthority {
+function executionAuthority(deps: DurableExecutionDependencies): ExecutionAuthority {
   return { async check(tx,actor,record,operation) {
     const { workspaceId } = actor, scope = { resource: { type: "agent" as const,id: record.agentProfileId,workspaceId } };
     const review = operation === "review" || operation === "policy";
@@ -79,11 +79,12 @@ function executionAuthority(deps: Dependencies): ExecutionAuthority {
 }
 
 // A controlled session-bound host. Only explicitly installed immutable fixtures can enter this graph.
-export async function openDurableExecution(runtime: MongoInfrastructure, attribution: Attribution, generation: number, dependencies: Dependencies) {
+export async function openDurableExecution(runtime: MongoInfrastructure, attribution: Attribution, generation: number, dependencies: DurableExecutionDependencies,
+  workSignal?: AbortSignal) {
   const actor = captureActor(attribution), deps = { ...dependencies,...(dependencies.jira && { jira: Object.freeze({ ...dependencies.jira }) }),ceilings: structuredClone(dependencies.ceilings),
     ...(dependencies.modelCallCeiling && { modelCallCeiling: Object.freeze({ ...dependencies.modelCallCeiling }) }) };
   await verifyFoundation(runtime.db);
-  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids);
+  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal);
   async function admit(raw: unknown) {
     const input = CreateExecutionInputDto.parse(raw);
     if (input.investigation || input.jiraTask && (!deps.jira || !input.idempotencyKey) || input.knowledgeQuestion || input.expectedPersonalSkill ||
@@ -110,15 +111,29 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
         (!input.expectedProfileVersionId || input.expectedProfileVersionId === result.existing.compositionSnapshot.agentProfileVersionId)) return result.existing;
     throw new PersistenceError("conflict");
   }
-  async function run(executionId: string, workerId: string, leaseMs: number, signal: AbortSignal) {
+  async function run(executionId: string, workerId: string, leaseMs: number, signal: AbortSignal,
+    delivery?: { logicalId: string; recoveryBudget: number; onClaim(fence: ExecutionFence): () => void; abandon(fence: ExecutionFence): Promise<boolean> }) {
+    const command = delivery && { ...delivery };
+    if (signal.aborted) return { status: "interrupted" } as const;
     const eligibility = await store.recoverEligibility(executionId);
     if (eligibility !== "complete") return { status: eligibility } as const;
-    const acquired = await store.acquireLease(executionId,workerId,leaseMs);
+    const acquired = await store.acquireLease(executionId,workerId,leaseMs,command?.logicalId,command?.recoveryBudget);
     if (acquired.status !== "acquired") return acquired;
     const lease = Object.freeze({ ...acquired.lease });
     const execution = await store.findById(executionId);
     const claimed = await store.transition(lease,execution.revision,"running",null);
     if (claimed.status !== "updated") return claimed;
+    const stop = command?.onClaim(lease);
+    try {
+      if (signal.aborted) return { status: "interrupted" } as const;
+      return await executeClaim(executionId,lease,claimed.execution,signal,!!command);
+    } finally {
+      stop?.();
+      if (command && signal.aborted) await command.abandon(lease);
+    }
+  }
+  async function executeClaim(executionId: string, lease: import("@agentcontext/domain/execution").ExecutionLease,
+    execution: ExecutionRecord,signal: AbortSignal,queued: boolean) {
     const graph = new MongoGraphState(store,lease,async () => { await deps.barrier?.("after-checkpoint"); });
     const context = await store.withExecution(executionId,"work",async ({ tx,row }) => {
       const snapshot = row.value.compositionSnapshot;
@@ -131,23 +146,25 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
         hasGraph: async ref => same(ref,snapshot.graph),hasSchema: async () => false,findModelCapabilities: async () => null,findPolicyScope: async () => null };
       return catalog;
     },lease);
-    const governed = claimed.execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
-      workerJira(store,claimed.execution,lease,context,deps.jira) : null;
+    const governed = execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
+      workerJira(store,execution,lease,context,deps.jira) : null;
     const handler = new LangGraphExecutionHandler({ catalog: context,model: deps.model,tools: governed?.tools ?? noTools,
       ...(governed && { approvals: governed.approvals }),
       ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: async point => { if (point !== "after-checkpoint") await deps.barrier?.(point); } }) });
-    const result = await handler.execute({ execution: claimed.execution,signal,lease,checkpoint: await graph.checkpoint(),
+    const result = await handler.execute({ execution,signal,lease,checkpoint: await graph.checkpoint(),
       persistence: graph,persistCheckpoint: input => graph.persistCheckpoint(input),budget: graph,toolLedger: governed?.ledger ?? noLedger,...(governed && { toolEffects: governed.effects }),
       graphAccess: () => scopedAccess(store,lease,signal) });
+    if (queued && signal.aborted) return { status: "interrupted" } as const;
     const current = await store.findById(executionId);
     if (current.cancellationRequestedAt && !current.completedAt) return store.transition(lease,current.revision,"cancelled",{ status: "cancelled" });
     if (result.status === "succeeded") {
       if (!governed) await store.stageResult(lease,result.summary ?? "");
-      return store.transition(lease,claimed.execution.revision,"succeeded",{ status: "succeeded",summary: "Protected execution result available." });
+      return store.transition(lease,execution.revision,"succeeded",{ status: "succeeded",summary: "Protected execution result available." });
     }
-    if (result.status === "waiting-human") return store.transition(lease,claimed.execution.revision,"waiting-human",null,result.suspension);
-    if (result.status === "cancelled") return store.transition(lease,claimed.execution.revision,"cancelled",{ status: "cancelled" });
-    return store.transition(lease,claimed.execution.revision,"failed",{ status: "failed",code: result.status === "failed" ? result.code ?? "HANDLER_FAILED" : "INVALID_GRAPH_STATE",
+    if (result.status === "waiting-human") return store.transition(lease,execution.revision,"waiting-human",null,result.suspension);
+    if (result.status === "waiting-tool") return store.transition(lease,execution.revision,"waiting-tool",null);
+    if (result.status === "cancelled") return store.transition(lease,execution.revision,"cancelled",{ status: "cancelled" });
+    return store.transition(lease,execution.revision,"failed",{ status: "failed",code: result.status === "failed" ? result.code ?? "HANDLER_FAILED" : "INVALID_GRAPH_STATE",
       message: "Execution could not continue." });
   }
   return { store,admit,run,policies: new MongoExecutionPolicies(store),
