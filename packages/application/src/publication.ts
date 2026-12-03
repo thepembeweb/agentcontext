@@ -173,7 +173,10 @@ export class PublicationService {
     const publication = (await this.deps.reader.listPublications(workspaceId, documentId))
       .find((item) => item.id === publicationId);
     if (!publication) throw new PlatformNotFoundError("Publication not found");
-    if (publication.indexingStatus !== "failed" || publication.status === "archived") {
+    if (this.deps.transactions.resumableIndexing && publication.status === "published" && publication.indexingStatus === "indexed" &&
+      document.searchableRevisionId === publication.revisionId) return publication;
+    const interrupted = this.deps.transactions.resumableIndexing && ["pending","indexing"].includes(publication.indexingStatus);
+    if ((!interrupted && publication.indexingStatus !== "failed") || publication.status !== "published") {
       throw new PlatformConflictError("Publication is not eligible for indexing retry");
     }
     const result = await this.deps.transactions.indexPublication(publication, document, proof, this.deps.clock);
@@ -251,8 +254,10 @@ export class PublicationService {
   private async commit(actor: RequestActor, document: KnowledgeDocument, previous: PublicationReview, updated: PublicationReview,
     nextDocument: KnowledgeDocument, action: AuditAction, proof: AuthorisationWriteProof,
     approval?: PublicationApproval, publication: Publication | null = null) {
+    const audit = this.event(actor, updated, action, approval);
+    if (action === "publication:approval:invalidate" && approval?.invalidatedAt) audit.timestamp = approval.invalidatedAt;
     const result = await this.deps.transactions.commitReview({ previousDocument: document, updatedDocument: nextDocument,
-      previousReview: previous, updatedReview: updated, publication, audit: this.event(actor, updated, action, approval), proof }, this.deps.clock);
+      previousReview: previous, updatedReview: updated, publication, audit, proof }, this.deps.clock);
     if (result !== "updated") throw new PlatformConflictError("Review, draft or access changed; reload");
   }
 

@@ -32,7 +32,9 @@ export class ResourceGrantService {
     sources: SourceDirectory;
     workspaces: WorkspaceDirectory;
     grants: ResourceGrantRepository;
-    transactions: PlatformTransactions;
+    transactions: Pick<PlatformTransactions,"addGrant" | "removeGrant">;
+    documentProvenance?: (actor: RequestActor,workspaceId: string,document: NonNullable<Awaited<ReturnType<KnowledgeDirectory["findDocument"]>>>) =>
+      Promise<{ accessible: boolean; accessRevision: number; validUntil: number | null }>;
     authorisation: AuthorisationService;
     clock: Clock;
     ids: IdGenerator;
@@ -46,6 +48,8 @@ export class ResourceGrantService {
   }
 
   async add(actor: RequestActor, workspaceId: string, input: CreateGrant): Promise<ResourceGrant> {
+    actor = structuredClone(actor);
+    input = structuredClone(input);
     await this.requireWorkspace(workspaceId);
     const revision = await this.deps.authorisation.require({ ...actor, workspaceId, action: "permission:manage" });
     await this.requireResource(workspaceId, input.resourceType, input.resourceId, actor);
@@ -85,6 +89,7 @@ export class ResourceGrantService {
 
   async evaluate(actor: RequestActor, workspaceId: string, userId: string, resourceType: ResourceType, resourceId: string,
     action: GrantablePermission): Promise<AuthorisationDecision & { validForMs?: number }> {
+    actor = structuredClone(actor);
     await this.requireWorkspace(workspaceId);
     const selfKnowledge = userId === actor.principalId &&
       (resourceType === "knowledge-collection" || resourceType === "knowledge-document" || resourceType === "quick-note" ||
@@ -96,6 +101,13 @@ export class ResourceGrantService {
     }
     if (!ResourcePermissionMap[resourceType]?.includes(action)) throw new PlatformInvalidInputError("Invalid resource action");
     const scope = await this.requireResource(workspaceId, resourceType, resourceId, actor);
+    const document = resourceType === "knowledge-document" && this.deps.documentProvenance
+      ? await this.deps.knowledge.findDocument(workspaceId,resourceId) : null;
+    const provenance = document?.refinerySource && await this.deps.documentProvenance?.({ ...actor,principalId: userId },workspaceId,document);
+    if (provenance && !provenance.accessible) {
+      if (selfKnowledge) throw new PlatformNotFoundError("Resource not found");
+      return { allowed: false,reasonCode: "ORIGINATING_SOURCE_UNAVAILABLE",policyVersion: "m1-v1" };
+    }
     if (selfKnowledge) {
       const readRequest = { ...actor, workspaceId, action: resourceType === "connector" ? "connector:read" as const : "knowledge:read" as const };
       const before = await this.deps.authorisation.evaluateWithValidity({ ...readRequest, ...scope });
@@ -111,6 +123,7 @@ export class ResourceGrantService {
       if (relatedDecisions.some((decision) => decision.revision !== after.revision)) throw new AuthorisationStateChangedError();
       if (relatedDecisions.some((decision) => !decision.decision.allowed)) throw new PlatformNotFoundError("Resource not found");
       if (before.revision !== result.revision || result.revision !== after.revision) throw new AuthorisationStateChangedError();
+      if (provenance && provenance.accessRevision !== after.revision) throw new AuthorisationStateChangedError();
       if (!after.decision.allowed) throw new PlatformNotFoundError("Resource not found");
       const now = this.deps.clock.now().getTime();
       if (!Number.isFinite(now) || now < before.evaluatedAt || now < result.evaluatedAt || now < after.evaluatedAt ||
@@ -121,7 +134,7 @@ export class ResourceGrantService {
           relatedDecisions.some((decision) => decision.validUntil !== null && decision.validUntil <= now)) {
         throw new PlatformNotFoundError("Resource not found");
       }
-      const deadlines = [result.validUntil, after.validUntil, ...relatedDecisions.map((decision) => decision.validUntil)]
+      const deadlines = [result.validUntil, after.validUntil, provenance?.validUntil ?? null, ...relatedDecisions.map((decision) => decision.validUntil)]
         .filter((deadline): deadline is number => deadline !== null);
       const validForMs = Math.max(0, Math.min(2000, ...deadlines.map((deadline) => deadline - now)));
       if (result.decision.allowed && validForMs === 0) {
@@ -170,12 +183,15 @@ export class ResourceGrantService {
       const document = await this.deps.knowledge.findDocument(workspaceId, id);
       const collection = document && await this.deps.knowledge.findCollection(workspaceId, document.collectionId);
       const source = document?.sourceNote && await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
+      const refinery = document?.refinerySource && await this.deps.sources.findSource(workspaceId,document.refinerySource.sourceId);
       if (document && collection && document.organisationId === collection.organisationId &&
-          document.workspaceId === collection.workspaceId && (!document.sourceNote || source?.workspaceId === workspaceId)) {
+          document.workspaceId === collection.workspaceId && (!document.sourceNote || source?.workspaceId === workspaceId) &&
+          (!document.refinerySource || refinery?.workspaceId === workspaceId)) {
         return {
           resource: { id: document.id, workspaceId: document.workspaceId, type },
           parentResource: { id: collection.id, workspaceId: collection.workspaceId, type: "knowledge-collection" },
-          ...(source ? { sourceResource: { id: source.id, workspaceId: source.workspaceId, type: "quick-note" as const } } : {})
+          ...(source ? { sourceResource: { id: source.id, workspaceId: source.workspaceId, type: "quick-note" as const } } :
+            refinery ? { sourceResource: { id: refinery.id, workspaceId: refinery.workspaceId, type: "knowledge-source" as const } } : {})
         };
       }
     } else if (type === "quick-note") {

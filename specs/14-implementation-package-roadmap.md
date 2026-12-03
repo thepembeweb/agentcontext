@@ -60,7 +60,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 |---|---|---|---|
 | M6.1 MongoDB repository foundation | M5 acceptance | [Schemas, indexes, transactions, migrations and conformance](../docs/milestone-6/m6.01-mongodb-repository-foundation.md) | Memory/Mongo contract parity, pending independent review |
 | [M6.2 Durable IAM](../docs/milestone-6/m6.02-durable-iam.md) | M6.1 | Accounts, credentials, sessions, memberships, policies and bootstrap migration | Owner safeguards and restart durability, independent review pending |
-| M6.3 Durable Knowledge Workspace | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
+| [M6.3 Durable Knowledge Workspace](../docs/milestone-6/m6.03-durable-knowledge-workspace.md) | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
 | [M6.4 Durable execution state](../docs/milestone-6/m6.04-durable-execution-state.md) | M6.1,M6.2 | Checkpoints, ledger, leases, approvals and recovery | Restart and stale-worker tests |
 | M6.5 SQS and execution workers | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Duplicate delivery and crash recovery |
 | [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |

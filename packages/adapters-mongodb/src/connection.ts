@@ -68,6 +68,12 @@ export class MongoInfrastructure {
     });
   }
 
+  async readRecoveryReceipt<T>(body: (tx: TransactionContext) => Promise<T>) {
+    const independent = await MongoInfrastructure.open(this.config,this.observe);
+    try { return await independent.transaction("recovery-receipt",body); }
+    finally { await independent.close(); }
+  }
+
   /** Only retry database operations. Never perform network effects or allocate logical IDs in the body. */
   async transaction<T>(operation: string, body: (tx: TransactionContext) => Promise<T>, readConcern: ReadConcernLevel = "snapshot"): Promise<T> {
     if (this.closing) fail("unavailable");

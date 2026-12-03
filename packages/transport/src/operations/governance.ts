@@ -1,7 +1,18 @@
 import { apiContract } from "@agentcontext/contracts";
 import type { AuthenticationService, GovernanceService, ResourceGrantService, UserService } from "@agentcontext/application";
 import type { Handler } from "../index";
-import { actor, executionMutationActor, invalid, parseBody } from "../validation";
+import { actor, executionMutationActor, invalid, parseBody, type ActorAuthentication } from "../validation";
+
+export function evaluatePermissionOperation(authenticate: () => Promise<ActorAuthentication>,grants: () => Promise<ResourceGrantService>): Handler {
+  return async request => {
+    const user = await actor(request,await authenticate(),true);
+    const params = apiContract.evaluatePermission.pathParams.safeParse(request.params);
+    const body = apiContract.evaluatePermission.body.safeParse(parseBody(request.body));
+    if (!params.success || !body.success) return invalid();
+    const { userId, resourceType, resourceId, action } = body.data;
+    return { status: 200,body: { data: await (await grants()).evaluate(user,params.data.id,userId,resourceType,resourceId,action) } };
+  };
+}
 
 export function governanceOperations(deps: {
   authentication: () => Promise<AuthenticationService>;
@@ -94,14 +105,7 @@ export function governanceOperations(deps: {
       await (await deps.grants()).remove(user, params.data.id, params.data.grantId);
       return { status: 204, body: null };
     },
-    evaluatePermission: async (request) => {
-      const user = await actor(request, await deps.authentication(), true);
-      const params = apiContract.evaluatePermission.pathParams.safeParse(request.params);
-      const body = apiContract.evaluatePermission.body.safeParse(parseBody(request.body));
-      if (!params.success || !body.success) return invalid();
-      const { userId, resourceType, resourceId, action } = body.data;
-      return { status: 200, body: { data: await (await deps.grants()).evaluate(user, params.data.id, userId, resourceType, resourceId, action) } };
-    },
+    evaluatePermission: evaluatePermissionOperation(deps.authentication,deps.grants),
     governanceOverview: async request => {
       const { actor: user, session, service } = await auditReader(request);
       return { status: 200, sessionCurrent: session, disclosureCurrent: await service.organisationDisclosure(user, "organisation:audit:read"),

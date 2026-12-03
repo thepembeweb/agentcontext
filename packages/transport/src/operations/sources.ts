@@ -1,9 +1,9 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, SourceService } from "@agentcontext/application";
+import type { SourceService } from "@agentcontext/application";
 import type { Handler } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { type ActorAuthentication, actor, invalid, parseBody } from "../validation";
 
-export function sourceOperations(service: () => Promise<SourceService>, authentication: () => Promise<AuthenticationService>) {
+export function sourceOperations(service: () => Promise<SourceService>, authentication: () => Promise<ActorAuthentication>) {
   return {
     listOrganisationConnectors: async (request) => {
       const user = await actor(request, await authentication(), false);

@@ -5,13 +5,16 @@ import { openRepositories } from "../src";
 import { decode, type CollectionName } from "../src/schema";
 import { actor,clock,destination,group,original,tenant,timestamp,workspace } from "./fixtures";
 
-const uri = "mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true";
+const isolated = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
+const prefix = isolated ? "ac_m63_test_" : "ac_m61_test_";
+const uri = `mongodb://127.0.0.1:${isolated ? 27361 : 27161}/?replicaSet=acrs&directConnection=true`;
+export const standaloneUri = `mongodb://127.0.0.1:${isolated ? 27362 : 27162}/?directConnection=true`;
 export function testSettings(database: string) {
-  if (process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica" || !/^ac_m61_test_[a-f0-9]{32}$/u.test(database) ||
+  if (process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica" || !database.startsWith(prefix) || !/^[a-f0-9]{32}$/u.test(database.slice(prefix.length)) ||
     (process.env.MONGODB_URI !== undefined && process.env.MONGODB_URI !== uri)) throw new Error("Unsafe integration target");
   return { uri,database,environment: "test" as const,appName: "ac-m61-integration",retries: 8 };
 }
-export const databaseName = () => "ac_m61_test_"+randomUUID().replaceAll("-","");
+export const databaseName = () => prefix+randomUUID().replaceAll("-","");
 export function repositories(database: string,prefix: string) {
   let count = 0;
   return openRepositories(testSettings(database),{ clock,ids: { next: () => prefix+"-"+ ++count },

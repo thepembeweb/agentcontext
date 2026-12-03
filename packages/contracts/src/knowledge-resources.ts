@@ -26,14 +26,14 @@ const provenance = DocumentRevisionDto.shape.provenance;
 const headingPath = z.array(z.string().max(200)).max(50);
 const metric = z.number().finite().min(0).max(1).nullable();
 
-export const PublicationReviewDto: z.ZodType<PublicationReview> = z.object({
+export const PublicationReviewDto = z.object({
   id, workspaceId: id, documentId: id, revisionId: id, authorId: id, submittedBy: id, submittedAt: timestamp,
   status: z.enum(["awaiting-review", "changes-requested", "approved", "published", "superseded", "archived"]),
   changeRequest: z.object({ requestedBy: id, requestedAt: timestamp, message: z.string().trim().min(1).max(1000) }).strict().nullable(),
   approvals: z.array(z.object({ id, reviewerId: id, authorId: id, revisionId: id, policy: PublicationPolicyDto,
     selfApproval: z.boolean(), approvedAt: timestamp, invalidatedAt: timestamp.nullable() }).strict()).max(1000),
   version: z.number().int().positive().safe()
-}).strict();
+}).strict() satisfies z.ZodType<PublicationReview>;
 export const SubmitPublicationReviewInput = z.object({ expectedRevisionId: id }).strict();
 export const PublicationReviewVersionInput = z.object({ expectedVersion: z.number().int().positive().safe() }).strict();
 export const PublicationChangeRequestInput = PublicationReviewVersionInput.extend({ message: z.string().trim().min(1).max(1000) }).strict();
