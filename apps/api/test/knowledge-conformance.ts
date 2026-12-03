@@ -2,6 +2,7 @@ import { expect } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
 import type { FastifyInstance } from "fastify";
 import { login } from "./iam-conformance";
+import { journalFixture } from "./live-retrieval-journal";
 
 export function client(app: FastifyInstance,headers: { cookie: string; "x-csrf-token": string }) {
   return async (operation: keyof typeof apiContract,params: Record<string,string> = {},body?: object,status = 200): Promise<unknown> => {
@@ -27,7 +28,7 @@ export async function publishJournal(app: FastifyInstance) {
     collectionId: collection.id,slug: "journal",expectedVersion: note.version },201)).data;
   const document = { ...p,documentId: doc.id };
   const first = doc.currentDraftRevisionId!;
-  const body = { expectedRevisionId: first,markdown: "# Journal\n\nJournal records preserve order.",changeSummary: "Clarify",title: "Journal",
+  const body = { expectedRevisionId: first,markdown: journalFixture.markdown,changeSummary: "Clarify",title: "Journal",
     slug: "journal",tags: ["journal"],description: "" };
   const draft = apiContract.saveDocument.responses[200].parse(await call("saveDocument",document,body)).data;
   await call("saveDocument",document,body,409);

@@ -5,14 +5,16 @@ import { apiContract } from "@agentcontext/contracts";
 import { estimateMicroUsd,tokenBound,voyageV1,embeddingV1 } from "@agentcontext/domain";
 import { openDurableIam } from "../src/durable-iam";
 import { productionProviders } from "../src/production-providers";
+import { VoyageRerankError,type VoyageFailure } from "../src/voyage-reranker";
 import { options,bootstrap } from "./iam-fixture";
 import { publishJournal,client } from "./knowledge-conformance";
+import { journalFixture } from "./live-retrieval-journal";
 
 async function preparePublication() {
   const env = process.env;
   const database = env.MONGODB_DATABASE ?? "";
   const maxRequests = Number(env.M67_MAX_REQUESTS), maxCost = Number(env.M67_MAX_MICRO_USD);
-  if (env.M67_LIVE !== "approved" || env.M67_CORPUS !== "journal-v1" || !env.OPENAI_API_KEY || !env.VOYAGE_API_KEY ||
+  if (env.M67_LIVE !== "approved" || env.M67_CORPUS !== journalFixture.corpus || !env.OPENAI_API_KEY || !env.VOYAGE_API_KEY ||
       !/^ac_m67_live_[a-f0-9]{32}$/u.test(database) || env.M67_APPROVED_DATABASE !== database ||
       maxRequests !== 3 ||
       !Number.isSafeInteger(maxCost) || maxCost < 3 || maxCost > 20 ||
@@ -50,7 +52,7 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
   try {
     const provider = productionProviders({ permits: async gate => gate.organisationId === options.organisationId && gate.workspaceId === j.p.id &&
       (gate.purpose === "query-embedding" || (gate.documentId === j.document.documentId && gate.revisionId === j.cp.revisionId)) },"balanced");
-    const allowedText = "# Journal\n\nJournal records preserve order.";
+    const { markdown: allowedText,query } = journalFixture;
     const startedAt = new Date().toISOString();
     const issued = new Set<string>();
     let reserved = 0;
@@ -60,10 +62,11 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
       issued.add(stage);
       reserved += exposure;
     }
-    const embedding = provider.embedding, voyage = provider.voyage, query = "journal";
+    const embedding = provider.embedding, voyage = provider.voyage;
+    let voyageFailure: VoyageFailure | null = null;
     const host = await openDurableIam(config,{ ...options,knowledge: { productionRetrieval: { ...provider,supportedEmbeddings: [],allowProfileMigration: false,retryUncertain: false,
       embedding: { configuration: embedding.configuration,async embed(texts,signal) {
-        if (texts.length !== 1 || ![query,allowedText].includes(texts[0]!)) throw new Error("Unapproved embedding input");
+        if (texts.length !== 1 || (texts[0] !== query && texts[0] !== allowedText)) throw new Error("Unapproved embedding input");
         reserve(texts[0] === query ? "query-embedding" : "document-embedding",tokenBound(texts[0]!),embeddingV1.microUsdPerMillion);
         const response = await embedding.embed(texts,signal);
         expect(response.tokens).toBeGreaterThan(0);
@@ -71,9 +74,14 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
       } },voyage: { async rank(q,texts,signal) {
         if (q !== query || texts.length !== 1 || texts[0] !== allowedText) throw new Error("Unapproved rerank input");
         reserve("rerank",tokenBound(q)+tokenBound(allowedText),voyageV1.microUsdPerMillion);
-        const response = await voyage.rank(q,texts,signal);
-        expect(response.tokens).toBeGreaterThan(0);
-        return response;
+        try {
+          const response = await voyage.rank(q,texts,signal);
+          expect(response.tokens).toBeGreaterThan(0);
+          return response;
+        } catch (error) {
+          if (error instanceof VoyageRerankError) voyageFailure = error.diagnostic;
+          throw error;
+        }
       } }
     } } });
     let verified = false;
@@ -104,7 +112,7 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
         startedAt,finishedAt: new Date().toISOString(),node: process.version,pnpm: process.env.npm_config_user_agent?.split(" ")[0],
         deployment: "MongoDB Atlas",database,embedding: embedding.configuration.model,dimensions: embedding.configuration.dimensions,reranker: voyageV1.model,
         stagesDispatched: [...issued],requests: issued.size,reservedMicroUsd: reserved,usage,missingUsage: usage.filter(r => r.tokens === null).length,
-        ranking,citationVerified: verified,testOutcome: verified ? "passed" : "failed",scope: "single synthetic query" }));
+        ranking,voyageFailure,citationVerified: verified,testOutcome: verified ? "passed" : "failed",scope: "single synthetic query" }));
     }
   } finally { await runtime.close(); }
 },120000);
