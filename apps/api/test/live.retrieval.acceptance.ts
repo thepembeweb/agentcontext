@@ -5,7 +5,7 @@ import { apiContract } from "@agentcontext/contracts";
 import { estimateMicroUsd,tokenBound,voyageV1,embeddingV1 } from "@agentcontext/domain";
 import { openDurableIam } from "../src/durable-iam";
 import { productionProviders } from "../src/production-providers";
-import { VoyageRerankError,type VoyageFailure } from "../src/voyage-reranker";
+import { voyageRerankEndpoint,VoyageRerankError,type VoyageFailure } from "../src/voyage-reranker";
 import { options,bootstrap } from "./iam-fixture";
 import { publishJournal,client } from "./knowledge-conformance";
 import { journalFixture } from "./live-retrieval-journal";
@@ -110,7 +110,8 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
         _id: 0,kind: 1,model: 1,pricing: 1,billingUnit: 1,state: 1,tokens: 1,reservedMicroUsd: 1,estimatedMicroUsd: 1 } }).toArray();
       console.info("Controlled live synthetic evidence",JSON.stringify({ commit: execFileSync("git",["rev-parse","HEAD"],{ encoding: "utf8" }).trim(),
         startedAt,finishedAt: new Date().toISOString(),node: process.version,pnpm: process.env.npm_config_user_agent?.split(" ")[0],
-        deployment: "MongoDB Atlas",database,embedding: embedding.configuration.model,dimensions: embedding.configuration.dimensions,reranker: voyageV1.model,
+        deployment: "MongoDB Atlas",database,embedding: embedding.configuration.model,dimensions: embedding.configuration.dimensions,
+        reranker: voyageV1.model,rerankEndpoint: voyageRerankEndpoint,
         stagesDispatched: [...issued],requests: issued.size,reservedMicroUsd: reserved,usage,missingUsage: usage.filter(r => r.tokens === null).length,
         ranking,voyageFailure,citationVerified: verified,testOutcome: verified ? "passed" : "failed",scope: "single synthetic query" }));
     }

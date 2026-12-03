@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { estimateMicroUsd,tokenBound,voyageV1 } from "@agentcontext/domain";
-import { createVoyageReranker,VoyageRerankError } from "../src/voyage-reranker";
+import { createVoyageReranker,voyageRerankEndpoint,VoyageRerankError } from "../src/voyage-reranker";
 import { journalFixture } from "./live-retrieval-journal";
 
 export async function runVoyageDiagnostic(env: NodeJS.ProcessEnv,head: string,dispatch = globalThis.fetch) {
@@ -17,7 +17,7 @@ export async function runVoyageDiagnostic(env: NodeJS.ProcessEnv,head: string,di
   if (reservation > maxMicroUsd) return { outcome: "refused",reason: "budget_insufficient",requests: 0 };
 
   const startedUtc = new Date().toISOString();
-  const evidence = { head,corpus,model: voyageV1.model,pricing: voyageV1.pricing,billingUnit: voyageV1.billingUnit,
+  const evidence = { head,corpus,endpoint: voyageRerankEndpoint,model: voyageV1.model,pricing: voyageV1.pricing,billingUnit: voyageV1.billingUnit,
     startedUtc,maxRequests: 1,maxMicroUsd,tokenCeiling };
   let requests = 0;
   let metadata: { httpStatus: number | null; requestIdSha256: string | null } | undefined;

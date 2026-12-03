@@ -4,6 +4,8 @@ import { retrievalLimits,tokenBound,voyageV1 } from "@agentcontext/domain";
 import type { RerankingProvider } from "@agentcontext/ports";
 import { z } from "zod";
 
+export const voyageRerankEndpoint = "https://ai.mongodb.com/v1/rerank";
+
 const responseDto = z.object({ model: z.string().min(1), data: z.array(z.object({
   index: z.number().int().nonnegative().safe(), relevance_score: z.number().finite()
 })).max(32), usage: z.object({ total_tokens: z.number().int().nonnegative().safe() }).optional() });
@@ -55,7 +57,7 @@ export function createVoyageReranker(credential: () => string | undefined,dispat
     if (signal.aborted) throw interrupted(signal,"request",noResponse);
     let response: Response;
     try {
-      response = await dispatch("https://api.voyageai.com/v1/rerank", { method: "POST", redirect: "error", signal,
+      response = await dispatch(voyageRerankEndpoint, { method: "POST", redirect: "error", signal,
         headers: { Authorization: "Bearer "+key, "Content-Type": "application/json" },
         body: JSON.stringify({ model: voyageV1.model,query,documents: input,top_k: input.length,return_documents: false,truncation: false }) });
     } catch {

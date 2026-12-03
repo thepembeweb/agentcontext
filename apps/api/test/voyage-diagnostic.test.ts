@@ -23,11 +23,11 @@ describe("standalone Voyage diagnostic",() => {
   });
   it("records reported usage against the approved ceiling in a single request",async () => {
     const dispatch = reply(validVoyage);
-    expect(await runVoyageDiagnostic(approval,head,dispatch)).toMatchObject({ outcome: "passed",requests: 1,
+    expect(await runVoyageDiagnostic(approval,head,dispatch)).toMatchObject({ outcome: "passed",requests: 1,endpoint: "https://ai.mongodb.com/v1/rerank",
       tokenCeiling: 49,reservedMicroUsd: 1,processedTokens: 9,estimatedMicroUsd: 1,httpStatus: 200,requestIdSha256: null });
     expect(dispatch).toHaveBeenCalledOnce();
     const [url,init] = dispatch.mock.calls[0]!;
-    expect(url).toBe("https://api.voyageai.com/v1/rerank");
+    expect(url).toBe("https://ai.mongodb.com/v1/rerank");
     expect(init).toMatchObject({ method: "POST",redirect: "error",headers: { Authorization: "Bearer "+secret } });
     expect(JSON.parse(String(init?.body))).toEqual({ model: voyageV1.model,query: journalFixture.query,
       documents: [journalFixture.markdown],top_k: 1,return_documents: false,truncation: false });
