@@ -257,6 +257,8 @@ test("authors and versions an independent golden case and evaluates its native e
     const revoked = await withdrawSource();
     await expect(result).toHaveCount(0);
     await expect(comparison).toHaveCount(0);
+    // History and detail refresh independently. Keep the denial in place until history observes it.
+    await expect(page.getByText("No completed evaluations.", { exact: true })).toBeVisible();
     await restoreSource(revoked);
     await expect(picker).toHaveValue("");
     await picker.selectOption(a.id);

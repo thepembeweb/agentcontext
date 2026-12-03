@@ -63,6 +63,13 @@ export interface ToolGatewayDependencies {
 export class ProtectedToolGateway implements ToolGateway {
   constructor(private readonly deps: ToolGatewayDependencies) {}
 
+  forDurableExecution(execution: ExecutionRecord, approvals: import("@agentcontext/ports").RuntimeApprovals,
+    provider: import("@agentcontext/ports/execution").ProviderWriteAdapter) {
+    const tool = execution.compositionSnapshot.tools[0]?.tool;
+    if (!tool || this.deps.registry.writeObserver(tool) !== provider) throw new ToolGatewayError("WRITE_DISABLED");
+    return new ProtectedToolGateway({ ...this.deps, execution: () => execution, approvals: () => approvals });
+  }
+
   supports(definition: ToolDefinition) {
     try { if (this.deps.registry.internal(definition)) return true; this.deps.registry.resolve(definition); return true; } catch { return false; }
   }
@@ -374,7 +381,7 @@ export class ProtectedToolGateway implements ToolGateway {
         const claimAndIssue = () => {
           checkPayload(tool, args);
           const timeoutMs = verify("issue");
-          if (!this.deps.results.claim(e, receipt)) throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
+          if (!context.effects && !this.deps.results.claim(e, receipt)) throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
           issued = true;
           try {
             response = issue(timeoutMs, timer.signal).then(async value => {
@@ -395,7 +402,17 @@ export class ProtectedToolGateway implements ToolGateway {
           }
           return undefined;
         };
-        if (approvalId) {
+        if (context.effects) {
+          if (approvalId) {
+            const use = await this.deps.approvals().consume(context.access, approvalId, receipt, args);
+            if (use.kind !== "recorded") throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
+          }
+          verify("issue");
+          if (!await context.effects.markIssue(receipt,idempotencyKey,args)) throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
+          // MongoDB may already have committed the marker if cancellation wins the deadline race.
+          issued = true;
+          claimAndIssue();
+        } else if (approvalId) {
           const use = await this.deps.approvals().consume(context.access, approvalId, receipt, args, claimAndIssue);
           if (use.kind !== "recorded") throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
         } else claimAndIssue();
@@ -434,11 +451,14 @@ export class ProtectedToolGateway implements ToolGateway {
       if (contentCurrent && !contentCurrent(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
       verify("publication", publication);
       const ref = "tool:" + receipt.attemptId;
-      this.deps.results.put(e, receipt.invocationId, ref, { tool, connectorId: allowed.connectorId, resource,
-        ...(approvalId && { approvalId }), attemptId: receipt.attemptId, argumentHash: hash, value: value.data });
+      const result = { tool, connectorId: allowed.connectorId, resource,
+        ...(approvalId && { approvalId }), attemptId: receipt.attemptId, argumentHash: hash, value: value.data };
+      const outcome = { effect: "completed" as const, resultRef: ref, ...(confirmedRef && { externalRef: confirmedRef }) };
+      if (context.effects) await context.effects.publish(receipt,outcome,result);
+      else this.deps.results.put(e, receipt.invocationId, ref, result);
       recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: "published" });
       void this.audit(e, "tool:result", "success", tool, "PUBLISHED", receipt, "publication", decision).catch(() => {});
-      return { effect: "completed", resultRef: ref, ...(confirmedRef && { externalRef: confirmedRef }) };
+      return outcome;
     } catch (failure) {
       flushIssue();
       const err = failure instanceof ApprovalConsumptionCommittedError ? failure.cause : failure;
@@ -459,7 +479,9 @@ export class ProtectedToolGateway implements ToolGateway {
         issued ? { effect: "unknown", code: reason === "TOOL_TIMEOUT" ? "timeout" : reason === "TOOL_CANCELLED" ? "cancelled" : "unobserved" } :
           err instanceof ToolGatewayError ? err.evidence : { effect: "not-executed", code: "rejected" };
       if (reason === "OUTPUT_WITHHELD") guardrail("output-withheld");
-      if (writeBinding && evidence.effect === "unknown") {
+      if (context.effects && writeBinding && evidence.effect === "unknown") {
+        if (confirmedRef) await context.retainLate(receipt,{ effect: "completed",externalRef: confirmedRef });
+      } else if (writeBinding && evidence.effect === "unknown") {
         const original = { binding: writeBinding, receipt };
         if (confirmedRef) await this.retainWriteEvidence(e, original, { effect: "completed", externalRef: confirmedRef });
         else await this.observeWrite(e, receipt.invocationId, original);
@@ -597,9 +619,9 @@ export class ProtectedToolGateway implements ToolGateway {
 
   async retrieve(context: ToolGatewayContext, id: string, ref: string): Promise<ModelJson> {
     const e = this.deps.execution(context.access);
-    const record = this.deps.results.get(e, id, ref);
+    const record = context.effects ? await context.effects.retrieve(id,ref) : this.deps.results.get(e, id, ref);
     if (!record || ref !== "tool:" + record.attemptId) throw new ToolGatewayError("RESULT_ACCESS");
-    context.access.checkResult(id, ref, record);
+    if (!context.effects) context.access.checkResult(id, ref, record);
     const receipt = { invocationId: id, attemptId: record.attemptId };
     let evaluationUnavailable = false;
     let decision: ToolPolicyDecision | undefined;
@@ -636,12 +658,16 @@ export class ProtectedToolGateway implements ToolGateway {
       const current = await refresh();
       if (!record.approvalId && decision) this.enforce(decision);
       await this.audit(e, "tool:retrieve", "success", record.tool, "AUTHORISED", receipt, "consumption", decision);
-      context.access.checkResult(id, ref, record);
+      if (!context.effects) context.access.checkResult(id, ref, record);
       if (!current(this.now(context.access))) {
         if (decision) this.enforce(decision);
         throw new ToolGatewayError(evaluationUnavailable ? "TOOL_POLICY_UNAVAILABLE" : "RESULT_ACCESS");
       }
-      this.deps.results.depend(e, id, ref, current, refresh);
+      if (context.effects) {
+        const verified = await context.effects.retrieve(id,ref);
+        if (!verified || verified.attemptId !== record.attemptId || verified.argumentHash !== record.argumentHash ||
+            canonicalJson(verified.value) !== canonicalJson(record.value) || !current(this.now(context.access))) throw new ToolGatewayError("RESULT_ACCESS");
+      } else this.deps.results.depend(e, id, ref, current, refresh);
       if (decision) this.tracePolicy(e, "consumption", decision);
       recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: id, attemptId: record.attemptId, stage: "consumed" });
       void this.audit(e, "tool:retrieve", "success", record.tool, "CONSUMED", receipt, "consumption", decision).catch(() => {});

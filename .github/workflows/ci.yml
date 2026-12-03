@@ -15,6 +15,10 @@ jobs:
         os: [ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record tested commit
+        run: git rev-parse HEAD
       - uses: pnpm/action-setup@v4
         with:
           version: 10.26.0
@@ -43,6 +47,10 @@ jobs:
       MONGODB_URI: mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record tested commit
+        run: git rev-parse HEAD
       - uses: pnpm/action-setup@v4
         with:
           version: 10.26.0
@@ -57,5 +65,6 @@ jobs:
       - run: pnpm test:conformance
       - run: pnpm test:mongodb
       - run: pnpm test:iam:mongodb
+      - run: pnpm test:execution:mongodb
       - if: always()
         run: docker compose -f compose.mongodb.yml down

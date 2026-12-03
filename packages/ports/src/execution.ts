@@ -112,7 +112,7 @@ export interface ExecutionGraphRepository {
 export interface ExecutionModelBudget {
   /** Only "reserved" admits a new logical call. Dispatch requires separate authorisation. */
   reserve(modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation>;
-  reconcile(modelCallId: string, result: ModelResult): Promise<ExecutionBudgetMutation>;
+  reconcile(modelCallId: string, result: ModelResult, requestHash?: string, issueProof?: string): Promise<ExecutionBudgetMutation>;
 }
 
 export interface ExecutionQueueDelivery {
@@ -138,6 +138,8 @@ export type ExecutionHandlerResult =
 export interface ExecutionHandler {
   execute(input: {
     readonly execution: ExecutionRecord;
+    readonly persistence?: import("./graph-runtime").DurableGraphPersistence;
+    readonly toolEffects?: import("./graph-runtime").DurableToolEffects;
     readonly signal: AbortSignal;
     readonly budget: ExecutionModelBudget;
     readonly lease: ExecutionLease;

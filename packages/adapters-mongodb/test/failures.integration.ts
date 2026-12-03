@@ -66,7 +66,7 @@ it("interrupts transactional DDL and restarts the failed migration from a fresh 
     expect(await migrationStatus(f.db)).toMatchObject({ outcome: "failed",applied: [] });
     expect(await f.db.listCollections({ name: "workspace_modes" }).hasNext()).toBe(false);
     await applyMigrations(f.runtime,clock);
-    expect(await migrationStatus(f.db)).toMatchObject({ outcome: "applied",applied: [{ version: 1 },{ version: 2 }] });
+    expect(await migrationStatus(f.db)).toMatchObject({ outcome: "applied",applied: [{ version: 1 },{ version: 2 },{ version: 3 }] });
   } finally {
     await admin.command({ configureFailPoint: "failCommand",mode: "off" });
     await other.close(); await f.close();

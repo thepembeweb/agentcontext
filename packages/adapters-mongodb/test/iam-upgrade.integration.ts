@@ -3,12 +3,12 @@ import { applyMigrations,indexes,migrationStatus,validateRecords,verifyIndexes }
 import { MongoConnectorMigrations } from "../src/connector-migration";
 import { WriteBoundary } from "../src/records";
 import { seed,testDatabase } from "./database";
-import { actor,clock,review,timestamp } from "./fixtures";
+import { actor,clock,review,tenant,timestamp } from "./fixtures";
 
 it("upgrades the published 001 registry with populated review, activation, receipt, audit and immutable history",async () => {
   const f = await testDatabase(false);
   try {
-    const foundation = indexes.filter(i => !i.collection.startsWith("iam_"));
+    const foundation = indexes.filter(i => !i.collection.startsWith("iam_") && !i.collection.startsWith("exec_"));
     for (const spec of foundation) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const first = { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp };
@@ -25,8 +25,34 @@ it("upgrades the published 001 registry with populated review, activation, recei
     const before = await snapshot();
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
-    expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" })]);
+    expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" }),
+      expect.objectContaining({ version: 3,id: "003-durable-execution-state" })]);
     expect(await snapshot()).toEqual(before);
+    await verifyIndexes(f.db);
+    await validateRecords(f.db);
+  } finally { await f.close(); }
+});
+
+it("applies only 003 to a populated published 002 registry and preserves both checksums",async () => {
+  const f = await testDatabase(false);
+  try {
+    const previous = indexes.filter(i => !i.collection.startsWith("exec_"));
+    for (const spec of previous) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
+      { name: spec.name,unique: spec.unique });
+    const applied = [
+      { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp },
+      { version: 2,id: "002-durable-iam",checksum: "604a03aaa63f59ced8200cc3e4b29c66198bcc8a15038c529501f88abfcc33aa",appliedAt: timestamp }
+    ];
+    await f.db.collection<{ _id: string } & Record<string,unknown>>("schema_control").insertOne({
+      _id: "registry",schemaVersion: 1,revision: 3,applied,outcome: "applied" });
+    await seed(f);
+    await f.db.collection("iam_grants").insertOne({ schemaVersion: 1,...tenant,id: "grant",value: {
+      id: "grant",workspaceId: actor.workspaceId,subjectId: actor.principalId,subjectType: "user",resourceId: "agent",resourceType: "agent",
+      actions: ["agent:execute"],effect: "allow",expiresAt: null,createdAt: timestamp,createdBy: actor.principalId } });
+    const grants = await f.db.collection("iam_grants").find({}).toArray();
+    await applyMigrations(f.runtime,clock);
+    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({ version: 3,id: "003-durable-execution-state" })]);
+    expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
   } finally { await f.close(); }

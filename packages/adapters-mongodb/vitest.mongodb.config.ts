@@ -1,2 +1,3 @@
 import { defineConfig } from "vitest/config";
-export default defineConfig({ test: { include: ["test/*.integration.ts"] } });
+// Integration files share the replica-wide failCommand failpoint, including its off switch.
+export default defineConfig({ test: { fileParallelism: false,include: ["test/*.integration.ts"] } });
