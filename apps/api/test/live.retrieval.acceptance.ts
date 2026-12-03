@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { expect,it } from "vitest";
+import { beforeAll,expect,it } from "vitest";
 import { AtlasSearch,MongoInfrastructure,verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { apiContract } from "@agentcontext/contracts";
 import { estimateMicroUsd,tokenBound,voyageV1,embeddingV1 } from "@agentcontext/domain";
 import { openDurableIam } from "../src/durable-iam";
 import { productionProviders } from "../src/production-providers";
 import { options,bootstrap } from "./iam-fixture";
-import { knowledgeConformance,client } from "./knowledge-conformance";
+import { publishJournal,client } from "./knowledge-conformance";
 
-it("exercises the approved synthetic publication against real Atlas, OpenAI and Voyage",async () => {
+async function preparePublication() {
   const env = process.env;
   const database = env.MONGODB_DATABASE ?? "";
   const maxRequests = Number(env.M67_MAX_REQUESTS), maxCost = Number(env.M67_MAX_MICRO_USD);
@@ -32,7 +32,22 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
     }
     await bootstrap(runtime);
     const legacy = await openDurableIam(config,{ ...options,knowledge: {} });
-    const j = await knowledgeConformance(legacy.app).finally(() => legacy.close());
+    const j = await publishJournal(legacy.app).finally(() => legacy.close());
+    return { config,database,maxRequests,maxCost,j };
+  } finally { await runtime.close(); }
+}
+
+let prepared: Awaited<ReturnType<typeof preparePublication>>;
+// A failed setup hook skips the provider test. Its deadline covers only Atlas and the synthetic publication.
+beforeAll(async () => {
+  prepared = await preparePublication();
+  console.info("Controlled live synthetic publication ready",new Date().toISOString());
+},300_000);
+
+it("exercises the approved synthetic publication against real Atlas, OpenAI and Voyage",async () => {
+  const { config,database,maxRequests,maxCost,j } = prepared;
+  const runtime = await MongoInfrastructure.open(config);
+  try {
     const provider = productionProviders({ permits: async gate => gate.organisationId === options.organisationId && gate.workspaceId === j.p.id &&
       (gate.purpose === "query-embedding" || (gate.documentId === j.document.documentId && gate.revisionId === j.cp.revisionId)) },"balanced");
     const allowedText = "# Journal\n\nJournal records preserve order.";
@@ -78,6 +93,7 @@ it("exercises the approved synthetic publication against real Atlas, OpenAI and 
       for (const score of [hit.lexicalScore,hit.vectorScore,hit.fusionScore,hit.rerankScore]) expect(Number.isFinite(score)).toBe(true);
       const citation = apiContract.getCitation.responses[200].parse(await call("getCitation",{ ...j.cp,chunkId: hit.chunkId })).data;
       expect(citation).toEqual(hit.citation);
+      expect(apiContract.getCitation.responses[200].parse(await call("getCitation",j.cp)).data).toEqual(j.citation);
       ranking = { profile: result.diagnostics.production?.profile,lexical: hit.lexicalScore,vector: hit.vectorScore,fusion: hit.fusionScore,rerank: hit.rerankScore };
       verified = true;
     } finally {
