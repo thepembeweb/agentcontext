@@ -104,7 +104,8 @@ export class MongoExecutionStore {
       const end = this.clock.now().getTime();
       if (workerMutation && this.workSignal?.aborted) fail("conflict");
       if (end < now || end >= proof.validUntil) fail("not_found");
-      if (fence && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
+      const requiresOriginalLease = fence !== undefined || (leaseOperation === "renew" && result !== null);
+      if (requiresOriginalLease && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
     }));
     if (leaseOperation) return transaction();

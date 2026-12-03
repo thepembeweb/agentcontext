@@ -84,6 +84,29 @@ it("rolls back admission, transition and reservation when their last writes fail
   } finally { await f.close(); }
 });
 
+it("rolls back a renewal that reaches the original lease expiry during the database write",async () => {
+  const f = await testDatabase();
+  try {
+    const e = executionFixture(),base = Date.parse(e.createdAt);
+    const authority: ExecutionAuthority = { check: async () => ({ role: "owner",revision: 1,validUntil: base+60000 }) };
+    let id = 0;
+    const ids = { next: (prefix: string) => prefix+"-"+ ++id };
+    const initial = new MongoExecutionStore(f.runtime,actor,1,authority,{ now: () => new Date(base) },ids);
+    await initial.create(e,"renew-boundary");
+    const acquired = await initial.acquireLease(e.id,"original",100);
+    if (acquired.status !== "acquired") throw Error("Expected original lease");
+    expect((await initial.transition(acquired.lease,1,"running",null)).status).toBe("updated");
+    // Read while eligible, stage a longer lease, then reach equality on the final transaction clock check.
+    const times = [base+50,base+50];
+    const renewal = new MongoExecutionStore(f.runtime,actor,1,authority,{ now: () => new Date(times.shift() ?? base+100) },ids);
+    await expect(renewal.renewLease(acquired.lease,1000)).rejects.toMatchObject({ code: "conflict" });
+    expect(await f.db.collection("exec_records").findOne({ executionId: e.id })).toMatchObject({
+      epoch: 1,firstClaimMs: base,lease: { expiresAt: new Date(base+100).toISOString() }
+    });
+    expect(await renewal.acquireLease(e.id,"replacement",100)).toMatchObject({ status: "acquired",lease: { fencingToken: 2 } });
+  } finally { await f.close(); }
+});
+
 function response(e: ReturnType<typeof executionFixture>,callId: string) {
   const at = e.createdAt;
   return { outcome: { kind: "text" as const,text: "controlled" },metadata: { modelCallId: callId,
