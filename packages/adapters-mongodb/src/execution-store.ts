@@ -31,12 +31,20 @@ export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
     lease.leaseId === fence.leaseId && lease.workerId === fence.workerId && lease.fencingToken === fence.fencingToken && Date.parse(lease.expiresAt) > now;
 }
 type Work<T> = (u: ExecutionUnit) => Promise<T>;
+async function sequenced<T>(lane: Map<string,Promise<void>>,key: string,work: () => Promise<T>) {
+  const result = (lane.get(key) ?? Promise.resolve()).then(work);
+  const settled = result.then(() => {},() => {});
+  lane.set(key,settled);
+  try { return await result; }
+  finally { if (lane.get(key) === settled) lane.delete(key); }
+}
 export class MongoExecutionStore {
   readonly #actor: Attribution;
   get actor() { return this.#actor; }
   // Native graph callbacks can overlap on one host. Sequence this host's transactions for the same
   // execution to avoid self-contention. Independent hosts still compete on the database fences.
   private readonly pending = new Map<string,Promise<void>>();
+  private readonly transactions = new Map<string,Promise<void>>();
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly generation: number,
     readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator, private readonly workSignal?: AbortSignal) {
     this.#actor = Object.freeze(actorOf(actor));
@@ -67,11 +75,15 @@ export class MongoExecutionStore {
     if (!found) fail("not_found");
     return decode("exec_records",found);
   }
-  async withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>) {
+  withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>) {
+    return this.executeUnit(executionId,purpose,body,fence,afterCommit);
+  }
+  private executeUnit<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence,
+    afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release") {
     fence = fence && captureFence(fence);
-    const prior = this.pending.get(executionId) ?? Promise.resolve();
-    const operation = prior.then(() => this.runtime.transaction("execution-"+purpose,async tx => {
-      const workerMutation = purpose === "work" || purpose === "tool";
+    // Heartbeats share the next database turn without waiting on a committed checkpoint callback.
+    const transaction = () => sequenced(this.transactions,executionId,() => this.runtime.transaction("execution-"+purpose,async tx => {
+      const workerMutation = leaseOperation !== "release" && (purpose === "work" || purpose === "tool");
       if (workerMutation && this.workSignal?.aborted) fail("conflict");
       const row = await this.row(tx,executionId);
       const proof = await this.authorized(tx,row,purpose);
@@ -94,15 +106,13 @@ export class MongoExecutionStore {
       if (end < now || end >= proof.validUntil) fail("not_found");
       if (fence && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
-    })).then(async result => {
-      // Expose the committed cut before another native saver task opens a transaction.
+    }));
+    if (leaseOperation) return transaction();
+    return sequenced(this.pending,executionId,async () => {
+      const result = await transaction();
       await afterCommit?.(result);
       return result;
     });
-    const settled = operation.then(() => {},() => {});
-    this.pending.set(executionId,settled);
-    try { return await operation; }
-    finally { if (this.pending.get(executionId) === settled) this.pending.delete(executionId); }
   }
   private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined) {
     const found = await tx.collection("exec_starts").findOne({ ...this.tenant(),principalId: this.actor.principalId,key: parse(id,key) });
@@ -329,24 +339,24 @@ export class MongoExecutionStore {
   }
   renewLease(fence: ExecutionFence, durationMs: number) {
     fence = captureFence(fence);
-    return this.withExecution(fence.executionId,"work",async ({ row,now }) => {
+    return this.executeUnit(fence.executionId,"work",async ({ row,now }) => {
       if (!validDuration(durationMs) || !owns(row,fence,now) || !row.claimed || row.value.cancellationRequestedAt ||
           row.deadlineMs === null || now >= row.deadlineMs) return null;
       const fenceExpiry = row.lease!.expiresAt;
       row.lease = { ...row.lease!,renewedAt: new Date(now).toISOString(),expiresAt: new Date(Math.min(now+durationMs,row.deadlineMs)).toISOString() };
       if (this.clock.now().getTime() >= Math.min(Date.parse(fenceExpiry),row.deadlineMs)) fail("conflict");
       return row.lease;
-    });
+    },undefined,undefined,"renew");
   }
   releaseLease(fence: ExecutionFence) {
     fence = captureFence(fence);
-    return this.withExecution(fence.executionId,"work",async ({ row,now,trace }) => {
+    return this.executeUnit(fence.executionId,"work",async ({ row,now,trace }) => {
       if (!owns(row,fence,now)) return false;
       row.claimed = false;
       row.lease = null;
       await trace({ kind: "lease",state: "released",workerId: fence.workerId,leaseId: fence.leaseId,fence: row.epoch });
       return true;
-    });
+    },undefined,undefined,"release");
   }
   transition(fence: ExecutionFence, expectedRevision: number, status: ExecutionRecord["status"], outcome: ExecutionTerminalOutcome | null,
     suspension?: ApprovalSuspension): Promise<ExecutionMutationResult> {

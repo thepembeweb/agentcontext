@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { MongoExecutionOutbox, MongoExecutionStore, PersistenceError, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { MongoExecutionOutbox, PersistenceError, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { QueueFailure } from "@agentcontext/adapters-sqs";
 import { ExecutionQueueMessageDto, LogicalDeliveryIdDto } from "@agentcontext/contracts/execution";
 import type { ExecutionNotificationQueue, NotificationDelivery } from "@agentcontext/ports/execution";
@@ -79,15 +79,13 @@ export async function consumeOne(d: WorkerDependencies,shutdown: AbortSignal) {
       const lost = new AbortController();
       const active = AbortSignal.any([shutdown,lost.signal]);
       const host = await openDurableExecution(d.runtime,actor,message.simulationGeneration,d.execution,active);
-      // Graph checkpoint callbacks can wait after commit. Heartbeats own an independent transaction lane.
-      const leases = new MongoExecutionStore(d.runtime,actor,message.simulationGeneration,host.store.authority,d.execution.clock,d.execution.ids);
       const result = await host.run(message.executionId,d.identity,d.config.leaseMs,active,{
-        logicalId,recoveryBudget: d.config.recoveryBudget,abandon: fence => leases.releaseLease(fence),onClaim(fence) {
+        logicalId,recoveryBudget: d.config.recoveryBudget,onClaim(fence) {
         const fields = { logicalId,epoch: fence.fencingToken };
         d.event("lease_acquired",fields);
         const stopLease = heartbeat(d.config.renewMs,active,async () => {
           try {
-            if (!await leases.renewLease(fence,d.config.leaseMs)) throw Error("expired");
+            if (!await host.store.renewLease(fence,d.config.leaseMs)) throw Error("expired");
             d.event("lease_renewed",fields);
           } catch { lost.abort(); d.event("lease_lost",fields); }
         });
