@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import Fastify from "fastify";
+import { apiContract, ApiError } from "@agentcontext/contracts";
+import { AuditService, AuthenticationError, AuthenticationService, AuthorisationDeniedError, CsrfError, GovernanceService,
+  LoginThrottledError, PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError,
+  PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService } from "@agentcontext/application";
+import { clearThrottle, fingerprint, IamAuthentication, IamPlatform, IamState, loginThrottle, MongoAuditEvents, MongoConnectorMigrations,
+  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, type MongoSettings } from "@agentcontext/adapters-mongodb";
+import type { AuditEvent } from "@agentcontext/domain";
+import type { Clock, IdGenerator, LoginThrottle, PasswordHasher, SourceDirectory } from "@agentcontext/ports";
+import { authenticationOperations, discloseResponse, governanceOperations, MAX_BODY_BYTES, operationError, readSessionCookie,
+  RequestError, responseCookies, validateResponse, workspaceOperations, type Handler, type Operation, type TransportRequest,
+  type TransportResponse } from "@agentcontext/transport";
+import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
+import { durableAuthority } from "./durable-authority";
+import { currentIam } from "./current-iam";
+import { registerBusinessRoutes } from "./routes";
+
+function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: PasswordHasher, dummyPasswordHash: string,
+  throttle: LoginThrottle, failures: AuditEvent[]) {
+  const auth = new IamAuthentication(state), platform = new IamPlatform(state);
+  const auditRepo = {
+    append: async (event: AuditEvent) => {
+      if (event.outcome !== "success") failures.push(event);
+      else await auth.audit(event);
+    },
+    listByOrganisation: async (org: string) => org !== state.organisationId ? [] :
+      (await state.list("audit_events",{})).map(({ schemaVersion: _v,...event }) => event)
+  };
+  const audit = new AuditService(auditRepo,clock,ids);
+  const unsupported = async (): Promise<never> => { throw new PlatformNotFoundError("Resource unavailable in durable IAM"); };
+  const sources: SourceDirectory = {
+    findConnector: async () => null, listConnectors: unsupported,listOrganisationConnectors: unsupported,findConnectorInstallation: unsupported,
+    listConnectorResources: unsupported,listConnectorShares: unsupported,listSharedResources: unsupported,requiresActiveConnectorForDerivedContent: unsupported,
+    findSource: async (workspaceId,id) => (await state.one("source_bindings",{ workspaceId,id }))?.value ?? null,
+    listSources: unsupported,listSnapshots: unsupported
+  };
+  const deps = { access: { current: () => state.revision() }, accounts: auth.accounts,
+    organisations: { findById: async (org: string) => org === state.organisationId ? state.organisation() : null },
+    workspaces: platform.workspaces,memberships: platform.memberships,grants: platform.grants,clock,ids,sources,audit };
+  const authorisation = new PolicyAuthorisationService(deps);
+  const tokens = new CryptoSessionTokenProvider();
+  const authentication = new AuthenticationService({ ...deps,organisationId: state.organisationId,hasher,tokens,throttle,dummyPasswordHash,
+    sessions: auth.sessions,sessionCreation: auth.issuance,passwordRotation: auth.rotation });
+  const management = { ...deps, authorisation,transactions: platform,hasher,tokens };
+  const workspaces = new WorkspaceService(management), users = new UserService(management);
+  const grants = new ResourceGrantService({ ...management,agents: { listByWorkspace: ws => state.list("profile_bindings",{ workspaceId: ws }) },
+    hasAgentConnector: async (workspaceId,id) => {
+      const workspace = await state.workspace(workspaceId);
+      if (!workspace || workspace.status !== "active") return false;
+      const connector = await state.one("connector_activations",{ workspaceId,id,status: "active",mode: workspace.connectorAccessMode });
+      return !!connector && (connector.mode !== "managed" ||
+        !!await state.one("connector_shares",{ workspaceId,connectorId: id,status: "active" }));
+    },
+    knowledge: { findCollection: unsupported,findDocument: unsupported,findQuickNote: unsupported } });
+  const governance = new GovernanceService({ ...management,audit: auditRepo,auditService: audit,
+    current: proof => !state.tx.signal.aborted && clock.now().getTime() < (proof.validUntil ?? Infinity) });
+  const getAuth = async () => authentication;
+  return { auth,authentication,authorisation,platform,workspaces,users,grants,governance, handlers: {
+    ...authenticationOperations(getAuth), ...workspaceOperations(async () => workspaces,getAuth),
+    ...governanceOperations({ authentication: getAuth,users: async () => users,governance: async () => governance,grants: async () => grants })
+  } };
+}
+
+type Options = { organisationId: string; origin: string; clock?: Clock; ids?: IdGenerator; hasher?: PasswordHasher };
+const domainError = (e: unknown) => e instanceof AuthenticationError || e instanceof AuthorisationDeniedError ||
+  e instanceof CsrfError || e instanceof PasswordPolicyError || e instanceof LoginThrottledError || e instanceof RequestError ||
+  e instanceof PlatformConflictError || e instanceof PlatformNotFoundError || e instanceof PlatformInvalidInputError;
+
+export async function openDurableIam(config: MongoSettings, options: Options) {
+  const origin = new URL(options.origin);
+  if (origin.origin !== options.origin || (origin.protocol !== "https:" &&
+      (config.environment === "production" || origin.protocol !== "http:" || !["localhost","127.0.0.1","[::1]"].includes(origin.hostname)))) {
+    throw new Error("A trusted HTTPS origin or a local development origin is required");
+  }
+  const clock = options.clock ?? { now: () => new Date() }, ids = options.ids ?? { next: (p: string) => p+"-"+randomUUID() };
+  const hasher = options.hasher ?? new ScryptPasswordHasher(), dummy = await hasher.hash(randomUUID());
+  const runtime = await MongoInfrastructure.open(config), org = options.organisationId;
+  try {
+    await verifyFoundation(runtime.db);
+    if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
+    const authority = durableAuthority(runtime,org,clock), boundary = new WriteBoundary(runtime,clock,authority);
+    const throttle = loginThrottle(runtime,org), audit = new MongoAuditEvents(runtime);
+    async function execute(operation: Operation,request: TransportRequest,operationKey?: string): Promise<TransportResponse> {
+      const consumed = new Map<string,boolean>(), failures: AuditEvent[] = [];
+      const identity = ids.next("iam");
+      let initial: number | undefined, logicalError: unknown;
+      try {
+        const outcome = await runtime.transaction("iam-"+operation,async tx => {
+          failures.length = 0;
+          logicalError = undefined;
+          const sequence = new Map<string,number>();
+          const stableIds = { next(prefix: string) {
+            const n = sequence.get(prefix) ?? 0;
+            sequence.set(prefix,n+1);
+            return prefix+"-"+identity+"-"+n;
+          } };
+          const state = new IamState(tx,org);
+          async function pinRevision() {
+            const before = await state.revision();
+            initial ??= before;
+            if (before !== initial) throw new PersistenceError("conflict");
+          }
+          if (operation !== "login") await pinRevision();
+          const s = services(state,clock,stableIds,hasher,dummy,{
+            async consume(key,time) {
+              if (!consumed.has(key)) consumed.set(key,await throttle.consume(key,time));
+              if (key.startsWith("account:") && consumed.get(key)) await pinRevision();
+              return consumed.get(key)!;
+            }, clear: key => clearThrottle(state,key)
+          },failures);
+          const handlers: Partial<Record<Operation,Handler>> = s.handlers;
+          try {
+            const handler = handlers[operation];
+            if (!handler) return { response: { status: 404,body: ApiError.parse({ code: "NOT_FOUND",
+              message: "Operation unavailable in the durable IAM host",requestId: request.requestId }) },revision: initial!,deadline: Infinity };
+            const digest = operationKey && (operation === "addMember" || operation === "resetUserCredentials") && request.sessionToken ?
+              await new CryptoSessionTokenProvider().hash(request.sessionToken) : null;
+            const prior = digest ? await state.session({ secretHash: digest },clock.now()) : null;
+            const key = prior && operationKey ? { organisationId: org,principalId: prior.userId,sessionId: prior.id,operationId: operationKey } : null;
+            // Only these operations accept a replay key. Rotation is bound to its consumed session.
+            const receipted = key && (operation === "addMember" || operation === "resetUserCredentials");
+            const payload = receipted ? fingerprint({ operation,params: request.params,body: JSON.parse(request.body ?? "null") as unknown }) : null;
+            const existing = receipted ? await state.one("iam_receipts",key) : null;
+            let response: TransportResponse;
+            if (existing && prior) {
+              if (!request.trustedOrigin) throw new CsrfError();
+              const user = await s.authentication.authenticateMutation(request.sessionToken ?? "",request.csrfToken ?? "");
+              if (existing.operation !== operation || existing.fingerprint !== payload) throw new PlatformConflictError("Operation key already used");
+              if (operation === "resetUserCredentials") {
+                await s.authorisation.require({ organisationId: org,principalId: user.id,requestId: request.requestId,action: "organisation:user:manage" });
+                throw new PlatformConflictError("Reset committed. Request a new authorised reset to obtain a new temporary password.");
+              }
+              const { id: workspaceId } = apiContract.addMember.pathParams.parse(request.params);
+              await s.authorisation.require({ organisationId: org,principalId: user.id,workspaceId,requestId: request.requestId,action: "membership:invite" });
+              const member = await state.one("iam_memberships",{ workspaceId,id: existing.resourceId,status: "active" });
+              if (!member) throw new PlatformNotFoundError("Membership unavailable");
+              const { organisationId: _o,schemaVersion: _v,...membership } = member;
+              const account = await state.account({ id: member.userId });
+              if (!account) throw new PlatformNotFoundError("Account unavailable");
+              response = { status: 201, body: { data: { membership,user: account.user } } };
+            } else {
+              response = await handler(request);
+              if (receipted && payload) {
+                const resourceId = operation === "addMember" ? apiContract.addMember.responses[201].parse(response.body).data.membership.id :
+                  apiContract.resetUserCredentials.pathParams.parse(request.params).id;
+                await state.insert("iam_receipts",{ ...key,schemaVersion: 1,operation,fingerprint: payload,resourceId,timestamp: clock.now().toISOString() });
+              }
+            }
+            response = validateResponse(operation,discloseResponse(response,request.requestId));
+            if (response.status >= 400 || clock.now().getTime() >= s.auth.deadline) throw new AuthenticationError();
+            const revision = await state.revision();
+            await state.fence(revision);
+            if (clock.now().getTime() >= s.auth.deadline) throw new AuthenticationError();
+            return { response,revision,deadline: s.auth.deadline };
+          } catch (error) {
+            if (domainError(error)) logicalError = error;
+            throw error;
+          }
+        });
+        if (operation !== "logout") {
+          const current = await runtime.transaction("iam-disclosure",async tx => {
+            const state = new IamState(tx,org);
+            if (await state.revision() !== outcome.revision) return false;
+            await state.fence(outcome.revision);
+            return clock.now().getTime() < outcome.deadline;
+          });
+          if (!current || clock.now().getTime() >= outcome.deadline) throw new PersistenceError("conflict");
+        }
+        return outcome.response;
+      } catch (error) {
+        if (logicalError) {
+          for (const event of failures) await audit.append(event);
+          return operationError(operation,request.requestId,logicalError);
+        }
+        const conflict = error instanceof PersistenceError && ["conflict","write_conflict","duplicate","transient"].includes(error.code);
+        const stale = 409 in apiContract[operation].responses ? new PlatformConflictError("State changed. Retry the request.") : new AuthenticationError();
+        return operationError(operation,request.requestId,conflict ? stale : error);
+      }
+    }
+    const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request") });
+    app.addHook("onClose",() => runtime.close());
+    app.setErrorHandler((error,req,reply) => {
+      const status = error.statusCode === 413 ? 413 : error.statusCode === 415 ? 415 : error.statusCode === 400 ? 400 : 500;
+      return reply.code(status).send(ApiError.parse({ code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" :
+        status === 400 ? "BAD_REQUEST" : "INTERNAL",message: status === 500 ? "Unexpected server error" : "Invalid request",requestId: req.id }));
+    });
+    registerBusinessRoutes(app,async (operation,req,reply) => {
+      const csrf = req.headers["x-csrf-token"], key = req.headers["idempotency-key"];
+      reply.header("cache-control","no-store");
+      if (config.environment === "production" && req.protocol !== "https") {
+        return reply.code(403).send(ApiError.parse({ code: "FORBIDDEN",message: "HTTPS required",requestId: req.id }));
+      }
+      if (key !== undefined && (typeof key !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/u.test(key))) {
+        return reply.code(400).send(ApiError.parse({ code: "BAD_REQUEST",message: "Invalid operation key",requestId: req.id }));
+      }
+      const result = await execute(operation,{ requestId: req.id,params: req.params,query: req.query,
+        contentType: req.headers["content-type"] ?? null,body: req.body === undefined ? undefined : JSON.stringify(req.body),
+        sessionToken: readSessionCookie(req.headers.cookie),csrfToken: typeof csrf === "string" ? csrf : null,clientKey: req.ip,
+        trustedOrigin: (!req.headers.origin || req.headers.origin === origin.origin) && req.headers["sec-fetch-site"] !== "cross-site" },key);
+      const cookies = responseCookies(result.cookies,origin.protocol === "https:",true);
+      if (cookies.length) reply.header("set-cookie",cookies);
+      return reply.code(result.status).send(result.status === 204 ? undefined : result.body);
+    });
+    return { app,authority,audit,current: currentIam(runtime,org,clock),groups: new MongoResourceGroups(boundary),migrations: new MongoConnectorMigrations(boundary,ids),
+      close: () => app.close() };
+  } catch (error) { await runtime.close(); throw error; }
+}

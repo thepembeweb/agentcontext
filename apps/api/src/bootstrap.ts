@@ -110,6 +110,11 @@ export function bootstrapPath(): string {
   return configured ? resolve(configured) : join(homedir(), ".agentcontext", "bootstrap.json");
 }
 
+/** One complete legacy snapshot. The file-backed writer publishes by atomic rename. */
+export async function readBootstrapIdentity(path: string): Promise<DurableIdentityState> {
+  return parseIdentity(await readFile(path,"utf8"));
+}
+
 export async function loadBootstrap(path = bootstrapPath()): Promise<AccountRecord | null> {
   let contents: string;
   try {

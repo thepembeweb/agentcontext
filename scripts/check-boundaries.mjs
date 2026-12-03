@@ -9,6 +9,7 @@ const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
   "@agentcontext/adapters-mongodb": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
+      "@agentcontext/adapters-mongodb",
     "@agentcontext/adapters-mock",
     "@agentcontext/agent-framework",
     "@agentcontext/application",

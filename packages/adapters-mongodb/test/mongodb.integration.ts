@@ -141,10 +141,9 @@ scenario("K: revocation already holding the shared write fence wins against conf
     locked(); await resume;
   });
   await entered;
-  const competing = f.confirm(f.second);
+  const denied = expect(f.confirm(f.second)).rejects.toMatchObject({ code: "not_found" });
   release();
-  await revoke;
-  await expect(competing).rejects.toMatchObject({ code: "not_found" });
+  await Promise.all([revoke, denied]);
   await f.counts(false);
 });
 scenario("two clients updating one expected group revision produce one new immutable version",async f => {
@@ -178,7 +177,7 @@ it("schema migration is atomic, repeatable and serialized between independent cl
   try {
     await Promise.all([applyMigrations(f.runtime,clock),applyMigrations(other,clock)]);
     await applyMigrations(other,clock);
-    expect((await migrationStatus(f.db))?.applied).toHaveLength(1);
+    expect((await migrationStatus(f.db))?.applied.map(m => m.version)).toEqual([1,2]);
     await verifyFoundation(f.db);
     await f.db.collection("schema_control").updateOne({},{ $set: { "applied.0.checksum": "changed" } });
     await expect(applyMigrations(f.runtime,clock)).rejects.toMatchObject({ code: "migration_failed" });

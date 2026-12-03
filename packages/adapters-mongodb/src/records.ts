@@ -4,7 +4,7 @@ import { groupLimits } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import { classify, fail, safe } from "./errors";
-import { attribution, decode, groupValue, id, parse, revision, scope, type Attribution, type Row, type Scope } from "./schema";
+import { attribution, decode, groupValue, id, parse, revision, scope, type Attribution, type Reviewed, type Row, type Scope } from "./schema";
 
 export const tenantOf = (a: Scope): Scope => parse(scope,{ organisationId: a.organisationId, workspaceId: a.workspaceId });
 export const actorOf = (a: Attribution): Attribution => parse(attribution,{ ...tenantOf(a), principalId: a.principalId, sessionId: a.sessionId });
@@ -21,24 +21,28 @@ export async function advanceWorkspaceRevision(tx: TransactionContext, tenant: S
 // Composition obtains this from current IAM and authenticated session state, never from request data.
 export interface Authority {
   evaluate(actor: Attribution, intent: "group-write" | "migration-review" | "migration-confirm" | "migration-recover",
-    resourceId: string): Promise<{ revision: number; validUntil: number } | null>;
+    resourceId: string, target?: ResourceGroup | Reviewed): Promise<{
+      revision: number; validUntil: number; organisationRevision?: number; fence?(tx: TransactionContext): Promise<void>
+    } | null>;
 }
 export class WriteBoundary {
   constructor(readonly runtime: MongoInfrastructure, readonly clock: Clock, private readonly iam: Authority) {}
   async authorized<T>(who: Attribution, intent: Parameters<Authority["evaluate"]>[1], resourceId: string,
-    body: (tx: TransactionContext, workspace: Row<"workspace_modes">) => Promise<T>) {
+    body: (tx: TransactionContext, workspace: Row<"workspace_modes">, organisationRevision?: number) => Promise<T>,
+    target?: ResourceGroup | Reviewed) {
     const actor = actorOf(who);
     parse(id,resourceId);
-    const proof = await this.iam.evaluate(actor,intent,resourceId);
+    const proof = await this.iam.evaluate(actor,intent,resourceId,target);
     if (!proof || !revision.safeParse(proof.revision).success || !Number.isSafeInteger(proof.validUntil)) fail("not_found");
     const live = () => this.clock.now().getTime() < proof.validUntil;
     return this.runtime.transaction(intent,async tx => {
       if (!live()) fail("not_found");
+      await proof.fence?.(tx);
       const row = await tx.collection("workspace_modes").updateAndRead({
         ...tenantOf(actor), schemaVersion: 1, status: "active", authorityRevision: proof.revision, fence: { $lt: Number.MAX_SAFE_INTEGER }
       },{ $inc: { fence: 1 } });
       if (!row) fail("not_found");
-      const result = await body(tx,decode("workspace_modes",row));
+      const result = await body(tx,decode("workspace_modes",row),proof.organisationRevision);
       if (!live()) fail("not_found");
       return result;
     });
@@ -95,7 +99,7 @@ export class MongoResourceGroups {
         await advanceWorkspaceRevision(tx,w,"dependencyRevision",w.dependencyRevision);
         await appendAudit(tx,event);
         return true;
-      });
+      },group);
     } catch (e) { if (classify(e).code === "conflict") return false; throw e; }
   }
   // Internal scoped repository read. Application authorizes and filters members before disclosure.

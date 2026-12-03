@@ -23,7 +23,7 @@ export interface CreateGrant {
 
 export class ResourceGrantService {
   constructor(private readonly deps: {
-    agents: AgentReader;
+    agents: { listByWorkspace(id: string): Promise<readonly Pick<Awaited<ReturnType<AgentReader["listByWorkspace"]>>[number], "id" | "workspaceId">[]> };
     hasArtifact?: (workspaceId: string, id: string, actor: RequestActor) => boolean;
     hasSkill?: (workspaceId: string, id: string, actor: RequestActor) => Promise<boolean>;
     hasTool?: (workspaceId: string, toolId: string) => Promise<boolean>;

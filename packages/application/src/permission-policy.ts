@@ -136,11 +136,29 @@ export function evaluatePermissionForWrite(context: PermissionContext): { decisi
   return { decision: result, validUntil: grants.reduce((latest, grant) => Math.max(latest, Date.parse(grant.expiresAt!)), -Infinity) };
 }
 
+type PermissionResources = Pick<PermissionContext, "resource" | "parentResource" | "sourceResource">;
+
+function sourceMatches(workspaceId: string, { resource, sourceResource }: PermissionResources) {
+  return !sourceResource || (resource?.type === "knowledge-document" &&
+    ["quick-note", "knowledge-source"].includes(sourceResource.type) &&
+    sourceResource.workspaceId === workspaceId && !!sourceResource.id);
+}
+
+function primaryMatches(workspaceId: string, action: Permission, { resource, parentResource }: PermissionResources) {
+  if (resource && (resource.workspaceId !== workspaceId ||
+      !ResourcePermissionMap[resource.type]?.some(permission => permission === action))) return false;
+  if (resource?.type !== "knowledge-document") return !parentResource;
+  return parentResource?.type === "knowledge-collection" && parentResource.workspaceId === workspaceId && !!parentResource.id;
+}
+
+/** Structural compatibility only. The resource owner resolves actual ancestry and entitlement. */
+export function permissionScopeMatches(workspaceId: string, action: Permission, scope: PermissionResources) {
+  return primaryMatches(workspaceId, action, scope) && sourceMatches(workspaceId, scope);
+}
+
 export function evaluateScopedPermission(context: PermissionContext): { decision: PermissionDecision; validUntil: number | null } {
   const { sourceResource, ...base } = context;
-  if (sourceResource && (context.resource?.type !== "knowledge-document" ||
-      !["quick-note", "knowledge-source"].includes(sourceResource.type) ||
-      sourceResource.workspaceId !== context.workspace.id || !sourceResource.id)) {
+  if (!sourceMatches(context.workspace.id, context)) {
     return { decision: decision(false, "RESOURCE_SCOPE_MISMATCH"), validUntil: null };
   }
   const result = evaluatePermissionForWrite(base);
@@ -153,7 +171,7 @@ export function evaluateScopedPermission(context: PermissionContext): { decision
 }
 
 export function evaluateWorkspacePrerequisites(context: PermissionContext): PermissionDecision {
-  const { user, organisation, workspace, membership, action, resource, parentResource, now } = context;
+  const { user, organisation, workspace, membership, action, resource, now } = context;
   if (user.status !== "active" || organisation.status !== "active") return decision(false, "INACTIVE_IDENTITY");
   if (user.mustChangePassword) return decision(false, "PASSWORD_CHANGE_REQUIRED");
   if (user.organisationId !== organisation.id || workspace.organisationId !== organisation.id) {
@@ -161,13 +179,7 @@ export function evaluateWorkspacePrerequisites(context: PermissionContext): Perm
   }
   if (permissionScopes[action] === "organisation-administration") return decision(false, "WRONG_PERMISSION_SCOPE");
   if (workspace.status === "archived" && !action.endsWith(":read")) return decision(false, "WORKSPACE_ARCHIVED");
-  if (resource && (resource.workspaceId !== workspace.id ||
-      !ResourcePermissionMap[resource.type]?.some((permission) => permission === action))) {
-    return decision(false, "RESOURCE_SCOPE_MISMATCH");
-  }
-  if ((resource?.type === "knowledge-document" && (!parentResource || parentResource.workspaceId !== workspace.id ||
-      parentResource.type !== "knowledge-collection" || !parentResource.id)) ||
-      (parentResource && resource?.type !== "knowledge-document")) {
+  if (!primaryMatches(workspace.id, action, context)) {
     return decision(false, "RESOURCE_SCOPE_MISMATCH");
   }
   if (!Number.isFinite(now.getTime())) return decision(false, "INVALID_CLOCK");
