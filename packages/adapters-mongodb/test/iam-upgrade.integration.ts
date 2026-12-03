@@ -3,7 +3,7 @@ import { applyMigrations,indexes,migrationStatus,validateRecords,verifyIndexes }
 import { MongoConnectorMigrations } from "../src/connector-migration";
 import { WriteBoundary } from "../src/records";
 import { seed,testDatabase } from "./database";
-import { actor,clock,review,timestamp } from "./fixtures";
+import { actor,clock,review,tenant,timestamp } from "./fixtures";
 
 it("upgrades the published 001 registry with populated review, activation, receipt, audit and immutable history",async () => {
   const f = await testDatabase(false);
@@ -46,7 +46,7 @@ it("applies only 003 to a populated published 002 registry and preserves both ch
     await f.db.collection<{ _id: string } & Record<string,unknown>>("schema_control").insertOne({
       _id: "registry",schemaVersion: 1,revision: 3,applied,outcome: "applied" });
     await seed(f);
-    await f.db.collection("iam_grants").insertOne({ schemaVersion: 1,...actorScope(),id: "grant",value: {
+    await f.db.collection("iam_grants").insertOne({ schemaVersion: 1,...tenant,id: "grant",value: {
       id: "grant",workspaceId: actor.workspaceId,subjectId: actor.principalId,subjectType: "user",resourceId: "agent",resourceType: "agent",
       actions: ["agent:execute"],effect: "allow",expiresAt: null,createdAt: timestamp,createdBy: actor.principalId } });
     const grants = await f.db.collection("iam_grants").find({}).toArray();
@@ -57,4 +57,3 @@ it("applies only 003 to a populated published 002 registry and preserves both ch
     await validateRecords(f.db);
   } finally { await f.close(); }
 });
-function actorScope() { return { organisationId: actor.organisationId,workspaceId: actor.workspaceId }; }

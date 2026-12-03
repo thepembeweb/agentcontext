@@ -31,7 +31,7 @@ export interface ExecutionGraphAccess {
   plannedResumes(): number;
   suspension(): import("@agentcontext/domain").ApprovalSuspension | null;
   protectedInput(): ModelJson | null;
-  stageResult(value: ModelJson): void;
+  stageResult(value: ModelJson): void | Promise<void>;
   /** Sample the exclusive elapsed-clock deadline and remaining duration at the authoritative fence/IAM check. */
   timeAllowance(): { readonly deadlineMs: number; readonly remainingMs: number };
   /** First receipt time is on the elapsed clock. nowMs is the operational IAM/policy sample. */
@@ -49,7 +49,15 @@ export interface ExecutionGraphAccess {
   completeModel(callId: string, fingerprint: string, result: ModelResult): void;
 }
 
+/** Scoped by the host to the active execution and lease. Each effect checks current authority in its commit. */
+export interface DurableToolEffects {
+  markIssue(receipt: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject): Promise<boolean>;
+  publish(receipt: ToolAttemptReceipt, outcome: Extract<ToolAttemptOutcome,{ effect: "completed" }>,
+    result: import("./tool-gateway").ProtectedToolResult): Promise<void>;
+  retrieve(invocationId: string, ref: string): Promise<import("./tool-gateway").ProtectedToolResult | null>;
+}
 export interface ToolGatewayContext {
+  readonly effects?: DurableToolEffects;
   readonly access: ExecutionGraphAccess;
   readonly signal: AbortSignal;
   readonly retainLate: (receipt: ToolAttemptReceipt, evidence: import("@agentcontext/domain/execution").ToolOutcomeEvidence) => Promise<unknown>;

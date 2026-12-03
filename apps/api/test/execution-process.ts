@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { createOpenAIGateway,modelId } from "@agentcontext/adapters-openai";
@@ -10,6 +11,12 @@ const runtime = await MongoInfrastructure.open(testSettings(database));
 const clock = { now: () => new Date(Number(millis)) };
 const ids = { next: (p: string) => p+"-"+randomUUID() };
 async function stop(at: string) {
+  if (point === "cancellable-provider" && at === "after-provider-entry") {
+    const release = once(process,"message");
+    process.send?.({ point });
+    await release;
+    return;
+  }
   if (point !== at) return;
   process.send?.({ point });
   await new Promise<never>(() => {});
@@ -27,6 +34,8 @@ try {
   const ceilings = { maxSteps: 30,maxDurationMs: 60000,maxToolInvocations: 2,maxRetries: 3,maxTotalTokens: 600000,maxCostUsdMicros: 1000000 };
   const host = await openDurableExecution(runtime,{ organisationId: org,workspaceId: ws,principalId: user,sessionId: session },1,{
     clock,ids,ceilings,model,modelId,providerId: "openai",modelCallCeiling: { maxTotalTokens: 300000,maxCostUsdMicros: 100000 },barrier: stop });
+  const repeated = await host.admit({ agentProfileId: "agent",idempotencyKey: "once" });
+  if (repeated.id !== id) throw Error("Process restart duplicated the original admission");
   const result = await host.run(id,ids.next("worker"),1000,new AbortController().signal);
   process.send?.({ result });
 } finally { await runtime.close(); process.disconnect?.(); }

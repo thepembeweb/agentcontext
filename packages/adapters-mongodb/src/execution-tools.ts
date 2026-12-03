@@ -1,19 +1,26 @@
 import { ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
+import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { canonicalJson, isJiraCreate, sameWriteOperation, sha256, type ConsumedWriteOperation, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ToolAttemptOutcome,
   type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord } from "@agentcontext/domain/execution";
 import { fail } from "./errors";
+import { appendAudit } from "./records";
 import type { MongoExecutionStore } from "./execution-store";
-import { next,type ExecutionUnit } from "./execution-unit";
+import { next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse } from "./schema";
-import type { ProviderWriteAdapter } from "@agentcontext/ports/execution";
+import type { DurableToolEffects, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 
 function budget(u: ExecutionUnit): ToolInvocationBudget {
   const { row } = u;
   return { logicalLimit: row.value.effectiveLimits.maxToolInvocations,retryLimit: row.value.effectiveLimits.maxRetries,
     logicalInvocations: row.logicalTools,dispatchAttempts: row.attempts,retries: row.retries };
+}
+async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,action: string) {
+  await appendAudit(u.tx,{ id: "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
+    workspaceId: u.scope.workspaceId,actorId: u.row.principalId,requestId: u.row.value.correlationId,resourceType: "tool",resourceId: r.tool.id,
+    action,outcome: "success",timestamp: new Date(u.now).toISOString(),metadata: { correlationId: u.row.value.correlationId } });
 }
 function receiptFence(f: ExecutionFence) {
   return { executionId: f.executionId,simulationGeneration: f.simulationGeneration,leaseId: f.leaseId,workerId: f.workerId,fencingToken: f.fencingToken };
@@ -55,7 +62,7 @@ export async function closeRunningAttempts(u: ExecutionUnit) {
   }
 }
 /** The trusted gateway has already resolved schemas and resource selection. The check re-evaluates policy and connector authority under its fences. */
-export class MongoExecutionTools {
+export class MongoExecutionTools implements DurableToolEffects {
   constructor(private readonly store: MongoExecutionStore,private readonly fence: ExecutionFence,private readonly check: ToolCheck) {}
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence); }
   private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean) => Promise<T>) {
@@ -74,15 +81,18 @@ export class MongoExecutionTools {
       const a = decode("exec_attempts",doc);
       if (!sameToolAttemptReceipt(a.value,receipt)) return "conflict" as const;
       if (a.late && fingerprint(a.late) === fingerprint(late)) return "unchanged" as const;
-      if (a.late && a.late.effect !== "unknown" || a.value.evidence && a.value.evidence.effect !== "unknown" &&
-          a.value.evidence.effect !== late.effect) return "conflict" as const;
+      const committed = a.value.evidence;
+      if (a.late && a.late.effect !== "unknown" || committed && committed.effect !== "unknown" &&
+          (committed.effect !== late.effect || committed.externalRef && late.externalRef && committed.externalRef !== late.externalRef)) return "conflict" as const;
       await u.tx.collection("exec_attempts").replaceOne(filter,decode("exec_attempts",{ ...a,late }));
       return "retained" as const;
     });
   }
   invocationBudget() { return this.work(async u => budget(u)); }
   ensureIntent(proposed: ToolInvocationIntent) {
-    const intent = parse(ToolInvocationIntentDto,structuredClone(proposed));
+    const validated = parse(ToolInvocationIntentDto,proposed);
+    // BSON encodes an explicitly undefined optional field as null. Persist the canonical JSON intent.
+    const intent = parse(ToolInvocationIntentDto,JSON.parse(JSON.stringify(validated)));
     return this.work(async u => this.guarded(u,intent,"admission",async () => {
       const snapshot = u.row.value.compositionSnapshot, ref = intent.tool, o = intent.occurrence;
       const expectedId = await sha256(JSON.stringify(["agentcontext-invocation-v1",u.scope.organisationId,u.scope.workspaceId,u.scope.executionId,
@@ -102,7 +112,16 @@ export class MongoExecutionTools {
         return { status: "unchanged",record: existing } as const;
       }
       const [head] = await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": o.namespace },{ "value.sequence": -1 },1);
-      if (!head || decode("exec_checkpoints",head).value.id !== intent.checkpointId) fail("conflict");
+      if (!head) fail("conflict");
+      const cp = decode("exec_checkpoints",head).value;
+      if (cp.id !== intent.checkpointId) fail("conflict");
+      const native = parse(NativeGraphEnvelopeDto,cp.state);
+      const state = parse(RuntimeGraphStateDto,native.checkpoint.channel_values.data);
+      const call = state.outcome?.kind === "tool-calls" && state.outcome.calls[o.ordinal];
+      if (state.executionId !== u.scope.executionId || fingerprint(state.graph) !== fingerprint(snapshot.graph) ||
+          o.namespace !== "" || o.nodeId !== "tools" || o.occurrence !== "turn-"+state.turn || !call ||
+          fingerprint(call.tool) !== fingerprint(ref) || await sha256(canonicalJson(call.arguments)) !== intent.argumentsHash ||
+          intent.proposal && (intent.proposal.modelCallId !== call.modelCallId || intent.proposal.proposalId !== call.id)) fail("conflict");
       if (u.row.logicalTools >= budget(u).logicalLimit) return { status: "budget_exhausted" } as const;
       const ts = new Date(u.now).toISOString();
       const value = { ...intent,...u.scope,principalId: u.row.principalId,graph: snapshot.graph,intentFence: receiptFence(this.fence),
@@ -142,17 +161,52 @@ export class MongoExecutionTools {
       if (!r || !a || !sameToolAttemptReceipt(a,receipt) || fingerprint(receipt.fence) !== fingerprint(receiptFence(this.fence)) ||
           r.status !== "running" || operationKey !== r.idempotencyKey || await argumentsHash !== r.argumentsHash) fail("conflict");
       return this.guarded(u,r,"issue",async required => {
-        if (required || r.effect !== "read-only") {
-          const doc = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed" });
-          const approval = doc && decode("exec_approvals",doc).value;
-          if (!approval?.consumption || !sameToolAttemptReceipt(approval.consumption.receipt,receipt) ||
-              approval.binding.argumentHash !== r.argumentsHash || Date.parse(approval.expiresAt) <= u.now) fail("not_found");
-        }
+        const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
         const update = await u.tx.collection("exec_attempts").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.ordinal": receipt.ordinal,issuedAt: null,outcome: null },
           { $set: { issuedAt: new Date(u.now).toISOString() } });
         if (!update.modifiedCount) return false;
+        await auditTool(u,r,receipt,"tool:issue-authorized");
         await u.trace({ kind: "gateway",stage: "claimed",invocationId: r.invocationId,attemptId: receipt.attemptId });
+        if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
         return true;
+      });
+    });
+  }
+  private async approved(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,issuing: boolean) {
+    const doc = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed" });
+    const approval = doc && decode("exec_approvals",doc).value;
+    if (!approval?.consumption || !sameToolAttemptReceipt(approval.consumption.receipt,receipt) ||
+        approval.epoch !== await policyEpoch(u.tx,u.scope) || approval.binding.argumentHash !== r.argumentsHash ||
+        issuing && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
+    return approval;
+  }
+  async publish(receipt: ToolAttemptReceipt, outcome: Extract<ToolAttemptOutcome,{ effect: "completed" }>, evidence: ProtectedToolResult) {
+    const data = structuredClone(evidence), accepted = parse(ToolAttemptReceiptDto,receipt), observed = parse(ToolAttemptOutcomeDto,outcome);
+    if (observed.effect !== "completed") fail("invalid_input");
+    await this.work(async u => {
+      const r = await invocation(u,accepted.invocationId);
+      if (!r || fingerprint(accepted.fence) !== fingerprint(receiptFence(this.fence)) || data.argumentHash !== r.argumentsHash ||
+          fingerprint(data.tool) !== fingerprint(r.tool) || data.connectorId !== r.connectorId || data.attemptId !== accepted.attemptId ||
+          fingerprint(data.resource ?? null) !== fingerprint(r.resource ?? null)) fail("conflict");
+      await this.guarded(u,r,"result",async required => {
+        const approval = required || r.effect !== "read-only" ? await this.approved(u,r,accepted,false) : undefined;
+        if (data.approvalId !== approval?.id) fail("conflict");
+        await this.record(u,r,accepted,r.revision,observed,data.value);
+      });
+    });
+  }
+  retrieve(invocationId: string,ref: string): Promise<ProtectedToolResult | null> {
+    return this.work(async u => {
+      const r = await invocation(u,invocationId), attempt = r?.attempts.at(-1);
+      if (!r || !attempt || r.status !== "succeeded" || attempt.evidence?.effect !== "completed" || ref !== "tool:"+attempt.attemptId) return null;
+      return this.guarded(u,r,"result",async required => {
+        const approvalId = required || r.effect !== "read-only" ? (await this.approved(u,r,attempt,false)).id : undefined;
+        const doc = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId,ref,attemptId: attempt.attemptId });
+        if (!doc) fail("invalid_record");
+        const entry = decode("exec_evidence",doc);
+        if (r.argumentsHash !== entry.argumentHash) fail("invalid_record");
+        return { ...(approvalId && { approvalId }), argumentHash: r.argumentsHash, tool: r.tool, connectorId: r.connectorId,
+          resource: r.resource, attemptId: attempt.attemptId, value: entry.value };
       });
     });
   }
@@ -171,21 +225,26 @@ export class MongoExecutionTools {
     const attempt = decode("exec_attempts",doc);
     if (!sameToolAttemptReceipt(attempt.value,receipt)) fail("conflict");
     const completed = outcome.effect === "completed";
-    if (completed && (data === undefined || !attempt.issuedAt || outcome.resultRef !== "tool:"+receipt.attemptId)) fail("conflict");
+    if (completed && (!attempt.issuedAt || outcome.resultRef !== "tool:"+receipt.attemptId)) fail("conflict");
     if (attempt.outcome) {
       if (fingerprint(attempt.outcome) !== fingerprint(outcome)) fail("conflict");
       if (completed) {
         const stored = await u.tx.collection("exec_evidence").findOne({ ...u.scope,ref: outcome.resultRef });
-        if (!stored || fingerprint(decode("exec_evidence",stored).value) !== fingerprint(data)) fail("conflict");
+        if (!stored || data !== undefined && fingerprint(decode("exec_evidence",stored).value) !== fingerprint(data)) fail("conflict");
       }
       return "unchanged" as const;
     }
+    if (completed && data === undefined || attempt.issuedAt && outcome.effect === "not-executed") fail("conflict");
     if (revision !== r.revision || r.status !== "running" || r.attempts.at(-1)?.ordinal !== receipt.ordinal) fail("conflict");
     if (completed) await u.tx.collection("exec_evidence").insertOne(decode("exec_evidence",{ ...u.scope,schemaVersion: 1,invocationId: r.invocationId,
       attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data }));
     const operational = completed ? { effect: outcome.effect,...(outcome.externalRef && { externalRef: outcome.externalRef }) } : outcome;
     await u.tx.collection("exec_attempts").replaceOne({ ...filter,outcome: null },decode("exec_attempts",{ ...attempt,outcome,
       value: { ...attempt.value,completedAt: outcome.effect === "unknown" ? null : new Date(u.now).toISOString(),evidence: operational } }));
+    if (completed) {
+      await auditTool(u,r,receipt,"tool:result");
+      await u.trace({ kind: "gateway",stage: "published",invocationId: r.invocationId,attemptId: receipt.attemptId });
+    }
     await replace(u,r,completed ? "succeeded" : outcome.effect === "unknown" ? "outcome-unknown" : "failed");
     await u.activity(completed ? "tool-succeeded" : outcome.effect === "unknown" ? "tool-outcome-unknown" : "tool-failed",receipt.ordinal);
     return "recorded" as const;
@@ -238,15 +297,17 @@ export class MongoExecutionTools {
         const filter = { ...u.scope,"value.invocationId": id,"value.ordinal": current.receipt.ordinal };
         const doc = decode("exec_attempts",await u.tx.collection("exec_attempts").findOne(filter));
         if (!doc.issuedAt || doc.outcome?.effect !== "unknown") return false;
-        const at = new Date(u.now).toISOString(),externalRef = r.idempotencyKey;
+        const at = new Date(u.now).toISOString(),externalRef = confirmed?.success ? confirmed.data.issue.issueId : r.idempotencyKey;
         const ref = "tool:"+current.receipt.attemptId;
         const outcome: ToolAttemptOutcome = confirmed?.success ? { effect: "completed",resultRef: ref,externalRef } :
           { effect: "not-executed",code: "not-dispatched",externalRef };
-        if (doc.late && doc.late.effect !== "unknown" && doc.late.effect !== outcome.effect) return false;
+        if (doc.late && doc.late.effect !== "unknown" &&
+            (doc.late.effect !== outcome.effect || doc.late.externalRef && doc.late.externalRef !== externalRef)) return false;
         if (confirmed?.success) await u.tx.collection("exec_evidence").insertOne(decode("exec_evidence",{ ...u.scope,schemaVersion: 1,invocationId: id,
           attemptId: current.receipt.attemptId,ref,argumentHash: r.argumentsHash,value: { issue: confirmed.data.issue,reconciled: true } }));
         const evidence = outcome.effect === "completed" ? { effect: outcome.effect,externalRef } : outcome;
         await u.tx.collection("exec_attempts").replaceOne(filter,decode("exec_attempts",{ ...doc,reconciliation: outcome,value: { ...doc.value,evidence,completedAt: at } }));
+        await auditTool(u,r,current.receipt,"tool:reconcile");
         await replace(u,r,confirmed?.success ? "succeeded" : "failed");
         await u.activity(confirmed?.success ? "write-reconciliation-confirmed" : "write-reconciliation-absent");
         return true;

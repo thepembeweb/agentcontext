@@ -1,4 +1,5 @@
-import { executionCursor, nextFencingToken, type ExecutionActivity, type ExecutionRecord, type TraceDetail } from "@agentcontext/domain/execution";
+import { executionCursor, nextFencingToken, traceLimits, type ExecutionActivity, type ExecutionRecord, type TraceDetail } from "@agentcontext/domain/execution";
+import { safeContent } from "@agentcontext/domain";
 import { decode,type Row } from "./schema";
 import { fail } from "./errors";
 import type { TransactionContext } from "./transaction";
@@ -9,6 +10,10 @@ export function next(current: number) {
   const value = nextFencingToken(current);
   if (value === null) fail("conflict");
   return value;
+}
+export async function policyEpoch(tx: TransactionContext, scope: { organisationId: string; workspaceId: string }) {
+  const [latest] = await tx.collection("exec_policies").page({ organisationId: scope.organisationId, workspaceId: scope.workspaceId },{ epoch: -1 },1);
+  return latest ? decode("exec_policies",latest).epoch : 0;
 }
 export interface ExecutionUnit {
   tx: TransactionContext;
@@ -28,9 +33,11 @@ export function unit(tx: TransactionContext, row: ExecutionRow, now: number): Ex
           occurredAt: at,ordinal: ordinal ?? null,type,sequence } }));
     },
     async trace(detail) {
+      if (!safeContent(detail,traceLimits.bytes)) fail("invalid_record");
       const sequence = row.traceHead = next(row.traceHead);
       await tx.collection("exec_traces").insertOne(decode("exec_traces",{ ...scope,schemaVersion: 1,
         value: { sequence,occurredAt: at,observedAt: at,evidence: "committed",detail } }));
+      if (sequence > traceLimits.events) await tx.collection("exec_traces").deleteOne({ ...scope,"value.sequence": sequence-traceLimits.events });
     }
   };
 }

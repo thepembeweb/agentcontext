@@ -27,7 +27,7 @@ export const executionSchemas = {
     (r.kind === "archetype" ? ArchetypeDefinitionDto : r.kind === "skill" ? SkillDefinitionDto : ToolDefinitionDto).safeParse(r.value).success),
   exec_records: owner.extend({ value: ExecutionRecordDto, eventHead: positive, traceHead: count, epoch: count,
     lease: ExecutionLeaseDto.nullable(), claimed: z.boolean(), deadlineMs: count.nullable(), firstClaimMs: count.nullable(),
-    authorityRevision: positive, authorityUntil: count, authorityRole: WorkspaceMembershipDto.shape.role.nullable(),
+    authorityRevision: positive, authorityUntil: count, dependencyPin: digest.nullable().optional(), authorityRole: WorkspaceMembershipDto.shape.role.nullable(),
     logicalTools: count, attempts: count, retries: count, modelCalls: count, hasInput: z.boolean(), suspension: ApprovalSuspensionDto.nullable(), plannedResumes: count
   }).refine(r => r.executionId === r.value.id && r.principalId === r.value.principalId && r.workspaceId === r.value.workspaceId &&
     r.organisationId === r.value.organisationId && r.simulationGeneration === r.value.simulationGeneration &&

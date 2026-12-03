@@ -1,3 +1,4 @@
+import { permitsCredential,type Organisation } from "@agentcontext/domain";
 import { BSON } from "mongodb";
 import { IamState } from "./iam-state";
 import { fail } from "./errors";
@@ -5,19 +6,20 @@ import { decode, fingerprint, type Row } from "./schema";
 import { executionScope, type ExecutionRow } from "./execution-unit";
 import type { TransactionContext } from "./transaction";
 
-type Status = Row<"exec_continuity">["outcome"];
+
 function pinOf(row: ExecutionRow) {
   return fingerprint([row.organisationId,row.workspaceId,row.principalId,row.sessionId,row.executionId,row.simulationGeneration,
-    "agent:execute",row.authorityRevision,row.authorityRole,row.authorityUntil,row.value.compositionSnapshot]);
+    "agent:execute",row.authorityRevision,row.authorityRole,row.authorityUntil,row.dependencyPin,row.value.compositionSnapshot]);
 }
-function relevant(row: ExecutionRow, change: Row<"iam_changes">): Status | null {
+function relevant(row: ExecutionRow, change: Row<"iam_changes">): "interrupted" | "unproven" | null {
   if (change.workspaceId && change.workspaceId !== row.workspaceId || change.principalId && change.principalId !== row.principalId ||
       change.sessionId && change.sessionId !== row.sessionId || change.subjectRole && change.subjectRole !== row.authorityRole) return null;
   if (change.grantEffect) {
     const snapshot = row.value.compositionSnapshot;
     const needed = change.resourceType === "agent" && change.resourceId === row.value.agentProfileId && change.actions.some(a => a === "agent:execute" || a === "agent:read") ||
       change.resourceType === "skill" && snapshot.skills.some(s => s.id === change.resourceId) && change.actions.includes("skill:read") ||
-      change.resourceType === "tool" && snapshot.tools.some(t => t.tool.id === change.resourceId) && change.actions.includes("tool:execute");
+      change.resourceType === "tool" && snapshot.tools.some(t => t.tool.id === change.resourceId) && change.actions.some(a => a === "tool:execute" || a === "tool:read") ||
+      change.resourceType === "connector" && snapshot.connectorBindings.some(c => c.connectorId === change.resourceId) && change.actions.includes("connector:read");
     if (!needed) return null;
     if (change.operation === "resource-grant:add" && change.grantEffect === "deny" &&
         (!change.grantExpiresAt || Date.parse(change.grantExpiresAt) > Date.parse(change.timestamp))) return "interrupted";
@@ -25,7 +27,14 @@ function relevant(row: ExecutionRow, change: Row<"iam_changes">): Status | null 
     return change.operation === "resource-grant:remove" && change.grantEffect === "allow" ? "unproven" : null;
   }
   if (["membership:remove","workspace:archive","session:revoke","password:rotate","password:reset"].includes(change.operation)) return "interrupted";
-  if (change.connectorPolicyChange && !row.value.compositionSnapshot.connectorBindings.length) return null;
+  if (change.connectorPolicyChange) {
+    if (!row.value.compositionSnapshot.connectorBindings.length) return null;
+    if (row.value.compositionSnapshot.graph.id === "graph-workflow") {
+      const permits = (policy: Organisation["connectorPolicy"]) =>
+        permitsCredential(policy,"jira","atlassian-integration",false) && policy.restrictions?.allowWrites !== false;
+      return permits(change.connectorPolicyChange.previous) && !permits(change.connectorPolicyChange.next) ? "interrupted" : null;
+    }
+  }
   if (["user:provision","workspace:create","membership:add"].includes(change.operation)) return null;
   return "unproven";
 }
@@ -51,24 +60,32 @@ export async function scanExecutionHistory(tx: TransactionContext,row: Execution
   const previous = { scanned: cursor.scanned,watermark: cursor.watermark,outcome: cursor.outcome };
   if (cursor.outcome === "complete" && cursor.watermark < current) { cursor.outcome = "pending"; cursor.watermark = current; }
   if (cursor.outcome !== "pending") return cursor;
-  // The MongoDB cursor applies the row limit. Fetch one record at a time so retained page bytes stay bounded.
-  let bytes = 0;
-  for (let i=0; i<limit && cursor.scanned<cursor.watermark; i++) {
-    const doc = await tx.collection("iam_changes").findOne({ organisationId: row.organisationId,revision: cursor.scanned+1 });
-    if (!doc) { cursor.outcome = "gap"; break; }
-    const size = BSON.calculateObjectSize(doc);
-    if (size > 65536) { cursor.outcome = "unproven"; break; }
-    if (bytes+size > 65536) break;
-    bytes += size;
-    const change = decode("iam_changes",doc);
-    if (change.previousRevision !== cursor.scanned) { cursor.outcome = "gap"; break; }
-    cursor.scanned = change.revision;
-    const result = relevant(row,change);
-    if (result) { cursor.outcome = result; break; }
-  }
-  if (cursor.outcome === "pending" && cursor.scanned === cursor.watermark) cursor.outcome = "complete";
+  const page = await readAuthorityInterval(tx,row.organisationId,cursor.scanned,cursor.watermark,limit,change => relevant(row,change));
+  cursor.scanned = page.scanned;
+  cursor.outcome = page.outcome;
   const validated = decode("exec_continuity",cursor);
   if (!found) await tx.collection("exec_continuity").insertOne(validated);
   else if (!(await tx.collection("exec_continuity").replaceOne({ ...filter,...previous,pinHash },validated)).matchedCount) fail("conflict");
   return validated;
+}
+/** Internal consumer supplies a server-owned interval and dependency classifier. Every raw revision is visited in order. */
+export async function readAuthorityInterval(tx: TransactionContext,organisationId: string,start: number,watermark: number,limit: number,
+  classify: (change: Row<"iam_changes">) => "interrupted" | "unproven" | null) {
+  if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(watermark) || watermark < start ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 64) fail("invalid_input");
+  let scanned = start, bytes = 0;
+  for (let i=0; i<limit && scanned<watermark; i++) {
+    const doc = await tx.collection("iam_changes").findOne({ organisationId,revision: scanned+1 });
+    if (!doc) return { scanned,outcome: "gap" } as const;
+    const size = BSON.calculateObjectSize(doc);
+    if (size > 65536) return { scanned,outcome: "unproven" } as const;
+    if (bytes+size > 65536) break;
+    bytes += size;
+    const change = decode("iam_changes",doc);
+    if (change.previousRevision !== scanned) return { scanned,outcome: "gap" } as const;
+    scanned = change.revision;
+    const outcome = classify(change);
+    if (outcome) return { scanned,outcome };
+  }
+  return { scanned,outcome: scanned === watermark ? "complete" as const : "pending" as const };
 }

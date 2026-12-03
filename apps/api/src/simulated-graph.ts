@@ -31,7 +31,13 @@ function libraryDemonstration(request: ModelRequest): ProviderModelOutcome | nul
 
 /** Server-only synthetic workload. Each provider assignment is bound to this exact logical request. */
 export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefinitions, tools: ToolGateway, scheduler?: ModelScheduler, approvals?: import("@agentcontext/ports").RuntimeApprovals, barrier?: (stage:string)=>Promise<void>, consume?: (id: import("@agentcontext/contracts").FaultName) => boolean) {
-  const model: ModelGateway = { invoke(request, controls) {
+  const model = simulatedGraphModel(clock,catalog,scheduler,consume);
+  return new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(barrier && {barrier}) });
+}
+
+export function simulatedGraphModel(clock: Clock,catalog: CompositionDefinitions,scheduler?: ModelScheduler,
+  consume?: (id: import("@agentcontext/contracts").FaultName) => boolean): ModelGateway {
+  return { invoke(request, controls) {
     const scenario = request.tools.length && request.modelCallId === "turn-1" ? "single-tool" :
       request.composition.modelConfiguration.outputSchema ? "structured" : "text";
     const { assignment } = demoModelScenario(scenario, request.executionId, request.modelCallId);
@@ -61,5 +67,4 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
     }] });
     return scripted.invoke(request, controls);
   } };
-  return new LangGraphExecutionHandler({ model, tools, catalog, approvals, ...(barrier && {barrier}) });
 }

@@ -1,6 +1,8 @@
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { expect,it } from "vitest";
-import { ExecutionCheckpointInputDto } from "@agentcontext/contracts/execution";
-import { canonicalJson, jiraCreate, sha256, type ApprovalBinding, type ToolPermissionPolicy, type WriteOperationBinding } from "@agentcontext/domain";
+import { ExecutionCheckpointInputDto, ExecutionLeaseDto, ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
+import { canonicalJson, jiraCreate, sha256, type ApprovalBinding, type ToolPermissionPolicy } from "@agentcontext/domain";
 import { toolOperationKey, type ExecutionFence } from "@agentcontext/domain/execution";
 import { MongoExecutionTools, MongoExecutionApprovals, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, MongoInfrastructure,
   currentExecutionPolicy, type ExecutionAuthority } from "../src";
@@ -50,6 +52,13 @@ it.each(["before-issue","after-issue"])("recovers the exact consumed write after
         data: { format: 1,graph,executionId: e.id,steps: 2,turn: 1,messages: [],outcome: { kind: "tool-calls",calls: [call] },edge: null,finished: false }
       } },metadata: { source: "loop",step: 2,parents: {} },newVersions: {} } };
     const graphStore = new MongoGraphState(a,first);
+    if (boundary === "before-issue") {
+      await f.db.command({ collMod: "exec_traces",validator: { "value.detail.kind": { $ne: "checkpoint" } } });
+      try { await expect(graphStore.persistCheckpoint(ExecutionCheckpointInputDto.parse(cp))).rejects.toMatchObject({ code: "invalid_record" }); }
+      finally { await f.db.command({ collMod: "exec_traces",validator: {} }); }
+      expect(await f.db.collection("exec_checkpoints").countDocuments({})).toBe(0);
+      expect(await f.db.collection("exec_events").countDocuments({ "value.type": "checkpoint" })).toBe(0);
+    }
     expect(await graphStore.persistCheckpoint(ExecutionCheckpointInputDto.parse(cp))).toBe("persisted");
     const policy: ToolPermissionPolicy = { id: "policy",...tenant,name: "Independent review",revision: 1,subject: { kind: "members" },tool: { kind: "exact",...tool },
       agentProfileId: e.agentProfileId,scope: { kind: "any" },effect: "approval-required",status: "active",expiresAt: null,createdBy: actor.principalId,
@@ -80,23 +89,24 @@ it.each(["before-issue","after-issue"])("recovers the exact consumed write after
     expect((await a.transition(first,2,"waiting-human",null,ref)).status).toBe("updated");
     const decisions = await Promise.allSettled([1,2].map(() => approvals(reviewer).resolve(e.id,approval.id,{ expectedRevision: 1,decision: "approved",reason: "reviewed" })));
     expect(decisions.filter(d => d.status === "fulfilled")).toHaveLength(1);
-    expect((await b.resume(e.id,3)).status).toBe("updated");
-    const second = await claim(b,"worker-b",4), controlled = ledger(b,second);
-    const dispatched = await controlled.claim(invocationId,1);
-    if (dispatched.status !== "admitted") throw Error("Expected attempt");
-    const { receipt } = dispatched;
-    let witness = 0;
-    await expect(approvals(b).consume(second,approval.id,receipt,() => { witness++; throw Error("lost acknowledgement"); })).rejects.toMatchObject({ kind: "consumption-committed" });
-    expect(await approvals(b).consume(second,approval.id,receipt,() => { witness++; })).toMatchObject({ kind: "historical" });
-    expect(witness).toBe(1);
-    const stable: WriteOperationBinding = { provider: "synthetic-jira",...tenant,generation: 1,executionId: e.id,connectorId,projectId: resource.id,
-      invocationId,operationKey: idempotencyKey,argumentHash: argumentsHash,tool,approvalId: approval.id,attemptId: receipt.attemptId };
-    if (boundary === "after-issue") {
-      expect(await controlled.markIssue(receipt,idempotencyKey,args)).toBe(true);
-      await f.db.collection("fixture_tool_effects").insertOne({ binding: stable,issue: { provider: "synthetic-jira",projectId: resource.id,projectKey: "CHECKOUT",
-        issueType: "Task",issueId: "synthetic-jira-issue-1",issueKey: "CHECKOUT-1",createdAt: timestamp } });
-      expect(await controlled.markIssue(receipt,idempotencyKey,args)).toBe(false);
-    }
+    const worker = fork(new URL("./execution-tool-process.ts",import.meta.url),[f.database,e.id,approval.id,boundary],{
+      execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"]
+    });
+    const exited = once(worker,"exit");
+    const message = await (async () => {
+      try {
+        return await Promise.race([once(worker,"message").then(([m]) => m),exited.then(([code]) => {
+          throw Error("Tool worker exited before reaching barrier: "+String(code));
+        })]);
+      } finally {
+        if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+        await exited;
+      }
+    })();
+    expect(message).toMatchObject({ boundary,witnesses: 1 });
+    const second = ExecutionLeaseDto.parse(message.fence), receipt = ToolAttemptReceiptDto.parse(message.receipt);
+    const controlled = ledger(b,second);
+    expect(await approvals(b).consume(second,approval.id,receipt,() => { throw Error("Historical witness repeated"); })).toMatchObject({ kind: "historical" });
     ms += 101;
     const third = await claim(a,"worker-c",5), recovery = ledger(a,third);
     await expect(controlled.markIssue(receipt,idempotencyKey,args)).rejects.toMatchObject({ code: "conflict" });

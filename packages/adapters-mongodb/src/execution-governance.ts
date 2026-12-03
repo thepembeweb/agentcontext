@@ -6,15 +6,11 @@ import { sameToolAttemptReceipt, type ExecutionFence, type ToolAttemptReceipt } 
 import type { TransactionContext } from "./transaction";
 import { invocation } from "./execution-tools";
 import { appendAudit, tenantOf } from "./records";
-import { decode, fingerprint, parse, type Scope } from "./schema";
+import { decode, fingerprint, parse } from "./schema";
 import { fail } from "./errors";
 import type { MongoExecutionStore } from "./execution-store";
-import { next,type ExecutionUnit } from "./execution-unit";
+import { next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 
-async function policyEpoch(tx: TransactionContext,scope: Scope) {
-  const [latest] = await tx.collection("exec_policies").page(tenantOf(scope),{ epoch: -1 },1);
-  return latest ? decode("exec_policies",latest).epoch : 0;
-}
 export async function currentExecutionPolicy(tx: TransactionContext,context: ToolPolicyContext,now: number) {
   const scope = tenantOf(context);
   const current = (await tx.collection("exec_policy_current").page(scope,{ "value.id": 1 },maxWorkspaceToolPolicies+1))
@@ -86,6 +82,33 @@ export class MongoExecutionApprovals {
         r.connectorId !== b.connectorId || fingerprint(r.resource ?? null) !== fingerprint(b.resource) || r.argumentsHash !== b.argumentHash ||
         r.argumentHashAlgorithm !== b.hashAlgorithm || e.cancellationRequestedAt || e.completedAt || u.row.deadlineMs === null || u.now >= u.row.deadlineMs) fail("conflict");
     return r;
+  }
+  list(executionId: string,after = "") {
+    return this.store.withExecution(executionId,"review",async u => {
+      const rows = await u.tx.collection("exec_approvals").page({ ...u.scope,"value.id": { $gt: after } },{ "value.id": 1 },33);
+      const items = [];
+      let validUntil = Infinity;
+      for (const doc of rows.slice(0,32)) {
+        const approval = decode("exec_approvals",doc).value;
+        const rule = await this.assess(u,approval.binding,"review");
+        if (this.store.actor.principalId === approval.binding.principalId || WorkspaceRoles.indexOf(rule.actorRole) > WorkspaceRoles.indexOf(rule.minimumRole) ||
+            fingerprint(rule.binding) !== fingerprint(approval.binding)) fail("not_found");
+        validUntil = Math.min(validUntil,rule.validUntil);
+        items.push({ ...approval,status: effectiveApprovalStatus(approval,u.now,rule.epoch) });
+      }
+      if (this.store.clock.now().getTime() >= validUntil) fail("not_found");
+      return { items,next: rows.length > 32 ? items.at(-1)!.id : null };
+    });
+  }
+  lookup(fence: ExecutionFence,invocationId: string) {
+    return this.store.withExecution(fence.executionId,"tool",async u => {
+      const raw = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": invocationId });
+      if (!raw) return null;
+      const approval = decode("exec_approvals",raw).value;
+      const rule = await this.assess(u,approval.binding,"consume");
+      if (fingerprint(rule.binding) !== fingerprint(approval.binding) || this.store.clock.now().getTime() >= rule.validUntil) fail("not_found");
+      return { ...approval,status: effectiveApprovalStatus(approval,u.now,rule.epoch) };
+    },fence);
   }
   request(fence: ExecutionFence,proposed: ApprovalBinding) {
     const binding = parse(ApprovalBindingDto,structuredClone(proposed)), id = this.store.ids.next("approval");

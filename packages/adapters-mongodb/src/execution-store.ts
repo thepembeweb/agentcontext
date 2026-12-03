@@ -1,6 +1,6 @@
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import { ExecutionRecordDto } from "@agentcontext/contracts/execution";
-import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, isSuccessfulExecutionAdvance,
+import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, traceLimits, isSuccessfulExecutionAdvance,
   LegalExecutionTransitions, maxExecutionLeaseMs, nextFencingToken, transitionExecutionRecord,
   type ExecutionFence, type ExecutionRecord, type ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
 import type { ExecutionMutationResult } from "@agentcontext/ports/execution";
@@ -8,21 +8,21 @@ import type { ModelJson, WorkspaceRole } from "@agentcontext/domain";
 import type { ApprovalSuspension } from "@agentcontext/domain";
 import { NativeApprovalInterruptDto } from "@agentcontext/contracts";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
-import { canonicalJson, sha256 } from "@agentcontext/domain";
+import { canonicalJson, effectiveApprovalStatus, sha256 } from "@agentcontext/domain";
 import type { MongoInfrastructure } from "./connection";
 import { fail, PersistenceError } from "./errors";
 import { scanExecutionHistory, verifiedThrough } from "./execution-history";
-import { closeRunningAttempts } from "./execution-tools";
+import { closeRunningAttempts, invocation } from "./execution-tools";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, id, parse, type Attribution } from "./schema";
 import type { TransactionContext } from "./transaction";
 
-import { executionScope,next,unit,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
-export type ExecutionOperation = "admit" | "observe" | "cancel" | "work" | "tool" | "review" | "policy";
+import { executionScope,next,unit,policyEpoch,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
+export type ExecutionOperation = "admit" | "observe" | "result" | "trace" | "cancel" | "work" | "tool" | "review" | "policy";
 export interface ExecutionAuthority {
   /** Resolve current persisted dependencies and contend on their fences in the supplied transaction. */
   check(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, operation: ExecutionOperation):
-    Promise<{ revision: number; validUntil: number; role: WorkspaceRole | null }>;
+    Promise<{ revision: number; validUntil: number; role: WorkspaceRole | null; dependencyPin?: string }>;
 }
 export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
   const lease = row.lease;
@@ -32,6 +32,9 @@ export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
 type Work<T> = (u: ExecutionUnit) => Promise<T>;
 export class MongoExecutionStore {
   readonly actor: Attribution;
+  // Native graph callbacks can overlap on one host. Sequence this host's transactions for the same
+  // execution to avoid self-contention. Independent hosts still compete on the database fences.
+  private readonly pending = new Map<string,Promise<void>>();
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly generation: number,
     readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator) {
     this.actor = Object.freeze(actorOf(actor));
@@ -42,9 +45,20 @@ export class MongoExecutionStore {
     return { organisationId,workspaceId,simulationGeneration: this.generation };
   }
   private async authorized(tx: TransactionContext, row: ExecutionRow, purpose: ExecutionOperation) {
-    if (row.principalId !== this.actor.principalId && purpose !== "review" ||
+    if (row.principalId !== this.actor.principalId && purpose !== "review" && purpose !== "policy" ||
         (purpose === "work" || purpose === "tool") && row.sessionId !== this.actor.sessionId) fail("not_found");
-    return this.authority.check(tx,this.actor,row.value,purpose);
+    let requesterUntil = Infinity;
+    if (purpose === "review") {
+      const original = { ...this.actor,principalId: row.principalId,sessionId: row.sessionId };
+      const requester = await this.authority.check(tx,original,row.value,"tool");
+      requesterUntil = requester.validUntil;
+      const now = this.clock.now().getTime();
+      if (requester.validUntil <= now || (requester.dependencyPin ?? null) !== (row.dependencyPin ?? null) ||
+          !await verifiedThrough(tx,row,requester.revision,now)) fail("not_found");
+    }
+    const proof = await this.authority.check(tx,this.actor,row.value,purpose);
+    if ((purpose === "work" || purpose === "tool" || purpose === "review") && (proof.dependencyPin ?? null) !== (row.dependencyPin ?? null)) fail("not_found");
+    return { ...proof,validUntil: Math.min(proof.validUntil,requesterUntil) };
   }
   private async row(tx: TransactionContext, executionId: string) {
     const found = await tx.collection("exec_records").findOne({ ...this.tenant(),executionId: parse(id,executionId) });
@@ -52,7 +66,8 @@ export class MongoExecutionStore {
     return decode("exec_records",found);
   }
   async withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence) {
-    return this.runtime.transaction("execution-"+purpose,async tx => {
+    const prior = this.pending.get(executionId) ?? Promise.resolve();
+    const operation = prior.then(() => this.runtime.transaction("execution-"+purpose,async tx => {
       const row = await this.row(tx,executionId);
       const proof = await this.authorized(tx,row,purpose);
       const now = this.clock.now().getTime();
@@ -73,7 +88,11 @@ export class MongoExecutionStore {
       if (end < now || end >= proof.validUntil) fail("not_found");
       if (fence && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
-    });
+    }));
+    const settled = operation.then(() => {},() => {});
+    this.pending.set(executionId,settled);
+    try { return await operation; }
+    finally { if (this.pending.get(executionId) === settled) this.pending.delete(executionId); }
   }
   private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined) {
     const found = await tx.collection("exec_starts").findOne({ ...this.tenant(),principalId: this.actor.principalId,key: parse(id,key) });
@@ -102,7 +121,7 @@ export class MongoExecutionStore {
       }
       if (await tx.collection("exec_records").findOne({ executionId: value.id })) return "duplicate" as const;
       const row: ExecutionRow = { ...scope,principalId,sessionId,schemaVersion: 1,value,eventHead: 0,traceHead: 0,epoch: 0,lease: null,claimed: false,
-        deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,authorityRole: proof.role,
+        deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
         logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0 };
       const u = unit(tx,row,this.clock.now().getTime());
       await u.activity("queued");
@@ -133,14 +152,36 @@ export class MongoExecutionStore {
       return { items,next: docs.length > 32 ? items.at(-1)!.id : null };
     });
   }
+  /** Session-scoped discovery for a controlled worker. Reading a hint never claims a lease. */
+  async recoveryPage(after: string | null = null) {
+    const page = await this.listByWorkspace(after);
+    const items = [];
+    for (const e of page.items) {
+      const item = await this.withExecution(e.id,"observe",async u => {
+        const { row,now,tx,scope } = u;
+        if (row.sessionId !== this.actor.sessionId) return null;
+        const status = row.value.status;
+        const state = row.value.completedAt ? "terminal" : row.value.cancellationRequestedAt ? "cancellation-pending" :
+          row.deadlineMs !== null && now >= row.deadlineMs ? "deadline-elapsed" : status === "waiting-human" || status === "waiting-tool" ? status :
+          row.lease && now < Date.parse(row.lease.expiresAt) ? "owned" : row.epoch ? "recoverable" : "admitted";
+        const unresolvedModel = !!await tx.collection("exec_models").findOne({ ...scope,settlement: null });
+        const unresolvedTool = !!await tx.collection("exec_invocations").findOne({ ...scope,"value.status": { $in: ["running","outcome-unknown"] } });
+        const checkpointed = !!await tx.collection("exec_checkpoints").findOne(scope);
+        return { executionId: e.id,revision: row.value.revision,state,checkpointed,unresolvedModel,unresolvedTool };
+      });
+      if (item) items.push(item);
+    }
+    return { items,next: page.next };
+  }
   traces(executionId: string,after: number) {
     if (!Number.isSafeInteger(after) || after < 0) fail("invalid_input");
-    return this.withExecution(executionId,"observe",async u => {
-      const head = u.row.traceHead;
-      const events = (await u.tx.collection("exec_traces").page({ ...u.scope,"value.sequence": { $gt: after } },{ "value.sequence": 1 },32))
+    return this.withExecution(executionId,"trace",async u => {
+      const head = u.row.traceHead, floor = Math.max(0,head-traceLimits.events);
+      const reset = after < floor || after > head, start = reset ? floor : after;
+      const events = (await u.tx.collection("exec_traces").page({ ...u.scope,"value.sequence": { $gt: start } },{ "value.sequence": 1 },traceLimits.page))
         .map(d => decode("exec_traces",d).value);
-      if (after > head || events.length !== Math.min(32,head-after) || events.some((e,i) => e.sequence !== after+i+1)) fail("invalid_record");
-      return { events,floor: 0,head,more: after+events.length < head };
+      if (events.length !== Math.min(traceLimits.page,head-start) || events.some((e,i) => e.sequence !== start+i+1)) fail("invalid_record");
+      return { events,floor,head,reset,more: start+events.length < head };
     });
   }
   advanceHistory(executionId: string, limit = 32) {
@@ -153,20 +194,34 @@ export class MongoExecutionStore {
       if (row.principalId !== this.actor.principalId || row.sessionId !== this.actor.sessionId) fail("not_found");
       if (e.completedAt) return "terminal" as const;
       if (row.lease && Date.parse(row.lease.expiresAt) > now) return "busy" as const;
-      let revoked = false;
+      let revoked: boolean;
+      let rejected: "APPROVAL_DENIED" | "APPROVAL_EXPIRED" | "APPROVAL_INVALIDATED" | undefined;
       try { const proof = await this.authorized(tx,row,"work"); revoked = now >= proof.validUntil; }
       catch (error) { if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error; revoked = true; }
       const expired = row.deadlineMs !== null && now >= row.deadlineMs;
       if (!revoked && !expired && !e.cancellationRequestedAt) {
         const progress = await scanExecutionHistory(tx,row);
-        if (progress.outcome !== "interrupted") return progress.outcome;
-        revoked = true;
+        if (progress.outcome === "complete") {
+          if (now >= row.authorityUntil) return "unproven" as const;
+          if (e.status !== "waiting-human") return e.status === "waiting-tool" ? "waiting-tool" as const : "complete" as const;
+          const approval = row.suspension && await suspendedApproval(unit(tx,row,now),row.suspension);
+          if (!approval) return "unproven" as const;
+          const status = effectiveApprovalStatus(approval,now,await policyEpoch(tx,executionScope(e)));
+          if (status === "pending" || status === "approved") return "waiting-human" as const;
+          rejected = status === "denied" ? "APPROVAL_DENIED" : status === "expired" ? "APPROVAL_EXPIRED" : "APPROVAL_INVALIDATED";
+        } else {
+          if (progress.outcome !== "interrupted") return progress.outcome;
+          revoked = true;
+        }
       }
       const u = unit(tx,row,now), ts = new Date(now).toISOString();
-      const failure = revoked ? "AUTHORIZATION_REVOKED" : "EXECUTION_TIMEOUT";
+      const failure = rejected ?? (revoked ? "AUTHORIZATION_REVOKED" : "EXECUTION_TIMEOUT");
       row.value = parse(ExecutionRecordDto,e.cancellationRequestedAt ? transitionExecutionRecord(e,"cancelled",ts,{ status: "cancelled" }) :
-        transitionExecutionRecord(e,"failed",ts,{ status: "failed",code: failure,message: revoked ? "Execution authority was lost." : "Execution deadline elapsed." }));
+        transitionExecutionRecord(e,"failed",ts,{ status: "failed",code: failure,message: rejected ? "The approval no longer permits this operation." : revoked ? "Execution authority was lost." : "Execution deadline elapsed." }));
       await closeRunningAttempts(u);
+      await appendAudit(tx,{ id: "execution-recovery-"+fingerprint([u.scope,e.revision]),organisationId: row.organisationId,workspaceId: row.workspaceId,
+        actorId: row.principalId,requestId: e.correlationId,timestamp: ts,resourceType: "execution",resourceId: row.executionId,action: "execution:recover",
+        outcome: "success",metadata: { correlationId: e.correlationId,executionStatus: row.value.status } });
       row.lease = null; row.claimed = false; row.suspension = null;
       await u.activity(row.value.status);
       await u.trace({ kind: "execution",state: row.value.status,revision: row.value.revision,workerAttempt: e.workerAttempts });
@@ -184,8 +239,34 @@ export class MongoExecutionStore {
       return { record: row.value,page: available ? { events,reset: false,floor: 0,more: after+events.length < row.eventHead } : null };
     });
   }
+  workerView(fence: ExecutionFence) {
+    return this.withExecution(fence.executionId,"work",async u => {
+      const { row,tx,scope } = u;
+      const base = { deadlineMs: row.deadlineMs!,expiresAt: Date.parse(row.lease!.expiresAt),authorityUntil: row.authorityUntil,
+        budget: row.value.budget,plannedResumes: row.plannedResumes };
+      const input = row.hasInput && await tx.collection("exec_content").findOne({ ...scope,kind: "input",epoch: 0 });
+      if (row.hasInput && !input) fail("invalid_record");
+      let suspension: ApprovalSuspension | null = null;
+      let attempt: Awaited<ReturnType<typeof invocation>> = null;
+      if (row.value.compositionSnapshot.tools.length) {
+        const [checkpoint] = await tx.collection("exec_checkpoints").page({ ...scope,"value.namespace": "" },{ "value.sequence": -1 },1);
+        if (checkpoint) {
+          const id = decode("exec_checkpoints",checkpoint).value.id;
+          const pending = await tx.collection("exec_pending").findOne({ ...scope,checkpointId: id,"write.channel": "__interrupt__" });
+          if (pending) {
+            const native = parse(NativeApprovalInterruptDto,decode("exec_pending",pending).write.value);
+            if (!await suspendedApproval(u,native.value)) fail("invalid_record");
+            suspension = native.value;
+          }
+        }
+        const claimed = await tx.collection("exec_invocations").findOne({ ...scope,"value.status": "running" });
+        if (claimed) attempt = await invocation(u,decode("exec_invocations",claimed).value.invocationId);
+      }
+      return { ...base,input: input ? decode("exec_content",input).value : null,suspension,attempt };
+    },fence);
+  }
   content(executionId: string, kind: "input" | "result") {
-    return this.withExecution(executionId,"observe",async ({ row,tx,scope }) => {
+    return this.withExecution(executionId,kind === "result" ? "result" : "observe",async ({ row,tx,scope }) => {
       if (kind === "result" && row.value.status !== "succeeded") return null;
       const doc = await tx.collection("exec_content").findOne({ ...scope,kind,epoch: kind === "input" ? 0 : row.epoch });
       return doc ? decode("exec_content",doc).value : null;
@@ -220,6 +301,7 @@ export class MongoExecutionStore {
       row.epoch = epoch;
       row.claimed = false;
       await trace({ kind: "lease",state: "acquired",workerId,leaseId,fence: epoch });
+      if (this.clock.now().getTime() >= Date.parse(lease.expiresAt)) fail("conflict");
       return { status: "acquired",lease } as const;
     });
   }
@@ -300,11 +382,14 @@ export class MongoExecutionStore {
       if (r.deadlineMs === null || r.deadlineMs <= u.now) return { status: "deadline_elapsed" };
       if (e.status === "waiting-human") {
         const approval = r.suspension && await suspendedApproval(u,r.suspension);
-        if (!approval || approval.status !== "approved" || Date.parse(approval.expiresAt) <= u.now) return { status: "invalid_transition" };
+        if (!approval || approval.status !== "approved" || approval.epoch !== await policyEpoch(u.tx,u.scope) ||
+            Date.parse(approval.expiresAt) <= this.clock.now().getTime()) return { status: "invalid_transition" };
       }
       r.value = parse(ExecutionRecordDto,transitionExecutionRecord(e,"queued",new Date(u.now).toISOString()));
       r.plannedResumes = next(r.plannedResumes);
       await u.activity("resume-queued");
+      await u.trace({ kind: "execution",state: "queued",revision: r.value.revision,workerAttempt: e.workerAttempts });
+      if (this.clock.now().getTime() >= r.deadlineMs) fail("conflict");
       return { status: "updated",execution: r.value };
     });
   }

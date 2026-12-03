@@ -11,9 +11,15 @@ import type { MongoExecutionStore } from "./execution-store";
 import { next,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse } from "./schema";
 
+function checkedCheckpoint(doc: unknown) {
+  const { value,contentHash } = decode("exec_checkpoints",doc);
+  const { id,parentId,namespace,formatVersion,graph,state,pendingWrites,invocationResults } = value;
+  if (fingerprint({ id,parentId,namespace,formatVersion,graph,state,pendingWrites,...(invocationResults && { invocationResults }) }) !== contentHash) fail("invalid_record");
+  return value;
+}
 async function head(u: ExecutionUnit, namespace: string) {
   const [doc] = await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": namespace },{ "value.sequence": -1 },1);
-  return doc ? decode("exec_checkpoints",doc).value : null;
+  return doc ? checkedCheckpoint(doc) : null;
 }
 async function validateLinks(u: ExecutionUnit, checkpoint: ExecutionCheckpointInput): Promise<CheckpointMutation | null> {
   const scopes = { ...u.scope,"value.occurrence.namespace": checkpoint.namespace };
@@ -25,7 +31,11 @@ async function validateLinks(u: ExecutionUnit, checkpoint: ExecutionCheckpointIn
       "value.invocationId": invocationId,"value.status": "succeeded" });
     const result = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId,attemptId });
     if (!record || !result) return "invalid";
-    decode("exec_evidence",result);
+    const evidence = decode("exec_evidence",result);
+    const last = (await u.tx.collection("exec_attempts").page({ ...u.scope,"value.invocationId": invocationId },{ "value.ordinal": -1 },1))[0];
+    if (!last || evidence.ref !== "tool:"+attemptId || evidence.argumentHash !== decode("exec_invocations",record).value.argumentsHash) return "invalid";
+    const attempt = decode("exec_attempts",last);
+    if (attempt.value.attemptId !== attemptId || attempt.value.evidence?.effect !== "completed") return "invalid";
   }
   return successes === links.length ? null : "invocation_links_required";
 }
@@ -36,7 +46,7 @@ export class MongoGraphState {
     return this.work(async u => {
       if (id === undefined) return head(u,"");
       const doc = await u.tx.collection("exec_checkpoints").findOne({ ...u.scope,"value.namespace": "","value.id": id });
-      return doc ? decode("exec_checkpoints",doc).value : null;
+      return doc ? checkedCheckpoint(doc) : null;
     });
   }
   async checkpoints() {
@@ -44,7 +54,7 @@ export class MongoGraphState {
     const highest = (await this.checkpoint())?.sequence ?? 0;
     for (let after = 0; after < highest;) {
       const page = await this.work(async u => (await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": "",
-        "value.sequence": { $gt: after,$lte: highest } },{ "value.sequence": 1 },32)).map(row => decode("exec_checkpoints",row).value));
+        "value.sequence": { $gt: after,$lte: highest } },{ "value.sequence": 1 },32)).map(checkedCheckpoint));
       if (!page.length || page.some((r,i) => r.sequence !== after+i+1)) fail("invalid_record");
       records.push(...page);
       after = page.at(-1)!.sequence;
@@ -62,10 +72,15 @@ export class MongoGraphState {
       const channels = native.data.checkpoint.channel_values, start = channels.__start__;
       const state = RuntimeGraphStateDto.safeParse(channels.data ?? (start && typeof start === "object" && "data" in start ? start.data : undefined));
       if (!state.success || state.data.executionId !== u.scope.executionId || fingerprint(state.data.graph) !== fingerprint(data.graph)) return "incompatible";
+      const links = state.data.edge?.parentId === data.parentId ? state.data.edge.links : [];
+      if (fingerprint(links) !== fingerprint(data.invocationResults ?? [])) return "invalid";
       const identity = { ...u.scope,"value.namespace": data.namespace,"value.id": data.id };
       const existing = await u.tx.collection("exec_checkpoints").findOne(identity);
       const contentHash = fingerprint(data);
-      if (existing) return decode("exec_checkpoints",existing).contentHash === contentHash ? "unchanged" : "conflict";
+      if (existing) {
+        checkedCheckpoint(existing);
+        return decode("exec_checkpoints",existing).contentHash === contentHash ? "unchanged" : "conflict";
+      }
       const latest = await head(u,data.namespace);
       if ((latest?.id ?? null) !== data.parentId) return "conflict";
       const rejected = await validateLinks(u,data);
@@ -157,11 +172,8 @@ export class MongoGraphState {
       const filter = { ...u.scope,callId };
       const doc = await u.tx.collection("exec_models").findOne(filter);
       if (!doc) fail("not_found");
-      const call = decode("exec_models",doc), m = value.metadata, e = u.row.value, snapshot = e.compositionSnapshot;
-      if (!m || m.modelCallId !== callId || m.executionId !== e.id || m.organisationId !== e.organisationId || m.workspaceId !== e.workspaceId ||
-          m.agentProfileId !== e.agentProfileId || m.agentProfileVersionId !== snapshot.agentProfileVersionId || m.agentProfileVersion !== snapshot.agentProfileVersion ||
-          m.providerId !== snapshot.modelConfiguration.providerId || m.modelId !== snapshot.modelConfiguration.modelId ||
-          m.providerConfigurationVersion !== snapshot.modelConfiguration.providerConfigurationVersion || call.requestHash !== requestHash || !call.issuedAt) fail("conflict");
+      const call = decode("exec_models",doc);
+      if (!matchesModel(u,callId,value) || call.requestHash !== requestHash || !call.issuedAt || call.epoch !== this.fence.fencingToken) fail("conflict");
       const stored = decode("exec_model_results",{ ...filter,schemaVersion: 1,requestHash,value });
       const existing = await u.tx.collection("exec_model_results").findOne(filter);
       if (existing) {
@@ -170,6 +182,10 @@ export class MongoGraphState {
       }
       if (call.settlement || await settle(u,callId,spend(value)) !== "reconciled") fail("conflict");
       await u.tx.collection("exec_model_results").insertOne(stored);
+      for (const attempt of value.attempts) await u.trace({ kind: "model-attempt",modelCallId: callId,result: attempt });
+      if (value.outcome.kind === "failure" && (value.outcome.code === "output_withheld" || value.outcome.code === "tool_payload_blocked")) {
+        await u.trace({ kind: "guardrail",modelCallId: callId,ruleVersion: 1,reason: value.outcome.code,replay: false });
+      }
     });
   }
   reconcile(callId: string, result: ModelResult) {
@@ -177,10 +193,19 @@ export class MongoGraphState {
     const value = parse(ModelResultDto,result);
     return this.store.withExecution(this.fence.executionId,"work",async u => {
       const reservation = await u.tx.collection("exec_models").findOne({ ...u.scope,callId,epoch: this.fence.fencingToken });
-      if (!reservation || value.metadata?.executionId !== this.fence.executionId || value.metadata.modelCallId !== callId) return "unavailable" as const;
+      if (!reservation || !matchesModel(u,callId,value)) return "unavailable" as const;
+      const call = decode("exec_models",reservation);
+      if (!call.issuedAt && value.attempts.length) return "conflict" as const;
       return settle(u,callId,spend(value));
     });
   }
+}
+function matchesModel(u: ExecutionUnit,callId: string,result: ModelResult) {
+  const m = result.metadata, e = u.row.value, snapshot = e.compositionSnapshot;
+  return m?.modelCallId === callId && m.executionId === e.id && m.organisationId === e.organisationId && m.workspaceId === e.workspaceId &&
+    m.agentProfileId === e.agentProfileId && m.agentProfileVersionId === snapshot.agentProfileVersionId && m.agentProfileVersion === snapshot.agentProfileVersion &&
+    m.providerId === snapshot.modelConfiguration.providerId && m.modelId === snapshot.modelConfiguration.modelId &&
+    m.providerConfigurationVersion === snapshot.modelConfiguration.providerConfigurationVersion;
 }
 function spend(result: ModelResult): ModelCallSettlement {
   return { failure: result.outcome.kind === "failure" ? result.outcome.code : null,attempts: result.attempts.map(({ attempt,usage }) =>

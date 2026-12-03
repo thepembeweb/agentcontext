@@ -33,3 +33,5 @@ export async function openRepositories(config: MongoSettings, dependencies: { ia
       migrations: new MongoConnectorMigrations(boundary,dependencies.ids), close: () => runtime.close() };
   } catch (error) { await runtime.close(); throw error; }
 }
+export type { ExecutionUnit } from "./execution-unit";
+export { readAuthorityInterval } from "./execution-history";

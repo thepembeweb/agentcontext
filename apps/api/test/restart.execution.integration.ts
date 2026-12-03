@@ -37,7 +37,7 @@ async function startFixture() {
     return { ...f,actor,execution: host };
   } catch (error) { await f.close(); throw error; }
 }
-async function processRun(database: string, a: Attribution, id: string, advanceMs: number, barrier?: string) {
+async function processRun(database: string, a: Attribution, id: string, advanceMs: number, barrier?: string, release?: () => Promise<void>) {
   const child = fork(new URL("./execution-process.ts",import.meta.url),[database,a.organisationId,a.workspaceId,a.principalId,a.sessionId,id,
     String(clock.now().getTime()+advanceMs),barrier ?? ""],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
   const exit = once(child,"exit");
@@ -45,10 +45,16 @@ async function processRun(database: string, a: Attribution, id: string, advanceM
     const message = await Promise.race([once(child,"message").then(([m]) => m),
       exit.then(([code]) => { throw new Error("Execution worker exited before reporting: "+String(code)); })]);
     if (barrier) expect(message).toEqual({ point: barrier });
+    if (release) {
+      await release();
+      const completion = once(child,"message").then(([m]) => m);
+      child.send({ resume: true });
+      return await Promise.race([completion,exit.then(() => { throw Error("Worker exited without settlement"); })]);
+    }
     return message;
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit; }
 }
-it.each(["after-model-commit","after-provider-entry"])("recovers in another process after %s with one actual provider entry",async point => {
+it.each(["after-checkpoint","after-reservation","after-provider-entry","after-model-response","after-model-commit"])("recovers in another process after %s and counts actual provider entries",async point => {
   const f = await startFixture();
   try {
     const input = { agentProfileId: "agent",idempotencyKey: "once" };
@@ -56,14 +62,17 @@ it.each(["after-model-commit","after-provider-entry"])("recovers in another proc
     expect(a.id).toBe(b.id);
     await processRun(f.database,f.actor,a.id,0,point);
     const response = await processRun(f.database,f.actor,a.id,1001);
-    expect(response.result).toMatchObject({ status: "updated",execution: { status: point === "after-model-commit" ? "succeeded" : "failed",workerAttempts: 2 } });
-    for (const [name,count] of Object.entries({ exec_records: 1,exec_starts: 1,exec_models: 1,fixture_model_entries: 1,
-      exec_model_results: point === "after-model-commit" ? 1 : 0 })) expect(await f.db.collection(name).countDocuments({}),name).toBe(count);
+    const completes = point === "after-model-commit" || point === "after-checkpoint";
+    expect(response.result).toMatchObject({ status: "updated",execution: { status: completes ? "succeeded" : "failed",workerAttempts: 2 } });
+    for (const [name,count] of Object.entries({ exec_records: 1,exec_starts: 1,exec_models: 1,fixture_model_entries: point === "after-reservation" ? 0 : 1,
+      exec_model_results: completes ? 1 : 0 })) expect(await f.db.collection(name).countDocuments({}),name).toBe(count);
     const { record,page } = await f.execution.store.observe(a.id,0);
     expect(page?.events.map(e => e.sequence)).toEqual(page?.events.map((_,i) => i+1));
     expect(await f.db.collection("exec_checkpoints").countDocuments({ executionId: a.id })).toBeGreaterThan(1);
     expect(await f.db.collection("exec_pending").countDocuments({ executionId: a.id })).toBeGreaterThan(0);
-    if (point === "after-model-commit") {
+    const reservation = await f.db.collection("exec_models").findOne({ executionId: a.id });
+    expect(reservation?.issuedAt === null).toBe(point === "after-reservation");
+    if (completes) {
       expect(await f.execution.store.content(a.id,"result")).toBe("Controlled execution complete.");
       expect(record.budget.tokens.consumed).toBe(48);
       expect(record.budget.tokens.reserved).toBe(0);
@@ -71,6 +80,24 @@ it.each(["after-model-commit","after-provider-entry"])("recovers in another proc
       expect(record.budget.tokens.reserved).toBe(300000);
       expect(record.budget.tokens.unknownUsage).toBe(true);
     }
+  } finally { await f.close(); }
+},60000);
+
+it("settles incurred usage after cancellation while a provider response is pending",async () => {
+  const f = await startFixture();
+  try {
+    const e = await f.execution.admit({ agentProfileId: "agent",idempotencyKey: "once" });
+    const finished = await processRun(f.database,f.actor,e.id,0,"cancellable-provider",async () => {
+      const current = await f.execution.store.findById(e.id);
+      expect((await f.execution.store.requestCancellation(e.id,current.revision)).status).toBe("updated");
+    });
+    expect(finished.result).toMatchObject({ status: "updated",execution: { status: "cancelled" } });
+    const current = await f.execution.store.findById(e.id);
+    expect(current.budget.tokens.consumed).toBe(48);
+    expect(current.budget.tokens.reserved).toBe(0);
+    expect(await f.db.collection("fixture_model_entries").countDocuments({ executionId: e.id })).toBe(1);
+    expect(await f.db.collection("exec_model_results").countDocuments({ executionId: e.id })).toBe(0);
+    expect(await f.execution.store.content(e.id,"result")).toBeNull();
   } finally { await f.close(); }
 },60000);
 

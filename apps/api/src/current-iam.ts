@@ -6,7 +6,7 @@ import { captureAction, captureActor, captureHistoryPin, captureScope, type Perm
 export type { PermissionPin } from "./permission-pin";
 
 export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: Attribution, action: Permission,
-  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>, clock: Clock) {
+  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>, clock: Clock, workspacePermission?: Permission) {
   const organisationId = actor.organisationId;
   const state = new IamState(tx,organisationId), platform = new IamPlatform(state);
   const now = new Date(clock.now().getTime());
@@ -19,8 +19,10 @@ export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: A
   const membership = await platform.memberships.findByWorkspaceAndUser(workspace.id,account.user.id);
   const grants = await platform.grants.listByWorkspace(workspace.id);
   const decision = evaluateScopedPermission({ ...scope,workspace,user: account.user,organisation,now,action,membership,grants });
-  const validUntil = Math.min(Date.parse(session.expiresAt),decision.validUntil ?? Infinity);
-  if (!decision.decision.allowed) throw new PersistenceError("not_found");
+  const workspaceDecision = workspacePermission && evaluateScopedPermission({ workspace,user: account.user,organisation,now,
+    action: workspacePermission,membership,grants });
+  const validUntil = Math.min(Date.parse(session.expiresAt),decision.validUntil ?? Infinity,workspaceDecision?.validUntil ?? Infinity);
+  if (!decision.decision.allowed || workspaceDecision && !workspaceDecision.decision.allowed) throw new PersistenceError("not_found");
   const revision = await state.revision();
   await state.fence(revision);
   // workspace_modes is also written by M6.1 connector migrations.

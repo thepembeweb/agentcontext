@@ -18,7 +18,7 @@ function rejected(code: string): never {
 
 export async function toolContext(run: GraphRun): Promise<ToolGatewayContext> {
   const access = await run.graphAccess();
-  return { access, signal: run.signal, retainLate: run.toolLedger.retainLateEvidence };
+  return { access, ...(run.toolEffects && { effects: run.toolEffects }), signal: run.signal, retainLate: run.toolLedger.retainLateEvidence };
 }
 
 export async function executeLedgerTool(run: GraphRun, gateway: ToolGateway, input: ToolInvocationInput, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
@@ -112,7 +112,7 @@ export async function executeLedgerTool(run: GraphRun, gateway: ToolGateway, inp
 
 export async function runToolNode(run: GraphRun, gateway: ToolGateway, state: RuntimeGraphState, parentId: unknown, barrier?: GraphBarrier, approvals?: RuntimeApprovals) {
   if (state.outcome?.kind !== "tool-calls" || typeof parentId !== "string" ||
-      (await run.graphAccess()).checkpoint()?.id !== parentId) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
+      (await (run.persistence ?? await run.graphAccess()).checkpoint())?.id !== parentId) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
   await barrier?.("after-proposal-checkpoint");
   const messages = [...state.messages];
   const links: ToolInvocationResultLink[] = [];
