@@ -27,14 +27,15 @@ it("upgrades the published 001 registry with populated review, activation, recei
     await applyMigrations(f.runtime,clock);
     expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" }),
       expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),
-      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" })]);
+      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
   } finally { await f.close(); }
 });
 
-it("adds execution and knowledge to a populated published 002 registry and preserves both checksums",async () => {
+it("adds execution, knowledge and queue migrations to a populated published 002 registry and preserves both checksums",async () => {
   const f = await testDatabase(false);
   try {
     const previous = indexes.filter(i => !i.collection.startsWith("exec_") && !i.collection.startsWith("knowledge_"));
@@ -54,7 +55,8 @@ it("adds execution and knowledge to a populated published 002 registry and prese
     await applyMigrations(f.runtime,clock);
     expect((await migrationStatus(f.db))?.applied).toEqual([...applied,
       expect.objectContaining({ version: 3,id: "003-durable-execution-state",checksum: "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67" }),
-      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" })]);
+      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" })]);
     expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

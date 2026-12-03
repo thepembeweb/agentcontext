@@ -5,12 +5,17 @@ import { openRepositories } from "../src";
 import { decode, type CollectionName } from "../src/schema";
 import { actor,clock,destination,group,original,tenant,timestamp,workspace } from "./fixtures";
 
-const isolated = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
-const prefix = isolated ? "ac_m63_test_" : "ac_m61_test_";
-const uri = `mongodb://127.0.0.1:${isolated ? 27361 : 27161}/?replicaSet=acrs&directConnection=true`;
-export const standaloneUri = `mongodb://127.0.0.1:${isolated ? 27362 : 27162}/?directConnection=true`;
+const queueSuite = process.env.AGENTCONTEXT_MONGO_TEST === "m65-local-replica";
+const knowledgeSuite = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
+const target = queueSuite ? { prefix: "ac_m65_test_",replica: 27165,standalone: 27166 } :
+  knowledgeSuite ? { prefix: "ac_m63_test_",replica: 27361,standalone: 27362 } :
+    { prefix: "ac_m61_test_",replica: 27161,standalone: 27162 };
+const { prefix } = target;
+const uri = `mongodb://127.0.0.1:${target.replica}/?replicaSet=acrs&directConnection=true`;
+export const standaloneUri = `mongodb://127.0.0.1:${target.standalone}/?directConnection=true`;
 export function testSettings(database: string) {
-  if (process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica" || !database.startsWith(prefix) || !/^[a-f0-9]{32}$/u.test(database.slice(prefix.length)) ||
+  if ((queueSuite && knowledgeSuite) || (!queueSuite && process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica") ||
+    !database.startsWith(prefix) || !/^[a-f0-9]{32}$/u.test(database.slice(prefix.length)) ||
     (process.env.MONGODB_URI !== undefined && process.env.MONGODB_URI !== uri)) throw new Error("Unsafe integration target");
   return { uri,database,environment: "test" as const,appName: "ac-m61-integration",retries: 8 };
 }

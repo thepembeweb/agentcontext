@@ -16,6 +16,7 @@ import { durableAuthority } from "./durable-authority";
 import { currentIam } from "./current-iam";
 import { registerBusinessRoutes } from "./routes";
 import { durableKnowledge, type ControlledKnowledgeOptions } from "./durable-knowledge";
+import { openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
 
 function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: PasswordHasher, dummyPasswordHash: string,
   throttle: LoginThrottle, failures: AuditEvent[], knowledgeEnabled = false) {
@@ -67,7 +68,8 @@ function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: Passw
   } };
 }
 
-type Options = { organisationId: string; origin: string; clock?: Clock; ids?: IdGenerator; hasher?: PasswordHasher; knowledge?: ControlledKnowledgeOptions };
+type Options = { organisationId: string; origin: string; clock?: Clock; ids?: IdGenerator; hasher?: PasswordHasher;
+  knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies };
 const domainError = (e: unknown) => e instanceof AuthenticationError || e instanceof AuthorisationDeniedError ||
   e instanceof CsrfError || e instanceof PasswordPolicyError || e instanceof LoginThrottledError || e instanceof RequestError ||
   e instanceof PlatformConflictError || e instanceof PlatformNotFoundError || e instanceof PlatformInvalidInputError;
@@ -92,6 +94,34 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       const identity = ids.next("iam");
       let initial: number | undefined, logicalError: unknown;
       try {
+        if (operation === "startAgentRun" && options.execution) {
+          if (!request.trustedOrigin) throw new CsrfError();
+          const route = apiContract.startAgentRun;
+          const params = route.pathParams.safeParse(request.params);
+          const input = route.body.safeParse(JSON.parse(request.body ?? "null"));
+          if (!params.success || !input.success) throw new PlatformInvalidInputError("Invalid execution admission");
+          const workspaceId = params.data.id;
+          const admission = await runtime.transaction("execution-requester",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures);
+            const { user,sessionId } = await authentication.mutationSession(request.sessionToken ?? "",request.csrfToken ?? "").catch(error => {
+              if (domainError(error)) logicalError = error;
+              throw error;
+            });
+            const mode = await state.one("workspace_modes",{ workspaceId,status: "active" });
+            if (!mode) throw new PersistenceError("not_found");
+            return { actor: { organisationId: org,workspaceId,principalId: user.id,sessionId },generation: mode.generation };
+          });
+          const host = await openDurableExecution(runtime,admission.actor,admission.generation,options.execution);
+          // The accepted durable host supports the governed Jira request from the public run union.
+          if (!("jiraTask" in input.data)) throw new PlatformInvalidInputError("Unsupported durable graph input");
+          const admitted = await host.admit(input.data);
+          const record = await host.store.findById(admitted.id);
+          const { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget } = record;
+          return { status: 202,body: route.responses[202].parse({ data: { id,agentProfileId,simulationGeneration,status,revision,createdAt,
+            startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget,kind: "jiraTask",profileVersion: record.compositionSnapshot.agentProfileVersion,
+            failureCode: record.terminalOutcome?.status === "failed" ? record.terminalOutcome.code : null } }) };
+        }
         if (knowledgeOptions) {
           const params = request.params;
           const ws = params && typeof params === "object" && "id" in params && typeof params.id === "string" ? params.id : "";
@@ -194,6 +224,10 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
         }
         return outcome.response;
       } catch (error) {
+        if (operation === "startAgentRun" && options.execution && domainError(error)) return operationError(operation,request.requestId,error);
+        if (operation === "startAgentRun" && options.execution && error instanceof PersistenceError && error.code === "not_found") {
+          return operationError(operation,request.requestId,new PlatformNotFoundError("Resource unavailable"));
+        }
         if (logicalError) {
           for (const event of failures) await audit.append(event);
           return operationError(operation,request.requestId,logicalError);

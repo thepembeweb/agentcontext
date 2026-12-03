@@ -128,6 +128,19 @@ export interface ExecutionQueue {
   retry(deliveryId: string): Promise<void>;
 }
 
+/** Per-receive capability. The adapter retains the private receipt handle in these closures. */
+export interface NotificationDelivery {
+  readonly message: ExecutionQueueMessage;
+  readonly logicalId: string;
+  readonly attempt: number;
+  acknowledge(): Promise<void>;
+  visibility(seconds: number): Promise<void>;
+}
+export interface ExecutionNotificationQueue {
+  publish(message: ExecutionQueueMessage, logicalId: string): Promise<string>;
+  poll(signal?: AbortSignal): Promise<NotificationDelivery | "invalid" | null>;
+}
+
 export type ExecutionHandlerResult =
   | { readonly status: "succeeded"; readonly summary?: string | undefined }
   | { readonly status: "failed"; readonly code?: ExecutionFailureCode | undefined }

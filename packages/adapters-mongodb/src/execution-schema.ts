@@ -26,6 +26,8 @@ export const executionSchemas = {
     value: z.union([ArchetypeDefinitionDto,SkillDefinitionDto,ToolDefinitionDto]) }).refine(r =>
     (r.kind === "archetype" ? ArchetypeDefinitionDto : r.kind === "skill" ? SkillDefinitionDto : ToolDefinitionDto).safeParse(r.value).success),
   exec_records: owner.extend({ value: ExecutionRecordDto, eventHead: positive, traceHead: count, epoch: count,
+    recovery: z.object({ dueMs: count,attempts: count,failures: count,claimId: id.nullable(),expiryMs: count.nullable(),
+      lastMs: count.optional(),outcome: z.enum(["waiting-human","waiting-tool","pending","gap","unproven","busy"]).optional() }).strict().optional(),
     lease: ExecutionLeaseDto.nullable(), claimed: z.boolean(), deadlineMs: count.nullable(), firstClaimMs: count.nullable(),
     authorityRevision: positive, authorityUntil: count, dependencyPin: digest.nullable().optional(), authorityRole: WorkspaceMembershipDto.shape.role.nullable(),
     logicalTools: count, attempts: count, retries: count, modelCalls: count, hasInput: z.boolean(), suspension: ApprovalSuspensionDto.nullable(), plannedResumes: count

@@ -9,6 +9,10 @@
   "scripts": {
     "mongo": "pnpm --filter @agentcontext/adapters-mongodb operator",
     "iam": "pnpm --filter @agentcontext/api iam",
+    "queue": "pnpm --filter @agentcontext/api queue",
+    "queue:api": "pnpm --filter @agentcontext/api queue:api",
+    "test:queue:integration": "pnpm --filter @agentcontext/api test:queue:integration",
+    "check:queue:infra": "node scripts/check-queue-infra.mjs",
     "test:iam:mongodb": "pnpm --filter @agentcontext/api test:iam:mongodb",
     "test:execution:mongodb": "pnpm --filter @agentcontext/adapters-mongodb test:execution:mongodb && pnpm --filter @agentcontext/api test:execution:mongodb",
     "test:knowledge:mongodb": "pnpm --filter @agentcontext/api test:knowledge:mongodb",

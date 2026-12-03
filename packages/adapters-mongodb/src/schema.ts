@@ -7,6 +7,7 @@ import { z } from "zod";
 import { fail } from "./errors";
 import { executionSchemas } from "./execution-schema";
 import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
+import { outboxSchema } from "./outbox-schema";
 
 export const id = z.string().min(1).max(200);
 export const revision = z.number().int().positive().safe();
@@ -46,6 +47,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 export const schemas = {
   ...executionSchemas,
   ...knowledgeSchemas,
+  exec_outbox: outboxSchema,
   iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
   iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),
   iam_credentials: z.object({ schemaVersion: version, organisationId: id, userId: id, credentialVersion: revision,

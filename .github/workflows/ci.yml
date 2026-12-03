@@ -61,11 +61,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
       - run: pnpm mongo apply
+      - run: pnpm mongo status
+      - run: pnpm mongo verify-indexes
       - run: pnpm mongo validate
       - run: pnpm test:conformance
       - run: pnpm test:mongodb
       - run: pnpm test:iam:mongodb
       - run: pnpm test:execution:mongodb
       - run: pnpm test:knowledge:mongodb
+      - run: pnpm check:queue:infra
+      - run: docker compose -f compose.queue.yml up -d --wait --wait-timeout 120 queue
+      - run: pnpm test:queue:integration
+      - if: always()
+        run: docker compose -f compose.queue.yml down
       - if: always()
         run: docker compose -f compose.mongodb.yml down
