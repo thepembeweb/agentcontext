@@ -1,6 +1,6 @@
 import { CheckpointJsonDto, ExecutionCheckpointInputDto, ModelCallAllowanceDto } from "@agentcontext/contracts/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
-import { ModelCallIdDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
+import { ModelCallIdDto, ModelResultDto, ModelAttemptMetadataDto } from "@agentcontext/contracts/model-gateway";
 import { canReserveModelCall, executionBudgetSnapshot, GraphExecutionError, type ExecutionCheckpointInput, type ExecutionFence, type ModelCallAllowance,
   type ModelCallSettlement } from "@agentcontext/domain/execution";
 import type { ModelResult } from "@agentcontext/domain";
@@ -8,7 +8,7 @@ import type { CheckpointMutation, ExecutionBudgetMutation, GraphPendingWrite } f
 import { fail, PersistenceError } from "./errors";
 import { pendingWrite } from "./execution-schema";
 import type { MongoExecutionStore } from "./execution-store";
-import { next,type ExecutionUnit } from "./execution-unit";
+import { captureFence,issueSecret,originalExecution,next,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse } from "./schema";
 
 function checkedCheckpoint(doc: unknown) {
@@ -40,7 +40,11 @@ async function validateLinks(u: ExecutionUnit, checkpoint: ExecutionCheckpointIn
   return successes === links.length ? null : "invocation_links_required";
 }
 export class MongoGraphState {
-  constructor(readonly store: MongoExecutionStore, readonly fence: ExecutionFence, private readonly checkpointCommitted?: () => Promise<void>) {}
+  readonly #fence: ExecutionFence;
+  get fence() { return this.#fence; }
+  constructor(readonly store: MongoExecutionStore, fence: ExecutionFence, private readonly checkpointCommitted?: () => Promise<void>) {
+    this.#fence = captureFence(fence);
+  }
   private work<T>(body: (u: ExecutionUnit) => Promise<T>, afterCommit?: (result: T) => Promise<void>) {
     return this.store.withExecution(this.fence.executionId,"work",body,this.fence,afterCommit);
   }
@@ -135,7 +139,7 @@ export class MongoGraphState {
       if (u.row.value.budget.revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
       if (u.row.modelCalls >= Math.min(256,u.row.value.effectiveLimits.maxSteps) || !canReserveModelCall(u.row.value.budget,allowance)) return "insufficient";
       const ordinal = ++u.row.modelCalls;
-      await u.tx.collection("exec_models").insertOne(decode("exec_models",{ ...u.scope,schemaVersion: 1,callId,epoch: this.fence.fencingToken,ordinal,
+      await u.tx.collection("exec_models").insertOne(decode("exec_models",{ ...u.scope,schemaVersion: 1,callId,epoch: this.fence.fencingToken,originalFence: this.fence,ordinal,
         allowance,issuedAt: null,requestHash: null,settlement: null }));
       await updateBudget(u);
       await u.activity("model-reserved",ordinal);
@@ -145,11 +149,13 @@ export class MongoGraphState {
     });
   }
   markModelIssue(callId: string, requestHash: string) {
+    const proof = issueSecret();
     return this.work(async u => {
-      const filter = { ...u.scope,callId,epoch: this.fence.fencingToken,issuedAt: null,settlement: null };
-      const doc = await u.tx.collection("exec_models").updateAndRead(filter,{ $set: { issuedAt: new Date(u.now).toISOString(),requestHash } });
+      const filter = { ...u.scope,callId,epoch: this.fence.fencingToken,"originalFence.leaseId": this.fence.leaseId,"originalFence.workerId": this.fence.workerId,issuedAt: null,settlement: null };
+      const doc = await u.tx.collection("exec_models").updateAndRead(filter,{ $set: { issuedAt: new Date(u.now).toISOString(),requestHash,issueDigest: fingerprint(proof) } });
       if (!doc) fail("conflict");
       decode("exec_models",doc);
+      return proof;
     });
   }
   modelOutcome(callId: string, requestHash: string) {
@@ -182,7 +188,7 @@ export class MongoGraphState {
         if (fingerprint(decode("exec_model_results",existing)) !== fingerprint(stored)) fail("conflict");
         return;
       }
-      if (call.settlement || await settle(u,callId,spend(value)) !== "reconciled") fail("conflict");
+      if (call.settlement || await settle(u,callId,value) !== "reconciled") fail("conflict");
       await u.tx.collection("exec_model_results").insertOne(stored);
       for (const attempt of value.attempts) await u.trace({ kind: "model-attempt",modelCallId: callId,result: attempt });
       if (value.outcome.kind === "failure" && (value.outcome.code === "output_withheld" || value.outcome.code === "tool_payload_blocked")) {
@@ -190,15 +196,24 @@ export class MongoGraphState {
       }
     });
   }
-  reconcile(callId: string, result: ModelResult) {
-    // Accounting-only late evidence is attributable to the worker that reserved this exact call.
-    const value = parse(ModelResultDto,result);
-    return this.store.withExecution(this.fence.executionId,"work",async u => {
-      const reservation = await u.tx.collection("exec_models").findOne({ ...u.scope,callId,epoch: this.fence.fencingToken });
-      if (!reservation || !matchesModel(u,callId,value)) return "unavailable" as const;
-      const call = decode("exec_models",reservation);
-      if (!call.issuedAt && value.attempts.length) return "conflict" as const;
-      return settle(u,callId,spend(value));
+  reconcile(callId: string, result: ModelResult, requestHash?: string, issueProof?: string) {
+    const value = parse(ModelResultDto,structuredClone(result));
+    if (!issueProof || !requestHash || !value.attempts.length) return Promise.resolve("unavailable" as const);
+    return this.store.runtime.transaction("execution-historical-accounting",async tx => {
+      const u = await originalExecution(tx,this.store,this.fence);
+      const doc = await tx.collection("exec_models").findOne({ ...u.scope,callId,epoch: this.fence.fencingToken });
+      if (!doc || !matchesModel(u,callId,value)) return "unavailable" as const;
+      const call = decode("exec_models",doc);
+      if (!call.issuedAt || call.requestHash !== requestHash || call.issueDigest !== fingerprint(issueProof) ||
+          fingerprint(call.originalFence) !== fingerprint(this.fence)) return "conflict" as const;
+      const { eventHead,traceHead } = u.row,revision = u.row.value.budget.revision;
+      const status = await settle(u,callId,value);
+      if (status === "reconciled") {
+        const update = await tx.collection("exec_records").updateOne({ ...u.scope,eventHead,traceHead,"value.budget.revision": revision },
+          { $set: { "value.budget": u.row.value.budget,eventHead: u.row.eventHead,traceHead: u.row.traceHead } });
+        if (update.matchedCount !== 1) fail("conflict");
+      }
+      return status;
     });
   }
 }
@@ -221,14 +236,17 @@ async function updateBudget(u: ExecutionUnit) {
   if (calls.length !== u.row.modelCalls || calls.length > 256) fail("invalid_record");
   u.row.value.budget = executionBudgetSnapshot(u.row.value.effectiveLimits,calls,next(u.row.value.budget.revision));
 }
-async function settle(u: ExecutionUnit, callId: string, settlement: ModelCallSettlement): Promise<ExecutionBudgetMutation> {
+async function settle(u: ExecutionUnit, callId: string, result: ModelResult): Promise<ExecutionBudgetMutation> {
+  const settlement = spend(result);
+  // A JSON round trip omits absent optional fields before BSON can encode them as null.
+  const evidence = { attempts: parse(ModelAttemptMetadataDto.array(),JSON.parse(JSON.stringify(result.attempts))),usageComplete: result.usageComplete };
   const filter = { ...u.scope,callId };
   const doc = await u.tx.collection("exec_models").findOne(filter);
   if (!doc) return "unavailable";
   const current = decode("exec_models",doc);
-  if (current.settlement) return fingerprint(current.settlement) === fingerprint(settlement) ? "unchanged" : "conflict";
+  if (current.settlement) return fingerprint(current.settlement) === fingerprint(settlement) && fingerprint(current.accounting ?? null) === fingerprint(evidence) ? "unchanged" : "conflict";
   if (u.row.value.budget.revision === Number.MAX_SAFE_INTEGER) return "revision_exhausted";
-  const row = decode("exec_models",{ ...current,settlement });
+  const row = decode("exec_models",{ ...current,settlement,accounting: evidence });
   if (!(await u.tx.collection("exec_models").replaceOne({ ...filter,settlement: null },row)).matchedCount) fail("conflict");
   await updateBudget(u);
   await u.activity("model-settled",current.ordinal);

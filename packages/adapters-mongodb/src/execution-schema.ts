@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ArchetypeDefinitionDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { ExecutionEventDto, TraceEventDto, ApprovalBindingDto, ApprovalSummaryDto, ApprovalSuspensionDto, ResolveApprovalDto, WorkspaceMembershipDto, ToolPermissionPolicyDto, ToolPolicyRetirementDto } from "@agentcontext/contracts";
-import { ModelCallIdDto, ModelJsonDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
+import { ModelCallIdDto, ModelAttemptMetadataDto, ModelJsonDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
 import { CheckpointJsonDto, ExecutionCheckpointDto, ExecutionLeaseDto, ExecutionRecordDto, ModelCallAllowanceDto,
   ToolInvocationRecordDto, ToolAttemptReceiptDto, ToolAttemptOutcomeDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
 import { ModelFailureCodes, validApprovalRecord } from "@agentcontext/domain";
@@ -42,14 +42,19 @@ export const executionSchemas = {
     r.value.workspaceId === r.workspaceId && r.value.simulationGeneration === r.simulationGeneration),
   exec_pending: scoped.extend({ namespace: z.literal(""), checkpointId: id, write: pendingWrite }),
   exec_models: scoped.extend({ callId: ModelCallIdDto, ordinal: positive, allowance: ModelCallAllowanceDto, epoch: positive,
+    originalFence: ToolAttemptReceiptDto.shape.fence,issueDigest: digest.optional(),
+    accounting: z.object({ attempts: z.array(ModelAttemptMetadataDto).max(11),usageComplete: z.boolean() }).strict().optional(),
     issuedAt: time.nullable(), requestHash: digest.nullable(), settlement: settlement.nullable()
-  }).refine(r => (r.issuedAt === null) === (r.requestHash === null)),
+  }).refine(r => r.originalFence.executionId === r.executionId && r.originalFence.simulationGeneration === r.simulationGeneration &&
+    r.originalFence.fencingToken === r.epoch && (r.issuedAt === null) === (r.requestHash === null) &&
+    (r.issuedAt === null) === (r.issueDigest === undefined) && (r.settlement === null) === (r.accounting === undefined)),
   exec_model_results: scoped.extend({ callId: ModelCallIdDto, requestHash: digest, value: ModelResultDto })
     .refine(r => r.value.metadata?.modelCallId === r.callId && r.value.metadata.executionId === r.executionId),
   exec_invocations: scoped.extend({ value: ToolInvocationRecordDto.omit({ attempts: true }) }).refine(r =>
     r.value.executionId === r.executionId && r.value.organisationId === r.organisationId && r.value.workspaceId === r.workspaceId && r.value.simulationGeneration === r.simulationGeneration),
   exec_attempts: scoped.extend({ value: ToolInvocationRecordDto.shape.attempts.element, issuedAt: time.nullable(),
-    outcome: ToolAttemptOutcomeDto.nullable(), reconciliation: ToolAttemptOutcomeDto.nullable(), late: ToolOutcomeEvidenceDto.nullable() }),
+    issueDigest: digest.optional(), issueBinding: digest.optional(), outcome: ToolAttemptOutcomeDto.nullable(), reconciliation: ToolAttemptOutcomeDto.nullable(), late: ToolOutcomeEvidenceDto.nullable() }).refine(r =>
+      (r.issuedAt === null) === (r.issueDigest === undefined) && (r.issuedAt === null) === (r.issueBinding === undefined)),
   exec_evidence: scoped.extend({ invocationId: id, attemptId: id, ref: z.string().max(256), argumentHash: digest, value: checkedJson }),
   exec_approvals: scoped.extend({ value: ApprovalSummaryDto.extend({ binding: ApprovalBindingDto, epoch: count,
     minimumRole: WorkspaceMembershipDto.shape.role, resolution: ResolveApprovalDto.extend({ actorId: id, at: time }).nullable(),

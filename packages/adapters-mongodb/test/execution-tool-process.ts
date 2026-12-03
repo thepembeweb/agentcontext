@@ -65,7 +65,11 @@ try {
   if (!acknowledgedAsCommitted || history.kind !== "historical" || witnesses !== 1) throw new Error("Consumption witness repeated");
   if (boundary === "after-issue") {
     const args = { ...binding.preview.parameters };
-    if (!await ledger.markIssue(receipt,idempotencyKey,args)) throw new Error("Missing issue grant");
+    const submitted = structuredClone(receipt), submittedArgs = structuredClone(args);
+    const issuing = ledger.markIssue(submitted,idempotencyKey,submittedArgs);
+    Object.assign(submitted,{ attemptId: "unused" });
+    Object.assign(submittedArgs,{ summary: "unused" });
+    if (!await issuing) throw new Error("Missing issue grant");
     const operation: WriteOperationBinding = { provider: "synthetic-jira", ...tenant, generation: 1, executionId,
       connectorId: binding.connectorId, projectId: binding.resource.id, invocationId: binding.invocationId,
       operationKey: idempotencyKey, argumentHash: binding.argumentHash, tool: binding.tool, approvalId, attemptId: receipt.attemptId };
@@ -83,6 +87,13 @@ try {
       if (!failed || await runtime.db.collection("exec_evidence").countDocuments({}) ||
           await runtime.db.collection("exec_attempts").countDocuments({ outcome: { $ne: null } })) throw Error("Tool settlement was not rolled back");
     } finally { await runtime.db.command({collMod: "exec_events",validator: {}}); }
+    const observed = { effect: "completed",externalRef: "synthetic-jira-issue-1" } as const;
+    if (await ledger.retainLateEvidence(receipt,{ effect: "unknown",code: "unobserved" }) !== "retained" ||
+        await ledger.retainLateEvidence(receipt,observed) !== "retained" ||
+        await ledger.retainLateEvidence(receipt,observed) !== "unchanged" ||
+        await ledger.retainLateEvidence(receipt,{ effect: "not-executed",code: "not-dispatched" }) !== "conflict") {
+      throw Error("Historical evidence refinement or replay failed");
+    }
   }
   process.send?.({ boundary, fence, receipt, witnesses });
   await new Promise<never>(() => {});

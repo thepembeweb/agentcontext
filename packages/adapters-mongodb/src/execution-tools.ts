@@ -8,7 +8,7 @@ import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type Ex
 import { fail } from "./errors";
 import { appendAudit } from "./records";
 import type { MongoExecutionStore } from "./execution-store";
-import { next,policyEpoch,type ExecutionUnit } from "./execution-unit";
+import { captureFence,issueSecret,originalExecution,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse } from "./schema";
 import type { DurableToolEffects, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 
@@ -21,9 +21,6 @@ async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolA
   await appendAudit(u.tx,{ id: "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
     workspaceId: u.scope.workspaceId,actorId: u.row.principalId,requestId: u.row.value.correlationId,resourceType: "tool",resourceId: r.tool.id,
     action,outcome: "success",timestamp: new Date(u.now).toISOString(),metadata: { correlationId: u.row.value.correlationId } });
-}
-function receiptFence(f: ExecutionFence) {
-  return { executionId: f.executionId,simulationGeneration: f.simulationGeneration,leaseId: f.leaseId,workerId: f.workerId,fencingToken: f.fencingToken };
 }
 export async function invocation(u: ExecutionUnit, invocationId: string) {
   const doc = await u.tx.collection("exec_invocations").findOne({ ...u.scope,"value.invocationId": invocationId });
@@ -61,9 +58,18 @@ export async function closeRunningAttempts(u: ExecutionUnit) {
     if (docs.length < 16) return;
   }
 }
-/** The trusted gateway has already resolved schemas and resource selection. The check re-evaluates policy and connector authority under its fences. */
+function issueBinding(r: ToolInvocationRecord, receipt: ToolAttemptReceipt, approvalId: string | null) {
+  return fingerprint([receipt,r.principalId,r.graph,r.tool,r.connectorId,r.resource,r.argumentsHash,r.idempotencyKey,approvalId]);
+}
+
+/** The trusted gateway resolves schemas and resource selection. Recheck policy and connector authority at issue and publication. */
 export class MongoExecutionTools implements DurableToolEffects {
-  constructor(private readonly store: MongoExecutionStore,private readonly fence: ExecutionFence,private readonly check: ToolCheck) {}
+  readonly #issued = new Map<string,string>();
+  readonly #fence: ExecutionFence;
+  private get fence() { return this.#fence; }
+  constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck) {
+    this.#fence = captureFence(fence);
+  }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence); }
   private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean) => Promise<T>) {
     const { validUntil,approvalRequired } = await this.check(u,r,stage);
@@ -74,17 +80,27 @@ export class MongoExecutionTools implements DurableToolEffects {
   find(id: string) { return this.work(u => invocation(u,id)); }
   retainLateEvidence(input: ToolAttemptReceipt, observed: unknown) {
     const receipt = parse(ToolAttemptReceiptDto,input), late = parse(ToolOutcomeEvidenceDto,observed);
-    return this.store.withExecution(this.fence.executionId,"observe",async u => {
+    const proof = this.#issued.get(receipt.attemptId);
+    if (!proof || fingerprint(receipt.fence) !== fingerprint(this.fence)) return Promise.resolve("unavailable" as const);
+    return this.store.runtime.transaction("execution-historical-tool-evidence",async tx => {
+      const u = await originalExecution(tx,this.store,this.fence);
       const filter = { ...u.scope,"value.invocationId": receipt.invocationId,"value.ordinal": receipt.ordinal };
       const doc = await u.tx.collection("exec_attempts").findOne(filter);
       if (!doc) return "unavailable" as const;
       const a = decode("exec_attempts",doc);
-      if (!sameToolAttemptReceipt(a.value,receipt)) return "conflict" as const;
+      if (!a.issuedAt || a.issueDigest !== fingerprint(proof) || !sameToolAttemptReceipt(a.value,receipt)) return "conflict" as const;
+      const r = await invocation(u,receipt.invocationId);
+      if (!r || r.principalId !== this.store.actor.principalId) return "unavailable" as const;
+      const raw = await tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed" });
+      const approval = raw && decode("exec_approvals",raw).value;
+      if (approval && (!approval.consumption || !sameToolAttemptReceipt(approval.consumption.receipt,receipt)) ||
+          a.issueBinding !== issueBinding(r,receipt,approval?.id ?? null)) return "conflict" as const;
       if (a.late && fingerprint(a.late) === fingerprint(late)) return "unchanged" as const;
       const committed = a.value.evidence;
       if (a.late && a.late.effect !== "unknown" || committed && committed.effect !== "unknown" &&
           (committed.effect !== late.effect || committed.externalRef && late.externalRef && committed.externalRef !== late.externalRef)) return "conflict" as const;
-      await u.tx.collection("exec_attempts").replaceOne(filter,decode("exec_attempts",{ ...a,late }));
+      const changed = await tx.collection("exec_attempts").updateOne({ ...filter,issueDigest: a.issueDigest,late: a.late },{ $set: { late } });
+      if (changed.matchedCount !== 1) fail("conflict");
       return "retained" as const;
     });
   }
@@ -124,7 +140,7 @@ export class MongoExecutionTools implements DurableToolEffects {
           intent.proposal && (intent.proposal.modelCallId !== call.modelCallId || intent.proposal.proposalId !== call.id)) fail("conflict");
       if (u.row.logicalTools >= budget(u).logicalLimit) return { status: "budget_exhausted" } as const;
       const ts = new Date(u.now).toISOString();
-      const value = { ...intent,...u.scope,principalId: u.row.principalId,graph: snapshot.graph,intentFence: receiptFence(this.fence),
+      const value = { ...intent,...u.scope,principalId: u.row.principalId,graph: snapshot.graph,intentFence: this.fence,
         status: "pending" as const,revision: 1,createdAt: ts,updatedAt: ts };
       await u.tx.collection("exec_invocations").insertOne(decode("exec_invocations",{ ...u.scope,schemaVersion: 1,value }));
       u.row.logicalTools = next(u.row.logicalTools);
@@ -142,7 +158,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         const decision = toolRecoveryDecision(r,budget(u));
         if (decision !== "pending" && decision !== "retryable") return { status: decision } as const;
         const ordinal = next(r.attempts.length);
-        const receipt = { invocationId: id,attemptId: id+":a"+ordinal,ordinal,fence: receiptFence(this.fence) };
+        const receipt = { invocationId: id,attemptId: id+":a"+ordinal,ordinal,fence: this.fence };
         const value = { ...receipt,admittedAt: new Date(u.now).toISOString(),completedAt: null,evidence: null };
         await u.tx.collection("exec_attempts").insertOne(decode("exec_attempts",{ ...u.scope,schemaVersion: 1,value,issuedAt: null,outcome: null,reconciliation: null,late: null }));
         const revision = await replace(u,r,"running");
@@ -154,16 +170,16 @@ export class MongoExecutionTools implements DurableToolEffects {
       });
     });
   }
-  markIssue(input: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject) {
-    const receipt = parse(ToolAttemptReceiptDto,input), argumentsHash = sha256(canonicalJson(args));
-    return this.work(async u => {
+  async markIssue(input: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject) {
+    const receipt = parse(ToolAttemptReceiptDto,input), argumentsHash = sha256(canonicalJson(args)), proof = issueSecret();
+    const issued = await this.work(async u => {
       const r = await invocation(u,receipt.invocationId), a = r?.attempts.at(-1);
-      if (!r || !a || !sameToolAttemptReceipt(a,receipt) || fingerprint(receipt.fence) !== fingerprint(receiptFence(this.fence)) ||
+      if (!r || !a || !sameToolAttemptReceipt(a,receipt) || fingerprint(receipt.fence) !== fingerprint(this.fence) ||
           r.status !== "running" || operationKey !== r.idempotencyKey || await argumentsHash !== r.argumentsHash) fail("conflict");
       return this.guarded(u,r,"issue",async required => {
         const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
         const update = await u.tx.collection("exec_attempts").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.ordinal": receipt.ordinal,issuedAt: null,outcome: null },
-          { $set: { issuedAt: new Date(u.now).toISOString() } });
+          { $set: { issuedAt: new Date(u.now).toISOString(),issueDigest: fingerprint(proof),issueBinding: issueBinding(r,receipt,approval?.id ?? null) } });
         if (!update.modifiedCount) return false;
         await auditTool(u,r,receipt,"tool:issue-authorized");
         await u.trace({ kind: "gateway",stage: "claimed",invocationId: r.invocationId,attemptId: receipt.attemptId });
@@ -171,6 +187,8 @@ export class MongoExecutionTools implements DurableToolEffects {
         return true;
       });
     });
+    if (issued) this.#issued.set(receipt.attemptId,proof);
+    return issued;
   }
   private async approved(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,issuing: boolean) {
     const doc = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed" });
@@ -185,7 +203,7 @@ export class MongoExecutionTools implements DurableToolEffects {
     if (observed.effect !== "completed") fail("invalid_input");
     await this.work(async u => {
       const r = await invocation(u,accepted.invocationId);
-      if (!r || fingerprint(accepted.fence) !== fingerprint(receiptFence(this.fence)) || data.argumentHash !== r.argumentsHash ||
+      if (!r || fingerprint(accepted.fence) !== fingerprint(this.fence) || data.argumentHash !== r.argumentsHash ||
           fingerprint(data.tool) !== fingerprint(r.tool) || data.connectorId !== r.connectorId || data.attemptId !== accepted.attemptId ||
           fingerprint(data.resource ?? null) !== fingerprint(r.resource ?? null)) fail("conflict");
       await this.guarded(u,r,"result",async required => {
@@ -214,7 +232,7 @@ export class MongoExecutionTools implements DurableToolEffects {
     const receipt = parse(ToolAttemptReceiptDto,input), outcome = parse(ToolAttemptOutcomeDto,observed), data = structuredClone(evidence);
     return this.work(async u => {
       const r = await invocation(u,receipt.invocationId);
-      if (!r || fingerprint(receipt.fence) !== fingerprint(receiptFence(this.fence))) fail("conflict");
+      if (!r || fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("conflict");
       return this.guarded(u,r,"result",async () => this.record(u,r,receipt,expectedRevision,outcome,data));
     });
   }

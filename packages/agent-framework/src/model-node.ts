@@ -55,6 +55,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     await barrier?.("after-reservation");
     const { deadlineMs, remainingMs } = (await run.graphAccess()).timeAllowance();
     let dispatchError: unknown;
+    let issueProof: string | undefined;
     result = await model.invoke(request.data, {
       traceModel, traceModelLost: access.traceLost, trustedSystemMessages, policy: { maxRetries: 0 }, remaining: { ...allowance, timeoutMs: remainingMs },
       executionDeadlineMs: deadlineMs, signal: run.signal,
@@ -62,7 +63,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
         try {
           await barrier?.("before-provider-issue");
           const current = await run.graphAccess();
-          await run.persistence?.markModelIssue(modelCallId, fingerprint);
+          issueProof = (await run.persistence?.markModelIssue(modelCallId, fingerprint)) || undefined;
           return () => {
             try { return current.timeAllowance().remainingMs; } catch (error) { dispatchError = error; throw error; }
           };
@@ -84,7 +85,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       result = persisted;
     } catch (error) {
       // Accounting evidence already incurred can settle even if protected outcome persistence is denied.
-      await run.budget.reconcile(modelCallId, result);
+      try { await run.budget.reconcile(modelCallId, result, fingerprint, issueProof); }
+      catch (accountingError) { throw new AggregateError([error,accountingError],"Protected installation and accounting reconciliation failed",{ cause: error }); }
       throw error;
     }
     await barrier?.("after-model-commit");

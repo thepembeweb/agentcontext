@@ -17,7 +17,7 @@ export interface DurableGraphPersistence {
   checkpoints(): Promise<readonly ExecutionCheckpoint[]>;
   pending(checkpointId: string): Promise<readonly GraphPendingWrite[]>;
   putPending(checkpointId: string, writes: readonly GraphPendingWrite[]): Promise<void>;
-  markModelIssue(callId: string, requestHash: string): Promise<void>;
+  markModelIssue(callId: string, requestHash: string): Promise<string | void>;
   modelOutcome(callId: string, requestHash: string): Promise<ModelResult | null>;
   completeModel(callId: string, requestHash: string, value: ModelResult): Promise<void>;
 }

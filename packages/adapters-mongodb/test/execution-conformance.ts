@@ -27,6 +27,14 @@ export interface ExecutionFixturePorts {
   cancel(revision: number): Promise<{ status: string }>;
   read(): Promise<ExecutionRecord | null>;
 }
+export function native(id: string,parentId: string | null): ExecutionCheckpointInput {
+  const fixture = executionFixture(), graph = fixture.compositionSnapshot.graph;
+  return { id,parentId,graph,namespace: "",formatVersion: 1,pendingWrites: [],state: { format: 1,
+    checkpoint: { v: 4,id,ts: timestamp,channel_versions: {},versions_seen: {},channel_values: { data: {
+      format: 1,graph: { ...graph },executionId: fixture.id,steps: 0,turn: 0,messages: [],outcome: null,edge: null,finished: false
+    } } },metadata: { source: "loop",step: 0,parents: {} },newVersions: {} } };
+}
+
 export async function executionConformance(ports: ExecutionFixturePorts,advance: (ms: number) => void) {
   expect(await ports.create("original")).toBe("created");
   expect(await ports.create("original")).toMatchObject({ existing: { id: "execution-1",revision: 1 } });
@@ -37,13 +45,6 @@ export async function executionConformance(ports: ExecutionFixturePorts,advance:
   expect((await ports.claim(first,1)).status).toBe("updated");
   expect(await ports.input()).toBe("original");
   expect(await ports.result()).toBeNull();
-  const fixture = executionFixture(), graph = fixture.compositionSnapshot.graph;
-  function native(id: string,parentId: string | null): ExecutionCheckpointInput {
-    return { id,parentId,graph,namespace: "",formatVersion: 1,pendingWrites: [],state: { format: 1,
-      checkpoint: { v: 4,id,ts: timestamp,channel_versions: {},versions_seen: {},channel_values: { data: {
-        format: 1,graph: { ...graph },executionId: fixture.id,steps: 0,turn: 0,messages: [],outcome: null,edge: null,finished: false
-      } } },metadata: { source: "loop",step: 0,parents: {} },newVersions: {} } };
-  }
   const root = native("root",null);
   expect(await ports.checkpoint(first,root)).toBe("persisted");
   expect(await ports.checkpoint(first,root)).toBe("unchanged");

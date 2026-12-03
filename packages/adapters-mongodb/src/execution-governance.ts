@@ -1,3 +1,4 @@
+import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { ApprovalBindingDto, ResolveApprovalDto } from "@agentcontext/contracts";
 import { ApprovalConsumptionCommittedError, effectiveApprovalStatus, evaluateToolPolicies, maxWorkspaceApprovals,
   maxWorkspaceToolPolicies, WorkspaceRoles, type ApprovalBinding, type AuditEvent, type HumanApproval,
@@ -9,10 +10,10 @@ import { appendAudit, tenantOf } from "./records";
 import { decode, fingerprint, parse } from "./schema";
 import { fail } from "./errors";
 import type { MongoExecutionStore } from "./execution-store";
-import { next,policyEpoch,type ExecutionUnit } from "./execution-unit";
+import { captureFence,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 
-export async function currentExecutionPolicy(tx: TransactionContext,context: ToolPolicyContext,now: number) {
-  const scope = tenantOf(context);
+export async function currentExecutionPolicy(tx: TransactionContext,input: ToolPolicyContext,now: number) {
+  const context = structuredClone(input), scope = tenantOf(context);
   const current = (await tx.collection("exec_policy_current").page(scope,{ "value.id": 1 },maxWorkspaceToolPolicies+1))
     .map(row => decode("exec_policy_current",row).value);
   if (current.length > maxWorkspaceToolPolicies) fail("invalid_record");
@@ -101,6 +102,7 @@ export class MongoExecutionApprovals {
     });
   }
   lookup(fence: ExecutionFence,invocationId: string) {
+    fence = captureFence(fence);
     return this.store.withExecution(fence.executionId,"tool",async u => {
       const raw = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": invocationId });
       if (!raw) return null;
@@ -111,6 +113,7 @@ export class MongoExecutionApprovals {
     },fence);
   }
   request(fence: ExecutionFence,proposed: ApprovalBinding) {
+    fence = captureFence(fence);
     const binding = parse(ApprovalBindingDto,structuredClone(proposed)), id = this.store.ids.next("approval");
     return this.store.withExecution(fence.executionId,"tool",async u => {
       const r = await this.subject(u,binding);
@@ -151,7 +154,8 @@ export class MongoExecutionApprovals {
     });
   }
   async consume(fence: ExecutionFence,id: string,input: ToolAttemptReceipt,witness?: () => undefined) {
-    const receipt = structuredClone(input);
+    fence = captureFence(fence);
+    const receipt = parse(ToolAttemptReceiptDto,input);
     const accepted = await this.store.withExecution(fence.executionId,"tool",async u => {
       const row = await this.load(u,id);
       const r = await this.subject(u,row.binding), rule = await this.assess(u,row.binding,"consume");

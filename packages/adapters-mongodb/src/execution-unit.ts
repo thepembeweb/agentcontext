@@ -1,8 +1,16 @@
+import { randomBytes } from "node:crypto";
+import type { MongoExecutionStore } from "./execution-store";
+import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
+import type { ExecutionFence } from "@agentcontext/domain/execution";
 import { executionCursor, nextFencingToken, traceLimits, type ExecutionActivity, type ExecutionRecord, type TraceDetail } from "@agentcontext/domain/execution";
 import { safeContent } from "@agentcontext/domain";
-import { decode,type Row } from "./schema";
+import { decode,parse,type Row } from "./schema";
 import { fail } from "./errors";
 import type { TransactionContext } from "./transaction";
+// Leases also include timestamps. Retain precisely the canonical ownership identity.
+const fenceIdentity = ToolAttemptReceiptDto.shape.fence.strip().readonly();
+export const captureFence = (value: ExecutionFence) => parse(fenceIdentity,value);
+
 export type ExecutionRow = Row<"exec_records">;
 export const executionScope = (r: ExecutionRecord) => ({ organisationId: r.organisationId, workspaceId: r.workspaceId,
   executionId: r.id, simulationGeneration: r.simulationGeneration });
@@ -41,3 +49,14 @@ export function unit(tx: TransactionContext, row: ExecutionRow, now: number): Ex
     }
   };
 }
+
+// Internal to the server adapter. Only the two receipt-checked recorders use this lookup.
+export async function originalExecution(tx: TransactionContext,store: MongoExecutionStore,fence: ExecutionFence) {
+  if (store.generation !== fence.simulationGeneration) fail("conflict");
+  const doc = await tx.collection("exec_records").findOne({ ...store.actor,executionId: fence.executionId,simulationGeneration: fence.simulationGeneration });
+  if (!doc) fail("not_found");
+  return unit(tx,decode("exec_records",doc),store.clock.now().getTime());
+}
+
+// Ephemeral bearer proof for the trusted dispatch callback. Only its digest enters MongoDB.
+export const issueSecret = () => randomBytes(32).toString("hex");

@@ -17,9 +17,12 @@ import { createOpenAIGateway, modelId } from "@agentcontext/adapters-openai";
 import { modelFixtureSchemas } from "@agentcontext/demo-runtime/model-gateway";
 import { credentials,email,login,password } from "./iam-conformance";
 
-it.each(["approved","revoke-and-restore"])("recovers the governed OpenAI Jira graph after %s",async scenario => {
+it.each(["approved","revoke-and-restore","logout-after-issue"])("recovers the governed OpenAI Jira graph after %s",async scenario => {
   const f = await testDatabase();
-  const demo = await gatewayFixture({ jira: true,approvals: true });
+  let issued!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { issued = resolve; }), acknowledged = new Promise<void>(resolve => { release = resolve; });
+  const demo = await gatewayFixture({ jira: true,approvals: true,...(scenario === "logout-after-issue" && {
+    jiraFaults: { afterMutation: async effect => { issued(); await acknowledged; return effect; } } }) });
   const organisationId = owner.organisationId,workspaceId = workspace;
   const ids = { next: (p: string) => p+"-"+randomUUID() };
   const config = testSettings(f.database), catalog = demo.state.compositionRepository;
@@ -132,7 +135,27 @@ it.each(["approved","revoke-and-restore"])("recovers the governed OpenAI Jira gr
     await reloaded.resolve(admitted.id,String(approval!.value.id),{ expectedRevision: 1,decision: "approved",reason: "reviewed" });
     const worker = await openDurableExecution(f.runtime,actor,e.simulationGeneration,deps);
     expect((await worker.store.resume(admitted.id,3)).status).toBe("updated");
-    const finished = await worker.run(admitted.id,"second",1000,new AbortController().signal);
+    const finishing = worker.run(admitted.id,"second",1000,new AbortController().signal);
+    if (scenario === "logout-after-issue") {
+      await Promise.race([entered,finishing.then(() => { throw Error("Worker ended before issue"); })]);
+      const scope = { executionId: admitted.id };
+      const checkpoints = await f.db.collection("exec_checkpoints").countDocuments(scope);
+      try {
+        const logout = await iam.app.inject({ method: "POST",url: apiContract.logout.path,headers: primary,payload: {} });
+        expect(logout.statusCode).toBe(204);
+      } finally { release(); }
+      await expect(finishing).rejects.toMatchObject({code: "not_found"});
+      const attempt = await f.db.collection("exec_attempts").findOne(scope);
+      expect(attempt?.late).toEqual({ effect: "completed",externalRef: provider.createdIssues()[0]!.effect.issue.issueId });
+      expect(await f.db.collection("exec_attempts").countDocuments(scope)).toBe(1);
+      expect(await f.db.collection("exec_invocations").countDocuments(scope)).toBe(1);
+      expect(await f.db.collection("exec_evidence").countDocuments(scope)).toBe(0);
+      expect(await f.db.collection("exec_checkpoints").countDocuments(scope)).toBe(checkpoints);
+      expect(provider.createdIssues()).toHaveLength(1);
+      await expect(worker.store.content(admitted.id,"result")).rejects.toMatchObject({code: "not_found"});
+      return;
+    }
+    const finished = await finishing;
     expect(finished,JSON.stringify([(await worker.store.findById(admitted.id)).terminalOutcome,await activities()])).toMatchObject({ status: "updated",execution: { status: "succeeded" } });
     const result = JiraTaskResultDto.parse(await worker.store.content(admitted.id,"result"));
     expect(result.issue.projectId).toBe(projectId);

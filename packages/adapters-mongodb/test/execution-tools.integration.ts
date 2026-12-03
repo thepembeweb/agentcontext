@@ -79,8 +79,12 @@ it.each(["before-issue","after-issue","review-denied"])("recovers the exact cons
       if (decision.effect !== "approval-required") throw Error("Missing scoped write policy");
       return { approvalRequired: true,validUntil: ms+60000 };
     });
-    const original = ledger(a,first);
-    expect((await original.ensureIntent(intent)).status).toBe("created");
+    const mutableFence = { ...first }, original = ledger(a,mutableFence);
+    mutableFence.workerId = "unused";
+    const submittedIntent = structuredClone(intent), creating = original.ensureIntent(submittedIntent);
+    submittedIntent.checkpointId = "unused";
+    expect((await creating).status).toBe("created");
+    expect((await original.find(invocationId))?.checkpointId).toBe(intent.checkpointId);
     const binding: ApprovalBinding = { ...tenant,generation: 1,principalId: actor.principalId,executionId: e.id,agentProfileId: e.agentProfileId,
       profileVersionId: snapshot.agentProfileVersionId,graph,invocationId,tool,argumentHash: argumentsHash,hashAlgorithm: "sha256-json-v1",connectorId,
       capability: jiraCreate.capability,resource,knowledgeScopes: [],citation: null,obligations: [{ id: policy.id,version: 1 }],
@@ -93,7 +97,10 @@ it.each(["before-issue","after-issue","review-denied"])("recovers the exact cons
     const approval = await approvals(a).request(first,binding);
     const ref = { approvalId: approval.id,invocationId,checkpointId: "parent" };
     await graphStore.putPending("parent",[{ taskId: "task",taskPath: "",channel: "__interrupt__",index: -3,value: { id: "pause",value: ref } }]);
-    expect((await a.transition(first,2,"waiting-human",null,ref)).status).toBe("updated");
+    const suspending = a.transition(first,2,"waiting-human",null,ref);
+    ref.checkpointId = "unused";
+    expect((await suspending).status).toBe("updated");
+    expect((await f.db.collection("exec_records").findOne({ executionId: e.id }))?.suspension.checkpointId).toBe("parent");
     const contender = new MongoExecutionStore(f.runtime,{ ...actor,principalId: "other-reviewer",sessionId: "reviewer-2" },1,authority,clock,ids);
     const denied = boundary === "review-denied";
     const firstDecision = approvals(reviewer).resolve(e.id,approval.id,{ expectedRevision: 1,decision: denied ? "denied" : "approved",reason: "reviewed" });
@@ -134,6 +141,7 @@ it.each(["before-issue","after-issue","review-denied"])("recovers the exact cons
     const decision = await recovery.recover(invocationId);
     expect(decision).toMatchObject({ status: "decision",decision: boundary === "after-issue" ? "provider_guarantee_required" : "known_failure" });
     if (boundary === "after-issue") {
+      expect((await f.db.collection("exec_attempts").findOne({ executionId: e.id }))?.late).toEqual({ effect: "completed",externalRef: "synthetic-jira-issue-1" });
       const effect = await f.db.collection("fixture_tool_effects").findOne({ "binding.operationKey": idempotencyKey },{ projection: { _id: 0 } });
       const { JiraEffectDto } = await import("@agentcontext/contracts/jira-write");
       const known = JiraEffectDto.parse(effect);

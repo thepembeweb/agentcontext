@@ -2,7 +2,7 @@ import { evaluateScopedPermission } from "@agentcontext/application";
 import { prepareExecutionInvocations, type ProtectedToolGateway } from "@agentcontext/application/execution";
 import { MongoExecutionApprovals, MongoExecutionTools, IamState, IamPlatform, PersistenceError, currentExecutionPolicy, fingerprint,
   type Attribution, type ExecutionUnit, type MongoExecutionStore, type TransactionContext } from "@agentcontext/adapters-mongodb";
-import { ToolInvocationInputDto, ToolAttemptOutcomeDto } from "@agentcontext/contracts/execution";
+import { ExecutionLeaseDto, ExecutionRecordDto, ToolInvocationInputDto, ToolAttemptOutcomeDto, ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { JiraCreateInputDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { defaultApprovalRule, isJiraCreate, jiraCreate, jiraProjectId, permitsCredential, WorkspaceRoles, canonicalJson, sha256,
@@ -130,7 +130,8 @@ export async function jiraDisclosure(tx: TransactionContext,actor: Attribution,e
 export function durableApprovals(store: MongoExecutionStore,control: DurableJiraControls) {
   return new MongoExecutionApprovals(store,(u,b) => assessProposal(u,store.actor,control,b));
 }
-export function workerJira(store: MongoExecutionStore,e: ExecutionRecord,lease: ExecutionLease,catalog: CompositionDefinitions,control: DurableJiraControls) {
+export function workerJira(store: MongoExecutionStore,execution: ExecutionRecord,issuedLease: ExecutionLease,catalog: CompositionDefinitions,control: DurableJiraControls) {
+  const e = ExecutionRecordDto.parse(execution), lease = Object.freeze(ExecutionLeaseDto.parse(issuedLease));
   const effects = new MongoExecutionTools(store,lease,async (u,i,stage) => {
     const decision = await rule(u,control,i);
     let validUntil = Math.min(u.row.authorityUntil,decision.validUntil ?? Infinity);
@@ -156,7 +157,7 @@ export function workerJira(store: MongoExecutionStore,e: ExecutionRecord,lease: 
   async function assess(id: string,args: ModelJsonObject) {
     const parameters = JiraCreateInputDto.parse(args);
     const record = await effects.find(id);
-    if (!record || parameters.projectKey !== control.projectKey || await sha256(canonicalJson(args)) !== record.argumentsHash) return deny();
+    if (!record || parameters.projectKey !== control.projectKey || await sha256(canonicalJson(parameters)) !== record.argumentsHash) return deny();
     const prior = await approvals.lookup(lease,id);
     if (prior) return prior;
     const binding = await store.withExecution(e.id,"tool",async u => {
@@ -170,7 +171,8 @@ export function workerJira(store: MongoExecutionStore,e: ExecutionRecord,lease: 
     return approvals.request(lease,binding);
   }
   const runtime: RuntimeApprovals = { assess: (_a,id,args) => assess(id,args),request: (_a,id,args) => assess(id,args),
-    async consume(_a,id,receipt,args,witness) {
+    async consume(_a,id,input,args,witness) {
+      const receipt = ToolAttemptReceiptDto.parse(input);
       const a = await assess(receipt.invocationId,args);
       if (a.id !== id) return deny();
       return approvals.consume(lease,id,receipt,witness);

@@ -112,7 +112,7 @@ export interface ExecutionGraphRepository {
 export interface ExecutionModelBudget {
   /** Only "reserved" admits a new logical call. Dispatch requires separate authorisation. */
   reserve(modelCallId: string, allowance: ModelCallAllowance): Promise<ExecutionBudgetMutation>;
-  reconcile(modelCallId: string, result: ModelResult): Promise<ExecutionBudgetMutation>;
+  reconcile(modelCallId: string, result: ModelResult, requestHash?: string, issueProof?: string): Promise<ExecutionBudgetMutation>;
 }
 
 export interface ExecutionQueueDelivery {

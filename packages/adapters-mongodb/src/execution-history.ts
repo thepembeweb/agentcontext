@@ -26,7 +26,7 @@ function relevant(row: ExecutionRow, change: Row<"iam_changes">): "interrupted" 
     // Prior effective grants may have provided an alternative allow.
     return change.operation === "resource-grant:remove" && change.grantEffect === "allow" ? "unproven" : null;
   }
-  if (["membership:remove","workspace:archive","session:revoke","password:rotate","password:reset"].includes(change.operation)) return "interrupted";
+  if (["membership:remove","workspace:archive","session:revoke","password:change","password:reset"].includes(change.operation)) return "interrupted";
   if (change.connectorPolicyChange) {
     if (!row.value.compositionSnapshot.connectorBindings.length) return null;
     if (row.value.compositionSnapshot.graph.id === "graph-workflow") {

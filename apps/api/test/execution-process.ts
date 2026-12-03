@@ -8,13 +8,15 @@ import { openDurableExecution } from "../src/durable-execution";
 const [database,org,ws,user,session,id,millis,point] = process.argv.slice(2);
 if (!database || !org || !ws || !user || !session || !id || !millis) throw new Error("Missing test configuration");
 const runtime = await MongoInfrastructure.open(testSettings(database));
-const clock = { now: () => new Date(Number(millis)) };
+let nowMs = Number(millis);
+const clock = { now: () => new Date(nowMs) };
 const ids = { next: (p: string) => p+"-"+randomUUID() };
 async function stop(at: string) {
-  if (point === "cancellable-provider" && at === "after-provider-entry") {
+  if ((point === "cancellable-provider" || point === "historical-provider") && at === "after-provider-entry") {
     const release = once(process,"message");
     process.send?.({ point });
-    await release;
+    const [message] = await release;
+    if (Number.isSafeInteger(message.advanceMs)) nowMs += message.advanceMs;
     return;
   }
   if (point !== at) return;
@@ -36,6 +38,9 @@ try {
     clock,ids,ceilings,model,modelId,providerId: "openai",modelCallCeiling: { maxTotalTokens: 300000,maxCostUsdMicros: 100000 },barrier: stop });
   const repeated = await host.admit({ agentProfileId: "agent",idempotencyKey: "once" });
   if (repeated.id !== id) throw Error("Process restart duplicated the original admission");
-  const result = await host.run(id,ids.next("worker"),1000,new AbortController().signal);
+  const result = await host.run(id,ids.next("worker"),1000,new AbortController().signal).catch((error: unknown) => {
+    if (point !== "historical-provider") throw error;
+    return { denied: error instanceof Error ? error.message : "unknown" };
+  });
   process.send?.({ result });
 } finally { await runtime.close(); process.disconnect?.(); }

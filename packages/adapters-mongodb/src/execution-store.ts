@@ -1,12 +1,12 @@
 import type { Clock, IdGenerator } from "@agentcontext/ports";
-import { ExecutionRecordDto } from "@agentcontext/contracts/execution";
+import { ExecutionRecordDto, ExecutionTerminalOutcomeDto } from "@agentcontext/contracts/execution";
 import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, traceLimits, isSuccessfulExecutionAdvance,
   LegalExecutionTransitions, maxExecutionLeaseMs, nextFencingToken, transitionExecutionRecord,
   type ExecutionFence, type ExecutionRecord, type ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
 import type { ExecutionMutationResult } from "@agentcontext/ports/execution";
 import type { ModelJson, WorkspaceRole } from "@agentcontext/domain";
 import type { ApprovalSuspension } from "@agentcontext/domain";
-import { NativeApprovalInterruptDto } from "@agentcontext/contracts";
+import { NativeApprovalInterruptDto, ApprovalSuspensionDto } from "@agentcontext/contracts";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { canonicalJson, effectiveApprovalStatus, sha256 } from "@agentcontext/domain";
 import type { MongoInfrastructure } from "./connection";
@@ -17,7 +17,7 @@ import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, id, parse, type Attribution } from "./schema";
 import type { TransactionContext } from "./transaction";
 
-import { executionScope,next,unit,policyEpoch,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
+import { captureFence,executionScope,next,unit,policyEpoch,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
 export type ExecutionOperation = "admit" | "observe" | "result" | "trace" | "cancel" | "work" | "tool" | "review" | "policy";
 export interface ExecutionAuthority {
   /** Resolve current persisted dependencies and contend on their fences in the supplied transaction. */
@@ -31,13 +31,14 @@ export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
 }
 type Work<T> = (u: ExecutionUnit) => Promise<T>;
 export class MongoExecutionStore {
-  readonly actor: Attribution;
+  readonly #actor: Attribution;
+  get actor() { return this.#actor; }
   // Native graph callbacks can overlap on one host. Sequence this host's transactions for the same
   // execution to avoid self-contention. Independent hosts still compete on the database fences.
   private readonly pending = new Map<string,Promise<void>>();
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly generation: number,
     readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator) {
-    this.actor = Object.freeze(actorOf(actor));
+    this.#actor = Object.freeze(actorOf(actor));
     if (!Number.isSafeInteger(generation) || generation < 1) fail("invalid_input");
   }
   private tenant() {
@@ -66,6 +67,7 @@ export class MongoExecutionStore {
     return decode("exec_records",found);
   }
   async withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>) {
+    fence = fence && captureFence(fence);
     const prior = this.pending.get(executionId) ?? Promise.resolve();
     const operation = prior.then(() => this.runtime.transaction("execution-"+purpose,async tx => {
       const row = await this.row(tx,executionId);
@@ -250,6 +252,7 @@ export class MongoExecutionStore {
     });
   }
   workerView(fence: ExecutionFence) {
+    fence = captureFence(fence);
     return this.withExecution(fence.executionId,"work",async u => {
       const { row,tx,scope } = u;
       const base = { deadlineMs: row.deadlineMs!,expiresAt: Date.parse(row.lease!.expiresAt),authorityUntil: row.authorityUntil,
@@ -283,6 +286,7 @@ export class MongoExecutionStore {
     });
   }
   stageResult(fence: ExecutionFence, value: ModelJson) {
+    fence = captureFence(fence);
     const detached = structuredClone(value);
     return this.withExecution(fence.executionId,"work",async u => {
       const filter = { ...u.scope,kind: "result",epoch: fence.fencingToken };
@@ -316,6 +320,7 @@ export class MongoExecutionStore {
     });
   }
   renewLease(fence: ExecutionFence, durationMs: number) {
+    fence = captureFence(fence);
     return this.withExecution(fence.executionId,"work",async ({ row,now }) => {
       if (!validDuration(durationMs) || !owns(row,fence,now) || !row.claimed || row.value.cancellationRequestedAt ||
           row.deadlineMs === null || now >= row.deadlineMs) return null;
@@ -326,6 +331,7 @@ export class MongoExecutionStore {
     });
   }
   releaseLease(fence: ExecutionFence) {
+    fence = captureFence(fence);
     return this.withExecution(fence.executionId,"work",async ({ row,now,trace }) => {
       if (!owns(row,fence,now)) return false;
       row.claimed = false;
@@ -336,6 +342,9 @@ export class MongoExecutionStore {
   }
   transition(fence: ExecutionFence, expectedRevision: number, status: ExecutionRecord["status"], outcome: ExecutionTerminalOutcome | null,
     suspension?: ApprovalSuspension): Promise<ExecutionMutationResult> {
+    fence = captureFence(fence);
+    outcome = outcome && parse(ExecutionTerminalOutcomeDto,outcome);
+    suspension = suspension && parse(ApprovalSuspensionDto,suspension);
     return this.withExecution(fence.executionId,"work",async u => {
       const { row,now } = u, current = row.value;
       if (!owns(row,fence,now)) return { status: "stale_lease" };

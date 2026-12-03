@@ -80,8 +80,9 @@ function executionAuthority(deps: Dependencies): ExecutionAuthority {
 
 // A controlled session-bound host. Only explicitly installed immutable fixtures can enter this graph.
 export async function openDurableExecution(runtime: MongoInfrastructure, attribution: Attribution, generation: number, dependencies: Dependencies) {
+  const actor = captureActor(attribution), deps = { ...dependencies,...(dependencies.jira && { jira: Object.freeze({ ...dependencies.jira }) }),ceilings: structuredClone(dependencies.ceilings),
+    ...(dependencies.modelCallCeiling && { modelCallCeiling: Object.freeze({ ...dependencies.modelCallCeiling }) }) };
   await verifyFoundation(runtime.db);
-  const actor = captureActor(attribution), deps = { ...dependencies,...(dependencies.jira && { jira: Object.freeze({ ...dependencies.jira }) }),ceilings: structuredClone(dependencies.ceilings) };
   const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids);
   async function admit(raw: unknown) {
     const input = CreateExecutionInputDto.parse(raw);
@@ -114,7 +115,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     if (eligibility !== "complete") return { status: eligibility } as const;
     const acquired = await store.acquireLease(executionId,workerId,leaseMs);
     if (acquired.status !== "acquired") return acquired;
-    const lease = acquired.lease;
+    const lease = Object.freeze({ ...acquired.lease });
     const execution = await store.findById(executionId);
     const claimed = await store.transition(lease,execution.revision,"running",null);
     if (claimed.status !== "updated") return claimed;
