@@ -68,7 +68,7 @@ async function run() {
         try {
           await service.verify(actor,c.binding,c.operationId,reader,{ async verify(challenge,value) {
             if (value.authentication !== "github-installation" || !value.privateKey.startsWith("synthetic-")) throw new SecretFailure("unsupported-state");
-            return { challenge,targets: [{ providerResourceId: "sample",capability: "read",region: null }] };
+            return { challenge,scope: "installation" as const,targets: [{ providerResourceId: "sample",capability: "read",region: null }] };
           } });
         } finally { reader.close(); }
         break;

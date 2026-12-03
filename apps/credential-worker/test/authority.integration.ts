@@ -23,12 +23,12 @@ it("durable independent personal credentials require exact delegation and an eli
     await f.db.collection("iam_organisations").updateOne({ id: actor.organisationId },{ $set: { "connectorPolicy.allowIndependentConnectors": true } });
     await expect(service.submit(second,binding,cmd,token,writer,inspector)).rejects.toThrow();
     await service.submit(actor,binding,cmd,token,writer,inspector);
-    await service.verify(actor,binding,"personal",reader,{ verify: async challenge => ({ challenge,targets: [target] }) });
+    await service.verify(actor,binding,"personal",reader,{ verify: async challenge => ({ challenge,scope: "workspace" as const,targets: [target] }) });
     await service.activate(actor,binding,"personal");
     await expect(service.active(second,binding,use)).rejects.toThrow();
     const grant = await service.delegate(actor,binding,{ expectedRevision: 2,expectedCredentialVersion: 1,principalId: second.principalId,
       authorisation: { kind: "delegation",purposes: ["interactive"] },expiresAt,target });
-    await expect(service.active(second,binding,use)).resolves.toMatchObject({ revision: 1 });
+    await expect(service.active(second,binding,use)).resolves.toMatchObject({ revision: 1,validUntil: expiresAt });
     await expect(service.active(second,binding,{ ...use,purpose: "background" })).rejects.toThrow();
     await expect(service.active(second,binding,{ ...use,providerResourceId: "other" })).rejects.toThrow();
     await expect(service.active({ ...second,organisationId: "foreign" },binding,use)).rejects.toThrow();
@@ -61,12 +61,12 @@ it("durable acquisition checks the admitted source stage and fences a binding ch
       await state.insert("source_bindings",{ ...base,id: "source",value: { id: "source",workspaceId: actor.workspaceId,
         name: "Source",type: "git",connectorId: binding.connectorId,configuration: { repository: "sample",branch: "main",directory: "",filePaths: [],extensions: [] },
         syncStatus: "syncing",currentSnapshotIds: [],lastSyncedAt: null,lastSuccessfulSyncAt: null,createdBy: actor.principalId,createdAt: now,updatedAt: now } });
-      await state.insert("knowledge_jobs",{ ...base,id: "job",stageOperationId: "fetch",bindingVersion: 1,createdBy: actor.principalId,updatedBy: null,updatedAt: now,
+      await state.insert("knowledge_jobs",{ ...base,id: "job",stageOperationId: "fetch",stageAuthorityUntil: clock.now().getTime()+100,bindingVersion: 1,createdBy: actor.principalId,updatedBy: null,updatedAt: now,
         value: { id: "job",sourceId: "source",workspaceId: actor.workspaceId,snapshotIds: [],status: "running",currentStage: "fetching",attempt: 1,
           progress: 0,error: null,createdAt: now,startedAt: now,completedAt: null } });
     });
     await service.submit(actor,binding,{ operationId: "store",expectedRevision: 0,connectorId: binding.connectorId,expiresAt: null },canary,writer,inspector);
-    await service.verify(actor,binding,"store",reader,{ verify: async challenge => ({ challenge,targets: [target] }) });
+    await service.verify(actor,binding,"store",reader,{ verify: async challenge => ({ challenge,scope: "installation" as const,targets: [target] }) });
     await service.activate(actor,binding,"store");
     const pin = { jobId: "job",stageOperationId: "fetch",bindingRevision: 1,credentialRevision: 1 };
     let dispatches = 0;
@@ -79,6 +79,19 @@ it("durable acquisition checks the admitted source stage and fences a binding ch
     await expect(acquisition.execute(second,pin)).rejects.toThrow();
     await expect(acquisition.execute(actor,{ ...pin,stageOperationId: "other-stage" })).rejects.toThrow();
     await acquisition.execute(actor,pin);
+    let dispatchTime = clock.now().getTime();
+    const expiry = new CredentialAcquisition(f.runtime,service,reader,{ now: () => new Date(dispatchTime) },provider);
+    const originalTransaction = f.runtime.transaction.bind(f.runtime);
+    let checks = 0;
+    f.runtime.transaction = async (name,work) => {
+      const result = await originalTransaction(name,work);
+      if (name === "credential-acquisition" && ++checks === 2) dispatchTime += 100;
+      return result;
+    };
+    try { await expect(expiry.execute(actor,pin)).rejects.toThrow("access-denied"); }
+    finally { f.runtime.transaction = originalTransaction; }
+    expect(await f.db.collection("knowledge_snapshots").countDocuments()).toBe(0);
+    expect(await f.db.collection("knowledge_jobs").countDocuments({ stageOperationId: "fetch","value.currentStage": "fetching" })).toBe(1);
     const crossing = new CredentialAcquisition(f.runtime,service,{ async readExact(...params) {
       const result = await reader.readExact(...params);
       await f.db.collection("source_bindings").updateOne({ id: "source" },{ $inc: { revision: 1 } });

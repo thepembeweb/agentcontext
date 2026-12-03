@@ -10,8 +10,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.pilot.json",
+    "lint": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.pilot.json",
     "test": "vitest run src test"
   },
   "dependencies": {

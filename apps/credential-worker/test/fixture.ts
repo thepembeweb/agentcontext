@@ -15,11 +15,11 @@ export function identities(database: string) {
     originId: "installation",provider: "github",authentication: "github-installation" };
   return { actor,second,binding };
 }
-export function lifecycle(runtime: MongoInfrastructure) {
-  return new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),
+export function lifecycle(runtime: MongoInfrastructure,trustedClock = clock) {
+  return new MongoCredentialLifecycle(runtime,trustedClock,{ next: () => randomUUID() },credentialPermission(trustedClock),
     createHash("sha256").update("disposable-test-"+runtime.db.databaseName).digest());
 }
-export async function openFixture() {
+export async function openFixture(trustedClock = clock) {
   if (process.env.AGENTCONTEXT_TEST_STACK !== "m611a") throw Error("Expected isolated M6.11A test stack");
   const f = await testDatabase();
   const { actor,second,binding } = identities(f.database), now = clock.now().toISOString();
@@ -53,7 +53,7 @@ export async function openFixture() {
           connectorId: binding.connectorId,provider: "github",kind: "repository",region: null,providerResourceId: "sample" },capabilities: ["read"] }] });
       await state.insert("connector_shares",{ ...base,workspaceId: actor.workspaceId,id: "share",revision: 1,connectorId: binding.connectorId,status: "active" });
     });
-    return { ...f,actor,second,binding,sessionToken,csrfToken,service: lifecycle(f.runtime) };
+    return { ...f,actor,second,binding,sessionToken,csrfToken,service: lifecycle(f.runtime,trustedClock) };
   } catch (error) { await f.close(); throw error; }
 }
 export const openChild = (database: string) => MongoInfrastructure.open(testSettings(database));

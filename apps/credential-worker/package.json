@@ -8,7 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
     "operator": "tsx src/operator.ts",
-    "test:mongodb": "vitest run --config vitest.integration.config.ts test/credential.integration.ts test/authority.integration.ts test/issue.integration.ts test/races.integration.ts",
+    "test:mongodb": "vitest run --config vitest.integration.config.ts test/credential.integration.ts test/authority.integration.ts test/issue.integration.ts test/races.integration.ts test/managed.integration.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {

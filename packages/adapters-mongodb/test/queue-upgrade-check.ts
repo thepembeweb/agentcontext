@@ -3,10 +3,12 @@ import type { MongoInfrastructure } from "../src/connection";
 import { applyMigrations,migrationStatus,verifyFoundation } from "../src/migrations";
 import { testSettings } from "./database";
 import { clock } from "./fixtures";
+import { verifyPopulatedCredentialUpgrade } from "./credential-upgrade-check";
 
 export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,collections: string[]) {
   const { db } = runtime;
   testSettings(db.databaseName);
+  await verifyPopulatedCredentialUpgrade(runtime);
   const history = () => Promise.all(collections.map(name => db.collection(name).find({}).sort({ _id: 1 }).toArray()));
   const before = await history();
   for (const [index,rows] of before.entries()) expect(rows.length,collections[index]).toBeGreaterThan(0);
@@ -24,7 +26,7 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   await verifyFoundation(db);
   expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",
     checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
-      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" })]);
   expect(await db.collection("exec_outbox").countDocuments({})).toBe(0);
   expect(await history()).toEqual(before);
 }

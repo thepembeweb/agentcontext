@@ -18,6 +18,25 @@ function fixture(): VerifiedAction {
     use: { ...target,purpose: "interactive",credentialVersion: 1 } };
 }
 describe("isolated exact-version action",() => {
+  it.each([[-1,1],[0,0],[1,0],[NaN,0],[Infinity,0]])("checks the final local clock at expiry offset %s",async (offset,entries) => {
+    let time = 1;
+    const dispatch = vi.fn(),row = fixture();
+    const action = new ActionBoundary({ current: async (_identity,phase) => {
+      if (phase === "issue") time = row.validUntil+offset;
+      return row;
+    } },{ readExact: async () => ({ authentication: "github-installation",privateKey: randomBytes(16).toString("hex") }) },
+    { dispatch },{ now: () => new Date(time) });
+    if (entries) await action.execute(identity);
+    else await expect(action.execute(identity)).rejects.toThrow("access-denied");
+    expect(dispatch).toHaveBeenCalledTimes(entries!);
+  });
+  it.each([NaN,Infinity,-Infinity])("rejects invalid authority deadline %s",async deadline => {
+    const row = fixture(),dispatch = vi.fn();
+    row.validUntil = deadline;
+    const action = new ActionBoundary({ current: async () => row },{ readExact: vi.fn() },{ dispatch },{ now: () => new Date(1) });
+    await expect(action.execute(identity)).rejects.toThrow("access-denied");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
   it.each(["revoked","expired","background","version","tenant","scope","policy","fence"] as const)("blocks %s at final issue",async reason => {
     const row = fixture(), dispatch = vi.fn(), clock = { now: () => new Date(time) };
     let time = 1;
@@ -45,7 +64,11 @@ describe("isolated exact-version action",() => {
     } },{ readExact: async () => ({ authentication: "github-installation",privateKey: randomBytes(16).toString("hex") }) },
     { dispatch },{ now: () => new Date(1) });
     const result = action.execute(original); original.principalId = "mutated";
+    original.receipt.fence.workerId = "changed-worker";
+    original.receipt.invocationId = "f".repeat(64);
+    original.credentialRevision++;
     await expect(result).resolves.toBeUndefined(); expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(identity,expect.anything());
   });
 });
 it("binds keyed resubmission evidence to operation identity and strictly typed material",() => {

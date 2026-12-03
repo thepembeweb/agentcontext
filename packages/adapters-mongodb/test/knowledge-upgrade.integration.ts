@@ -30,7 +30,7 @@ it("installs knowledge 004 over populated 001–003 without changing their check
     expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({
       version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
-      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

@@ -19,6 +19,7 @@ export const credentialSchemas = {
     original: actor, recoveredBy: actor.nullable(), ref: reference, createdAt: time, attempts: time,
     state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan","retired-orphan"]),
     failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
+    verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]) }).strict().optional(),
     authorityRevision: time.nullable(), dependencyRevision: time.nullable()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
 };
@@ -35,5 +36,6 @@ export const credentialIndexes = [
   index("connector_credentials","cleanup_due",["cleanup","credentialId"],false),
   index("connector_credential_versions","exact_version",["credentialId","ref.versionId"]),
   index("connector_credential_operations","credential_operation",["credentialId","operationId"]),
+  index("connector_credential_operations","candidate_revision",["credentialId","command.expectedRevision","state"],false),
   index("connector_credential_operations","credential_recovery",["state","credentialId","operationId"],false)
 ];

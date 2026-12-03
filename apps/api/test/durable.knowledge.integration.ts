@@ -6,6 +6,7 @@ import { KnowledgeRequest,MongoInfrastructure,MongoPublication,migrationStatus,v
 import { openDurableIam } from "../src/durable-iam";
 import { bootstrap,counts,latch,options } from "./iam-fixture";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
+import { verifyPopulatedCredentialUpgrade } from "../../../packages/adapters-mongodb/test/credential-upgrade-check";
 import { actor } from "../../../packages/adapters-mongodb/test/fixtures";
 import { client,knowledgeConformance } from "./knowledge-conformance";
 
@@ -41,6 +42,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     expect(recoveries).toBe(7);
     expect([...attempted].sort()).toEqual(["draft-save","evaluation-run","index-activate","job-update","refinery-save","review","source-sync"]);
     const { headers,p,document,cp,sp,jobId,sessionParams,dp,citation } = journey;
+    await verifyPopulatedCredentialUpgrade(f.runtime);
     await counts(f,{ knowledge_collections: 1,knowledge_documents: 2,knowledge_notes: 1,knowledge_revisions: 3,
       source_bindings: 1,source_binding_versions: 3,knowledge_snapshots: 1,knowledge_jobs: 1,knowledge_refineries: 1,knowledge_answers: 1,
       knowledge_publications: 1,knowledge_reviews: 1,knowledge_approvals: 1,knowledge_chunks: 2,knowledge_generations: 1,

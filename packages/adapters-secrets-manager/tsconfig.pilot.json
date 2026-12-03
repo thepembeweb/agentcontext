@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "customConditions": ["node"], "noEmit": true },
+  "include": ["scripts", "test/acceptance.test.ts"]
+}

@@ -27,6 +27,11 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       const row = await r.one("knowledge_jobs",{ id: c.jobId,revision: c.stageRevision,stageOperationId: c.stageOperationId,bindingVersion: c.bindingVersion });
       const binding = await r.one("source_bindings",{ id: c.sourceId });
       requireState(row && fingerprint(row.value) === c.priorDigest && binding && fingerprint(binding.value) === sourceDigest);
+      if (row.stageAuthorityUntil !== undefined && this.request.deadline < (row.stageAuthorityUntil ?? Infinity)) {
+        const narrowed = await r.tx.collection("knowledge_jobs").updateOne({ ...r.scope,id: row.id,revision: row.revision,
+          stageOperationId: c.stageOperationId },{ $set: { stageAuthorityUntil: this.request.deadline } });
+        requireState(narrowed.matchedCount);
+      }
     });
     requireState(result === "updated");
     const digest = fingerprint({ action: "job-resume",command,audit: [] });
@@ -149,7 +154,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       if (c.updated.status === "running") stage = { actor: this.request.actor,jobId: job.id,sourceId: job.value.sourceId,
         attempt: c.updated.attempt,stageRevision: job.revision+1,stageOperationId: c.operationId,bindingVersion: job.bindingVersion,
         priorDigest: fingerprint(c.updated),requestId: c.requestId,admissionOperationId: c.operationId };
-      await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,stageOperationId: c.operationId,
+      const stageAuthorityUntil = this.request.deadline === Infinity ? null : this.request.deadline;
+      await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,stageOperationId: c.operationId,stageAuthorityUntil,
         updatedBy: this.request.actor.principalId,updatedAt: c.at });
       if (c.output) {
         requireState(c.updated.status === "completed" && c.output.jobId === job.id && c.output.workspaceId === r.scope.workspaceId &&

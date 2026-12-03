@@ -33,16 +33,17 @@ export class ActionBoundary {
     try { this.observe?.(outcome); } catch { /* Metrics do not control dispatch. */ }
   }
   async execute(input: ActionIdentity): Promise<void> {
-    const material = await this.authorize(input).catch(error => {
+    const { decision,value } = await this.authorize(input).catch(error => {
       this.record("resolution-denied");
       throw error;
     });
-    if (!(this.clock.now().getTime() < material.validUntil)) {
+    const now = this.clock.now().getTime();
+    if (!Number.isFinite(now) || !Number.isFinite(decision.validUntil) || !(now < decision.validUntil)) {
       this.record("resolution-denied");
       throw new SecretFailure("access-denied");
     }
     try {
-      const dispatched = this.provider.dispatch(material.identity,material.value);
+      const dispatched = this.provider.dispatch(decision.identity,value);
       this.record("resolution-permitted");
       await dispatched;
     }
@@ -51,13 +52,15 @@ export class ActionBoundary {
   private async authorize(input: ActionIdentity) {
     const parsed = actionIdentity.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
-    const identity = parsed.data;
+    Object.freeze(parsed.data.receipt.fence);
+    Object.freeze(parsed.data.receipt);
+    const identity = Object.freeze(parsed.data);
     const allowed = (row: VerifiedAction | null) => {
       const now = this.clock.now().getTime();
       if (!row || row.use.purpose === "background" || !row.credential.active ||
         row.reference.organisationId !== identity.organisationId || row.credential.ownership.organisationId !== identity.organisationId ||
         row.revision !== identity.credentialRevision || row.use.credentialVersion !== row.credential.version ||
-        !(now < row.validUntil) || !connectorAuthorityEvidence(row.credential,row.policy,identity.workspaceId,
+        !Number.isFinite(now) || !Number.isFinite(row.validUntil) || !(now < row.validUntil) || !connectorAuthorityEvidence(row.credential,row.policy,identity.workspaceId,
           identity.principalId,row.use,row.grants,now)) throw new SecretFailure("access-denied");
       return row;
     };
@@ -70,7 +73,9 @@ export class ActionBoundary {
       after.use.providerResourceId !== before.use.providerResourceId || after.use.capability !== before.use.capability ||
       after.use.region !== before.use.region || after.use.purpose !== before.use.purpose ||
       (material.authentication === "temporary-session" && this.clock.now().getTime() >= material.expiresAt)) throw new SecretFailure("access-denied");
-    return { identity,value: material,validUntil: Math.min(after.validUntil,after.credential.expiresAt ?? Infinity,
-      material.authentication === "temporary-session" ? material.expiresAt : Infinity) };
+    const decision = Object.freeze({ identity,reference: Object.freeze(ref),revision: after.revision,
+      use: Object.freeze({ ...after.use }),validUntil: Math.min(after.validUntil,after.credential.expiresAt ?? Infinity,
+        material.authentication === "temporary-session" ? material.expiresAt : Infinity) });
+    return { decision,value: material };
   }
 }

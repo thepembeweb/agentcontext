@@ -6,7 +6,7 @@ import { secretAdministration,secretInspection,secretResolution,secretRetirement
 import { SecretFailure, versionReference } from "@agentcontext/credential-management";
 import { aws,clock,crashMaterial,openFixture,target,value } from "./fixture";
 
-const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,targets: [target] }) };
+const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,scope: "installation" as const,targets: [target] }) };
 it("durable lifecycle preserves continuity, journals uncertain writes, fences competing rotation and excludes material",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
   const diagnostics: SecretDiagnostic[] = [];

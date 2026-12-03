@@ -75,9 +75,9 @@ export class MongoExecutionTools implements DurableToolEffects {
     this.#fence = captureFence(fence);
   }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence); }
-  private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean) => Promise<T>) {
+  private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean,policyUntil: number) => Promise<T>) {
     const { validUntil,approvalRequired } = await this.check(u,r,stage);
-    const value = await fn(approvalRequired);
+    const value = await fn(approvalRequired,validUntil);
     if (!Number.isSafeInteger(validUntil) || this.store.clock.now().getTime() >= validUntil) fail("not_found");
     return value;
   }
@@ -179,7 +179,7 @@ export class MongoExecutionTools implements DurableToolEffects {
     args: ModelJsonObject): ActionAuthority {
     const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args);
     return { current: async (identity,phase) => {
-      const receipt = parse(ToolAttemptReceiptDto,identity.receipt), actor = this.store.actor;
+      const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
         identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
         fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
@@ -194,17 +194,17 @@ export class MongoExecutionTools implements DurableToolEffects {
         const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
         if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
           (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
-        return this.guarded(u,r,"issue",async required => {
+        return this.guarded(u,r,"issue",async (required,policyUntil) => {
           const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
           const state = new IamState(u.tx,actor.organisationId);
           const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
           const connector = mode && await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,mode: mode.mode,status: "active" });
           if (!mode || !connector) fail("not_found");
           const credential = await state.one("connector_credentials",{ "binding.workspaceId": mode.mode === "managed" ? null : actor.workspaceId,
-            "binding.connectorId": connectorId,"binding.originId": connector.originId,revokedAt: null,revision: identity.credentialRevision });
+            "binding.connectorId": connectorId,"binding.originId": connector.originId,revokedAt: null,revision: requestedRevision });
           if (!credential) fail("not_found");
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
-            capability,credentialVersion: identity.credentialRevision,purpose: "interactive" },u.tx);
+            capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
           const pin = fingerprint([credential.credentialId,selected.revision,selected.reference.versionId]);
           const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
@@ -220,7 +220,9 @@ export class MongoExecutionTools implements DurableToolEffects {
             await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
-          return selected;
+          if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
+          return { ...selected,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+            approval ? Date.parse(approval.expiresAt) : Infinity) };
         });
       });
       if (proof) this.#issued.set(receipt.attemptId,proof);

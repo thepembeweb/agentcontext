@@ -21,7 +21,7 @@ export class CredentialAcquisition {
       const state = new IamState(tx,actor.organisationId), ws = actor.workspaceId;
       const job = await state.one("knowledge_jobs",{ workspaceId: ws,id: p.jobId,"value.status": "running","value.currentStage": "fetching",
         stageOperationId: p.stageOperationId,bindingVersion: p.bindingRevision,createdBy: actor.principalId });
-      if (!job) throw new PersistenceError("not_found");
+      if (!job || job.stageAuthorityUntil === undefined) throw new PersistenceError("not_found");
       const source = await state.one("source_bindings",{ workspaceId: ws,id: job.value.sourceId,revision: p.bindingRevision });
       const organisation = await state.organisation(), workspace = await state.workspace(ws);
       const account = await state.account({ id: actor.principalId });
@@ -41,7 +41,7 @@ export class CredentialAcquisition {
       if (!row || !target || (source.value.type === "git" ? "github" : source.value.type) !== row.binding.provider) throw new PersistenceError("not_found");
       const selected = await this.credentials.active(actor,row.binding,{ providerResourceId: target.providerResourceId,region: null,
         capability: "read",purpose: "derived-read",credentialVersion: p.credentialRevision },tx);
-      return { ...selected,sourceId: source.id,validUntil: Math.min(selected.validUntil,read.validUntil ?? Infinity,write.validUntil ?? Infinity) };
+      return { ...selected,sourceId: source.id,validUntil: Math.min(job.stageAuthorityUntil ?? Infinity,selected.validUntil,read.validUntil ?? Infinity,write.validUntil ?? Infinity) };
     });
     const before = await current();
     const value = await this.reader.readExact(before.reference,before.credential.authentication);
@@ -50,7 +50,7 @@ export class CredentialAcquisition {
       value.authentication === "temporary-session" ? value.expiresAt : Infinity);
     if (after.reference.versionId !== before.reference.versionId || after.reference.credentialId !== before.reference.credentialId ||
       after.sourceId !== before.sourceId || value.authentication !== after.credential.authentication ||
-      !(this.clock.now().getTime() < until)) throw new SecretFailure("access-denied");
+      !Number.isFinite(until) || !(this.clock.now().getTime() < until)) throw new SecretFailure("access-denied");
     try { await this.provider.acquire(p.jobId,after.sourceId,value); }
     catch { throw new SecretFailure("unknown-outcome"); }
   }

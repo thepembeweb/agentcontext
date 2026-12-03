@@ -30,7 +30,7 @@ export const knowledgeSchemas = {
   knowledge_notes: row(QuickNoteDto),
   knowledge_snapshots: row(SourceSnapshotDto).extend({ bindingVersion: positive, ordinal }),
   knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive,createdBy: id,updatedBy: id.nullable(),
-    stageOperationId: id.optional(),updatedAt: IngestionJobDto.shape.createdAt }),
+    stageOperationId: id.optional(),stageAuthorityUntil: ordinal.nullable().optional(),updatedAt: IngestionJobDto.shape.createdAt }),
   knowledge_job_evidence: extraction,
   knowledge_refineries: row(refinery),
   knowledge_questions: part.extend({ value: RefinementSessionDto.shape.questions.element }),

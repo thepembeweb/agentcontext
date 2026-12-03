@@ -29,7 +29,7 @@ it("upgrades the published 001 registry with populated review, activation, recei
       expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),
       expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" }),
-      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
@@ -58,7 +58,7 @@ it("adds execution, knowledge and queue migrations to a populated published 002 
       expect.objectContaining({ version: 3,id: "003-durable-execution-state",checksum: "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67" }),
       expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" }),
-      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" })]);
     expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

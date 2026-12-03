@@ -95,7 +95,11 @@ export class MongoExecutionStore {
       if (fence && (!owns(row,fence,now) || !row.claimed || row.value.status !== "running" || row.value.cancellationRequestedAt ||
           deadline === null || now >= deadline)) fail("conflict");
       const before = fingerprint(row);
-      const result = await body(unit(tx,row,now));
+      const u = unit(tx,row,now);
+      // Only the currently owned, historically verified fence can issue protected work.
+      const dispatchUntil = fence && Number.isFinite(proof.validUntil) ? Math.min(proof.validUntil,row.authorityUntil,
+        Date.parse(originalLease!.expiresAt),deadline!) : undefined;
+      const result = await body(dispatchUntil === undefined ? u : { ...u,dispatchUntil });
       if (before !== fingerprint(row)) {
         const replaced = await tx.collection("exec_records").replaceOne(filter,decode("exec_records",row));
         if (replaced.matchedCount !== 1) fail("conflict");

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
+import { awsLambdaId } from "@agentcontext/domain";
+import { ActionBoundary } from "@agentcontext/credential-management";
 import { MongoCredentialLifecycle,MongoInfrastructure,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
 import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { aws,clock,lifecycle,openFixture,target,value } from "./fixture";
@@ -16,7 +18,7 @@ it("durable candidates expire exclusively and a verifier cannot issue new work a
     const expiresAt = time+3000,command = { connectorId: binding.connectorId,operationId: "first",expectedRevision: 0,expiresAt };
     await service.submit(actor,binding,command,value(),writer,inspector);
     const verifier = { async verify(challenge: Parameters<CredentialVerifier["verify"]>[0]) {
-      upstream++; return { challenge,targets: [target] };
+      upstream++; return { challenge,scope: "installation" as const,targets: [target] };
     } };
     await service.verify(actor,binding,"first",reader,verifier);
     await service.activate(actor,binding,"first");
@@ -67,7 +69,7 @@ it("durable competing rotations on independent clients commit one replacement an
   const f = await openFixture(), { actor,binding,service } = f;
   const fresh = await MongoInfrastructure.open(testSettings(f.database)), other = lifecycle(fresh);
   const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
-  const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,targets: [target] }) };
+  const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,scope: "installation" as const,targets: [target] }) };
   try {
     for (const [id,rev] of [["original",0],["replacement-a",1],["replacement-b",1]] as const) {
       await service.submit(actor,binding,{ operationId: id,connectorId: binding.connectorId,expectedRevision: rev,expiresAt: null },value(),writer,inspector);
@@ -86,4 +88,59 @@ it("durable competing rotations on independent clients commit one replacement an
     await expect(service.activate(actor,binding,"original")).rejects.toThrow();
     await service.cleanup(actor,binding,3,cleanup);
   } finally { writer.close(); reader.close(); inspector.close(); cleanup.close(); await fresh.close(); await f.close(); }
+},30000);
+it.each(["candidate","manager-session"] as const)("suppresses candidate verifier at %s expiry after acknowledgement",async source => {
+  const start = clock.now().getTime(),limit = start+125;
+  let now = start;
+  const f = await openFixture({ now: () => new Date(now) }),{ service,actor,binding } = f;
+  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws);
+  try {
+    if (source === "manager-session") await f.db.collection("iam_sessions").updateOne({ id: actor.sessionId },{ $set: { expiresAt: new Date(limit).toISOString() } });
+    await service.submit(actor,binding,{ connectorId: binding.connectorId,operationId: "candidate",expectedRevision: 0,
+      expiresAt: source === "candidate" ? limit : null },value(),writer,inspector);
+    let checked = 0,entries = 0;
+    const original = f.runtime.transaction.bind(f.runtime);
+    f.runtime.transaction = async (name,work) => {
+      const result = await original(name,work);
+      if (name === "credential-manage" && ++checked === 2) now = limit;
+      return result;
+    };
+    try {
+      await expect(service.verify(actor,binding,"candidate",reader,{ async verify(challenge) {
+        entries++; return { challenge,scope: "installation",targets: [target] };
+      } })).rejects.toThrow();
+    } finally { f.runtime.transaction = original; }
+    expect(entries).toBe(0);
+    expect(await f.db.collection("connector_credential_operations").countDocuments({ state: "stored",verifiedAt: null })).toBe(1);
+    expect(await f.db.collection("connector_credentials").countDocuments({ activeVersion: null })).toBe(1);
+  } finally { writer.close(); reader.close(); inspector.close(); await f.close(); }
+},30000);
+
+it("suppresses dispatch at an exact temporary AWS session deadline using controlled expiring material",async () => {
+  const start = clock.now().getTime(),expiresAt = start+150;
+  let now = start,calls = 0;
+  const trustedClock = { now: () => new Date(now) };
+  const f = await openFixture(trustedClock),{ actor,service } = f;
+  const binding = { ...f.binding,workspaceId: actor.workspaceId,ownerId: actor.principalId,provider: "aws" as const,authentication: "temporary-session" as const };
+  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws);
+  try {
+    const resource = { providerResourceId: awsLambdaId("123456789012","us-east-1","sample"),capability: "lambda:inventory",region: "us-east-1" };
+    await f.db.collection("workspace_modes").updateOne({ workspaceId: actor.workspaceId },{ $set: { mode: "independent" } });
+    await f.db.collection("connector_activations").updateOne({ id: binding.connectorId },{ $set: { mode: "independent",
+      "resources.0.member.provider": "aws","resources.0.member.kind": "lambda-function","resources.0.member.region": resource.region,
+      "resources.0.member.providerResourceId": resource.providerResourceId,"resources.0.capabilities": [resource.capability] } });
+    await service.submit(actor,binding,{ operationId: "temporary",connectorId: binding.connectorId,expectedRevision: 0,expiresAt },
+      { authentication: "temporary-session",accessKeyId: "ASIA"+"T".repeat(16),secretAccessKey: randomUUID(),sessionToken: randomUUID(),expiresAt },writer,inspector);
+    await service.verify(actor,binding,"temporary",reader,{ verify: async challenge => ({ challenge,scope: "workspace",targets: [resource] }) });
+    await service.activate(actor,binding,"temporary");
+    const action = new ActionBoundary({ async current(_id,phase) {
+      const proof = await service.active(actor,binding,{ ...resource,purpose: "interactive",credentialVersion: 1 });
+      if (phase === "issue") now = expiresAt;
+      return proof;
+    } },reader,{ async dispatch() { calls++; } },trustedClock);
+    const id = "a".repeat(64);
+    await expect(action.execute({ ...actor,credentialRevision: 1,receipt: { invocationId: id,ordinal: 1,attemptId: id+":a1",
+      fence: { executionId: "fixture",workerId: "worker",leaseId: "lease",simulationGeneration: 1,fencingToken: 1 } } })).rejects.toThrow("access-denied");
+    expect(calls).toBe(0);
+  } finally { writer.close(); reader.close(); inspector.close(); await f.close(); }
 },30000);
