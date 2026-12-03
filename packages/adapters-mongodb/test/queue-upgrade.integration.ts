@@ -1,4 +1,4 @@
-import { expect,it } from "vitest";
+import { it } from "vitest";
 import { verifyPopulatedQueueUpgrade } from "./queue-upgrade-check";
 import { clock } from "./fixtures";
 import { testDatabase } from "./database";
