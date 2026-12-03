@@ -31,10 +31,10 @@ it("recovers a killed processor without replaying its settled first batch or rep
       .replace(":publicationId",String(publication!.id));
     const retry = (address: string) => fetch(address+path,{ method: "POST",headers: { ...j.headers,"content-type": "application/json" },body: "{}" });
     const first = await processor(config.database,"interrupt");
-    const parked = once(first.child,"message");
+    const parked = once(first.child,"message").then(([message]) => message as unknown);
     const interrupted = retry(first.address).catch(() => null);
     try {
-      expect(await Promise.race([parked,interrupted.then(() => ["not parked"])])).toEqual(["batch-persisted"]);
+      expect(await Promise.race([parked,interrupted.then(() => "not parked")])).toBe("batch-persisted");
       expect(await runtime.db.collection("retrieval_projections").countDocuments({})).toBe(8);
       expect(await runtime.db.collection("retrieval_operations").countDocuments({ state: "settled" })).toBe(1);
       expect(await runtime.db.collection("retrieval_active").countDocuments({})).toBe(0);

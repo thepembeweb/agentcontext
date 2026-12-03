@@ -1,4 +1,4 @@
-import { RetrievalStrategies, type EvaluationCase, type EvaluationDataset, type EvaluationRun, type RetrievalMetrics, type RetrievalResult } from "@agentcontext/domain";
+import { RetrievalStrategies, type EvaluationCase, type EvaluationDataset, type EvaluationRun,type ProductionTiming, type RetrievalMetrics, type RetrievalResult } from "@agentcontext/domain";
 import type {
   AuthorisationService, Clock, EvaluationDirectory, EvaluationTransactions, IdGenerator, WorkspaceDirectory
 } from "@agentcontext/ports";
@@ -16,6 +16,12 @@ export interface RunInput {
 
 function datasetVersionKey(dataset: Pick<EvaluationDataset, "id" | "version">): string {
   return `${dataset.id}\u0000${dataset.version}`;
+}
+
+function combinedTiming(a: ProductionTiming | undefined,b: ProductionTiming | undefined) {
+  if (!a || !b) return undefined;
+  return { lexicalMs: a.lexicalMs+b.lexicalMs,embeddingMs: a.embeddingMs+b.embeddingMs,vectorMs: a.vectorMs+b.vectorMs,
+    fusionMs: a.fusionMs+b.fusionMs,rerankMs: a.rerankMs+b.rerankMs,revalidationMs: a.revalidationMs+b.revalidationMs };
 }
 
 function gain(relevance: number, rank: number): number {
@@ -203,7 +209,7 @@ export class EvaluationService {
         if (production && (production.corpusDigest !== stats.corpusDigest || production.profile !== stats.profile))
           throw new PlatformConflictError("Evaluation corpus changed");
         corpus = ranked.corpus;
-        production = production ? { ...stats,requests: production.requests+stats.requests,elapsedMs: production.elapsedMs+stats.elapsedMs,
+        production = production ? { ...stats,timing: combinedTiming(production.timing,stats.timing),reranker: production.reranker ?? stats.reranker,requests: production.requests+stats.requests,elapsedMs: production.elapsedMs+stats.elapsedMs,
           reservedMicroUsd: production.reservedMicroUsd+stats.reservedMicroUsd,estimatedMicroUsd: production.estimatedMicroUsd === null ||
             stats.estimatedMicroUsd === null ? null : production.estimatedMicroUsd+stats.estimatedMicroUsd } : stats;
       }
@@ -215,7 +221,8 @@ export class EvaluationService {
               !retrieved.some((result) => testCase.expectedCitationRevisionIds.includes(result.revisionId))
             ? "unexpected-revision"
             : null;
-      results.push({ caseId: testCase.id, metrics: caseMetrics(testCase, retrieved, input.topK), failureCategory });
+      results.push({ caseId: testCase.id,metrics: caseMetrics(testCase,retrieved,input.topK),failureCategory,
+        ...(ranked.production && { production: ranked.production,retrieved: retrieved.map(({ documentId,revisionId,chunkId,rank }) => ({ documentId,revisionId,chunkId,rank })) }) });
     }
     const run: EvaluationRun = {
       id: this.deps.ids.next("evaluation-run"), workspaceId, datasetId: dataset.id, datasetVersion: dataset.version,

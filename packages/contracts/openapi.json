@@ -85795,6 +85795,50 @@
                         "production": {
                           "type": "object",
                           "properties": {
+                            "timing": {
+                              "type": "object",
+                              "properties": {
+                                "lexicalMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "embeddingMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "vectorMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "fusionMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "rerankMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "revalidationMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "lexicalMs",
+                                "embeddingMs",
+                                "vectorMs",
+                                "fusionMs",
+                                "rerankMs",
+                                "revalidationMs"
+                              ],
+                              "additionalProperties": false
+                            },
                             "profile": {
                               "type": "string",
                               "minLength": 1,
@@ -89709,6 +89753,50 @@
                               "production": {
                                 "type": "object",
                                 "properties": {
+                                  "timing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "lexicalMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "embeddingMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "vectorMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "fusionMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "rerankMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "revalidationMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "lexicalMs",
+                                      "embeddingMs",
+                                      "vectorMs",
+                                      "fusionMs",
+                                      "rerankMs",
+                                      "revalidationMs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "profile": {
                                     "type": "string",
                                     "minLength": 1,
@@ -89885,6 +89973,156 @@
                                   "type": "string",
                                   "maxLength": 1000,
                                   "nullable": true
+                                },
+                                "retrieved": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "revisionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "chunkId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "rank": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "documentId",
+                                      "revisionId",
+                                      "chunkId",
+                                      "rank"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 100
+                                },
+                                "production": {
+                                  "type": "object",
+                                  "properties": {
+                                    "timing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "lexicalMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "embeddingMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "vectorMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "fusionMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "rerankMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "revalidationMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "lexicalMs",
+                                        "embeddingMs",
+                                        "vectorMs",
+                                        "fusionMs",
+                                        "rerankMs",
+                                        "revalidationMs"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "profile": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "embedding": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunking": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "fusion": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "nullable": true
+                                    },
+                                    "reranker": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "nullable": true
+                                    },
+                                    "corpusDigest": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    },
+                                    "elapsedMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "reservedMicroUsd": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "estimatedMicroUsd": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "nullable": true
+                                    },
+                                    "requests": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "profile",
+                                    "embedding",
+                                    "chunking",
+                                    "fusion",
+                                    "reranker",
+                                    "corpusDigest",
+                                    "elapsedMs",
+                                    "reservedMicroUsd",
+                                    "estimatedMicroUsd",
+                                    "requests"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -90446,6 +90684,50 @@
                             "production": {
                               "type": "object",
                               "properties": {
+                                "timing": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lexicalMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "embeddingMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "vectorMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "fusionMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "rerankMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "revalidationMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "lexicalMs",
+                                    "embeddingMs",
+                                    "vectorMs",
+                                    "fusionMs",
+                                    "rerankMs",
+                                    "revalidationMs"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "profile": {
                                   "type": "string",
                                   "minLength": 1,
@@ -90622,6 +90904,156 @@
                                 "type": "string",
                                 "maxLength": 1000,
                                 "nullable": true
+                              },
+                              "retrieved": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "rank": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId",
+                                    "rank"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 100
+                              },
+                              "production": {
+                                "type": "object",
+                                "properties": {
+                                  "timing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "lexicalMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "embeddingMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "vectorMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "fusionMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "rerankMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "revalidationMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "lexicalMs",
+                                      "embeddingMs",
+                                      "vectorMs",
+                                      "fusionMs",
+                                      "rerankMs",
+                                      "revalidationMs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "profile": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "embedding": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "chunking": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "fusion": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "reranker": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "corpusDigest": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "elapsedMs": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reservedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "estimatedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "nullable": true
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "profile",
+                                  "embedding",
+                                  "chunking",
+                                  "fusion",
+                                  "reranker",
+                                  "corpusDigest",
+                                  "elapsedMs",
+                                  "reservedMicroUsd",
+                                  "estimatedMicroUsd",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [

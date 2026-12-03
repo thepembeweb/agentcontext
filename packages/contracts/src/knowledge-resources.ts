@@ -289,7 +289,9 @@ export const RetrievalEvidenceAvailabilityDto = z.object({
   supportingChunkCount: z.number().int().nonnegative()
 }).strict() satisfies z.ZodType<RetrievalEvidenceAvailability>;
 const accounting = z.number().int().nonnegative().safe();
-const productionRanking = z.object({ profile: id,embedding: id,chunking: id,fusion: id.nullable(),reranker: id.nullable(),
+const stageTiming = z.object({ lexicalMs: accounting,embeddingMs: accounting,vectorMs: accounting,
+  fusionMs: accounting,rerankMs: accounting,revalidationMs: accounting }).strict();
+const productionRanking = z.object({ timing: stageTiming.optional(),profile: id,embedding: id,chunking: id,fusion: id.nullable(),reranker: id.nullable(),
   corpusDigest: hash,elapsedMs: accounting,reservedMicroUsd: accounting,estimatedMicroUsd: accounting.nullable(),requests: accounting }).strict();
 export const RetrievalDiagnosticsDto = z.object({
   production: productionRanking.optional(),
@@ -330,7 +332,9 @@ export const EvaluationRunDto = z.object({
   retrievalConfiguration: z.object({ strategy: z.enum(RetrievalStrategies), topK: z.number().int().min(1).max(100),
     production: productionRanking.optional(),corpus: z.array(z.object({ documentId: id,revisionId: id,publicationId: id,generationId: hash }).strict()).max(128).optional() }).strict(),
   status: z.enum(EvaluationRunStatuses),
-  results: z.array(z.object({ caseId: id, metrics: RetrievalMetricsDto, failureCategory: shortText.nullable() }).strict()).max(1000),
+  results: z.array(z.object({ caseId: id, metrics: RetrievalMetricsDto, failureCategory: shortText.nullable(),
+    retrieved: z.array(RetrievalResultDto.innerType().pick({ documentId: true,revisionId: true,chunkId: true,rank: true })).max(100).optional(),
+    production: productionRanking.optional() }).strict()).max(1000),
   aggregateMetrics: RetrievalMetricsDto.nullable(), createdAt: timestamp, completedAt: timestamp.nullable()
 }).strict() satisfies z.ZodType<EvaluationRun>;
 

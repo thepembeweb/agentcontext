@@ -2,7 +2,7 @@ import type { Db, Document, SearchIndexDescription } from "mongodb";
 import { embeddingV1,retrievalLimits,validVector,type EmbeddingConfiguration } from "@agentcontext/domain";
 import type { SearchProvider,SearchScope } from "@agentcontext/ports";
 import { fingerprint } from "./schema";
-import { requireState,same } from "./knowledge-state";
+import { digestText,requireState,same } from "./knowledge-state";
 import { safe } from "./errors";
 
 export const lexicalIndex = "ac_lexical_v1";
@@ -54,14 +54,14 @@ export class AtlasSearch implements SearchProvider {
   private async hits(stage: Document, scope: SearchScope, limit: number, timeoutMs: number, vector: boolean) {
     requireState(Number.isInteger(limit) && limit > 0 && limit <= 64 && Number.isFinite(timeoutMs) && timeoutMs >= 1);
     const rows = await safe(() => this.rows.aggregate([stage,{ $project: { _id: 0,id: 1,chunkId: 1,generationId: 1,
-      organisationId: 1,workspaceId: 1,collectionId: 1,documentId: 1,revisionId: 1,publicationId: 1,contentHash: 1,embeddingProfile: 1,
+      organisationId: 1,workspaceId: 1,collectionId: 1,documentId: 1,revisionId: 1,publicationId: 1,content: 1,contentHash: 1,embeddingProfile: 1,
       score: { $meta: vector ? "vectorSearchScore" : "searchScore" } } },{ $sort: { score: -1,id: 1 } },{ $limit: limit }],
     { readConcern: { level: "local" },maxTimeMS: Math.ceil(timeoutMs),timeoutMS: Math.ceil(timeoutMs) }).toArray());
     const allowed = new Map(scope.members.map(m => [projectionId(m.generationId,m.chunkId),m]));
     return rows.map(r => {
       const member = allowed.get(r.id);
       requireState(member && r.organisationId === scope.organisationId && r.workspaceId === scope.workspaceId &&
-        r.embeddingProfile === this.configuration.version && Object.entries(member).every(([key,value]) => r[key] === value) && Number.isFinite(r.score));
+        typeof r.content === "string" && digestText(r.content) === member.contentHash && r.embeddingProfile === this.configuration.version && Object.entries(member).every(([key,value]) => r[key] === value) && Number.isFinite(r.score));
       return { chunkId: String(r.chunkId),generationId: String(r.generationId),score: Number(r.score) };
     });
   }

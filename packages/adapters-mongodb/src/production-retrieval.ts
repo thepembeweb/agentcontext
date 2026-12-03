@@ -77,8 +77,19 @@ export class MongoRetrieval extends MongoPublication {
       const generations = await r.list("retrieval_generations",{ status: { $in: ["active","retained"] },
         ...(filter?.documentIds && { documentId: { $in: [...filter.documentIds] } }),
         ...(filter?.chunkIds && { manifest: { $in: [...filter.chunkIds] } }) });
-      const ids = [...new Set(generations.flatMap(g => g.manifest))].filter(id => !filter?.chunkIds || filter.chunkIds.includes(id));
-      return (await r.list("retrieval_chunks",{ id: { $in: ids } },10000)).map(c => c.value);
+      const selected = new Map<string,KnowledgeChunk>();
+      for (const generation of generations) {
+        const stored = await r.list("retrieval_chunks",{ id: { $in: generation.manifest } });
+        const byId = new Map(stored.map(row => [row.id,row.value]));
+        const manifest = generation.manifest.map(id => byId.get(id));
+        requireState(manifest.length === stored.length && generation.manifestHash === fingerprint(manifest));
+        for (const chunk of manifest) {
+          requireState(chunk && chunk.documentId === generation.documentId && chunk.revisionId === generation.revisionId &&
+            chunk.publicationId === generation.publicationId && chunk.workspaceId === ws && digestText(chunk.content) === chunk.contentHash);
+          if (!filter?.chunkIds || filter.chunkIds.includes(chunk.id)) selected.set(chunk.id,chunk);
+        }
+      }
+      return [...selected.values()];
     });
     return [...legacy,...chunks];
   }
@@ -198,10 +209,13 @@ export class MongoRetrieval extends MongoPublication {
       remaining();
       await this.issue(id,"document-embedding",this.embeddings.configuration.version,batch.map(c => c.contentHash),
         estimateMicroUsd(batch.reduce((sum,c) => sum+tokenBound(c.content),0)),generationId);
-      let tokens: number | null = null;
+      let tokens: number | null = 0;
       try {
+        await this.permit("document-embedding",doc.id,revision.id);
         await this.request.disclose();
-        const response = await this.embeddings.embed(batch.map(c => c.content),AbortSignal.timeout(remaining()));
+        const signal = AbortSignal.timeout(remaining());
+        tokens = null;
+        const response = await this.embeddings.embed(batch.map(c => c.content),signal);
         tokens = response.tokens;
         requireState(response.vectors.length === batch.length && response.vectors.every(v => validVector(v,this.embeddings.configuration.dimensions)));
         await this.request.retrievalTransaction("retrieval-install",async r => {
@@ -273,7 +287,7 @@ export class MongoRetrieval extends MongoPublication {
       return same(canonical.get(c.id),c) && row.id === projectionId(g.id,c.id) && row.chunkId === c.id && row.ordinal === i &&
         row.collectionId === c.collectionId && row.documentId === c.documentId && row.revisionId === c.revisionId && row.publicationId === c.publicationId &&
         row.content === c.content && row.contentHash === c.contentHash && same(row.headingPath,c.headingPath) && row.title === c.metadata.title &&
-        row.embeddingProfile === g.embedding && row.vectorHash === fingerprint(row[this.atlas.path]);
+        row.embeddingProfile === g.embedding && validVector(row[this.atlas.path],this.embeddings.configuration.dimensions) && row.vectorHash === fingerprint(row[this.atlas.path]);
     }));
     for (let i = 0; i < rows.length; i += embeddingV1.batchSize) {
       const batch = rows.slice(i,i+embeddingV1.batchSize),firstId = fingerprint([g.id,batch.map(row => row.chunkId)]);

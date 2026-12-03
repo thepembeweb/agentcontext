@@ -21,7 +21,7 @@ export const retrievalSchemas = {
       !row.compactVector && validVector(row.vector,embeddingV1.dimensions) : row.embeddingProfile === embeddingProfiles.compact.version &&
       !row.vector && validVector(row.compactVector,embeddingProfiles.compact.dimensions)),
   retrieval_operations: header.extend({ generationId: hash.nullable(),principalId: id,kind: z.enum(["document-embedding","query-embedding","rerank"]),
-    inputs: z.array(hash).max(32),profile: id,pricing: id,issuedAt: z.string().datetime(),reservedMicroUsd: integer,
+    inputs: z.array(hash).max(33),profile: id,pricing: id,issuedAt: z.string().datetime(),reservedMicroUsd: integer,
     tokens: integer.nullable(),estimatedMicroUsd: integer.nullable(),outputHash: hash.nullable(),state: z.enum(["issued","settled","unknown"]) })
 };
 export const retrievalIndexes = [

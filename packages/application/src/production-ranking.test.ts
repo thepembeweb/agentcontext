@@ -48,6 +48,22 @@ describe("production ranking boundaries",() => {
       if (stage === "lexical") expect(f.voyage.rank).not.toHaveBeenCalled();
     }
   });
+  it("captures caller-owned commands before asynchronous admission",async () => {
+    const f = fixture();
+    const command = { query: "journal",strategy: "vector" as const,rerank: false,topK: 1 };
+    const pending = f.ranker.rank([f.doc],["pub"],command,async () => {},0);
+    command.query = "unapproved";
+    command.topK = 0;
+    expect((await pending).results).toHaveLength(1);
+    expect(f.embedding.embed).toHaveBeenCalledWith(["journal"],expect.any(AbortSignal));
+  });
+  it("withholds a provider request when distribution is revoked during reservation",async () => {
+    const f = fixture();
+    f.store.permit.mockResolvedValueOnce().mockRejectedValueOnce(new Error("distribution withdrawn"));
+    await expect(f.run()).rejects.toThrow("distribution withdrawn");
+    expect(f.embedding.embed).not.toHaveBeenCalled();
+    expect(f.store.settle).toHaveBeenCalledWith("op1",0,false);
+  });
   it("preserves unknown cost after provider failure and fails the requested strategy",async () => {
     const f = fixture(); f.voyage.rank.mockRejectedValue(new Error("unavailable"));
     await expect(f.run()).rejects.toThrow("unavailable");

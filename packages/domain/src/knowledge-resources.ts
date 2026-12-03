@@ -342,7 +342,11 @@ export interface RetrievalEvidenceAvailability {
   status: "available" | "unavailable";
   supportingChunkCount: number;
 }
+export interface ProductionTiming {
+  lexicalMs: number; embeddingMs: number; vectorMs: number; fusionMs: number; rerankMs: number; revalidationMs: number;
+}
 export interface ProductionRanking {
+  timing?: ProductionTiming | undefined;
   profile: string; embedding: string; chunking: string; fusion: string | null; reranker: string | null;
   corpusDigest: string; elapsedMs: number; reservedMicroUsd: number; estimatedMicroUsd: number | null; requests: number;
 }
@@ -394,7 +398,9 @@ export interface EvaluationRun {
   retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number;
     production?: ProductionRanking | undefined; corpus?: { documentId: string; revisionId: string; publicationId: string; generationId: string }[] | undefined };
   status: (typeof EvaluationRunStatuses)[number];
-  results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null }[];
+  results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null;
+    retrieved?: Pick<RetrievalResult,"documentId"|"revisionId"|"chunkId"|"rank">[] | undefined;
+    production?: ProductionRanking | undefined }[];
   aggregateMetrics: RetrievalMetrics | null;
   createdAt: string;
   completedAt: string | null;

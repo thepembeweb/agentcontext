@@ -8,6 +8,12 @@ const envelope = z.object({ model: z.literal(embeddingV1.model), data: z.array(z
   index: z.number().int().nonnegative(), embedding: z.array(z.number().finite()).max(embeddingV1.dimensions)
 })).max(embeddingV1.batchSize), usage: z.object({ prompt_tokens: z.number().int().nonnegative().safe() }).optional() });
 
+// Provider errors can include request content and headers. Preserve only the public classification.
+function embeddingFailure(error: unknown,signal: AbortSignal) {
+  return new Error(signal.aborted ? "Embedding deadline exceeded" :
+    error instanceof OpenAI.APIError && error.status === 429 ? "Embedding rate limited" : "Embedding response unavailable or invalid");
+}
+
 export function createEmbeddingProvider(credential: () => string | undefined, dispatch = globalThis.fetch,
   profile: keyof typeof embeddingProfiles = "native"): EmbeddingProvider {
   const configuration = embeddingProfiles[profile];
@@ -33,9 +39,6 @@ export function createEmbeddingProvider(credential: () => string | undefined, di
       if (data.length !== input.length || data.some((item,i) => item.index !== i || !validVector(item.embedding,configuration.dimensions)))
         throw new Error();
       return { vectors: data.map(item => item.embedding), tokens: raw.usage?.prompt_tokens ?? null };
-    } catch (error) {
-      throw new Error(signal.aborted ? "Embedding deadline exceeded" :
-        error instanceof OpenAI.APIError && error.status === 429 ? "Embedding rate limited" : "Embedding response unavailable or invalid");
-    }
+    } catch (error) { throw embeddingFailure(error,signal); }
   } };
 }
