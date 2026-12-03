@@ -112,7 +112,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     throw new PersistenceError("conflict");
   }
   async function run(executionId: string, workerId: string, leaseMs: number, signal: AbortSignal,
-    delivery?: { logicalId: string; recoveryBudget: number; onClaim(fence: ExecutionFence): () => void }) {
+    delivery?: { logicalId: string; recoveryBudget: number; onClaim(fence: ExecutionFence): () => Promise<void> }) {
     const command = delivery && { ...delivery };
     if (signal.aborted) return { status: "interrupted" } as const;
     const eligibility = await store.recoverEligibility(executionId);
@@ -128,7 +128,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
       if (signal.aborted) return { status: "interrupted" } as const;
       return await executeClaim(executionId,lease,claimed.execution,signal,!!command);
     } finally {
-      stop?.();
+      await stop?.();
       if (command && signal.aborted) await store.releaseLease(lease);
     }
   }

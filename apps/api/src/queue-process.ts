@@ -18,15 +18,20 @@ async function main() {
     publicationAttempts: env.PUBLISHER_ATTEMPTS,backoffMs: env.QUEUE_BACKOFF_MS,maxBackoffMs: env.QUEUE_MAX_BACKOFF_MS,
     shutdownMs: env.WORKER_SHUTDOWN_MS,recoveryBudget: env.WORKER_RECOVERY_BUDGET });
   if (config.publisherClaimMs <= queue.config.timeoutMs) throw Error("Publisher claim must cover send timeout");
-  const runtime = await MongoInfrastructure.open(settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT }));
   const shutdown = new AbortController();
   const identity = role+"-"+randomUUID();
   const counts = new Map<string,number>();
+  let activeDeliveries = 0;
   function event(name: string,fields = {}) {
     const count = (counts.get(name) ?? 0)+1;
     counts.set(name,count);
-    console.log(JSON.stringify({ role,identity,event: name,count,...fields }));
+    if (name === "delivery_started") activeDeliveries++;
+    if (name === "delivery_finished") activeDeliveries--;
+    console.log(JSON.stringify({ role,identity,event: name,count,...(role === "worker" && { activeDeliveries }),...fields }));
   }
+  event("queue_configured");
+  const runtime = await MongoInfrastructure.open(settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT }));
+  event("mongo_connected");
   let deadline: NodeJS.Timeout | undefined;
   const stop = () => {
     if (shutdown.signal.aborted) return;
@@ -65,7 +70,7 @@ async function main() {
       event("repair_decision",{ classification: await host.store.reconcileDelivery(executionId,Number(epoch),operation) });
       return;
     }
-    event("worker_ready");
+    event("worker_ready",{ slots: config.concurrency });
     await serve(config.concurrency,shutdown.signal,config.backoffMs,() => consumeOne({ ...common,runtime,execution },shutdown.signal),event);
   } finally {
     shutdown.abort();

@@ -58,6 +58,35 @@ it("recovers real send and delete ambiguity with one logical run and a single pr
   }
 },30000);
 
+it("rolls back failed claim and retry writes without losing the original publisher epoch",async () => {
+  const f = await startFixture();
+  const appName = "rollback-"+f.database.slice(-12);
+  const writer = await MongoInfrastructure.open({ ...testSettings(f.database),appName,retries: 0 });
+  const outbox = new MongoExecutionOutbox(writer,clock);
+  const failNextWrite = () => writer.db.admin().command({ configureFailPoint: "failCommand",mode: { times: 1 },
+    data: { appName,failCommands: ["update"],errorCode: 2 } });
+  try {
+    const e = await f.execution.admit({ agentProfileId: "agent",idempotencyKey: "publication-rollback" });
+    const intent = () => f.db.collection("exec_outbox").findOne({ executionId: e.id });
+    const pending = await intent();
+    await failNextWrite();
+    await expect(outbox.claim("publisher",1000,2)).rejects.toThrow();
+    expect(await intent()).toEqual(pending);
+    const claim = await outbox.claim("publisher",1000,2);
+    if (!claim) throw Error("Expected the original pending intent");
+    const claimed = await intent();
+    await failNextWrite();
+    const retry = { status: "pending" as const,error: "unknown_send" as const,delayMs: 500 };
+    await expect(outbox.settle(claim,retry)).rejects.toThrow();
+    expect(await intent()).toEqual(claimed);
+    expect(await outbox.settle(claim,retry)).toBe(true);
+    expect(await intent()).toMatchObject({ status: "pending",attempts: 1,epoch: 1,dueMs: clock.now().getTime()+500 });
+  } finally {
+    await writer.db.admin().command({ configureFailPoint: "failCommand",mode: "off" });
+    await writer.close(); await f.close();
+  }
+},20000);
+
 it("captures delivery identity, publication ownership and receipt capabilities before waiting",async () => {
   const f = await startFixture(),local = await disposableQueue();
   const entered = latch(),release = latch();

@@ -50,6 +50,25 @@ it.each(["{",JSON.stringify({ ...message,schemaVersion: 2 }),JSON.stringify({ ..
     expect(send).toHaveBeenCalledTimes(1);
     queue.close();
   });
+it("uses the latest receipt after the service rejects an older handle",async () => {
+  const { queue,send } = fixture();
+  send.mockResolvedValueOnce({ Messages: [received()] })
+    .mockResolvedValueOnce({ Messages: [{ ...received(),ReceiptHandle: "new-receipt" }] });
+  const previous = await queue.poll(),current = await queue.poll();
+  if (!previous || previous === "invalid" || !current || current === "invalid") throw Error("Expected two receipts");
+  send.mockRejectedValueOnce(Object.assign(Error("stale receipt"),{ name: "ReceiptHandleIsInvalid" })).mockResolvedValue({});
+  await expect(previous.visibility(1)).rejects.toMatchObject({ kind: "unknown" });
+  await current.acknowledge();
+  expect(send.mock.calls[3]?.[0].input).toEqual({ QueueUrl: raw.queueUrl,ReceiptHandle: "new-receipt" });
+  queue.close();
+});
+it("keeps an unavailable queue count distinct from an empty queue",async () => {
+  const { queue,send } = fixture();
+  send.mockResolvedValueOnce({ Attributes: { QueueArn: "source",RedrivePolicy: JSON.stringify({ deadLetterTargetArn: "dead",maxReceiveCount: 8 }),
+    ApproximateNumberOfMessages: "0",ApproximateNumberOfMessagesNotVisible: "0" } }).mockResolvedValueOnce({ Attributes: { QueueArn: "dead" } });
+  await expect(queue.health()).rejects.toMatchObject({ kind: "unknown" });
+  queue.close();
+});
 it("rejects incompatible endpoints, versions, unbounded polls and unsafe visibility",() => {
   for (const override of [{ localEndpoint: undefined },{ localEndpoint: "http://example.test" },{ queueUrl: raw.dlqUrl },
     { queueUrl: raw.queueUrl+".fifo" },{ waitSeconds: 21 },{ visibilitySeconds: 43201 }]) expect(() => queueSettings({ ...raw,...override })).toThrow();

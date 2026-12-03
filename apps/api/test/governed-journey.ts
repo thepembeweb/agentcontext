@@ -8,6 +8,7 @@ import { IamPlatform,IamState,MongoExecutionOutbox } from "@agentcontext/adapter
 import { jiraCreate } from "@agentcontext/domain";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { clock,timestamp } from "../../../packages/adapters-mongodb/test/fixtures";
+import { verifyPopulatedQueueUpgrade } from "../../../packages/adapters-mongodb/test/queue-upgrade-check";
 import { fixture as gatewayFixture,owner,workspace } from "../src/graph-test-fixture";
 import { openDurableExecution } from "../src/durable-execution";
 import { openDurableIam } from "../src/durable-iam";
@@ -24,7 +25,8 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
   const f = await testDatabase();
   let issued!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { issued = resolve; }), acknowledged = new Promise<void>(resolve => { release = resolve; });
-  const demo = await gatewayFixture({ jira: true,approvals: true,...(scenario === "logout-after-issue" && {
+  const holdEffect = scenario === "logout-after-issue" || scenario === "cancel-after-issue";
+  const demo = await gatewayFixture({ jira: true,approvals: true,...(holdEffect && {
     jiraFaults: { afterMutation: async effect => { issued(); await acknowledged; return effect; } } }) });
   const organisationId = owner.organisationId,workspaceId = workspace;
   const ids = { next: (p: string) => p+"-"+randomUUID() };
@@ -134,6 +136,17 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
     const approval = await f.db.collection("exec_approvals").findOne({ executionId: admitted.id });
     expect(approval?.value.status).toBe("pending");
     expect(requests).toBe(1);
+    if (services && scenario === "cancel-suspended") {
+      expect(await host.store.requestCancellation(id,3)).toMatchObject({ status: "updated",execution: { status: "cancelled" } });
+      const initial = await f.db.collection("exec_outbox").findOne({ executionId: id });
+      await services.queue.publish({ executionId: id,simulationGeneration: e.simulationGeneration },initial!.logicalId);
+      await consumeOne(services,new AbortController().signal);
+      expect(await host.store.requestCancellation(id,4)).toMatchObject({ status: "unchanged",execution: { status: "cancelled" } });
+      expect(await f.db.collection("exec_outbox").countDocuments({ executionId: id })).toBe(1);
+      expect(await f.db.collection("exec_attempts").countDocuments({ executionId: id })).toBe(0);
+      expect(provider.counters.entries).toBe(0);
+      return;
+    }
     if (scenario === "revoke-and-restore") {
       const grant = { id: "withdraw-suspended-write",workspaceId,subjectId: actor.principalId,subjectType: "user" as const,
         resourceType: "agent" as const,resourceId: e.agentProfileId,actions: ["agent:execute" as const],effect: "deny" as const,
@@ -174,6 +187,50 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
       await consumeOne(services,new AbortController().signal);
       expect((await worker.store.findById(id)).status).toBe("queued");
       expect(provider.counters.entries).toBe(0);
+      if (scenario === "waiting-tool") {
+        await publishOne(services);
+        const claim = await worker.store.acquireLease(id,"tool-waiter",1000);
+        if (claim.status !== "acquired") throw Error("Expected tool worker lease");
+        const started = await worker.store.transition(claim.lease,4,"running",null);
+        if (started.status !== "updated") throw Error("Expected resumed run");
+        const suspended = await worker.store.transition(claim.lease,started.execution.revision,"waiting-tool",null);
+        if (suspended.status !== "updated") throw Error("Expected tool suspension");
+        const outcomes: string[] = [];
+        await consumeOne({ ...services,event(name,fields) { outcomes.push(fields?.classification ?? name); } },new AbortController().signal);
+        expect(outcomes).toEqual(expect.arrayContaining(["waiting-tool","acknowledged"]));
+        expect(await worker.store.resume(id,suspended.execution.revision)).toMatchObject({ status: "invocation_unresolved" });
+        expect(await worker.store.reconcileDelivery(id,1,"inspect-tool")).toBe("waiting-tool");
+        expect(await f.db.collection("exec_invocations").countDocuments({ executionId: id })).toBe(1);
+        expect(await f.db.collection("exec_attempts").countDocuments({ executionId: id })).toBe(0);
+        expect(await f.db.collection("exec_outbox").countDocuments({ executionId: id })).toBe(2);
+        expect(provider.counters.entries).toBe(0);
+        return;
+      }
+    }
+    if (services && scenario === "cancel-after-issue") {
+      let ownershipEnded!: () => void;
+      const lost = new Promise<void>(resolve => { ownershipEnded = resolve; });
+      const service = { ...services,config: ServiceSettings.parse({ leaseMs: 1000,renewMs: 200 }),
+        event(name: string) { if (name === "lease_lost") ownershipEnded(); } };
+      expect(await publishOne(service)).toBe(true);
+      const active = consumeOne(service,new AbortController().signal);
+      try {
+        await Promise.race([entered,active.then(() => { throw Error("Worker exited before synthetic issue"); })]);
+        const running = await worker.store.findById(id);
+        expect(await worker.store.requestCancellation(id,running.revision)).toMatchObject({ status: "updated" });
+        await lost;
+      } finally { release(); await active; }
+      const resume = await f.db.collection("exec_outbox").findOne({ executionId: id,kind: "resume" });
+      await services.queue.publish({ executionId: id,simulationGeneration: e.simulationGeneration },resume!.logicalId);
+      await consumeOne(services,new AbortController().signal);
+      expect(await worker.store.findById(id)).toMatchObject({ status: "cancelled",workerAttempts: 2 });
+      expect(await f.db.collection("exec_attempts").countDocuments({ executionId: id })).toBe(1);
+      expect(await f.db.collection("exec_approvals").countDocuments({ executionId: id })).toBe(1);
+      expect(await worker.store.content(id,"result")).toBeNull();
+      expect(requests).toBe(1);
+      expect(provider.counters.entries).toBe(1);
+      expect(provider.createdIssues()).toHaveLength(1);
+      return;
     }
     const finishing = segment(worker,"second");
     if (scenario === "logout-after-issue") {
@@ -234,5 +291,7 @@ export async function governedJourney(scenario: string,queue?: SqsExecutionQueue
       await tx.collection("connector_shares").updateOne({ organisationId,workspaceId,connectorId },{ $set: { status: "revoked" },$inc: { revision: 1 } });
     });
     await expect(worker.store.content(admitted.id,"result")).rejects.toMatchObject({ code: "not_found" });
+    if (services) await verifyPopulatedQueueUpgrade(f.runtime,["iam_sessions","iam_accounts","audit_events","exec_records","exec_events",
+      "exec_starts","exec_checkpoints","exec_models","exec_model_results","exec_invocations","exec_attempts","exec_approvals","exec_evidence"]);
   } finally { await iam.close(); await f.close(); }
 }

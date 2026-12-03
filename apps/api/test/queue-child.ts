@@ -13,10 +13,15 @@ const config = queueSettings(JSON.parse(configJson));
 if (config.localEndpoint !== "http://127.0.0.1:9325") throw Error("Expected disposable emulator");
 const queue = new SqsExecutionQueue(config);
 const shutdown = new AbortController();
+let atCrashBoundary = false;
 async function barrier(point: string) {
-  if (point !== cut) return;
+  // Cut the graph and the database heartbeat between transactions. A different incidental open
+  // transaction can otherwise survive SIGKILL until MongoDB expires it, masking the named cut.
+  const heartbeatAtRest = point === "after-lease-renewal" && atCrashBoundary;
+  if (point !== cut && !heartbeatAtRest) return;
+  if (point === cut) atCrashBoundary = true;
   const resumed = once(process,"message");
-  process.send?.({ point });
+  process.send?.({ point: heartbeatAtRest ? "heartbeat-at-rest" : point });
   await resumed;
 }
 const execution = composeExecution(runtime,Number(advance),barrier);

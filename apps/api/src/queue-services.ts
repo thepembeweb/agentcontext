@@ -47,21 +47,22 @@ export async function publishOne(d: Dependencies) {
 }
 
 // Schedule the next tick only after the preceding operation finishes.
-function heartbeat(ms: number,signal: AbortSignal,action: () => Promise<void>) {
+function heartbeat(ms: number,signal: AbortSignal,action: (active: AbortSignal) => Promise<void>) {
   const stop = new AbortController();
   const active = AbortSignal.any([signal,stop.signal]);
   async function loop() {
     while (!active.aborted) {
       try { await delay(ms,undefined,{ signal: active }); } catch { return; }
-      if (!active.aborted) await action();
+      if (!active.aborted) await action(active);
     }
   }
-  void loop();
-  return () => stop.abort();
+  const finished = loop();
+  return () => { stop.abort(); return finished; };
 }
 export type WorkerDependencies = Dependencies & { runtime: MongoInfrastructure; execution: DurableExecutionDependencies };
 export async function consumeOne(d: WorkerDependencies,shutdown: AbortSignal) {
   const item = await d.queue.poll(shutdown);
+  d.event("poll_completed",{ classification: !item ? "empty" : item === "invalid" ? "invalid" : "delivery" });
   if (!item) return false;
   if (item === "invalid") { d.event("invalid_message"); return true; }
   if (shutdown.aborted) return false;
@@ -69,6 +70,14 @@ export async function consumeOne(d: WorkerDependencies,shutdown: AbortSignal) {
   const logicalId = LogicalDeliveryIdDto.parse(item.logicalId);
   const { attempt,acknowledge,visibility } = item;
   const receipt: NotificationDelivery = Object.freeze({ message: Object.freeze(message),logicalId,attempt,acknowledge,visibility });
+  d.event("delivery_started",{ logicalId });
+  try { await handleDelivery(d,shutdown,receipt); }
+  finally { d.event("delivery_finished",{ logicalId }); }
+  return true;
+}
+
+async function handleDelivery(d: WorkerDependencies,shutdown: AbortSignal,receipt: NotificationDelivery) {
+  const { message,logicalId,attempt } = receipt;
   d.event(attempt > 1 ? "redelivery" : "received",{ logicalId });
   await d.barrier?.("after-receive");
   let settled = false;
@@ -83,17 +92,20 @@ export async function consumeOne(d: WorkerDependencies,shutdown: AbortSignal) {
         logicalId,recoveryBudget: d.config.recoveryBudget,onClaim(fence) {
         const fields = { logicalId,epoch: fence.fencingToken };
         d.event("lease_acquired",fields);
-        const stopLease = heartbeat(d.config.renewMs,active,async () => {
+        const stopLease = heartbeat(d.config.renewMs,active,async tick => {
           try {
-            if (!await host.store.renewLease(fence,d.config.leaseMs)) throw Error("expired");
+            const renewed = await host.store.renewLease(fence,d.config.leaseMs);
+            if (tick.aborted) return;
+            if (!renewed) throw Error("expired");
             d.event("lease_renewed",fields);
-          } catch { lost.abort(); d.event("lease_lost",fields); }
+            await d.barrier?.("after-lease-renewal");
+          } catch { if (!tick.aborted) { lost.abort(); d.event("lease_lost",fields); } }
         });
         const stopVisibility = heartbeat(d.config.visibilityRenewMs,active,async () => {
           try { await receipt.visibility(d.config.visibilitySeconds); d.event("visibility_renewed",fields); }
           catch { d.event("visibility_uncertain",fields); }
         });
-        return () => { stopLease(); stopVisibility(); };
+        return async () => { await Promise.all([stopLease(),stopVisibility()]); };
       } });
       settled = ["terminal","obsolete","waiting-human","waiting-tool"].includes(result.status) || result.status === "updated" &&
         (!!result.execution.completedAt || ["waiting-human","waiting-tool"].includes(result.execution.status));
@@ -110,7 +122,6 @@ export async function consumeOne(d: WorkerDependencies,shutdown: AbortSignal) {
     try { await receipt.visibility(Math.ceil(backoff(d.config,attempt,d.random)/1000)); }
     catch { d.event("retry_visibility_unknown",{ logicalId }); }
   }
-  return true;
 }
 
 export async function serve(slots: number,signal: AbortSignal,idleMs: number,step: () => Promise<boolean>,event: Event) {

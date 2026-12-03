@@ -57,6 +57,7 @@ it.each(["after-checkpoint","after-reservation","after-provider-entry","before-d
     expect(await spawn("publisher","",1001).finish()).toContain("published");
     const gate = spawn("worker",cut,1002);
     await gate.wait(cut);
+    if (cut !== "before-delete") await gate.wait("heartbeat-at-rest");
     if (cut === "after-checkpoint") {
       await gate.wait("lease_renewed");
       await gate.wait("visibility_renewed");

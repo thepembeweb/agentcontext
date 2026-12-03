@@ -106,8 +106,13 @@ export class SqsExecutionQueue implements ExecutionNotificationQueue {
     const parsed = z.object({ deadLetterTargetArn: z.string().min(1),maxReceiveCount: z.coerce.number().int() }).safeParse(policy);
     if (!parsed.success || parsed.data.maxReceiveCount !== config.maxReceives || parsed.data.deadLetterTargetArn !== dlq.Attributes?.QueueArn ||
         source.Attributes?.FifoQueue === "true" || dlq.Attributes?.FifoQueue === "true") throw new QueueFailure("configuration");
-    return { available: Number(source.Attributes?.ApproximateNumberOfMessages ?? 0),
-      inFlight: Number(source.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0),deadLettered: Number(dlq.Attributes?.ApproximateNumberOfMessages ?? 0) };
+    const count = z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().nonnegative().safe());
+    const counts = z.object({ available: count,inFlight: count,deadLettered: count }).safeParse({
+      available: source.Attributes?.ApproximateNumberOfMessages,inFlight: source.Attributes?.ApproximateNumberOfMessagesNotVisible,
+      deadLettered: dlq.Attributes?.ApproximateNumberOfMessages
+    });
+    if (!source.Attributes?.QueueArn || !counts.success) throw new QueueFailure("unknown");
+    return counts.data;
   }
   close() { this.client.destroy(); }
 }
