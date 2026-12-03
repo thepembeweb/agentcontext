@@ -15,14 +15,22 @@ it("rejects incompatible review commands before any MongoDB effect and accepts t
     const snapshot = () => Promise.all(tables.map(name => f.db.collection(name).find().sort({ _id: 1 }).toArray()));
     const original = MongoPublication.prototype.commitReview;
     const check = vi.spyOn(MongoPublication.prototype,"commitReview").mockImplementation(function(this: MongoPublication,input) {
-      return checkReviewCommand(input,c => original.call(this,c),snapshot);
+      return checkReviewCommand(input,c => original.call(this,c),async () => {
+        const rows = await snapshot();
+        if (input.audit.action === "publication:publish")
+          console.info("Publication rejection snapshot",Object.fromEntries(tables.map((name,i) => [name,rows[i]!.length])));
+        return rows;
+      });
     });
     try {
       await publicationJourney(host.app);
       expect(check).toHaveBeenCalledTimes(6);
       const counts = await Promise.all(tables.slice(0,-1).map(t => f.db.collection(t).countDocuments()));
       console.info("Publication conformance counts",Object.fromEntries(tables.slice(0,-1).map((t,i) => [t,counts[i]])));
-      expect(counts.slice(0,7)).toEqual([2,2,2,2,1,1,1]);
+      expect(counts).toEqual([2,2,2,2,1,1,1,11,19]);
+      expect(await f.db.collection("knowledge_documents").countDocuments({ "value.searchableRevisionId": { $ne: null } })).toBe(1);
+      expect(await f.db.collection("knowledge_approvals").countDocuments({ invalidatedAt: { $ne: null } })).toBe(1);
+      expect(await f.db.collection("audit_events").countDocuments({ outcome: "success" })).toBe(19);
     } finally { check.mockRestore(); await host.close(); }
   } finally { await f.close(); }
 },60000);

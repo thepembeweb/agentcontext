@@ -24,7 +24,8 @@ it("installs 003 over populated 001 and 002 without changing their checksums or 
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
     expect(await snapshot()).toEqual(before);
-    expect((await migrationStatus(f.db))?.applied.slice(0,2)).toEqual(applied);
+    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({
+      version: 3,id: "003-durable-knowledge-workspace",checksum: "38b6b62b237985d067a415bdf39bbad66ef9a911da7946fb37b2f90eb33cc5ec" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

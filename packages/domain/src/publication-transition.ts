@@ -15,6 +15,7 @@ const date = (value: string) => Number.isFinite(Date.parse(value));
 function equal(a: unknown,b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b) && a.length !== b.length) return false;
   const entries = Object.entries(a);
   return entries.length === Object.keys(b).length && entries.every(([key,value]) => Object.hasOwn(b,key) && equal(value,Reflect.get(b,key)));
 }

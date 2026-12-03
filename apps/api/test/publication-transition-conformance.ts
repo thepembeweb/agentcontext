@@ -104,7 +104,7 @@ async function checkRejected(input: PublicationCommit,commit: (cmd: PublicationC
     expect(["conflict","rejected","not_found"],change+" / "+label).toContain(result);
   }
   expect(await snapshot(),change+" persisted state").toEqual(before);
-  return Object.keys(changes).length;
+  console.info(change,review.version,Object.keys(changes).length,"incompatible repository commands rejected");
 }
 
 export async function publicationJourney(app: FastifyInstance) {

@@ -1003,6 +1003,11 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const reviewer = (audit.action === "publication:publish" ? previous : review)?.approvals.at(-1)?.reviewerId;
       const member = [...this.state.memberships.values()].find(item => item.workspaceId === workspace.id &&
         item.status === "active" && item.userId === reviewer);
+      if (audit.action === "publication:approve") {
+        const approvalId = review.approvals.at(-1)?.id;
+        if ([...this.state.publicationReviews.values()].some(item => item.workspaceId === workspace.id &&
+          item.approvals.some(approval => approval.id === approvalId))) return "conflict";
+      }
       if (!organisation || (publication && this.state.publications.has(publication.id)) ||
         !validPublicationTransition(data,organisation.publicationPolicy.requireIndependentReview ?
           "require-independent-reviewer" : workspace.publicationPolicy,member?.role ?? null)) return "conflict";
