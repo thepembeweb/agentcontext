@@ -198,15 +198,21 @@ export class MongoExecutionStore {
       if (row.principalId !== this.actor.principalId || row.sessionId !== this.actor.sessionId) fail("not_found");
       if (e.completedAt) return "terminal" as const;
       if (row.lease && Date.parse(row.lease.expiresAt) > now) return "busy" as const;
+      let pinChanged = false;
       let revoked: boolean;
       let rejected: "APPROVAL_DENIED" | "APPROVAL_EXPIRED" | "APPROVAL_INVALIDATED" | undefined;
-      try { const proof = await this.authorized(tx,row,"work"); revoked = now >= proof.validUntil; }
+      try {
+        // Current authority may still hold after a connector revision changes. Continuity then needs independent evidence.
+        const proof = await this.authority.check(tx,this.actor,row.value,"work");
+        revoked = now >= proof.validUntil;
+        pinChanged = (proof.dependencyPin ?? null) !== (row.dependencyPin ?? null);
+      }
       catch (error) { if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error; revoked = true; }
       const expired = row.deadlineMs !== null && now >= row.deadlineMs;
       if (!revoked && !expired && !e.cancellationRequestedAt) {
         const progress = await scanExecutionHistory(tx,row);
         if (progress.outcome === "complete") {
-          if (now >= row.authorityUntil) return "unproven" as const;
+          if (pinChanged || now >= row.authorityUntil) return "unproven" as const;
           if (e.status !== "waiting-human") return e.status === "waiting-tool" ? "waiting-tool" as const : "complete" as const;
           const approval = row.suspension && await suspendedApproval(unit(tx,row,now),row.suspension);
           if (!approval) return "unproven" as const;

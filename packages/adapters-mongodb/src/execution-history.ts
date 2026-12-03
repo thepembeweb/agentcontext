@@ -64,7 +64,7 @@ export async function scanExecutionHistory(tx: TransactionContext,row: Execution
   cursor.scanned = page.scanned;
   cursor.outcome = page.outcome;
   const validated = decode("exec_continuity",cursor);
-  if (!found) await tx.collection("exec_continuity").insertOne(validated);
+  if (!found) await tx.collection("exec_continuity").insertOne({ ...validated });
   else if (!(await tx.collection("exec_continuity").replaceOne({ ...filter,...previous,pinHash },validated)).matchedCount) fail("conflict");
   return validated;
 }

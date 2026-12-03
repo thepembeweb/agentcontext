@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { expect,it } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
-import { IamPlatform,IamState, type Attribution } from "@agentcontext/adapters-mongodb";
+import { IamPlatform,IamState, MongoInfrastructure, type Attribution } from "@agentcontext/adapters-mongodb";
 import { modelId } from "@agentcontext/adapters-openai";
 import { clock,timestamp } from "../../../packages/adapters-mongodb/test/fixtures";
 import { openDurableExecution } from "../src/durable-execution";
@@ -32,9 +32,9 @@ async function startFixture() {
       await state.insert("exec_definitions",{ ...scope,kind: "archetype",value: { ...archetype,...audit,name: "Controlled knowledge",
         status: "active",description: "",category: "knowledge",graph: { id: "graph-knowledge",version: 1 },supportedCapabilities: ["knowledge"],requiredCapabilities: [] } });
     });
-    const host = await openDurableExecution(f.runtime,actor,1,{ clock,ids: { next: p => p+"-"+randomUUID() },ceilings: limits,
+    const open = (runtime: MongoInfrastructure) => openDurableExecution(runtime,actor,1,{ clock,ids: { next: p => p+"-"+randomUUID() },ceilings: limits,
       providerId: "openai",modelId,model: { invoke: async () => { throw new Error("Admission must not dispatch"); } } });
-    return { ...f,actor,execution: host };
+    return { ...f,actor,execution: await open(f.runtime),open };
   } catch (error) { await f.close(); throw error; }
 }
 async function processRun(database: string, a: Attribution, id: string, advanceMs: number, barrier?: string, release?: () => Promise<void>) {
@@ -130,7 +130,22 @@ it("scans through unrelated changes, detects revoke-and-restore and fences a his
     expect(first.outcome).toBe("pending");
     expect(first.scanned).toBe(first.start+1);
     await unrelated("third");
-    const second = await store.advanceHistory(e.id,1);
+    const cursors = f.db.collection("exec_continuity");
+    const scope = { executionId: e.id,operationId: "continuation" };
+    await cursors.updateOne(scope,{ $set: { watermark: first.watermark+100 } });
+    await expect(store.advanceHistory(e.id,1)).rejects.toMatchObject({ code: "invalid_record" });
+    await cursors.updateOne(scope,{ $set: { watermark: first.watermark } });
+    await cursors.insertOne({ ...first,executionId: missing.id });
+    await expect(store.advanceHistory(missing.id,1)).rejects.toMatchObject({ code: "invalid_record" });
+    await cursors.deleteOne({ executionId: missing.id,operationId: "continuation" });
+    await f.db.command({ collMod: "exec_continuity",validator: { scanned: { $lte: first.scanned } } });
+    try { await expect(store.advanceHistory(e.id,1)).rejects.toMatchObject({ code: "invalid_record" }); }
+    finally { await f.db.command({ collMod: "exec_continuity",validator: {} }); }
+    expect(await cursors.findOne(scope)).toMatchObject({ scanned: first.scanned,outcome: "pending" });
+    const other = await MongoInfrastructure.open(f.config);
+    const second = await (async () => {
+      try { return await (await f.open(other)).store.advanceHistory(e.id,1); } finally { await other.close(); }
+    })();
     expect(second).toMatchObject({ watermark: first.watermark,outcome: "complete",scanned: first.watermark });
     await expect(store.acquireLease(e.id,"old-watermark",100)).rejects.toMatchObject({ code: "conflict" });
     async function setDenied(add: boolean) {

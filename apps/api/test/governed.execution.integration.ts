@@ -13,10 +13,11 @@ import { openDurableExecution } from "../src/durable-execution";
 import { openDurableIam } from "../src/durable-iam";
 import { firstOwner } from "../src/iam-operator";
 import { CryptoSessionTokenProvider,ScryptPasswordHasher } from "../src/security";
-import { simulatedGraphModel } from "../src/simulated-graph";
+import { createOpenAIGateway, modelId } from "@agentcontext/adapters-openai";
+import { modelFixtureSchemas } from "@agentcontext/demo-runtime/model-gateway";
 import { credentials,email,login,password } from "./iam-conformance";
 
-it("runs the protected Jira gateway across durable human suspension and checks current disclosure",async () => {
+it.each(["approved","revoke-and-restore"])("recovers the governed OpenAI Jira graph after %s",async scenario => {
   const f = await testDatabase();
   const demo = await gatewayFixture({ jira: true,approvals: true });
   const organisationId = owner.organisationId,workspaceId = workspace;
@@ -24,6 +25,8 @@ it("runs the protected Jira gateway across durable human suspension and checks c
   const config = testSettings(f.database), catalog = demo.state.compositionRepository;
   const e = demo.record, snapshot = e.compositionSnapshot, connectorId = snapshot.tools[0]!.connectorId!;
   const projectId = "project-checkout", provider = demo.state.jira!;
+  const modelConfiguration = { ...snapshot.modelConfiguration,modelId,providerId: "openai",providerConfigurationVersion: 1,maxOutputTokens: 128 };
+  const ceilings = { ...e.effectiveLimits,maxTotalTokens: 600000,maxCostUsdMicros: 1000000 };
   const iam = await (async () => {
     try {
     await firstOwner(f.runtime,organisationId,email,"Operator",password,clock,{ next: p => p === "user" ? owner.principalId : ids.next(p) },new ScryptPasswordHasher());
@@ -61,7 +64,7 @@ it("runs the protected Jira gateway across durable human suspension and checks c
       const s = new IamState(tx,organisationId);
       await tx.collection("workspace_modes").updateOne({ organisationId,workspaceId },{ $set: { generation: e.simulationGeneration } });
       await s.insert("profile_bindings",{ ...scope,id: e.agentProfileId,revision: 1,value: profile });
-      await s.insert("profile_versions",{ ...scope,value: { ...version,policyReferences: [] } });
+      await s.insert("profile_versions",{ ...scope,value: { ...version,modelConfiguration,executionLimits: ceilings,policyReferences: [] } });
       await s.insert("exec_definitions",{ ...scope,kind: "archetype",value: await catalog.findArchetype(snapshot.archetype) });
       for (const skill of snapshot.skills) await s.insert("exec_definitions",{ ...scope,kind: "skill",value: await catalog.findSkill(skill) });
       await s.insert("exec_definitions",{ ...scope,kind: "tool",value: await catalog.findTool(jiraCreate.tool) });
@@ -74,8 +77,21 @@ it("runs the protected Jira gateway across durable human suspension and checks c
       await s.insert("exec_policy_current",{ ...scope,epoch: 1,value });
       await s.insert("exec_policies",{ ...scope,epoch: 1,value });
     });
-    const deps = { clock,ids,ceilings: e.effectiveLimits,providerId: snapshot.modelConfiguration.providerId,modelId: snapshot.modelConfiguration.modelId,
-      model: simulatedGraphModel(clock,catalog,{ schedule: () => () => {} }),jira: { connectorId,projectKey: "CHECKOUT",provider,gateway: demo.tools } };
+    let requests = 0;
+    const model = createOpenAIGateway({ clock,tools: catalog,schemas: modelFixtureSchemas,scheduler: { schedule: () => () => {} },
+      credential: () => "controlled-fixture",fetch: async (_url,init) => {
+        const body = JSON.parse(String(init?.body));
+        expect(body.model).toBe(modelId);
+        requests++;
+        if (requests === 2) expect(body.input).toContainEqual(expect.objectContaining({ type: "function_call_output",call_id: "call_followup" }));
+        const output = requests === 1 ? [{ type: "function_call",name: body.tools[0].name,call_id: "call_followup",
+          arguments: JSON.stringify({ projectKey: "CHECKOUT",summary: "Investigate checkout latency",description: "Review the synthetic checkout investigation." }) }] :
+          [{ type: "message",role: "assistant",status: "completed",content: [{ type: "output_text",text: '{"complete":true}' }] }];
+        return Response.json({ object: "response",model: modelId,status: "completed",output,usage: { input_tokens: 40,output_tokens: 8,total_tokens: 48,
+          input_tokens_details: { cached_tokens: 0 } } });
+      } });
+    const deps = { clock,ids,ceilings,providerId: "openai",modelId,model,modelCallCeiling: { maxTotalTokens: 300000,maxCostUsdMicros: 100000 },
+      jira: { connectorId,projectKey: "CHECKOUT",provider,gateway: demo.tools } };
     const host = await openDurableExecution(f.runtime,actor,e.simulationGeneration,deps);
     const input = { agentProfileId: e.agentProfileId,idempotencyKey: "follow-up",jiraTask: { question: "Create a follow-up task for the checkout investigation." } };
     const admitted = await host.admit(input);
@@ -90,6 +106,26 @@ it("runs the protected Jira gateway across durable human suspension and checks c
     expect(provider.counters.entries).toBe(0);
     const approval = await f.db.collection("exec_approvals").findOne({ executionId: admitted.id });
     expect(approval?.value.status).toBe("pending");
+    expect(requests).toBe(1);
+    if (scenario === "revoke-and-restore") {
+      const grant = { id: "withdraw-suspended-write",workspaceId,subjectId: actor.principalId,subjectType: "user" as const,
+        resourceType: "agent" as const,resourceId: e.agentProfileId,actions: ["agent:execute" as const],effect: "deny" as const,
+        createdBy: actor.principalId,createdAt: timestamp,expiresAt: null };
+      for (const install of [true,false]) await f.runtime.transaction("change-suspended-authority",async tx => {
+        const state = new IamState(tx,organisationId),platform = new IamPlatform(state),revision = await state.revision();
+        const event = { organisationId,workspaceId,id: install ? "revoked" : "restored",actorId: actor.principalId,requestId: "suspension",
+          resourceType: "resource-grant" as const,resourceId: grant.id,timestamp,action: install ? "resource-grant:add" : "resource-grant:remove",
+          outcome: "success" as const,metadata: {} };
+        if (install) expect(await platform.addGrant(grant,event,revision)).toBe("created");
+        else expect(await platform.removeGrant(workspaceId,grant.id,event,revision)).toBe("updated");
+      });
+      const restored = await openDurableExecution(f.runtime,actor,e.simulationGeneration,deps);
+      expect(await restored.store.recoverEligibility(admitted.id)).toBe("terminal");
+      expect((await restored.store.findById(admitted.id)).terminalOutcome).toMatchObject({ code: "AUTHORIZATION_REVOKED" });
+      expect(await f.db.collection("exec_attempts").countDocuments({ executionId: admitted.id })).toBe(0);
+      expect(provider.createdIssues()).toHaveLength(0);
+      return;
+    }
     const reloaded = await openDurableExecution(f.runtime,reviewerActor,e.simulationGeneration,deps);
     const listed = await reloaded.listApprovals(admitted.id);
     expect(listed.items.map(a => a.id)).toEqual([approval!.value.id]);
@@ -100,6 +136,8 @@ it("runs the protected Jira gateway across durable human suspension and checks c
     expect(finished,JSON.stringify([(await worker.store.findById(admitted.id)).terminalOutcome,await activities()])).toMatchObject({ status: "updated",execution: { status: "succeeded" } });
     const result = JiraTaskResultDto.parse(await worker.store.content(admitted.id,"result"));
     expect(result.issue.projectId).toBe(projectId);
+    expect(requests).toBe(2);
+    expect((await worker.store.findById(admitted.id)).budget.tokens).toMatchObject({ reserved: 0,consumed: 96 });
     expect(provider.counters.entries).toBe(1);
     expect(provider.createdIssues()).toHaveLength(1);
     const events: ReturnType<typeof TraceEventDto.parse>[] = [];
@@ -114,6 +152,15 @@ it("runs the protected Jira gateway across durable human suspension and checks c
     for (const name of ["exec_invocations","exec_attempts","exec_approvals","exec_evidence"]) {
       expect(await f.db.collection(name).countDocuments({ executionId: admitted.id }),name).toBe(1);
     }
+    for (const foreign of [reviewerActor,{ ...actor,workspaceId: "foreign-workspace" },{ ...actor,sessionId: "absent-session" }]) {
+      const restricted = await openDurableExecution(f.runtime,foreign,e.simulationGeneration,deps);
+      await expect(restricted.store.content(admitted.id,"result")).rejects.toMatchObject({ code: "not_found" });
+      await expect(restricted.store.traces(admitted.id,0)).rejects.toMatchObject({ code: "not_found" });
+    }
+    const pin = await host.admit({ ...input,idempotencyKey: "revision-probe" });
+    await f.db.collection("connector_shares").updateOne({ organisationId,workspaceId,connectorId },{ $inc: { revision: 1 } });
+    expect(await worker.store.recoverEligibility(pin.id)).toBe("unproven");
+    expect((await worker.store.findById(pin.id)).status).toBe("queued");
     await f.runtime.transaction("withdraw-synthetic-share",async tx => {
       await tx.collection("connector_shares").updateOne({ organisationId,workspaceId,connectorId },{ $set: { status: "revoked" },$inc: { revision: 1 } });
     });
