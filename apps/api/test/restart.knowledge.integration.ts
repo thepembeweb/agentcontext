@@ -81,11 +81,17 @@ it("retains multi-resource refresh history, rejects a superseded sync and resume
       await inProcess(f.database,headers,async remote => {
         const rp = { ...p,sessionId: answered.session.id };
         expect(apiContract.getRefinementSession.responses[200].parse(await remote("getRefinementSession",rp)).data).toEqual(answered);
-        const next = apiContract.generateRefinementDraft.responses[200].parse(await remote("generateRefinementDraft",rp,{ expectedVersion: answered.version })).data;
-        expect(next.version).toBe(answered.version+1);
+        const claim = answered.claims[0]!;
+        const assessed = apiContract.assessRefinementEvidence.responses[200].parse(await remote("assessRefinementEvidence",rp,{
+          expectedVersion: answered.version,target: "claim",targetId: claim.id,evidenceIds: claim.evidenceIds,
+          rationale: "Checked against the original excerpt",status: "supported" })).data;
+        expect(assessed.claims[0]).toMatchObject({ statement: claim.statement,verificationStatus: "supported" });
+        expect(assessed.evidence).toEqual(answered.evidence);
+        const next = apiContract.generateRefinementDraft.responses[200].parse(await remote("generateRefinementDraft",rp,{ expectedVersion: assessed.version })).data;
+        expect(next.version).toBe(assessed.version+1);
         expect(next.session.answers).toEqual(answered.session.answers);
       });
-      await counts(f,{ knowledge_jobs: 2,knowledge_snapshots: 4,knowledge_answers: 1,knowledge_refineries: 1 });
+      await counts(f,{ knowledge_jobs: 2,knowledge_snapshots: 4,knowledge_answers: 1,knowledge_refineries: 1,knowledge_assessments: 1 });
       expect(await f.db.collection("audit_events").countDocuments({ action: "ingestion:complete",resourceId: jp.jobId })).toBe(1);
     } finally { vi.restoreAllMocks(); await host.close(); }
   } finally { await f.close(); }

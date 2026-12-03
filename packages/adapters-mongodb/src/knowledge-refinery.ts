@@ -36,7 +36,10 @@ async function save(r: KnowledgeRows,previous: RefineryRecord | null,updated: Re
       const childId = "id" in value ? value.id : fingerprint([id,key,ordinal]);
       if (ordinal >= prior.length) await r.insert(table,{ id: childId,sessionId: id,ordinal,value });
       else if (!same(prior[ordinal],value)) {
-        requireState(key === "claims" || key === "evidence");
+        const original = previous?.claims[ordinal];
+        requireState(key === "claims" && original && "statement" in value &&
+          same(original,{ ...value,verificationStatus: original.verificationStatus,evidenceIds: original.evidenceIds }) &&
+          original.evidenceIds.every(evidenceId => value.evidenceIds.includes(evidenceId)));
         const row = await r.one(table,{ id: childId,sessionId: id,ordinal });
         requireState(row && same(row.value,prior[ordinal]));
         await r.replace(table,childId,row.revision,{ sessionId: id,ordinal,value });
@@ -64,6 +67,10 @@ export class MongoRefinery implements RefineryDirectory, RefineryTransactions {
         same(c.updated.session.sourceSnapshotIds,c.job.snapshotIds) && same(c.snapshots.map(s => s.id),c.job.snapshotIds) &&
         same(await ingestionOutput(r,c.job.id),c.updated.source));
       const ids = new Set(c.updated.evidence.map(e => e.id));
+      requireState(c.updated.assessments.every(a => a.evidenceIds.every(id => ids.has(id)) &&
+        (a.target === "claim" ? c.updated.claims.some(claim => claim.id === a.targetId) :
+          (a.target === "gap" ? c.updated.gapIds : c.updated.contradictionIds).includes(a.targetId))) &&
+        c.updated.questionEvidence.every(link => ids.has(link.evidenceId)));
       requireState(c.updated.claims.every(claim => claim.workspaceId === r.scope.workspaceId && claim.refinementSessionId === c.updated.session.id &&
         claim.evidenceIds.every(id => ids.has(id))) && c.updated.evidence.every(e => e.workspaceId === r.scope.workspaceId &&
           (e.type !== "source" || c.job.snapshotIds.includes(e.sourceSnapshotId)) &&
@@ -77,7 +84,9 @@ export class MongoRefinery implements RefineryDirectory, RefineryTransactions {
       requireState(job && c.document.refinerySource?.sourceId === job.value.sourceId && c.document.refinerySource.sessionId === c.previous.session.id &&
         c.previous.session.status === "in-review" && c.previous.draftMarkdown === c.revision.markdown &&
         c.updated.session.status === "completed" && c.updated.session.draftRevisionId === c.revision.id &&
-        c.revision.provenance.every(e => e.type !== "source" || job.value.snapshotIds.includes(e.referenceId)));
+        c.revision.provenance.every(e => c.previous.evidence.some(original => original.type === e.type &&
+          (original.type === "source" ? original.sourceSnapshotId === e.referenceId && job.value.snapshotIds.includes(e.referenceId) :
+            original.type === "interview" && original.interviewAnswerId === e.referenceId))));
       await installDraft(r,c.document,c.revision,this.request.actor.principalId);
       await save(r,c.previous,c.updated);
     });

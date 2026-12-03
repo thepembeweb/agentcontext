@@ -2,7 +2,7 @@ import { fork } from "node:child_process";
 import { once } from "node:events";
 import { expect,it,vi } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
-import { KnowledgeRequest,MongoPublication,migrationStatus,validateRecords } from "@agentcontext/adapters-mongodb";
+import { KnowledgeRequest,MongoInfrastructure,MongoPublication,migrationStatus,validateRecords } from "@agentcontext/adapters-mongodb";
 import { openDurableIam } from "../src/durable-iam";
 import { bootstrap,counts,latch,options } from "./iam-fixture";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
@@ -16,6 +16,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     const config = { ...testSettings(f.database),appName: "m63-composite-recovery",retries: 0 };
     const host = await openDurableIam(config,{ ...options,knowledge: {} });
     const attempted = new Set<string>();
+    const recovered = vi.spyOn(MongoInfrastructure.prototype,"readRecoveryReceipt");
     const original = KnowledgeRequest.prototype.commit;
     const intercept = vi.spyOn(KnowledgeRequest.prototype,"commit").mockImplementation(async function(this: KnowledgeRequest,...args) {
       const [action,input] = args;
@@ -35,6 +36,9 @@ it("persists the shared lifecycle, restores protected history in a separate proc
       await f.db.admin().command({ configureFailPoint: "failCommand",mode: "off" });
       await host.close();
     });
+    const recoveries = recovered.mock.calls.length;
+    recovered.mockRestore();
+    expect(recoveries).toBe(7);
     expect([...attempted].sort()).toEqual(["draft-save","evaluation-run","index-activate","job-update","refinery-save","review","source-sync"]);
     const { headers,p,document,cp,sp,jobId,sessionParams,dp,citation } = journey;
     await counts(f,{ knowledge_collections: 1,knowledge_documents: 2,knowledge_notes: 1,knowledge_revisions: 3,
@@ -46,6 +50,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     const names = (await f.db.listCollections().toArray()).map(c => c.name).filter(n => n.startsWith("knowledge_") || ["source_bindings","source_binding_versions","audit_events"].includes(n));
     const persisted = Object.fromEntries(await Promise.all(names.map(async name => [name,await f.db.collection(name).countDocuments({})])));
     console.info("M6.3 shared journey persisted counts",JSON.stringify(persisted));
+    expect(await f.db.collection("audit_events").countDocuments({ outcome: "success" })).toBe(33);
     expect(await f.db.collection("knowledge_documents").countDocuments({ "value.searchableRevisionId": { $ne: null } })).toBe(1);
     await validateRecords(f.db);
     const migration = (await migrationStatus(f.db))!.applied.at(-1)!;

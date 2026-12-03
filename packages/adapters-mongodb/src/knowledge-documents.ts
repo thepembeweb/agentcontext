@@ -75,6 +75,10 @@ export class MongoKnowledgeDocuments implements KnowledgeReader, KnowledgeTransa
         c.next.createdBy === this.request.actor.principalId && digestText(c.next.markdown) === c.next.contentHash);
       for (const k of ["createdBy","createdAt","collectionId","sourceNote","refinerySource","publishedRevisionId","searchableRevisionId","archivedAt"] as const)
         requireState(same(c.previous[k],c.updated[k]));
+      if (!same(parent.value.provenance,c.next.provenance)) {
+        const restored = await r.list("knowledge_revisions",{ "value.documentId": c.previous.id,"value.contentHash": c.next.contentHash });
+        requireState(restored.some(row => row.value.markdown === c.next.markdown && same(row.value.provenance,c.next.provenance)));
+      }
       await r.change("knowledge_documents",c.previous,c.updated);
       await r.insert("knowledge_revisions",{ id: c.next.id,value: c.next });
       await closeOpenReviews(r,c.previous.id,"superseded");
