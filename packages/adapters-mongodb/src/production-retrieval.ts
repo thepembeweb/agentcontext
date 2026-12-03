@@ -171,6 +171,13 @@ export class MongoRetrieval extends MongoPublication {
         requireState(g.manifestHash === manifestHash && same(g.manifest,manifest) && g.status !== "retained");
         if (g.status === "active") requireState(pointer?.generationId === g.id && d.value.searchableRevisionId === revision.id);
         if (g.status === "failed" && this.retryUncertain) {
+          const retryIds: string[] = [];
+          for (let offset = 0; offset < manifest.length; offset += embeddingV1.batchSize) {
+            const batchId = fingerprint([g.id,manifest.slice(offset,offset+embeddingV1.batchSize)]);
+            retryIds.push(fingerprint([batchId,"operator-retry"]));
+          }
+          const exhausted = await r.one("retrieval_operations",{ generationId: g.id,id: { $in: retryIds },state: { $in: ["issued","unknown"] } });
+          if (exhausted) return "failed" as const;
           await r.replace("retrieval_generations",g.id,g.revision,{ ...g,status: "building",failure: null });
           return "building" as const;
         }
@@ -236,7 +243,8 @@ export class MongoRetrieval extends MongoPublication {
         await this.settle(id,tokens,false);
         await this.request.retrievalTransaction("retrieval-failure",async r => {
           const g = await r.one("retrieval_generations",{ id: generationId,status: "building" });
-          if (g) await r.replace("retrieval_generations",g.id,g.revision,{ ...g,status: "failed",failure: "embedding-outcome-uncertain" });
+          const replacement = id === firstId && await r.one("retrieval_operations",{ id: fingerprint([firstId,"operator-retry"]) });
+          if (g && !replacement) await r.replace("retrieval_generations",g.id,g.revision,{ ...g,status: "failed",failure: "embedding-outcome-uncertain" });
         });
         throw error;
       }

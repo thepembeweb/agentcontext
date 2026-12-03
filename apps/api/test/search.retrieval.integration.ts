@@ -3,7 +3,7 @@ import { afterAll,beforeAll,describe,expect,it } from "vitest";
 import { readKnowledgeTool } from "@agentcontext/application/execution";
 import { knowledgeContext } from "@agentcontext/agent-framework";
 import { KnowledgeSearchDto } from "@agentcontext/contracts/knowledge-assistant";
-import { embeddingProfiles } from "@agentcontext/domain";
+import { chunkingV1,embeddingProfiles } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import { apiContract } from "@agentcontext/contracts";
 import { applyMigrations,AtlasSearch,MongoInfrastructure,validateRecords } from "@agentcontext/adapters-mongodb";
@@ -160,4 +160,75 @@ describe.sequential("production retrieval over an approved M6.3 publication",() 
     } finally { await replacement.close(); }
     await validateRecords(runtime.db);
   },90000);
+
+  it("preserves unknown-cost attempts, permits one separately reserved reissue and retains the active generation",async () => {
+    const previous = await runtime.db.collection("retrieval_active").findOne({});
+    const providers = fixtureProviders();
+    providers.chunking = { ...chunkingV1,version: "fixture-unknown-v1" };
+    let dispatches = 0;
+    providers.embedding = { ...providers.embedding,async embed() { dispatches++; throw new Error("Synthetic response lost"); } };
+    const attempt = async (retryUncertain: boolean) => {
+      const host = await openDurableIam(config,{ ...options,knowledge: { productionRetrieval: { ...providers,retryUncertain } } });
+      try {
+        const route = apiContract.retryPublicationIndexing;
+        return (await host.app.inject({ method: route.method,url: route.path.replace(/:(\w+)/gu,(_part,key: string) => params[key]!),
+          headers: journey.headers,payload: {} })).statusCode;
+      } finally { await host.close(); }
+    };
+    expect(await attempt(false)).toBeGreaterThanOrEqual(400);
+    expect(await attempt(false)).toBe(409);
+    expect(dispatches).toBe(1);
+    expect(await attempt(true)).toBeGreaterThanOrEqual(400);
+    expect(await attempt(true)).toBe(409);
+    expect(dispatches).toBe(2);
+    const candidate = await runtime.db.collection("retrieval_generations").findOne({ chunking: providers.chunking.version });
+    expect(candidate?.status).toBe("failed");
+    const receipts = await runtime.db.collection("retrieval_operations").find({ generationId: candidate!.id }).toArray();
+    expect(receipts).toHaveLength(2);
+    expect(receipts.every(r => r.state === "unknown" && r.tokens === null && r.estimatedMicroUsd === null && r.reservedMicroUsd > 0)).toBe(true);
+    expect(candidate!.reservedMicroUsd).toBe(receipts.reduce((total,r) => total+Number(r.reservedMicroUsd),0));
+    expect(await runtime.db.collection("retrieval_projections").countDocuments({ generationId: candidate!.id })).toBe(0);
+    expect(await runtime.db.collection("retrieval_active").findOne({})).toEqual(previous);
+  },30000);
+
+  it("rolls back failed activation and rejects a missing manifest member before recovering the same batch",async () => {
+    const pointers = runtime.db.collection("retrieval_active"), projections = runtime.db.collection("retrieval_projections");
+    const previous = await pointers.findOne({});
+    const providers = fixtureProviders();
+    providers.chunking = { ...chunkingV1,version: "fixture-rollback-v1" };
+    const host = await openDurableIam(config,{ ...options,knowledge: { productionRetrieval: providers } });
+    const retry = async () => {
+      const route = apiContract.retryPublicationIndexing;
+      return (await host.app.inject({ method: route.method,url: route.path.replace(/:(\w+)/gu,(_part,key: string) => params[key]!),
+        headers: journey.headers,payload: {} })).statusCode;
+    };
+    try {
+      await runtime.db.command({ collMod: "retrieval_active",validator: { generationId: previous!.generationId } });
+      const readMember = (generationId: string) => projections.findOne({ generationId });
+      let member: Awaited<ReturnType<typeof readMember>> = null;
+      try {
+        await expect.poll(async () => {
+          expect(await retry()).toBeGreaterThanOrEqual(400);
+          return runtime.db.collection("retrieval_generations").findOne({ chunking: providers.chunking!.version,status: "waiting" });
+        },{ timeout: 15000,interval: 400 }).toBeTruthy();
+        const candidate = await runtime.db.collection("retrieval_generations").findOne({ chunking: providers.chunking.version });
+        member = await readMember(String(candidate!.id));
+        expect(member).toBeTruthy();
+        await expect.poll(async () => (await new AtlasSearch(runtime.db).lexical({ organisationId: options.organisationId,workspaceId: journey.p.id,
+          members: [{ generationId: candidate!.id,chunkId: member!.chunkId,collectionId: member!.collectionId,documentId: member!.documentId,
+            revisionId: member!.revisionId,publicationId: member!.publicationId,contentHash: member!.contentHash }] },"journal",1,8000)).length,
+          { timeout: 15000,interval: 400 }).toBe(1);
+        expect(await retry()).toBeGreaterThanOrEqual(400);
+        expect(await pointers.findOne({})).toEqual(previous);
+      } finally { await runtime.db.command({ collMod: "retrieval_active",validator: {} }); }
+      await projections.deleteOne({ _id: member!._id });
+      expect(await retry()).toBe(409);
+      expect(await pointers.findOne({})).toEqual(previous);
+      await projections.insertOne(member!);
+      await expect.poll(retry,{ timeout: 15000,interval: 400 }).toBe(200);
+      expect(await retry()).toBe(200);
+      expect(await runtime.db.collection("retrieval_operations").countDocuments({ generationId: member!.generationId,state: "settled" })).toBe(1);
+      expect((await pointers.findOne({}))?.generationId).toBe(member!.generationId);
+    } finally { await host.close(); }
+  },45000);
 });
