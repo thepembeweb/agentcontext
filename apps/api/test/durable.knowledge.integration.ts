@@ -59,7 +59,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     const migration = applied.find(entry => entry.version === 4);
     expect(migration).toMatchObject({ version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" });
     expect(applied.at(-2)).toMatchObject({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" });
-    expect(applied.at(-1)).toMatchObject({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" });
+    expect(applied.at(-1)).toMatchObject({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" });
     const child = fork(new URL("./knowledge-process.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
     const exit = once(child,"exit");
     try {
