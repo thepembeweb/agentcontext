@@ -2,9 +2,9 @@ import { fork } from "node:child_process";
 import { once } from "node:events";
 import { expect,it,vi } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
-import { KnowledgeRequest,migrationStatus,validateRecords } from "@agentcontext/adapters-mongodb";
+import { KnowledgeRequest,MongoPublication,migrationStatus,validateRecords } from "@agentcontext/adapters-mongodb";
 import { openDurableIam } from "../src/durable-iam";
-import { bootstrap,counts,options } from "./iam-fixture";
+import { bootstrap,counts,latch,options } from "./iam-fixture";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { actor } from "../../../packages/adapters-mongodb/test/fixtures";
 import { client,knowledgeConformance } from "./knowledge-conformance";
@@ -75,9 +75,29 @@ it("persists the shared lifecycle, restores protected history in a separate proc
         expect([one.status,two.statusCode].sort()).toEqual([200,409]);
         await counts(f,{ knowledge_revisions: 4 });
         const call = client(second.app,headers);
-        await call("createResourceGrant",p,{ subjectType: "user",subjectId: actor.principalId,resourceType: "knowledge-collection",
-          resourceId: journey.collectionId,actions: ["knowledge:read"],effect: "deny",expiresAt: null },201);
+        const entered = latch(),resume = latch(),select = MongoPublication.prototype.listSearchCandidates;
+        const ranked = vi.spyOn(MongoPublication.prototype,"listSearchCandidates").mockImplementationOnce(async function(this: MongoPublication,...args) {
+          const rows = await select.apply(this,args);
+          entered.release(); await resume.wait; return rows;
+        });
+        const pending = second.app.inject({ method: "POST",url: apiContract.searchKnowledge.path.replace(":id",p.id),headers,
+          payload: { query: "journal",strategy: "lexical" } }).then(response => response);
+        try {
+          await entered.wait;
+          await call("createResourceGrant",p,{ subjectType: "user",subjectId: actor.principalId,resourceType: "knowledge-collection",
+            resourceId: journey.collectionId,actions: ["knowledge:read"],effect: "deny",expiresAt: null },201);
+        } finally { resume.release(); ranked.mockRestore(); }
+        const suppressed = await pending;
+        expect([403,404,409]).toContain(suppressed.statusCode);
+        expect(suppressed.body).not.toContain(citation.chunkId);
         await call("getCitation",cp,undefined,404);
+        expect(apiContract.listDocuments.responses[200].parse(await call("listDocuments",p)).data).toEqual([]);
+        expect(apiContract.listCollections.responses[200].parse(await call("listCollections",p)).data).toEqual([]);
+        expect(apiContract.listEvaluationRuns.responses[200].parse(await call("listEvaluationRuns",p)).data).toEqual([]);
+        await call("listEvaluationDatasetVersions",dp,undefined,404);
+        const freshness = JSON.stringify(await call("getKnowledgeFreshness",p));
+        expect(freshness).not.toContain(document.documentId);
+        expect(freshness).not.toContain(citation.chunkId);
       } finally { await second.close(); }
     } finally { if (child.connected) child.disconnect(); await exit; }
   } finally { await f.close(); }

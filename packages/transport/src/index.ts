@@ -25,6 +25,7 @@ import { systemOperations } from "./operations/system";
 import { authenticationOperations } from "./operations/authentication";
 import { workspaceOperations } from "./operations/workspaces";
 import { governanceOperations } from "./operations/governance";
+export { evaluatePermissionOperation } from "./operations/governance";
 import { knowledgeOperations } from "./operations/knowledge";
 import { sourceOperations } from "./operations/sources";
 import { connectorGovernanceOperations } from "./operations/connector-governance";

@@ -142,7 +142,7 @@ export class RetrievalService {
       const document = authorized.documents.find((item) => item.id === documentId);
       if (!document || document.status === "archived" || document.archivedAt !== null) return null;
       const [publications, chunks] = await Promise.all([
-        this.deps.publications.listAllPublications(workspaceId),
+        this.deps.publications.listAllPublications(workspaceId,[documentId]),
         this.deps.chunks.listChunks(workspaceId,{ chunkIds: [chunkId],documentIds: [documentId] })
       ]);
       const chunk = chunks.find((item) => item.id === chunkId && item.workspaceId === workspaceId &&
@@ -201,7 +201,7 @@ export class RetrievalService {
       : await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
-    const retained = (await this.deps.publications.listAllPublications(workspaceId))
+    const retained = (await this.deps.publications.listAllPublications(workspaceId,authorized.documents.map(d => d.id)))
       .filter((item) => item.workspaceId === workspaceId &&
         (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed");
     const publicationKeys = new Set(retained.map(item => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
@@ -235,7 +235,7 @@ export class RetrievalService {
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
     const [publications, chunks] = await Promise.all([
-      this.deps.publications.listAllPublications(workspaceId),
+      this.deps.publications.listAllPublications(workspaceId,authorized.documents.map(d => d.id)),
       this.deps.chunks.listChunks(workspaceId,{ documentIds: authorized.documents.map(d => d.id) })
     ]);
     const finalSnapshot = await this.deps.knowledge.previewAccessibleDocumentSnapshot(actor, workspaceId);
@@ -277,7 +277,7 @@ export class RetrievalService {
     if (authorized.accessRevision !== initialRevision) throw new AuthorisationStateChangedError();
     const documents = new Map(authorized.documents.map((document) => [document.id, document]));
     const [publications, chunks] = await Promise.all([
-      this.deps.publications.listAllPublications(workspaceId),
+      this.deps.publications.listAllPublications(workspaceId,[...documents.keys()]),
       this.deps.chunks.listChunks(workspaceId,{ chunkIds: results.map(r => r.chunkId) })
     ]);
     const chunksById = new Map(chunks.map((chunk) => [chunk.id, chunk]));

@@ -8,7 +8,7 @@ export function client(app: FastifyInstance,headers: { cookie: string; "x-csrf-t
     const route = apiContract[operation], url = route.path.replace(/:(\w+)/gu,(_part,key: string) => encodeURIComponent(params[key]!));
     const response = await app.inject({ method: route.method,url,headers,...(body && { payload: body }) });
     expect(response.statusCode,operation+" "+response.body).toBe(status);
-    return response.json();
+    return response.statusCode === 204 ? undefined : response.json();
   };
 }
 export async function knowledgeConformance(app: FastifyInstance) {

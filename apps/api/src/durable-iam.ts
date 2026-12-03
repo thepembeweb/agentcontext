@@ -101,7 +101,10 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
             if (!s.auth.observedSession) throw new AuthenticationError();
             return { user,sessionId: s.auth.observedSession.id,deadline: s.auth.deadline };
           },knowledgeOptions);
-          const handler = knowledge.handlers[operation];
+          // Agent resource permission checks still belong to the IAM composition.
+          const evaluation = operation === "evaluatePermission" && apiContract.evaluatePermission.body.safeParse(JSON.parse(request.body ?? "null") as unknown);
+          const handler = evaluation && (!evaluation.success || !["knowledge-collection","knowledge-document","quick-note","knowledge-source"].includes(evaluation.data.resourceType))
+            ? undefined : knowledge.handlers[operation];
           if (handler) {
             const response = validateResponse(operation,await knowledge.replay(operation,request,operationKey) ?? await handler(request));
             await knowledge.disclose();

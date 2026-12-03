@@ -10,10 +10,21 @@ const unsupported = async (): Promise<never> => fail("not_found");
 
 export class MongoKnowledgeSources implements SourceDirectory, SourceTransactions, IngestionDirectory, IngestionTransactions {
   readonly fixtures: readonly ManagedSourceFixture[];
+  private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[]) {
     this.fixtures = structuredClone(fixtures);
   }
   async managed(ws: string, id: string) {
+    if (ws !== this.request.scope.workspaceId) return null;
+    let entry = this.activations.get(id);
+    if (!entry) {
+      entry = this.readManaged(ws,id);
+      this.activations.set(id,entry);
+    }
+    const managed = await entry;
+    return managed && this.request.clock.now().getTime() < managed.fixture.expiresAt ? structuredClone(managed) : null;
+  }
+  private async readManaged(ws: string,id: string) {
     const fixture = this.fixtures.find(f => f.connector.id === id && f.connector.ownership.organisationId === this.request.actor.organisationId &&
       f.connector.status === "active" && f.connector.credentialReference === null && this.request.clock.now().getTime() < f.expiresAt);
     if (!fixture) return null;
@@ -89,7 +100,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
         requireState(new Set(membership).size === membership.length && membership.every(id => known.has(id)));
       if (c.job) {
         requireState(c.job.sourceId === c.previous.id && c.job.attempt === 1);
-        await r.insert("knowledge_jobs",{ id: c.job.id,value: c.job,bindingVersion: version });
+        await r.insert("knowledge_jobs",{ id: c.job.id,value: c.job,bindingVersion: version,createdBy: c.audit.actorId,
+          updatedBy: c.audit.actorId,updatedAt: c.audit.timestamp });
       }
     });
   }
@@ -105,29 +117,30 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   findOutput(ws: string,id: string) { return this.request.read(ws,r => ingestionOutput(r,id)); }
   updateJob(previous: IngestionJob,updated: IngestionJob,source: KnowledgeSource,snapshots: readonly SourceSnapshot[],
     output: IngestionOutput | null,audit: AuditEvent,proof: Proof) {
-    return this.request.commit("job-update",{ previous,updated,source,snapshots,output },[audit],proof,"updated",async (r,c) => {
+    return this.request.commit("job-update",{ previous,updated,source,snapshots,output,at: audit.timestamp },[audit],proof,"updated",async (r,c) => {
       const job = await r.one("knowledge_jobs",{ id: c.previous.id });
       requireState(job && same(job.value,c.previous) && c.updated.id === job.id && c.updated.sourceId === job.value.sourceId &&
         c.source.id === job.value.sourceId && same(c.updated.snapshotIds,job.value.snapshotIds) &&
         same(c.snapshots.map(s => s.id),job.value.snapshotIds) && same((await r.one("source_bindings",{ id: c.source.id }))?.value ?? null,c.source));
-      await r.replace("knowledge_jobs",job.id,job.revision,{ value: c.updated,bindingVersion: job.bindingVersion });
+      await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,updatedBy: this.request.actor.principalId,updatedAt: c.at });
       if (c.output) {
         requireState(c.updated.status === "completed" && c.output.jobId === job.id && c.output.workspaceId === r.scope.workspaceId &&
           same(c.output.sources.map(s => s.snapshotId),job.value.snapshotIds) && c.output.claims.every(s => job.value.snapshotIds.includes(s.snapshotId)));
         const kinds = ["sources","claims","entities","contradictions","gaps","questions"] as const;
         for (const kind of kinds) for (const [ordinal,value] of c.output[kind].entries()) {
-          await r.insert("knowledge_job_evidence",{ id: fingerprint([job.id,kind,ordinal]),jobId: job.id,kind,ordinal,value });
+          await r.insert("knowledge_job_evidence",{ id: fingerprint([job.id,kind,ordinal]),jobId: job.id,kind,ordinal,value,
+            bindingVersion: job.bindingVersion,createdBy: this.request.actor.principalId,createdAt: c.at });
         }
       }
     });
   }
   failRunningJob(previous: IngestionJob,updated: IngestionJob,audit: AuditEvent) {
-    return this.request.commit("job-fail",{ previous,updated },[audit],{ revision: this.request.iamRevision,evaluatedAt: this.request.clock.now().getTime(),validUntil: null },
+    return this.request.commit("job-fail",{ previous,updated,at: audit.timestamp },[audit],{ revision: this.request.iamRevision,evaluatedAt: this.request.clock.now().getTime(),validUntil: null },
       "updated",async (r,c) => {
         const job = await r.one("knowledge_jobs",{ id: c.previous.id });
         requireState(job && same(job.value,c.previous) && job.value.status === "running" && c.updated.status === "failed" &&
           c.updated.id === job.id && c.updated.sourceId === job.value.sourceId && same(c.updated.snapshotIds,job.value.snapshotIds));
-        await r.replace("knowledge_jobs",job.id,job.revision,{ value: c.updated,bindingVersion: job.bindingVersion });
+        await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,updatedBy: this.request.actor.principalId,updatedAt: c.at });
       });
   }
 }

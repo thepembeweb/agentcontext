@@ -35,7 +35,7 @@ export interface PublicationDirectory {
   listReviews(workspaceId: string): Promise<readonly PublicationReview[]>;
   findReview(workspaceId: string, reviewId: string): Promise<PublicationReview | null>;
   listPublications(workspaceId: string, documentId: string): Promise<readonly Publication[]>;
-  listAllPublications(workspaceId: string): Promise<readonly Publication[]>;
+  listAllPublications(workspaceId: string,documentIds?: readonly string[]): Promise<readonly Publication[]>;
 }
 
 export interface RetrievalDirectory {

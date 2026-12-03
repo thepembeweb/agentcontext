@@ -24,7 +24,8 @@ export class MongoPublication implements PublicationDirectory, PublicationTransa
   }); }
   listPublications(ws: string,documentId: string) { return this.request.read(ws,async r =>
     (await r.list("knowledge_publications",{ "value.documentId": documentId })).map(p => p.value)); }
-  listAllPublications(ws: string) { return this.request.read(ws,async r => (await r.list("knowledge_publications",{})).map(p => p.value)); }
+  listAllPublications(ws: string, documentIds?: readonly string[]) { return this.request.read(ws,async r =>
+    (await r.list("knowledge_publications",documentIds ? { "value.documentId": { $in: [...documentIds] } } : {})).map(p => p.value)); }
   listChunks(ws: string, filter?: { chunkIds?: readonly string[]; documentIds?: readonly string[] }) {
     return this.request.read(ws,async r => (await r.list("knowledge_chunks",{
       ...(filter?.chunkIds && { id: { $in: [...filter.chunkIds] } }),

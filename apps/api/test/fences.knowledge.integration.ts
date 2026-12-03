@@ -41,6 +41,8 @@ it("fences exact managed resources and a racing share withdrawal before snapshot
       for (const input of [git,confluence,jira]) {
         const source = apiContract.createSource.responses[201].parse(await call("createSource",p,input,201)).data;
         const sp = { ...p,sourceId: source.id };
+        const permission = { userId: actor.principalId,resourceType: "knowledge-source",resourceId: source.id,action: "knowledge:read" };
+        expect(apiContract.evaluatePermission.responses[200].parse(await call("evaluatePermission",p,permission)).data.allowed).toBe(true);
         const result = apiContract.syncSource.responses[200].parse(await call("syncSource",sp,{})).data;
         expect(result.snapshots.length).toBe(input.type === "git" ? 2 : 1);
         expect(result.snapshots.every(s => s.metadata.resourceId === input.connectorId && s.metadata.managedResourceId)).toBe(true);
@@ -61,6 +63,7 @@ it("fences exact managed resources and a racing share withdrawal before snapshot
           await race;
           await counts(f,{ knowledge_snapshots: 2,knowledge_jobs: 1,source_binding_versions: 2 });
           await call("listSourceSnapshots",sp,undefined,404);
+          await call("evaluatePermission",p,permission,404);
         }
       }
       await call("createSource",p,{ ...confluence,configuration: { ...confluence.configuration,includeChildren: false } },404);

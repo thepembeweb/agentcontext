@@ -8,7 +8,7 @@ const positive = z.number().int().positive().safe();
 const ordinal = z.number().int().nonnegative().safe();
 const header = z.object({ schemaVersion: z.literal(1), organisationId: id, workspaceId: id, id, revision: positive }).strict();
 function row<S extends z.ZodTypeAny>(value: S) { return header.extend({ value }); }
-const sourced = header.extend({ jobId: id, ordinal });
+const sourced = header.extend({ jobId: id, ordinal, bindingVersion: positive,createdBy: id,createdAt: IngestionJobDto.shape.createdAt });
 const part = header.extend({ sessionId: id, ordinal });
 const output = IngestionOutputDto.shape;
 const extraction = z.discriminatedUnion("kind", [
@@ -29,7 +29,7 @@ export const knowledgeSchemas = {
   knowledge_revisions: row(DocumentRevisionDto),
   knowledge_notes: row(QuickNoteDto),
   knowledge_snapshots: row(SourceSnapshotDto).extend({ bindingVersion: positive, ordinal }),
-  knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive }),
+  knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive,createdBy: id,updatedBy: id,updatedAt: IngestionJobDto.shape.createdAt }),
   knowledge_job_evidence: extraction,
   knowledge_refineries: row(refinery),
   knowledge_questions: part.extend({ value: RefinementSessionDto.shape.questions.element }),
