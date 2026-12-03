@@ -41,7 +41,7 @@ export async function executionConformance(ports: ExecutionFixturePorts,advance:
   function native(id: string,parentId: string | null): ExecutionCheckpointInput {
     return { id,parentId,graph,namespace: "",formatVersion: 1,pendingWrites: [],state: { format: 1,
       checkpoint: { v: 4,id,ts: timestamp,channel_versions: {},versions_seen: {},channel_values: { data: {
-        format: 1,graph,executionId: fixture.id,steps: 0,turn: 0,messages: [],outcome: null,edge: null,finished: false
+        format: 1,graph: { ...graph },executionId: fixture.id,steps: 0,turn: 0,messages: [],outcome: null,edge: null,finished: false
       } } },metadata: { source: "loop",step: 0,parents: {} },newVersions: {} } };
   }
   const root = native("root",null);
