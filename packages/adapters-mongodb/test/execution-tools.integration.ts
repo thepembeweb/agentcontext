@@ -11,18 +11,25 @@ import { actor,tenant,timestamp,workspace } from "./fixtures";
 import { testDatabase,testSettings } from "./database";
 import { executionFixture } from "./execution-conformance";
 
-it.each(["before-issue","after-issue"])("recovers the exact consumed write after interruption %s",async boundary => {
+it.each(["before-issue","after-issue","review-denied"])("recovers the exact consumed write after interruption %s",async boundary => {
   const f = await testDatabase();
   const other = await MongoInfrastructure.open(testSettings(f.database));
   try {
     let ms = Date.parse(timestamp), ordinal = 0;
     const clock = { now: () => new Date(ms) }, ids = { next: (p: string) => p+"-"+ ++ordinal };
+    let entered!: () => void,release!: () => void;
+    const resolving = new Promise<void>(resolve => { entered = resolve; });
+    const unlocked = new Promise<void>(resolve => { release = resolve; });
     const authority: ExecutionAuthority = { async check(tx,who,_e,operation) {
-      const reviewer = who.principalId === "reviewer";
+      const reviewer = who.principalId === "reviewer" || who.principalId === "other-reviewer";
       if (reviewer !== (operation === "review") || !await tx.collection("workspace_modes").updateAndRead({ ...tenant,status: "active" },{ $inc: { fence: 1 } })) throw Error("Denied");
+      if (who.principalId === "reviewer" && operation === "review") { entered(); await unlocked; }
       return { role: "owner",revision: 1,validUntil: ms+60000 };
     } };
     await f.db.collection("workspace_modes").insertOne(workspace);
+    await f.db.collection("iam_organisations").insertOne(decode("iam_organisations",{ id: actor.organisationId,name: "Fixture",slug: "fixture",
+      status: "active",connectorPolicy: { allowIndependentConnectors: true },publicationPolicy: { requireIndependentReview: false },
+      createdAt: timestamp,updatedAt: timestamp,schemaVersion: 1,revision: 1,fence: 1,singleton: "organisation" }));
     const a = new MongoExecutionStore(f.runtime,actor,1,authority,clock,ids), b = new MongoExecutionStore(other,actor,1,authority,clock,ids);
     const reviewer = new MongoExecutionStore(other,{ ...actor,principalId: "reviewer",sessionId: "reviewer-session" },1,authority,clock,ids);
     const base = executionFixture(), tool = jiraCreate.tool, connectorId = "jira-fixture",resource = { id: "project-checkout" };
@@ -87,8 +94,22 @@ it.each(["before-issue","after-issue"])("recovers the exact consumed write after
     const ref = { approvalId: approval.id,invocationId,checkpointId: "parent" };
     await graphStore.putPending("parent",[{ taskId: "task",taskPath: "",channel: "__interrupt__",index: -3,value: { id: "pause",value: ref } }]);
     expect((await a.transition(first,2,"waiting-human",null,ref)).status).toBe("updated");
-    const decisions = await Promise.allSettled([1,2].map(() => approvals(reviewer).resolve(e.id,approval.id,{ expectedRevision: 1,decision: "approved",reason: "reviewed" })));
-    expect(decisions.filter(d => d.status === "fulfilled")).toHaveLength(1);
+    const contender = new MongoExecutionStore(f.runtime,{ ...actor,principalId: "other-reviewer",sessionId: "reviewer-2" },1,authority,clock,ids);
+    const denied = boundary === "review-denied";
+    const firstDecision = approvals(reviewer).resolve(e.id,approval.id,{ expectedRevision: 1,decision: denied ? "denied" : "approved",reason: "reviewed" });
+    await Promise.race([resolving,firstDecision]);
+    const otherDecision = approvals(contender).resolve(e.id,approval.id,{ expectedRevision: 1,decision: denied ? "approved" : "denied",reason: "reviewed" });
+    release();
+    const decisions = await Promise.allSettled([firstDecision,otherDecision]);
+    expect(decisions.map(d => d.status)).toEqual(["fulfilled","rejected"]);
+    expect(await f.db.collection("audit_events").countDocuments({ action: { $in: ["approval:approved","approval:denied"] } })).toBe(1);
+    if (denied) {
+      expect(await a.recoverEligibility(e.id)).toBe("terminal");
+      expect((await a.findById(e.id)).terminalOutcome).toMatchObject({ code: "APPROVAL_DENIED" });
+      expect(await f.db.collection("exec_attempts").countDocuments({})).toBe(0);
+      expect(await f.db.collection("fixture_tool_effects").countDocuments({})).toBe(0);
+      return;
+    }
     const worker = fork(new URL("./execution-tool-process.ts",import.meta.url),[f.database,e.id,approval.id,boundary],{
       execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"]
     });

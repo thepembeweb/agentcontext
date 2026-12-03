@@ -1,3 +1,5 @@
+import { governedExecutionConformance } from "../src/governed-execution-conformance-fixture";
+import type { TraceEventDto } from "@agentcontext/contracts";
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
@@ -100,6 +102,15 @@ it("runs the protected Jira gateway across durable human suspension and checks c
     expect(result.issue.projectId).toBe(projectId);
     expect(provider.counters.entries).toBe(1);
     expect(provider.createdIssues()).toHaveLength(1);
+    const events: ReturnType<typeof TraceEventDto.parse>[] = [];
+    for (;;) {
+      const page = await worker.store.traces(admitted.id,events.at(-1)?.sequence ?? 0);
+      events.push(...page.events);
+      if (!page.more) break;
+    }
+    await governedExecutionConformance({ executionId: admitted.id,approvalId: String(approval!.value.id),
+      invocationId: String(approval!.value.binding.invocationId),events,effect: provider.createdIssues()[0]!.effect.issue,
+      readResult: () => worker.store.content(admitted.id,"result") });
     for (const name of ["exec_invocations","exec_attempts","exec_approvals","exec_evidence"]) {
       expect(await f.db.collection(name).countDocuments({ executionId: admitted.id }),name).toBe(1);
     }

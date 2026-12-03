@@ -5,10 +5,10 @@ import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState,
 import { ArchetypeDefinitionDto, CompositionSnapshotDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { CreateExecutionInputDto } from "@agentcontext/contracts/execution";
 import { effectiveExecutionLimits, executionBudgetSnapshot, GraphExecutionError, sameToolAttemptReceipt, type ExecutionFence, type ExecutionRecord } from "@agentcontext/domain/execution";
-import type { Permission, RequestedExecutionLimits, VersionedReference } from "@agentcontext/domain";
+import type { RequestedExecutionLimits, VersionedReference } from "@agentcontext/domain";
 import type { Clock, IdGenerator, ModelGateway, CompositionDefinitions } from "@agentcontext/ports";
 import type { ExecutionGraphAccess, ExecutionToolLedger, ToolGateway } from "@agentcontext/ports/execution";
-import { fenceCurrentPermission } from "./current-iam";
+import { fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
 import { captureActor } from "./permission-pin";
 
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
@@ -35,11 +35,23 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
 function executionAuthority(deps: Dependencies): ExecutionAuthority {
   return { async check(tx,actor,record,operation) {
     const { workspaceId } = actor, scope = { resource: { type: "agent" as const,id: record.agentProfileId,workspaceId } };
-    const evaluate = (action: Permission) => fenceCurrentPermission(tx,actor,action,async () => ({ scope,value: null }),deps.clock,operation === "policy" ? "permission:manage" : undefined);
+    const review = operation === "review" || operation === "policy";
+    const requirements: ScopedRequirement[] = [];
+    if (!review) requirements.push({ action: "agent:read",scope });
+    if (operation === "policy") requirements.push({ action: "permission:manage" });
+    for (const ref of record.compositionSnapshot.skills) requirements.push({ action: "skill:read",scope: { resource: { type: "skill",id: ref.id,workspaceId } } });
+    for (const tool of record.compositionSnapshot.tools) {
+      const toolScope = { resource: { type: "tool" as const,id: tool.tool.id,workspaceId } };
+      requirements.push({ action: "tool:read",scope: toolScope });
+      if (!review) requirements.push({ action: "tool:execute",scope: toolScope });
+    }
+    for (const binding of record.compositionSnapshot.connectorBindings) {
+      requirements.push({ action: "connector:read",scope: { resource: { type: "connector",id: binding.connectorId,workspaceId } } });
+    }
     const mode = await new IamState(tx,actor.organisationId).one("workspace_modes",{ workspaceId,status: "active" });
     if (!mode || mode.generation !== record.simulationGeneration) return unavailable();
-    const { pin } = await evaluate(operation === "review" || operation === "policy" ? "agent:read" : "agent:execute");
-    let validUntil = Math.min(pin.validUntil,(await evaluate("agent:read")).pin.validUntil);
+    const { pin } = await fenceCurrentPermission(tx,actor,review ? "agent:read" : "agent:execute",async () => ({ scope,value: null }),deps.clock,requirements);
+    let validUntil = pin.validUntil;
     const { snapshot,profile } = await composition(tx,actor,record.agentProfileId,record.compositionSnapshot.agentProfileVersionId);
     if (operation === "admit" && profile.value.currentVersionId !== snapshot.agentProfileVersionId ||
         fingerprint(snapshot) !== fingerprint(record.compositionSnapshot) || snapshot.modelConfiguration.providerId !== deps.providerId ||
@@ -47,8 +59,7 @@ function executionAuthority(deps: Dependencies): ExecutionAuthority {
         snapshot.graph.version !== 1) return unavailable();
     let dependencyPin: string | undefined;
     if (snapshot.graph.id === "graph-workflow" && deps.jira) {
-      const proof = await jiraAuthority(tx,actor,record,deps.jira,deps.clock,operation === "review" || operation === "policy");
-      validUntil = Math.min(proof.validUntil,validUntil);
+      const proof = await jiraAuthority(tx,actor,record,deps.jira);
       dependencyPin = proof.dependencyPin;
       if (operation === "result" || operation === "trace") validUntil = Math.min(validUntil,
         await jiraDisclosure(tx,actor,record,deps.jira,deps.clock.now().getTime()));
@@ -62,9 +73,6 @@ function executionAuthority(deps: Dependencies): ExecutionAuthority {
       if (skill.status !== "active" || skill.scope.organisationId !== actor.organisationId ||
           skill.scope.type !== "organisation" && skill.scope.workspaceId !== workspaceId ||
           skill.scope.type === "user" && skill.scope.ownerId !== actor.principalId) return unavailable();
-      const checked = await fenceCurrentPermission(tx,actor,"skill:read",async () => ({
-        scope: { resource: { type: "skill",workspaceId,id: ref.id } },value: null }),deps.clock);
-      validUntil = Math.min(validUntil,checked.pin.validUntil);
     }
     return { revision: pin.revision,role: pin.role,validUntil,...(dependencyPin && { dependencyPin }) };
   } };
@@ -110,7 +118,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     const execution = await store.findById(executionId);
     const claimed = await store.transition(lease,execution.revision,"running",null);
     if (claimed.status !== "updated") return claimed;
-    const graph = new MongoGraphState(store,lease);
+    const graph = new MongoGraphState(store,lease,async () => { await deps.barrier?.("after-checkpoint"); });
     const context = await store.withExecution(executionId,"work",async ({ tx,row }) => {
       const snapshot = row.value.compositionSnapshot;
       const archetype = ArchetypeDefinitionDto.parse(await definition(tx,actor,"archetype",snapshot.archetype));
@@ -126,7 +134,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
       workerJira(store,claimed.execution,lease,context,deps.jira) : null;
     const handler = new LangGraphExecutionHandler({ catalog: context,model: deps.model,tools: governed?.tools ?? noTools,
       ...(governed && { approvals: governed.approvals }),
-      ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: deps.barrier }) });
+      ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: async point => { if (point !== "after-checkpoint") await deps.barrier?.(point); } }) });
     const result = await handler.execute({ execution: claimed.execution,signal,lease,checkpoint: await graph.checkpoint(),
       persistence: graph,persistCheckpoint: input => graph.persistCheckpoint(input),budget: graph,toolLedger: governed?.ledger ?? noLedger,...(governed && { toolEffects: governed.effects }),
       graphAccess: () => scopedAccess(store,lease,signal) });

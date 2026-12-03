@@ -8,9 +8,8 @@ import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { defaultApprovalRule, isJiraCreate, jiraCreate, jiraProjectId, permitsCredential, WorkspaceRoles, canonicalJson, sha256,
   type ApprovalBinding, type ModelJsonObject, type ToolPolicyContext, type WorkspaceRole } from "@agentcontext/domain";
 import type { ExecutionRecord, ExecutionLease, ToolInvocationIntent } from "@agentcontext/domain/execution";
-import type { Clock, CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
+import type { CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
 import type { ExecutionToolLedger, ProviderWriteAdapter } from "@agentcontext/ports/execution";
-import { fenceCurrentPermission } from "./current-iam";
 
 /** Explicit server-owned synthetic connector configuration. The host installs the gateway's fixture services. */
 export interface DurableJiraControls {
@@ -22,8 +21,7 @@ export interface DurableJiraControls {
 type Subject = Pick<ExecutionUnit,"row" | "scope" | "tx" | "now">;
 const deny = (): never => { throw new PersistenceError("not_found"); };
 
-export async function jiraAuthority(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, control: DurableJiraControls,
-  clock: Clock, review: boolean) {
+export async function jiraAuthority(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, control: DurableJiraControls) {
   const { workspaceId,organisationId } = actor, snapshot = record.compositionSnapshot, principal = actor.principalId;
   const connectorId = control.connectorId, projectId = jiraProjectId(control.projectKey);
   const [tool] = snapshot.tools, [binding] = snapshot.connectorBindings;
@@ -41,13 +39,7 @@ export async function jiraAuthority(tx: TransactionContext, actor: Attribution, 
       organisation.connectorPolicy.restrictions?.allowWrites === false || !permitsCredential(organisation.connectorPolicy,"jira","atlassian-integration",false) ||
       !activation.resources.some(r => r.member.provider === "jira" && r.member.kind === "project" && r.member.providerResourceId === projectId &&
         r.member.region === null && r.capabilities.includes(jiraCreate.capability))) return deny();
-  let validUntil = Infinity;
-  for (const [type,id,action] of [["tool",tool.tool.id,"tool:read"],["tool",tool.tool.id,review ? "tool:read" : "tool:execute"],
-    ["connector",connectorId,"connector:read"]] as const) {
-    const { pin } = await fenceCurrentPermission(tx,actor,action,async () => ({ scope: { resource: { type,id,workspaceId } },value: null }),clock);
-    validUntil = Math.min(validUntil,pin.validUntil);
-  }
-  return { validUntil,dependencyPin: fingerprint([mode.revision,mode.dependencyRevision,mode.authorityRevision,
+  return { dependencyPin: fingerprint([mode.revision,mode.dependencyRevision,mode.authorityRevision,
     activation.id,activation.revision,share.id,share.revision,projectId]),role: member.role };
 }
 

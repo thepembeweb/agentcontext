@@ -5,8 +5,10 @@ import { IamState,IamPlatform,PersistenceError,type Attribution,type MongoInfras
 import { captureAction, captureActor, captureHistoryPin, captureScope, type PermissionPin } from "./permission-pin";
 export type { PermissionPin } from "./permission-pin";
 
+export interface ScopedRequirement { action: Permission; scope?: PermissionPin["scope"] }
+
 export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: Attribution, action: Permission,
-  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>, clock: Clock, workspacePermission?: Permission) {
+  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>, clock: Clock, requirements: readonly ScopedRequirement[] = []) {
   const organisationId = actor.organisationId;
   const state = new IamState(tx,organisationId), platform = new IamPlatform(state);
   const now = new Date(clock.now().getTime());
@@ -18,11 +20,13 @@ export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: A
   const scope = captureScope(resolved.scope, actor.workspaceId, action), value = resolved.value;
   const membership = await platform.memberships.findByWorkspaceAndUser(workspace.id,account.user.id);
   const grants = await platform.grants.listByWorkspace(workspace.id);
-  const decision = evaluateScopedPermission({ ...scope,workspace,user: account.user,organisation,now,action,membership,grants });
-  const workspaceDecision = workspacePermission && evaluateScopedPermission({ workspace,user: account.user,organisation,now,
-    action: workspacePermission,membership,grants });
-  const validUntil = Math.min(Date.parse(session.expiresAt),decision.validUntil ?? Infinity,workspaceDecision?.validUntil ?? Infinity);
-  if (!decision.decision.allowed || workspaceDecision && !workspaceDecision.decision.allowed) throw new PersistenceError("not_found");
+  let validUntil = Date.parse(session.expiresAt);
+  for (const requirement of [{ action,scope },...requirements]) {
+    const checked = requirement.scope && captureScope(requirement.scope,workspace.id,requirement.action);
+    const decision = evaluateScopedPermission({ ...checked,workspace,user: account.user,organisation,now,action: requirement.action,membership,grants });
+    if (!decision.decision.allowed) throw new PersistenceError("not_found");
+    validUntil = Math.min(validUntil,decision.validUntil ?? Infinity);
+  }
   const revision = await state.revision();
   await state.fence(revision);
   // workspace_modes is also written by M6.1 connector migrations.

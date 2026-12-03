@@ -1,3 +1,4 @@
+import { governedExecutionConformance } from "./governed-execution-conformance-fixture";
 import { golden, jira, required } from "./agent-evaluation-fixture";
 import { trace, trajectory } from "./trace-test-fixture";
 import { ScriptedModelAdapter } from "@agentcontext/adapters-mock";
@@ -159,6 +160,8 @@ it.each(["observed", "lost", "malformed", "unavailable", "refused"] as const)("c
   } else {
     expect((await f.inspect())?.terminalOutcome).toMatchObject({ status: "succeeded" });
     const artifact = JiraTaskResultDto.parse(await f.state.executionService.getResult(owner, workspace, f.record.id, "jiraTask"));
+    if (mode === "observed") await governedExecutionConformance({ executionId: f.record.id,approvalId: ref.approvalId,invocationId: ref.invocationId,
+      events: trajectory(f.state,f.record),effect: issues[0]!.effect.issue,readResult: () => f.state.executionService.getResult(owner,workspace,f.record.id,"jiraTask") });
     expect(artifact).toEqual({ kind: "jira-task", executionId: f.record.id, issue: issues[0]!.effect.issue, reconciled: mode !== "observed" });
     expect(row).toMatchObject({ status: "succeeded", attempts: [{ evidence: { effect: "completed", externalRef: issues[0]!.effect.issue.issueId } }] });
     await expect(f.state.executionService.getResult(reviewer, workspace, f.record.id, "jiraTask")).rejects.toThrow();

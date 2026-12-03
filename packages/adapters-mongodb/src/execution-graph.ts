@@ -40,8 +40,10 @@ async function validateLinks(u: ExecutionUnit, checkpoint: ExecutionCheckpointIn
   return successes === links.length ? null : "invocation_links_required";
 }
 export class MongoGraphState {
-  constructor(readonly store: MongoExecutionStore, readonly fence: ExecutionFence) {}
-  private work<T>(body: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"work",body,this.fence); }
+  constructor(readonly store: MongoExecutionStore, readonly fence: ExecutionFence, private readonly checkpointCommitted?: () => Promise<void>) {}
+  private work<T>(body: (u: ExecutionUnit) => Promise<T>, afterCommit?: (result: T) => Promise<void>) {
+    return this.store.withExecution(this.fence.executionId,"work",body,this.fence,afterCommit);
+  }
   checkpoint(id?: string) {
     return this.work(async u => {
       if (id === undefined) return head(u,"");
@@ -65,7 +67,7 @@ export class MongoGraphState {
     const parsed = ExecutionCheckpointInputDto.safeParse(structuredClone(input));
     if (!parsed.success) return Promise.resolve("invalid");
     const data = parsed.data;
-    return this.work(async u => {
+    return this.work<CheckpointMutation>(async u => {
       if (data.namespace !== "" || fingerprint(data.graph) !== fingerprint(u.row.value.compositionSnapshot.graph)) return "incompatible";
       const native = NativeGraphEnvelopeDto.safeParse(data.state);
       if (!native.success || native.data.checkpoint.id !== data.id) return "incompatible";
@@ -93,7 +95,7 @@ export class MongoGraphState {
       await u.activity("checkpoint",sequence);
       await u.trace({ kind: "checkpoint",checkpointId: data.id,parentId: data.parentId,namespace: data.namespace,ordinal: sequence,format: 1,fence: fencingToken });
       return "persisted";
-    });
+    },async status => { if (status === "persisted") await this.checkpointCommitted?.(); });
   }
   pending(checkpointId: string) {
     return this.work(async u => (await u.tx.collection("exec_pending").page({ ...u.scope,namespace: "",checkpointId },

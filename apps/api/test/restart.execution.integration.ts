@@ -41,6 +41,7 @@ async function processRun(database: string, a: Attribution, id: string, advanceM
   const child = fork(new URL("./execution-process.ts",import.meta.url),[database,a.organisationId,a.workspaceId,a.principalId,a.sessionId,id,
     String(clock.now().getTime()+advanceMs),barrier ?? ""],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
   const exit = once(child,"exit");
+  let finished = false;
   try {
     const message = await Promise.race([once(child,"message").then(([m]) => m),
       exit.then(([code]) => { throw new Error("Execution worker exited before reporting: "+String(code)); })]);
@@ -49,10 +50,16 @@ async function processRun(database: string, a: Attribution, id: string, advanceM
       await release();
       const completion = once(child,"message").then(([m]) => m);
       child.send({ resume: true });
-      return await Promise.race([completion,exit.then(() => { throw Error("Worker exited without settlement"); })]);
+      const result = await Promise.race([completion,exit.then(() => { throw Error("Worker exited without settlement"); })]);
+      finished = true;
+      return result;
     }
+    finished = !barrier;
     return message;
-  } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit; }
+  } finally {
+    if (!finished && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exit;
+  }
 }
 it.each(["after-checkpoint","after-reservation","after-provider-entry","after-model-response","after-model-commit"])("recovers in another process after %s and counts actual provider entries",async point => {
   const f = await startFixture();

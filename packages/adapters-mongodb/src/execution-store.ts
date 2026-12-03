@@ -65,7 +65,7 @@ export class MongoExecutionStore {
     if (!found) fail("not_found");
     return decode("exec_records",found);
   }
-  async withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence) {
+  async withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>) {
     const prior = this.pending.get(executionId) ?? Promise.resolve();
     const operation = prior.then(() => this.runtime.transaction("execution-"+purpose,async tx => {
       const row = await this.row(tx,executionId);
@@ -88,7 +88,11 @@ export class MongoExecutionStore {
       if (end < now || end >= proof.validUntil) fail("not_found");
       if (fence && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
-    }));
+    })).then(async result => {
+      // Expose the committed cut before another native saver task opens a transaction.
+      await afterCommit?.(result);
+      return result;
+    });
     const settled = operation.then(() => {},() => {});
     this.pending.set(executionId,settled);
     try { return await operation; }
