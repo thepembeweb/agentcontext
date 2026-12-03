@@ -1,2 +1,2 @@
 import { defineConfig } from "vitest/config";
-export default defineConfig({ test: { include: ["test/*.iam.integration.ts"] } });
+export default defineConfig({ test: { include: ["test/*.iam.integration.ts"],fileParallelism: false } });

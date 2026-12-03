@@ -2,7 +2,7 @@ import {
   ConnectorAccessModes, managedSourceResource, OrganisationRoles, PublicationPolicies, ResourcePermissionMap, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type Agent, type AuditEvent, type Connector, type ConnectorInstallation, type ConnectorResource, type ConnectorWorkspaceShare, type DocumentRevision, type IngestionJob, type IngestionOutput, type KnowledgeCollection, type KnowledgeDocument, type KnowledgeSource, type QuickNote, type SourceSnapshot, type Organisation, type ResourceGrant, type User, type Workspace,
   type WorkspaceMembership, type WorkspaceRole, type RefineryRecord, type PublicationPolicy, type Publication, type PublicationReview,
-  type KnowledgeChunk, type EvaluationDataset, type EvaluationRun
+  createChunks, type EvaluationDataset, type EvaluationRun
 } from "@agentcontext/domain";
 import type {
   AccessRevision, AccountRecord, AgentReader, AgentTransactions, MembershipRepository, OrganisationRepository, PlatformTransactions, PlatformWriteResult,
@@ -23,33 +23,6 @@ async function validateRevisionHash(revision: DocumentRevision): Promise<void> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(revision.markdown));
   const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   if (hash !== revision.contentHash) throw new Error("Knowledge revision content hash does not match");
-}
-
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-async function createChunks(document: KnowledgeDocument, revision: DocumentRevision, publication: Publication): Promise<KnowledgeChunk[]> {
-  const blocks = revision.markdown.split(/\n{2,}/u).map((text) => text.trim()).filter(Boolean).slice(0, 1000);
-  if (blocks.length === 0) blocks.push(document.title);
-  const chunks: KnowledgeChunk[] = [];
-  let headingPath: string[] = [];
-  for (let index = 0; index < blocks.length; index++) {
-    const block = blocks[index]!;
-    const heading = block.match(/^#{1,6}\s+(.+)$/mu);
-    if (heading) {
-      headingPath = [heading[1]!.trim()];
-    }
-    const content = block.slice(0, 500000);
-    chunks.push({ id: `chunk-${publication.id}-${index + 1}`, workspaceId: document.workspaceId,
-      collectionId: document.collectionId, documentId: document.id, revisionId: revision.id,
-      publicationId: publication.id, content, headingPath: [...headingPath], ordinal: index,
-      contentHash: await sha256(content), metadata: { title: document.title, publicationId: publication.id },
-      provenance: revision.provenance.map((entry) => ({ ...entry })),
-      embeddingReference: null, indexVersion: "simulated-v1" });
-  }
-  return chunks;
 }
 
 import type { MigrationUndo } from "@agentcontext/ports";

@@ -87,6 +87,7 @@ interface RankedSearch {
 interface EligibleCandidates {
   documents: readonly KnowledgeDocument[];
   publicationKeys: ReadonlySet<string>;
+  activePublications: readonly { documentId: string; id: string }[];
   accessRevision: number;
   signature: string;
 }
@@ -142,7 +143,7 @@ export class RetrievalService {
       if (!document || document.status === "archived" || document.archivedAt !== null) return null;
       const [publications, chunks] = await Promise.all([
         this.deps.publications.listAllPublications(workspaceId),
-        this.deps.chunks.listChunks(workspaceId)
+        this.deps.chunks.listChunks(workspaceId,{ chunkIds: [chunkId],documentIds: [documentId] })
       ]);
       const chunk = chunks.find((item) => item.id === chunkId && item.workspaceId === workspaceId &&
         item.documentId === documentId && item.revisionId === revisionId &&
@@ -200,10 +201,12 @@ export class RetrievalService {
       : await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
-    const publicationKeys = new Set((await this.deps.publications.listAllPublications(workspaceId))
+    const retained = (await this.deps.publications.listAllPublications(workspaceId))
       .filter((item) => item.workspaceId === workspaceId &&
-        (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed")
-      .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
+        (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed");
+    const publicationKeys = new Set(retained.map(item => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
+    const active = new Map(authorized.documents.map(d => [d.id,d.searchableRevisionId]));
+    const activePublications = retained.filter(p => active.get(p.documentId) === p.revisionId);
     const signature = JSON.stringify({
       documents: authorized.documents
         .map((document) => [document.id, document.collectionId, document.status, document.archivedAt,
@@ -211,7 +214,7 @@ export class RetrievalService {
         .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
       publications: [...publicationKeys].sort()
     });
-    return { documents: authorized.documents, publicationKeys, accessRevision: snapshot.accessRevision, signature };
+    return { documents: authorized.documents, publicationKeys, activePublications, accessRevision: snapshot.accessRevision, signature };
   }
 
   async accessibleReferenceIds(actor: RequestActor, workspaceId: string): Promise<ReferenceIds> {
@@ -233,7 +236,7 @@ export class RetrievalService {
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
     const [publications, chunks] = await Promise.all([
       this.deps.publications.listAllPublications(workspaceId),
-      this.deps.chunks.listChunks(workspaceId)
+      this.deps.chunks.listChunks(workspaceId,{ documentIds: authorized.documents.map(d => d.id) })
     ]);
     const finalSnapshot = await this.deps.knowledge.previewAccessibleDocumentSnapshot(actor, workspaceId);
     if (finalSnapshot.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
@@ -275,7 +278,7 @@ export class RetrievalService {
     const documents = new Map(authorized.documents.map((document) => [document.id, document]));
     const [publications, chunks] = await Promise.all([
       this.deps.publications.listAllPublications(workspaceId),
-      this.deps.chunks.listChunks(workspaceId)
+      this.deps.chunks.listChunks(workspaceId,{ chunkIds: results.map(r => r.chunkId) })
     ]);
     const chunksById = new Map(chunks.map((chunk) => [chunk.id, chunk]));
     const indexedPublications = new Set(publications.filter((publication) => publication.workspaceId === workspaceId &&
@@ -313,7 +316,8 @@ export class RetrievalService {
     const publicationKeys = candidates.publicationKeys;
     const terms = tokenize(input.query);
     const queryVector = input.strategy === "lexical" ? null : embedText(input.query);
-    const chunks = await (this.deps.chunks.listSearchCandidates?.(workspaceId) ?? this.deps.chunks.listChunks(workspaceId));
+    const ids = candidates.activePublications.filter(p => published.has(p.documentId)).map(p => p.id);
+    const chunks = await (this.deps.chunks.listSearchCandidates?.(workspaceId,ids) ?? this.deps.chunks.listChunks(workspaceId));
     const ranked: { chunk: KnowledgeChunk; score: number; scores: ChunkScores; rerankScore: number | null }[] = [];
     let eligibleChunkCount = 0;
     for (const chunk of chunks) {

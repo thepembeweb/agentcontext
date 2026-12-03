@@ -8,7 +8,7 @@ import { actor,clock,review,timestamp } from "./fixtures";
 it("upgrades the published 001 registry with populated review, activation, receipt, audit and immutable history",async () => {
   const f = await testDatabase(false);
   try {
-    const foundation = indexes.filter(i => !i.collection.startsWith("iam_"));
+    const foundation = indexes.filter(i => !i.collection.startsWith("iam_") && !i.collection.startsWith("knowledge_"));
     for (const spec of foundation) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const first = { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp };
@@ -25,7 +25,8 @@ it("upgrades the published 001 registry with populated review, activation, recei
     const before = await snapshot();
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
-    expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" })]);
+    expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" }),
+      expect.objectContaining({ version: 3,id: "003-durable-knowledge-workspace" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

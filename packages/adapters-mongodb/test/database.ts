@@ -5,7 +5,9 @@ import { openRepositories } from "../src";
 import { decode, type CollectionName } from "../src/schema";
 import { actor,clock,destination,group,original,tenant,timestamp,workspace } from "./fixtures";
 
-const uri = "mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true";
+const isolated = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
+const uri = `mongodb://127.0.0.1:${isolated ? 27361 : 27161}/?replicaSet=acrs&directConnection=true`;
+export const standaloneUri = `mongodb://127.0.0.1:${isolated ? 27362 : 27162}/?directConnection=true`;
 export function testSettings(database: string) {
   if (process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica" || !/^ac_m61_test_[a-f0-9]{32}$/u.test(database) ||
     (process.env.MONGODB_URI !== undefined && process.env.MONGODB_URI !== uri)) throw new Error("Unsafe integration target");

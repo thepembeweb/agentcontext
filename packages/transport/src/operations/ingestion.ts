@@ -1,11 +1,11 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, IngestionService, RequestActor } from "@agentcontext/application";
+import type { IngestionService, RequestActor } from "@agentcontext/application";
 import type { IngestionJob } from "@agentcontext/domain";
 import type { Handler } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { type ActorAuthentication, actor, invalid, parseBody } from "../validation";
 
-export function ingestionOperations(service: () => Promise<IngestionService>, authentication: () => Promise<AuthenticationService>,
-  run: (workspaceId: string, id: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>) => Promise<IngestionJob>) {
+export function ingestionOperations<T extends ActorAuthentication>(service: () => Promise<IngestionService>, authentication: () => Promise<T>,
+  run: (workspaceId: string, id: string, authenticate: (auth: T) => Promise<RequestActor>) => Promise<IngestionJob>) {
   return {
     listIngestionJobs: async (request) => {
       const user = await actor(request, await authentication(), false);

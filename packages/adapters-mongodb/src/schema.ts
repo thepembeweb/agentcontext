@@ -5,6 +5,7 @@ import { AgentProfileDto, AgentProfileVersionDto } from "@agentcontext/contracts
 import { ConnectorAccessModes, groupLimits, validGroupMembership } from "@agentcontext/domain";
 import { z } from "zod";
 import { fail } from "./errors";
+import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 
 export const id = z.string().min(1).max(200);
 export const revision = z.number().int().positive().safe();
@@ -42,6 +43,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  ...knowledgeSchemas,
   iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
   iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),
   iam_credentials: z.object({ schemaVersion: version, organisationId: id, userId: id, credentialVersion: revision,
@@ -89,7 +91,7 @@ export function decode<K extends CollectionName>(name: K, doc: unknown): Row<K> 
   if (doc.schemaVersion !== 1) fail("unsupported_schema");
   const { _id: _internal, ...record } = doc as Record<string,unknown>;
   const value = parse(schemas[name],record);
-  if (fingerprint(value) !== fingerprint(record)) fail("invalid_record");
+  if (fingerprint(value) !== fingerprint(record) || !validKnowledgeRecord(name,record)) fail("invalid_record");
   return value;
 }
 function canonical(value: unknown): unknown {

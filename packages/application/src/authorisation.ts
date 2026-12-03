@@ -18,7 +18,7 @@ export class AuthorisationStateChangedError extends Error {
 
 export class PolicyAuthorisationService implements AuthorisationService {
   constructor(private readonly deps: {
-    governance?: () => import("./connector-governance").ConnectorGovernance;
+    governance?: () => import("./sources").SourceConnectorAuthority;
     access: AccessRevision;
     accounts: AccountRepository;
     organisations: OrganisationRepository;
@@ -31,10 +31,11 @@ export class PolicyAuthorisationService implements AuthorisationService {
   }) {}
 
   async evaluate(request: AuthorisationRequest): Promise<AuthorisationDecision> {
-    return (await this.decide(request, false)).decision;
+    return (await this.decide(structuredClone(request), false)).decision;
   }
 
   async evaluateWithValidity(request: AuthorisationRequest) {
+    request = structuredClone(request);
     const revision = await this.deps.access.current();
     const result = await this.decide(request, false);
     if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();
@@ -43,6 +44,8 @@ export class PolicyAuthorisationService implements AuthorisationService {
 
   async evaluateResources(request: Omit<AuthorisationRequest, "resource" | "parentResource" | "sourceResource"> & { workspaceId: string },
     resources: readonly ResourceScope[]): Promise<{ revision: number; decisions: readonly AuthorisationDecision[] }> {
+    request = structuredClone(request);
+    resources = structuredClone(resources);
     const revision = await this.deps.access.current();
     if (resources.some(scope => scope.connectorUse)) {
       const decisions = await Promise.all(resources.map(scope => this.evaluate({ ...request, ...scope })));
@@ -120,6 +123,13 @@ export class PolicyAuthorisationService implements AuthorisationService {
         await this.deps.governance?.().prepare(request, workspace.id, request.resource.id);
       const end = ctx ? ctx.validity(request.connectorUse) : null;
       if (end === null) return wrap({ ...policy, allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE" });
+      if (request.connectorResourceId && request.resource) {
+        const rows = await this.deps.sources.listSharedResources(workspace.id, request.resource.id);
+        if (!rows.some(row => row.id === request.connectorResourceId &&
+          row.providerResourceId === request.connectorUse!.providerResourceId)) {
+          return wrap({ ...policy, allowed: false, reasonCode: "CONNECTOR_UNAVAILABLE" });
+        }
+      }
       const deadline = Math.min(end, result.validUntil ?? Infinity);
       return { decision: policy, evaluatedAt, validUntil: Number.isFinite(deadline) ? deadline : null };
     }
@@ -166,6 +176,7 @@ export class PolicyAuthorisationService implements AuthorisationService {
   }
 
   private async requireDecision(request: AuthorisationRequest, scopeOnly: boolean): Promise<AuthorisationWriteProof> {
+    request = structuredClone(request);
     const revision = await this.deps.access.current();
     const { decision, evaluatedAt, validUntil } = await this.decide(request, scopeOnly);
     if (revision !== await this.deps.access.current()) throw new AuthorisationStateChangedError();

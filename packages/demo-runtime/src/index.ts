@@ -498,6 +498,7 @@ async function buildState(
         capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
   }
   const sources = new SourceService({ catalogue: simulatedResources, governance: connectorGovernance, organisations: identity.organisations,
+    ingestion: identity.ingestion, refinery: identity.refinery,
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });

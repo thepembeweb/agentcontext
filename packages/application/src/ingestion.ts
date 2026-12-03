@@ -23,8 +23,8 @@ export class IngestionService {
   async filterVisibleJobsWithValidity(actor: RequestActor, workspaceId: string, jobIds: readonly string[]): Promise<readonly {
     job: IngestionJob; validUntil: number | null;
   }[]> {
-    const selected = new Set(jobIds);
-    const jobs = (await this.deps.reader.listJobs(workspaceId)).filter((job) => selected.has(job.id));
+    const found = await Promise.all([...new Set(jobIds)].map(id => this.deps.reader.findJob(workspaceId,id)));
+    const jobs = found.filter(job => job !== null);
     const results = await this.evaluateJobs(actor, workspaceId, jobs);
     return jobs.flatMap((job, index) => {
       const result = results[index];

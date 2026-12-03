@@ -4,6 +4,7 @@ import { IamState, usable, type ChangeScope } from "./iam-state";
 import { advanceWorkspaceRevision, appendAudit } from "./records";
 import { decode, fingerprint } from "./schema";
 import { fail } from "./errors";
+import { invalidateSelfApprovals } from "./knowledge-policy";
 
 export class IamPlatform implements PlatformTransactions, UserTransactions {
   constructor(readonly state: IamState) {}
@@ -92,7 +93,9 @@ export class IamPlatform implements PlatformTransactions, UserTransactions {
     const w = await this.state.workspace(id);
     if (!w || w.type !== "knowledge") return "not_found";
     if (w.publicationPolicy !== previous) return "conflict";
-    return this.updateWorkspace({ ...w,publicationPolicy: next,updatedAt: event.timestamp },w,event,revision);
+    const result = await this.updateWorkspace({ ...w,publicationPolicy: next,updatedAt: event.timestamp },w,event,revision);
+    if (result === "updated" && next === "require-independent-reviewer") await invalidateSelfApprovals(this.state,event);
+    return result;
   };
   updateConnectorPolicy: PlatformTransactions["updateConnectorPolicy"] = async (id,previous,next,event,revision,change,current) => {
     await this.current(revision);
@@ -111,6 +114,7 @@ export class IamPlatform implements PlatformTransactions, UserTransactions {
     const org = await this.state.organisation();
     if (!org || org.id !== id) return "not_found";
     if (org.publicationPolicy.requireIndependentReview !== previous) return "conflict";
+    if (next) await invalidateSelfApprovals(this.state,event);
     await this.tx.collection("iam_organisations").updateOne({ id },{ $set: { publicationPolicy: { requireIndependentReview: next },updatedAt: event.timestamp } });
     return this.finish([event],{},"updated");
   };

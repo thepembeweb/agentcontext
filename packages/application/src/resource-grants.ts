@@ -170,12 +170,15 @@ export class ResourceGrantService {
       const document = await this.deps.knowledge.findDocument(workspaceId, id);
       const collection = document && await this.deps.knowledge.findCollection(workspaceId, document.collectionId);
       const source = document?.sourceNote && await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
+      const refinery = document?.refinerySource && await this.deps.sources.findSource(workspaceId,document.refinerySource.sourceId);
       if (document && collection && document.organisationId === collection.organisationId &&
-          document.workspaceId === collection.workspaceId && (!document.sourceNote || source?.workspaceId === workspaceId)) {
+          document.workspaceId === collection.workspaceId && (!document.sourceNote || source?.workspaceId === workspaceId) &&
+          (!document.refinerySource || refinery?.workspaceId === workspaceId)) {
         return {
           resource: { id: document.id, workspaceId: document.workspaceId, type },
           parentResource: { id: collection.id, workspaceId: collection.workspaceId, type: "knowledge-collection" },
-          ...(source ? { sourceResource: { id: source.id, workspaceId: source.workspaceId, type: "quick-note" as const } } : {})
+          ...(source ? { sourceResource: { id: source.id, workspaceId: source.workspaceId, type: "quick-note" as const } } :
+            refinery ? { sourceResource: { id: refinery.id, workspaceId: refinery.workspaceId, type: "knowledge-source" as const } } : {})
         };
       }
     } else if (type === "quick-note") {

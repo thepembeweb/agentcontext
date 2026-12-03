@@ -40,8 +40,8 @@ export interface PublicationDirectory {
 
 export interface RetrievalDirectory {
   /** Search candidates may be incomplete while retained citation records remain available. */
-  listSearchCandidates?(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
-  listChunks(workspaceId: string): Promise<readonly KnowledgeChunk[]>;
+  listSearchCandidates?(workspaceId: string, publicationIds?: readonly string[]): Promise<readonly KnowledgeChunk[]>;
+  listChunks(workspaceId: string, filter?: { chunkIds?: readonly string[]; documentIds?: readonly string[] }): Promise<readonly KnowledgeChunk[]>;
 }
 
 export interface EvaluationDirectory {
@@ -74,6 +74,7 @@ export interface PublicationCommit {
 }
 
 export interface PublicationTransactions {
+  readonly resumableIndexing?: boolean;
   commitReview(commit: PublicationCommit, clock: Clock): Promise<PlatformWriteResult>;
   indexPublication(publication: Publication, document: KnowledgeDocument, proof: AuthorisationWriteProof,
     clock: Clock): Promise<PlatformWriteResult>;

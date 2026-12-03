@@ -293,7 +293,7 @@ export class KnowledgeService {
     this.validateDocument(input);
     await this.scope(actor, workspaceId, "knowledge:update");
     const previous = await this.document(workspaceId, documentId);
-    let access = await this.authoriseWrite(actor, workspaceId, "knowledge:update", this.documentScope(previous));
+    let access = await this.documentWriteProof(actor, workspaceId, "knowledge:update", previous);
     if (previous.currentDraftRevisionId !== input.expectedRevisionId) throw new PlatformConflictError("Draft changed; reload before saving");
     const parent = (await this.deps.reader.listRevisions(workspaceId, documentId))
       .find((revision) => revision.id === input.expectedRevisionId);
@@ -307,7 +307,7 @@ export class KnowledgeService {
       markdown: input.markdown, contentHash: await contentHash(input.markdown), changeSummary: input.changeSummary,
       provenance: (restoredProvenance ?? parent.provenance).map((entry) => ({ ...entry })), createdBy: actor.principalId, createdAt: now
     };
-    const refreshed = await this.authoriseWrite(actor, workspaceId, "knowledge:update", this.documentScope(previous));
+    const refreshed = await this.documentWriteProof(actor, workspaceId, "knowledge:update", previous);
     if (access.revision !== refreshed.revision) throw new AuthorisationStateChangedError();
     access = refreshed;
     this.check(await this.deps.transactions.saveDocument(previous, updated, revision,
@@ -329,7 +329,7 @@ export class KnowledgeService {
   async archiveDocument(actor: RequestActor, workspaceId: string, documentId: string, expectedRevisionId: string): Promise<KnowledgeDocument> {
     await this.scope(actor, workspaceId, "knowledge:delete");
     const previous = await this.document(workspaceId, documentId);
-    const access = await this.authoriseWrite(actor, workspaceId, "knowledge:delete", this.documentScope(previous));
+    const access = await this.documentWriteProof(actor, workspaceId, "knowledge:delete", previous);
     if (previous.currentDraftRevisionId !== expectedRevisionId) throw new PlatformConflictError("Draft changed; reload before archiving");
     const now = this.deps.clock.now().toISOString();
     const updated: KnowledgeDocument = { ...previous, status: "archived", archivedAt: now, updatedAt: now };
@@ -385,6 +385,16 @@ export class KnowledgeService {
       ...(item.sourceNote ? { sourceResource: { id: item.sourceNote.id, workspaceId: item.workspaceId, type: "quick-note" as const } } :
         item.refinerySource ? { sourceResource: { id: item.refinerySource.sourceId, workspaceId: item.workspaceId, type: "knowledge-source" as const } } : {})
     };
+  }
+
+  private async documentWriteProof(actor: RequestActor, workspaceId: string, action: Permission, document: KnowledgeDocument) {
+    const scope = this.documentScope(document);
+    const write = await this.authoriseWrite(actor, workspaceId, action, scope);
+    const read = await this.authoriseWrite(actor, workspaceId, "knowledge:read", scope);
+    if (!document.refinerySource) return this.combineProofs(write, read);
+    const provenance = await this.documentProvenanceValidity(actor, workspaceId, document);
+    if (!provenance.accessible) throw new PlatformNotFoundError("Document not found");
+    return this.combineProofs(write, read, { ...read, revision: provenance.accessRevision, validUntil: provenance.validUntil });
   }
 
   private scope(actor: RequestActor, workspaceId: string, action: Permission = "knowledge:read"): Promise<number> {

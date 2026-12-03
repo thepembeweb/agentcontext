@@ -19,6 +19,12 @@ export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records"
 export { MongoConnectorMigrations } from "./connector-migration";
 export { fingerprint } from "./schema";
 export type { TransactionContext } from "./transaction";
+export { KnowledgeRequest } from "./knowledge-state";
+export { MongoKnowledgeDocuments } from "./knowledge-documents";
+export { MongoKnowledgeSources, type ManagedSourceFixture } from "./knowledge-sources";
+export { MongoRefinery } from "./knowledge-refinery";
+export { MongoPublication } from "./knowledge-publication";
+export { MongoKnowledgeEvaluation } from "./knowledge-evaluation";
 
 export async function openRepositories(config: MongoSettings, dependencies: { iam: Authority; clock: Clock; ids: IdGenerator; observe?: (event: Diagnostic) => void }) {
   const runtime = await MongoInfrastructure.open(config,dependencies.observe);
