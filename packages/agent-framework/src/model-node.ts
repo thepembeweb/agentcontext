@@ -86,7 +86,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
     } catch (error) {
       // Accounting evidence already incurred can settle even if protected outcome persistence is denied.
       try { await run.budget.reconcile(modelCallId, result, fingerprint, issueProof); }
-      catch (accountingError) { throw new AggregateError([error,accountingError],"Protected installation and accounting reconciliation failed",{ cause: error }); }
+      catch (accountingError) { throw new AggregateError([error,accountingError],"Protected installation and accounting reconciliation failed",{ cause: accountingError }); }
       throw error;
     }
     await barrier?.("after-model-commit");
