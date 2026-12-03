@@ -14,6 +14,29 @@ export function usageEstimate(receipt: Receipt,tokens: number | null) {
   return tokens === null ? null : estimateMicroUsd(tokens,receipt.microUsdPerMillion);
 }
 
+/** Called only after the indexing command revalidates the current publisher and distribution policy. */
+export async function classifyExpiredRetry(request: KnowledgeRequest,observed: Receipt,originalId: string,generationId: string,profile: string,inputs: string[]) {
+  const retry = structuredClone(observed),hashes = [...inputs];
+  const match = { id: fingerprint([originalId,"operator-retry"]),generationId,originalId,profile,kind: "document-embedding",issueDigest: retry.issueDigest };
+  requireState(match.id === retry.id);
+  try {
+    await request.retrievalTransaction("retrieval-exhausted",async rows => {
+      const receipt = await rows.one("retrieval_operations",{ ...match,state: "issued",revision: retry.revision });
+      const generation = await rows.one("retrieval_generations",{ id: generationId,status: "building" });
+      const now = request.clock.now().getTime();
+      requireState(generation && receipt && now >= Date.parse(receipt.expiresAt) && same(receipt.inputs,hashes));
+      await rows.replace("retrieval_operations",receipt.id,receipt.revision,{ ...receipt,state: "unknown",recoveredBy: request.actor.principalId,
+        recoverySessionId: request.actor.sessionId,recoveredAt: new Date(now).toISOString() });
+      await rows.replace("retrieval_generations",generation.id,generation.revision,{ ...generation,status: "failed",failure: "retry-exhausted" });
+    });
+  } catch (error) {
+    if (!(error instanceof PersistenceError && error.code === "unknown_outcome")) throw error;
+    const recorded = await request.runtime.readRecoveryReceipt(tx => new KnowledgeRows(tx,request.scope).one("retrieval_operations",{
+      ...match,state: "unknown",recoveredBy: request.actor.principalId,recoverySessionId: request.actor.sessionId }));
+    requireState(recorded && same(recorded.inputs,hashes));
+  }
+}
+
 export async function beginRetrievalAttempt(request: KnowledgeRequest,command: Attempt,windowMs: number,original?: Receipt) {
   const op = structuredClone(command), previous = original && structuredClone(original);
   const issuer = request.actor, issued = request.clock.now().getTime();

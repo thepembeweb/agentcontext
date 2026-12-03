@@ -73,6 +73,9 @@ for (const migration of ["embedding","chunking"] as const) {
         documents: docs.map(d=>d.documentId),priorCitations: before.data.map(r=>r.chunkId),outcomes: actual }));
       expect(actual).toEqual(Array(8).fill("3"));
       expect(await pointers()).toEqual(active);
+      const freshness = apiContract.getKnowledgeFreshness.responses[200].parse(await serving("getKnowledgeFreshness",j.p));
+      expect(freshness.data.find(doc => doc.documentId === docs[0]!.documentId)?.retrievalGenerations)
+        .toMatchObject({ servingProfile: { embedding: native.embedding.configuration.version,chunking: chunkingV1.version },pending: 1,failed: 0 });
       await build(candidate,docs[1]!);
       const migrations = runtime.db.collection("retrieval_migrations");
       const plans = await migrations.find({ activatedAt: null }).toArray();

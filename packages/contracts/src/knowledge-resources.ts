@@ -368,7 +368,8 @@ export const KnowledgeFreshnessSourceDto = z.object({
   hasNewerSourceMaterial: z.boolean()
 }).strict();
 export const KnowledgeDocumentFreshnessDto = z.object({
-  retrievalGenerations: z.object({ active: hash.nullable(),pending: accounting,failed: accounting }).strict().optional(),
+  retrievalGenerations: z.object({ active: hash.nullable(),pending: accounting,failed: accounting,
+    servingProfile: z.object({ embedding: id,chunking: id }).strict().nullable().optional() }).strict().optional(),
   documentId: id,
   title,
   status: z.enum(["draft", "in-review", "published", "archived"]),

@@ -76,6 +76,13 @@ for (const outcome of ["killed","late-response","exhausted"] as const) it("recov
     const next = credentials(rotated);
     const pub = await runtime.db.collection("knowledge_publications").findOne({ "value.documentId": j.document.documentId });
     const path = apiContract.retryPublicationIndexing.path.replace(":id",j.p.id).replace(":documentId",j.document.documentId).replace(":publicationId",String(pub!.id));
+    const active = runtime.db.collection("retrieval_active");
+    if (outcome === "late-response") {
+      const serving = await openDurableIam(config,{ ...settings,knowledge: { productionRetrieval: fixtureProviders() } }); hosts.push(serving);
+      await expect.poll(async () => (await serving.app.inject({ method: "POST",url: path,headers: j.headers,payload: {} })).statusCode,
+        { timeout: 15000,interval: 300 }).toBe(200);
+    }
+    const oldPointer = await active.findOne({});
     const first = worker = await processor(config.database,"after-issue");
     const parked = once(first.child,"message").then(([m]) => m as unknown);
     const pending = fetch(first.address+path,{ method: "POST",headers: { ...j.headers,"content-type": "application/json" },body: "{}" }).catch(() => null);
@@ -106,6 +113,13 @@ for (const outcome of ["killed","late-response","exhausted"] as const) it("recov
     expect(await ops.findOne({ id: issued!.id })).toEqual(issued);
     expect(dispatched).toBe(0);
     allow = true;
+    const manager = client(host.app,next);
+    const denial = apiContract.createResourceGrant.responses[201].parse(await manager("createResourceGrant",j.p,{ subjectType: "user",subjectId: account.user.id,
+      resourceType: "knowledge-document",resourceId: j.document.documentId,actions: ["knowledge:publish"],effect: "deny",expiresAt: null },201)).data;
+    expect([403,404]).toContain(await attempt());
+    expect(await ops.findOne({ id: issued!.id })).toEqual(issued);
+    expect(await active.findOne({})).toEqual(oldPointer);
+    await manager("deleteResourceGrant",{ ...j.p,grantId: denial.id },undefined,204);
     // Reject the retry insert itself. The original classification and extra reservation must roll back together.
     await runtime.db.command({ collMod: "retrieval_operations",validator: { originalId: null } });
     try {
@@ -135,8 +149,9 @@ for (const outcome of ["killed","late-response","exhausted"] as const) it("recov
     expect(original?.state).toBe("unknown");
     expect(original?.principalId).toBe(issued!.principalId);
     expect(original?.recoveredBy).toBe(account.user.id);
-    expect(original?.tokens).toBe(outcome === "late-response" ? issued!.inputs.length*8 : null);
     const retry = await ops.findOne({ originalId: issued!.id });
+    expect(original?.tokens).toBe(outcome === "late-response" ? retry!.tokens : null);
+    if (outcome === "late-response") expect(original?.tokens).toBeGreaterThan(0);
     expect(retry).toMatchObject({ principalId: account.user.id,inputs: issued!.inputs,profile: issued!.profile,reservedMicroUsd: issued!.reservedMicroUsd });
     expect(retry?.issueDigest).not.toBe(issued!.issueDigest);
     const projections = runtime.db.collection("retrieval_projections");
@@ -150,8 +165,12 @@ for (const outcome of ["killed","late-response","exhausted"] as const) it("recov
     }
     await expect.poll(attempt,{ timeout: 15000,interval: 300 }).toBe(200);
     expect(await projections.countDocuments({ operationId: retry!.id })).toBe(issued!.inputs.length);
+    if (oldPointer) expect(await runtime.db.collection("retrieval_generations").findOne({ id: oldPointer.generationId })).toMatchObject({ status: "retained" });
     expect(dispatched).toBe(1);
     expect(await ops.countDocuments({ generationId: issued!.generationId })).toBe(3);
-    expect(await runtime.db.collection("retrieval_active").countDocuments({})).toBe(1);
+    expect(await active.countDocuments({})).toBe(1);
+    const evidence = await ops.find({ generationId: issued!.generationId },{ projection: { _id: 0,principalId: 1,recoveredBy: 1,
+      originalId: 1,tokens: 1,state: 1,reservedMicroUsd: 1,estimatedMicroUsd: 1 } }).toArray();
+    console.info("Completed recovery",outcome,JSON.stringify({ receipts: evidence,projections: await projections.countDocuments({ generationId: issued!.generationId }) }));
   } finally { releaseResponse.release(); if (worker?.child.connected) { worker.child.kill(); await worker.exit; } for (const host of hosts) await host.close(); await runtime.db.dropDatabase(); await runtime.close(); }
 },90000);

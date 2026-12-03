@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect,it } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
 import { fingerprint,IamState,KnowledgeRequest,MongoInfrastructure } from "@agentcontext/adapters-mongodb";
@@ -54,6 +57,15 @@ it("recovers the exact retry after lost commit acknowledgement and binds histori
     expect(await read(retryId)).toEqual(receipt);
     expect(await f.db.collection("retrieval_operations").countDocuments(request.scope)).toBe(2);
     expect(await f.db.collection("retrieval_projections").countDocuments(request.scope)).toBe(0);
+    const operator = fileURLToPath(new URL("../../../packages/adapters-mongodb/src/operator.ts",import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath,["--import","tsx",operator,"retrieval-status"],{ env: {
+      ...process.env,MONGODB_URI: settings.uri,MONGODB_DATABASE: f.database,MONGODB_ENVIRONMENT: "test",M67_APPROVED_DATABASE: f.database,
+      M67_ORGANISATION_ID: actor.organisationId,M67_WORKSPACE_ID: actor.workspaceId } });
+    const status = JSON.parse(stdout);
+    expect(status.receipts).toHaveLength(2);
+    expect(status.receipts).toEqual(expect.arrayContaining([expect.objectContaining({ id: retryId,originalId: batch,state: "issued",reservedMicroUsd: 3 }),
+      expect.objectContaining({ id: batch,tokens: 7,state: "unknown",estimatedMicroUsd: 1 })]));
+    expect(stdout).not.toContain(original.issueDigest);
   } finally {
     await f.db.admin().command({ configureFailPoint: "failCommand",mode: "off" });
     await writer.close(); await f.close();

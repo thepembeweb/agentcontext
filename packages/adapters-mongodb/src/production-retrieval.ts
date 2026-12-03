@@ -2,7 +2,7 @@ import { chunkingV1,embeddingProfiles,embeddingV1,estimateMicroUsd,productionChu
   type ChunkingProfile,type DocumentRevision,type KnowledgeChunk,type KnowledgeDocument,type Publication,type RetrievalTier } from "@agentcontext/domain";
 import type { AuthorisationWriteProof,DistributionPurpose,EmbeddingProvider,GenerationMember,RetrievalDistribution } from "@agentcontext/ports";
 import { compatible,eligibleMember,migrationCandidates,moveServingPointer,prepareMigration,servingRow,type CorpusMigration } from "./retrieval-corpus";
-import { beginRetrievalAttempt,usageEstimate } from "./retrieval-attempt";
+import { beginRetrievalAttempt,classifyExpiredRetry,usageEstimate } from "./retrieval-attempt";
 import { AtlasSearch,lexicalIndex,projectionId } from "./atlas-search";
 import { KnowledgeRequest,KnowledgeRows,digestText,requireState,retainGeneration,same } from "./knowledge-state";
 import { MongoPublication } from "./knowledge-publication";
@@ -36,9 +36,11 @@ export class MongoRetrieval extends MongoPublication {
   async freshness(doc: KnowledgeDocument) {
     return this.request.retrievalTransaction("retrieval-freshness",async rows => {
       const generations = await rows.list("retrieval_generations",{ documentId: doc.id });
-      return { active: generations.find(g => g.status === "active" && g.revisionId === doc.searchableRevisionId)?.id ?? null,
-        pending: generations.filter(g => g.revisionId === doc.publishedRevisionId && ["building","waiting"].includes(g.status)).length,
-        failed: generations.filter(g => g.revisionId === doc.publishedRevisionId && g.status === "failed").length };
+      const active = generations.find(g => g.status === "active" && g.revisionId === doc.searchableRevisionId);
+      const candidates = generations.filter(g => g.revisionId === doc.publishedRevisionId && g.previous === (active?.id ?? null));
+      return { active: active?.id ?? null,servingProfile: active ? { embedding: active.embedding,chunking: active.chunking } : null,
+        pending: candidates.filter(g => ["building","waiting"].includes(g.status)).length,
+        failed: candidates.filter(g => g.status === "failed").length };
     });
   }
   private get target() { return { embedding: this.embeddings.configuration.version,chunking: this.chunking.version }; }
@@ -223,21 +225,7 @@ export class MongoRetrieval extends MongoPublication {
           requireState(second.state === "issued" && this.request.clock.now().getTime() >= Date.parse(second.expiresAt));
           await this.authorizeDocument(doc);
           await this.permit("document-embedding",doc.id,revision.id);
-          try { await this.request.retrievalTransaction("retrieval-exhausted",async r => {
-            const retry = await r.one("retrieval_operations",{ id,originalId: firstId,issueDigest: second.issueDigest,revision: second.revision,
-              state: "issued",generationId,profile: this.embeddings.configuration.version,kind: "document-embedding" });
-            const g = await r.one("retrieval_generations",{ id: generationId,status: "building" });
-            requireState(g && retry && same(retry.inputs,batch.map(c => c.contentHash)) && this.request.clock.now().getTime() >= Date.parse(retry.expiresAt));
-            await r.replace("retrieval_operations",id,retry.revision,{ ...retry,state: "unknown",recoveredBy: this.request.actor.principalId,
-              recoverySessionId: this.request.actor.sessionId,recoveredAt: this.request.clock.now().toISOString() });
-            await r.replace("retrieval_generations",g.id,g.revision,{ ...g,status: "failed",failure: "retry-exhausted" });
-          }); } catch (error) {
-            if (!(error instanceof PersistenceError && error.code === "unknown_outcome")) throw error;
-            const recorded = await this.request.runtime.readRecoveryReceipt(tx => new KnowledgeRows(tx,this.request.scope).one("retrieval_operations",{
-              id,originalId: firstId,generationId,issueDigest: second.issueDigest,state: "unknown",recoveredBy: this.request.actor.principalId,
-              recoverySessionId: this.request.actor.sessionId }));
-            requireState(recorded);
-          }
+          await classifyExpiredRetry(this.request,second,firstId,generationId,this.embeddings.configuration.version,batch.map(c => c.contentHash));
           return "conflict" as const;
         }
       }

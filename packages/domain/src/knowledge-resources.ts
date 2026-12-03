@@ -425,7 +425,7 @@ export interface KnowledgeFreshnessSource {
 }
 
 export interface KnowledgeDocumentFreshness {
-  retrievalGenerations?: { active: string | null; pending: number; failed: number } | undefined;
+  retrievalGenerations?: { active: string | null; pending: number; failed: number; servingProfile?: { embedding: string; chunking: string } | null | undefined } | undefined;
   documentId: string;
   title: string;
   status: KnowledgeDocument["status"];
