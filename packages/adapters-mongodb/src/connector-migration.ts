@@ -42,6 +42,8 @@ function reviewGroups(groups: Row<"resource_groups">[], plan: MigrationPlan, des
 
 async function activate(tx: TransactionContext, review: Reviewed, timestamp: string) {
   const tenant = tenantOf(review);
+  if (await tx.collection("knowledge_jobs").count({ ...tenant,"value.status": { $in: ["queued","running"] } },1) ||
+      await tx.collection("knowledge_refineries").count({ ...tenant,"value.session.status": { $nin: ["completed","cancelled"] } },1)) fail("conflict");
   const { plan } = review;
   const connectors = await loadRows(tx,"connector_activations",tenant,review.connectors);
   const shares = await loadRows(tx,"connector_shares",tenant,review.shares);

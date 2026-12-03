@@ -15,10 +15,11 @@ import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
 import { durableAuthority } from "./durable-authority";
 import { currentIam } from "./current-iam";
 import { registerBusinessRoutes } from "./routes";
+import { durableKnowledge, type ControlledKnowledgeOptions } from "./durable-knowledge";
 import { openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
 
 function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: PasswordHasher, dummyPasswordHash: string,
-  throttle: LoginThrottle, failures: AuditEvent[]) {
+  throttle: LoginThrottle, failures: AuditEvent[], knowledgeEnabled = false) {
   const auth = new IamAuthentication(state), platform = new IamPlatform(state);
   const auditRepo = {
     append: async (event: AuditEvent) => {
@@ -53,7 +54,11 @@ function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: Passw
       return !!connector && (connector.mode !== "managed" ||
         !!await state.one("connector_shares",{ workspaceId,connectorId: id,status: "active" }));
     },
-    knowledge: { findCollection: unsupported,findDocument: unsupported,findQuickNote: unsupported } });
+    knowledge: knowledgeEnabled ? {
+      findCollection: async (workspaceId,id) => (await state.one("knowledge_collections",{ workspaceId,id }))?.value ?? null,
+      findDocument: async (workspaceId,id) => (await state.one("knowledge_documents",{ workspaceId,id }))?.value ?? null,
+      findQuickNote: async (workspaceId,id) => (await state.one("knowledge_notes",{ workspaceId,id }))?.value ?? null
+    } : { findCollection: unsupported,findDocument: unsupported,findQuickNote: unsupported } });
   const governance = new GovernanceService({ ...management,audit: auditRepo,auditService: audit,
     current: proof => !state.tx.signal.aborted && clock.now().getTime() < (proof.validUntil ?? Infinity) });
   const getAuth = async () => authentication;
@@ -64,7 +69,7 @@ function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: Passw
 }
 
 type Options = { organisationId: string; origin: string; clock?: Clock; ids?: IdGenerator; hasher?: PasswordHasher;
-  execution?: DurableExecutionDependencies };
+  knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies };
 const domainError = (e: unknown) => e instanceof AuthenticationError || e instanceof AuthorisationDeniedError ||
   e instanceof CsrfError || e instanceof PasswordPolicyError || e instanceof LoginThrottledError || e instanceof RequestError ||
   e instanceof PlatformConflictError || e instanceof PlatformNotFoundError || e instanceof PlatformInvalidInputError;
@@ -78,6 +83,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
   const clock = options.clock ?? { now: () => new Date() }, ids = options.ids ?? { next: (p: string) => p+"-"+randomUUID() };
   const hasher = options.hasher ?? new ScryptPasswordHasher(), dummy = await hasher.hash(randomUUID());
   const runtime = await MongoInfrastructure.open(config), org = options.organisationId;
+  const knowledgeOptions = options.knowledge && { ...options.knowledge,managedSources: structuredClone(options.knowledge.managedSources ?? []) };
   try {
     await verifyFoundation(runtime.db);
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
@@ -116,6 +122,25 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
             startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget,kind: "jiraTask",profileVersion: record.compositionSnapshot.agentProfileVersion,
             failureCode: record.terminalOutcome?.status === "failed" ? record.terminalOutcome.code : null } }) };
         }
+        if (knowledgeOptions) {
+          const params = request.params;
+          const ws = params && typeof params === "object" && "id" in params && typeof params.id === "string" ? params.id : "";
+          const knowledge = durableKnowledge(runtime,org,clock,ids,ws,async (state,token,csrf) => {
+            const s = services(state,clock,ids,hasher,dummy,throttle,failures);
+            const user = csrf === undefined ? await s.authentication.authenticate(token) : await s.authentication.authenticateMutation(token,csrf);
+            if (!s.auth.observedSession) throw new AuthenticationError();
+            return { user,sessionId: s.auth.observedSession.id,deadline: s.auth.deadline };
+          },knowledgeOptions);
+          // Agent resource permission checks still belong to the IAM composition.
+          const evaluation = operation === "evaluatePermission" && apiContract.evaluatePermission.body.safeParse(JSON.parse(request.body ?? "null") as unknown);
+          const handler = evaluation && (!evaluation.success || !["knowledge-collection","knowledge-document","quick-note","knowledge-source"].includes(evaluation.data.resourceType))
+            ? undefined : knowledge.handlers[operation];
+          if (handler) {
+            const response = validateResponse(operation,await knowledge.replay(operation,request,operationKey) ?? await handler(request));
+            await knowledge.disclose();
+            return response;
+          }
+        }
         const outcome = await runtime.transaction("iam-"+operation,async tx => {
           failures.length = 0;
           logicalError = undefined;
@@ -138,7 +163,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
               if (key.startsWith("account:") && consumed.get(key)) await pinRevision();
               return consumed.get(key)!;
             }, clear: key => clearThrottle(state,key)
-          },failures);
+          },failures,!!knowledgeOptions);
           const handlers: Partial<Record<Operation,Handler>> = s.handlers;
           try {
             const handler = handlers[operation];
@@ -208,6 +233,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
           return operationError(operation,request.requestId,logicalError);
         }
         const conflict = error instanceof PersistenceError && ["conflict","write_conflict","duplicate","transient"].includes(error.code);
+        if (knowledgeOptions && error instanceof PersistenceError && error.code === "not_found")
+          return operationError(operation,request.requestId,new PlatformNotFoundError("Resource unavailable"));
         const stale = 409 in apiContract[operation].responses ? new PlatformConflictError("State changed. Retry the request.") : new AuthenticationError();
         return operationError(operation,request.requestId,conflict ? stale : error);
       }

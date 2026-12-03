@@ -1,10 +1,10 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, KnowledgeFreshnessService, RetrievalService } from "@agentcontext/application";
+import type { KnowledgeFreshnessService, RetrievalService } from "@agentcontext/application";
 import type { Handler } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { type ActorAuthentication, actor, invalid, parseBody } from "../validation";
 
 export function retrievalOperations(service: () => Promise<RetrievalService>,
-  freshness: () => Promise<KnowledgeFreshnessService>, authentication: () => Promise<AuthenticationService>) {
+  freshness: () => Promise<KnowledgeFreshnessService>, authentication: () => Promise<ActorAuthentication>) {
   return {
     searchKnowledge: async (request) => {
       const user = await actor(request, await authentication(), false);

@@ -1,11 +1,11 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
+import type { RefineryExecution, RefineryService, RequestActor } from "@agentcontext/application";
 import type { RefineryRecord } from "@agentcontext/domain";
 import type { Handler } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { type ActorAuthentication, actor, invalid, parseBody } from "../validation";
 
-export function refineryOperations(service: () => Promise<RefineryService>, authentication: () => Promise<AuthenticationService>,
-  run: (workspaceId: string, authenticate: (auth: AuthenticationService) => Promise<RequestActor>,
+export function refineryOperations<T extends ActorAuthentication>(service: () => Promise<RefineryService>, authentication: () => Promise<T>,
+  run: (workspaceId: string, authenticate: (auth: T) => Promise<RequestActor>,
     prepare: (service: RefineryService, user: RequestActor) => Promise<RefineryExecution>) => Promise<RefineryRecord>) {
   return {
     listRefinementSessions: async (request) => {

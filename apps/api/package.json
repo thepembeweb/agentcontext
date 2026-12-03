@@ -11,6 +11,7 @@
     "test:queue:integration": "vitest run --config vitest.queue.config.ts",
     "test:iam:mongodb": "vitest run --config vitest.iam.config.ts",
     "test:execution:mongodb": "vitest run --config vitest.execution.config.ts",
+    "test:knowledge:mongodb": "vitest run --config vitest.knowledge.config.ts",
     "auth:bootstrap": "tsx src/auth-bootstrap.ts",
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",

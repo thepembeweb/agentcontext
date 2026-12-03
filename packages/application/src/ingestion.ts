@@ -1,4 +1,4 @@
-import type { IngestionJob, IngestionOutput, SourceSnapshot } from "@agentcontext/domain";
+import { interruptedIngestionError,type IngestionJob,type IngestionOutput,type SourceSnapshot } from "@agentcontext/domain";
 import type { Clock, IngestionDirectory, IngestionTransactions } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
 import type { SourceService } from "./sources";
@@ -23,8 +23,8 @@ export class IngestionService {
   async filterVisibleJobsWithValidity(actor: RequestActor, workspaceId: string, jobIds: readonly string[]): Promise<readonly {
     job: IngestionJob; validUntil: number | null;
   }[]> {
-    const selected = new Set(jobIds);
-    const jobs = (await this.deps.reader.listJobs(workspaceId)).filter((job) => selected.has(job.id));
+    const found = await Promise.all([...new Set(jobIds)].map(id => this.deps.reader.findJob(workspaceId,id)));
+    const jobs = found.filter(job => job !== null);
     const results = await this.evaluateJobs(actor, workspaceId, jobs);
     return jobs.flatMap((job, index) => {
       const result = results[index];
@@ -133,7 +133,7 @@ export class IngestionService {
 
   async failRunning(previous: IngestionJob, actor: RequestActor) {
     const updated: IngestionJob = { ...previous, status: "failed", currentStage: "failed",
-      error: { code: "EXECUTION_INTERRUPTED", message: "Execution stopped; check access and retry." },
+      error: { ...interruptedIngestionError },
       completedAt: this.deps.clock.now().toISOString() };
     const event = this.deps.audit.createEvent({ organisationId: actor.organisationId, workspaceId: previous.workspaceId,
       actorId: null, action: "ingestion:fail", resourceType: "ingestion-job", resourceId: previous.id,
@@ -168,32 +168,40 @@ export class IngestionService {
   }
 }
 
-export async function extractIngestion(job: IngestionJob, snapshots: readonly SourceSnapshot[], checkpoint: () => Promise<boolean>): Promise<IngestionOutput | null> {
+export class ExtractionFailure extends Error {}
+type TimeoutEvidence = { milliseconds: number; snapshotId: string };
+export function extractSnapshot(snapshot: SourceSnapshot,output: IngestionOutput,timeouts: TimeoutEvidence[]) {
+  const content = snapshot.content.replace(/\r\n?/g, "\n").trim();
+  output.sources.push({ snapshotId: snapshot.id, title: snapshot.title, content, sourceLocator: snapshot.sourceLocator,
+    sourceRevision: snapshot.externalRevision, metadata: { ...snapshot.metadata } });
+  const lines = content.split(/\n+/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  for (const line of lines.slice(0, 20)) {
+    const excerpt = line.slice(0, 10000);
+    output.claims.push({ statement: excerpt, snapshotId: snapshot.id, excerpt });
+    const match = /timeout[^.\n]{0,80}?(\d+)\s*(ms|milliseconds?|seconds?|minutes?)/i.exec(excerpt);
+    if (match) {
+      const unit = match[2]!.toLowerCase();
+      const factor = unit.startsWith("minute") ? 60_000 : unit.startsWith("second") ? 1_000 : 1;
+      timeouts.push({ milliseconds: Number(match[1]) * factor, snapshotId: snapshot.id });
+    }
+  }
+  for (const name of ["Checkout", "SQS", "Lambda", "Jira", "Confluence", "GitHub"]) {
+    if (!new RegExp(`\\b${name}\\b`, "i").test(content)) continue;
+    const existing = output.entities.find((entity) => entity.name === name);
+    if (existing) existing.snapshotIds.push(snapshot.id);
+    else output.entities.push({ name, snapshotIds: [snapshot.id] });
+  }
+}
+
+export async function extractIngestion(job: IngestionJob, snapshots: readonly SourceSnapshot[], checkpoint: () => Promise<boolean>,
+  processSnapshot: typeof extractSnapshot = extractSnapshot): Promise<IngestionOutput | null> {
   const output: IngestionOutput = { jobId: job.id, workspaceId: job.workspaceId, sources: [], claims: [],
     entities: [], contradictions: [], gaps: [], questions: [] };
-  const timeouts: { milliseconds: number; snapshotId: string }[] = [];
+  const timeouts: TimeoutEvidence[] = [];
   for (const snapshot of snapshots) {
     if (!await checkpoint()) return null;
-    const content = snapshot.content.replace(/\r\n?/g, "\n").trim();
-    output.sources.push({ snapshotId: snapshot.id, title: snapshot.title, content, sourceLocator: snapshot.sourceLocator,
-      sourceRevision: snapshot.externalRevision, metadata: { ...snapshot.metadata } });
-    const lines = content.split(/\n+/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-    for (const line of lines.slice(0, 20)) {
-      const excerpt = line.slice(0, 10000);
-      output.claims.push({ statement: excerpt, snapshotId: snapshot.id, excerpt });
-      const match = /timeout[^.\n]{0,80}?(\d+)\s*(ms|milliseconds?|seconds?|minutes?)/i.exec(excerpt);
-      if (match) {
-        const unit = match[2]!.toLowerCase();
-        const factor = unit.startsWith("minute") ? 60_000 : unit.startsWith("second") ? 1_000 : 1;
-        timeouts.push({ milliseconds: Number(match[1]) * factor, snapshotId: snapshot.id });
-      }
-    }
-    for (const name of ["Checkout", "SQS", "Lambda", "Jira", "Confluence", "GitHub"]) {
-      if (!new RegExp(`\\b${name}\\b`, "i").test(content)) continue;
-      const existing = output.entities.find((entity) => entity.name === name);
-      if (existing) existing.snapshotIds.push(snapshot.id);
-      else output.entities.push({ name, snapshotIds: [snapshot.id] });
-    }
+    try { processSnapshot(snapshot,output,timeouts); }
+    catch { throw new ExtractionFailure("Snapshot extraction failed"); }
   }
   if (new Set(timeouts.map((item) => item.milliseconds)).size > 1) {
     output.contradictions.push({ description: "Potential conflict: source material contains differing timeout values.",

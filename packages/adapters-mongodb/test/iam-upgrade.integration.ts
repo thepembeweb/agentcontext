@@ -8,7 +8,7 @@ import { actor,clock,review,tenant,timestamp } from "./fixtures";
 it("upgrades the published 001 registry with populated review, activation, receipt, audit and immutable history",async () => {
   const f = await testDatabase(false);
   try {
-    const foundation = indexes.filter(i => !i.collection.startsWith("iam_") && !i.collection.startsWith("exec_"));
+    const foundation = indexes.filter(i => !i.collection.startsWith("iam_") && !i.collection.startsWith("knowledge_") && !i.collection.startsWith("exec_"));
     for (const spec of foundation) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const first = { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp };
@@ -26,17 +26,19 @@ it("upgrades the published 001 registry with populated review, activation, recei
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
     expect((await migrationStatus(f.db))?.applied).toEqual([first,expect.objectContaining({ version: 2,id: "002-durable-iam" }),
-      expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),expect.objectContaining({ version: 4,id: "004-sqs-execution-workers" })]);
+      expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),
+      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
   } finally { await f.close(); }
 });
 
-it("applies the pending execution and queue migrations to published 002 and preserves both checksums",async () => {
+it("adds execution, knowledge and queue migrations to a populated published 002 registry and preserves both checksums",async () => {
   const f = await testDatabase(false);
   try {
-    const previous = indexes.filter(i => !i.collection.startsWith("exec_"));
+    const previous = indexes.filter(i => !i.collection.startsWith("exec_") && !i.collection.startsWith("knowledge_"));
     for (const spec of previous) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const applied = [
@@ -51,8 +53,10 @@ it("applies the pending execution and queue migrations to published 002 and pres
       actions: ["agent:execute"],effect: "allow",expiresAt: null,createdAt: timestamp,createdBy: actor.principalId } });
     const grants = await f.db.collection("iam_grants").find({}).toArray();
     await applyMigrations(f.runtime,clock);
-    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({ version: 3,id: "003-durable-execution-state" }),
-      expect.objectContaining({ version: 4,id: "004-sqs-execution-workers" })]);
+    expect((await migrationStatus(f.db))?.applied).toEqual([...applied,
+      expect.objectContaining({ version: 3,id: "003-durable-execution-state",checksum: "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67" }),
+      expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" })]);
     expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

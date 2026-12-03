@@ -54,7 +54,8 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
         updateAndRead: (filter: Filter<T>, update: UpdateFilter<T>) =>
           run(o => c.findOneAndUpdate(filter,update,{ ...o,returnDocument: "after" })),
         createIndex: (keys: IndexSpecification, options: { name: string; unique: boolean }) =>
-          run(o => c.createIndex(keys,{ ...options,...o }))
+          run(o => c.createIndex(keys,{ ...options,...o })),
+        createIndexes: (specs: { key: Record<string,1>; name: string; unique: boolean }[]) => run(o => c.createIndexes(specs,o))
       };
     }
   };

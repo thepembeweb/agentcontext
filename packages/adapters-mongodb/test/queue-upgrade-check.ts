@@ -11,17 +11,18 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   const before = await history();
   for (const [index,rows] of before.entries()) expect(rows.length,collections[index]).toBeGreaterThan(0);
   const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
-  // Recreate the published 003 catalogue in this disposable database. All prior rows and indexes stay live.
-  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 4 } } });
+  // Recreate the published 004 catalogue in this disposable database. All prior rows and indexes stay live.
+  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 5 } } });
   await db.collection("exec_outbox").drop();
   const previous = (await migrationStatus(db))!.applied;
-  expect(previous.at(-1)?.checksum).toBe("7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67");
+  expect(previous.find(m => m.version === 3)?.checksum).toBe("7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67");
+  expect(previous.at(-1)).toMatchObject({ version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" });
   await expect(verifyFoundation(db)).rejects.toMatchObject({ code: "migration_failed" });
   await applyMigrations(runtime,clock);
   await applyMigrations(runtime,clock);
   await verifyFoundation(db);
-  expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 4,id: "004-sqs-execution-workers",
-    checksum: "57ba443b016c96651ddec7b9a84b6ae0e0146d04c6051f468050a852b7b268f6" })]);
+  expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",
+    checksum: "c10991e446b8efb2771ce477d959b70f1d524afbca2731ba7fd47dcce95ad1d9" })]);
   expect(await db.collection("exec_outbox").countDocuments({})).toBe(0);
   expect(await history()).toEqual(before);
 }

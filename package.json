@@ -15,6 +15,7 @@
     "check:queue:infra": "node scripts/check-queue-infra.mjs",
     "test:iam:mongodb": "pnpm --filter @agentcontext/api test:iam:mongodb",
     "test:execution:mongodb": "pnpm --filter @agentcontext/adapters-mongodb test:execution:mongodb && pnpm --filter @agentcontext/api test:execution:mongodb",
+    "test:knowledge:mongodb": "pnpm --filter @agentcontext/api test:knowledge:mongodb",
     "test:conformance": "pnpm --filter @agentcontext/adapters-mongodb test",
     "test:mongodb": "pnpm --filter @agentcontext/adapters-mongodb test:mongodb",
     "dev": "pnpm dev:mock",

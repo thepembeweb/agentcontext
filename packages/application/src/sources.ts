@@ -7,6 +7,14 @@ import type { AuditInput, AuditService } from "./audit";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 type SourceInput = SourceSelection & { name: string };
+export interface SourceConnectorAuthority {
+  prepare(actor: RequestActor, workspaceId: string, id: string): Promise<{
+    policy: import("@agentcontext/domain").OrganisationConnectorPolicy;
+    credential: Pick<import("@agentcontext/domain").CredentialAuthority,"targets" | "authentication">;
+    current(): boolean;
+    validity(use: import("@agentcontext/domain").ConnectorUse): number | null;
+  } | null>;
+}
 type ConnectorInput = Pick<Connector, "name" | "configuration">;
 type PreviewItem = Omit<SourceSnapshot, "id" | "workspaceId" | "sourceId" | "capturedAt">;
 
@@ -43,8 +51,10 @@ export async function sourceRelatedScopes(knowledge: KnowledgeDirectory, reader:
 export class SourceService {
   constructor(private readonly deps: {
     reader: SourceDirectory; knowledge: KnowledgeReader; workspaces: WorkspaceDirectory; transactions: SourceTransactions; authorisation: AuthorisationService;
+    ingestion: Pick<import("@agentcontext/ports").IngestionDirectory, "findJob" | "findJobSource">;
+    refinery: Pick<import("@agentcontext/ports").RefineryDirectory, "find">;
     catalogue: Record<Connector["provider"], readonly Pick<ConnectorResource, "providerResourceId" | "name" | "kind">[]>;
-    governance: import("./connector-governance").ConnectorGovernance;
+    governance: SourceConnectorAuthority;
     organisations: import("@agentcontext/ports").OrganisationRepository;
     clock: Clock; ids: IdGenerator; audit: AuditService;
   }) {}
@@ -453,7 +463,8 @@ export class SourceService {
         const revisions = await this.deps.knowledge.listRevisions(workspaceId, document.id);
         const revision = revisions.find((item) => item.id === document.currentDraftRevisionId);
         if (!revision) throw new PlatformConflictError("Current document revision is unavailable");
-        proofs.push(...await Promise.all(scopes.map((scope) => this.requireProof(actor, workspaceId, "knowledge:read", scope))));
+        proofs.push(...await Promise.all(scopes.map((scope) => this.requireProof(actor, workspaceId,
+          scope.resource.type === "connector" ? "connector:read" : "knowledge:read", scope))));
         documents.push(document);
         if (document.sourceNote) {
           const note = await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
@@ -521,19 +532,45 @@ export class SourceService {
     return { items, failures, proofs, documents, notes };
   }
 
-  private async documentScopes(workspaceId: string, document: KnowledgeDocument): Promise<ResourceScope[] | null> {
+  private async documentScopes(workspaceId: string, document: KnowledgeDocument, ancestors: readonly string[] = [],
+    budget = { remaining: 1000 }): Promise<ResourceScope[] | null> {
+    if (ancestors.includes(document.id) || ancestors.length >= 32 || --budget.remaining < 0) return null;
     const collection = await this.deps.knowledge.findCollection(workspaceId, document.collectionId);
     if (!collection || collection.organisationId !== document.organisationId) return null;
     const note = document.sourceNote && await this.deps.knowledge.findQuickNote(workspaceId, document.sourceNote.id);
     if (document.sourceNote && !note) return null;
-    return [{
+    const scopes: ResourceScope[] = [{
       resource: { id: document.id, workspaceId, type: "knowledge-document" },
       parentResource: { id: collection.id, workspaceId, type: "knowledge-collection" },
       ...(note ? { sourceResource: { id: note.id, workspaceId, type: "quick-note" as const } } : {})
     }];
+    if (!document.refinerySource) return scopes;
+    const ref = document.refinerySource;
+    const session = await this.deps.refinery.find(workspaceId, ref.sessionId);
+    if (!session || session.session.status !== "completed") return null;
+    const job = await this.deps.ingestion.findJob(workspaceId, session.ingestionJobId);
+    if (!job || job.status !== "completed" || job.sourceId !== ref.sourceId) return null;
+    const current = await this.deps.reader.findSource(workspaceId, ref.sourceId);
+    const origin = await this.deps.ingestion.findJobSource(workspaceId, job.id);
+    if (!current || !origin || current.id !== origin.id || origin.workspaceId !== workspaceId) return null;
+    scopes.push(this.sourceScope(current));
+    for (const source of [current, origin]) {
+      const related = await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, source);
+      if (!related) return null;
+      scopes.push(...related.map(scope => this.purpose(scope, "derived-read")));
+    }
+    const snapshots = await this.deps.reader.listSnapshots(workspaceId, ref.sourceId);
+    for (const id of job.snapshotIds) {
+      const snapshot = snapshots.find(s => s.id === id);
+      const related = snapshot && await this.snapshotScopes(workspaceId, snapshot, "derived-read", [...ancestors, document.id], budget);
+      if (!related) return null;
+      scopes.push(...related);
+    }
+    return scopes;
   }
 
-  private async snapshotScopes(workspaceId: string, snapshot: SourceSnapshot, purpose: "interactive" | "derived-read" = "derived-read"): Promise<ResourceScope[] | null> {
+  private async snapshotScopes(workspaceId: string, snapshot: SourceSnapshot, purpose: "interactive" | "derived-read" = "derived-read",
+    ancestors: readonly string[] = [], budget = { remaining: 1000 }): Promise<ResourceScope[] | null> {
     const { kind, resourceId, collectionId, sourceNoteId, managedResourceId } = snapshot.metadata;
     if (!resourceId) return null;
     if (kind === "connector") {
@@ -550,7 +587,7 @@ export class SourceService {
     if (kind === "document") {
       const document = await this.deps.knowledge.findDocument(workspaceId, resourceId);
       if (!document || document.collectionId !== collectionId || (document.sourceNote?.id ?? undefined) !== sourceNoteId) return null;
-      return this.documentScopes(workspaceId, document);
+      return this.documentScopes(workspaceId, document, ancestors, budget);
     }
     return null;
   }

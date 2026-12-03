@@ -1,4 +1,5 @@
 import type { Db, IndexDescriptionInfo } from "mongodb";
+import { knowledgeIndexes } from "./knowledge-schema";
 import type { TransactionContext } from "./transaction";
 import { z } from "zod";
 import type { Clock } from "@agentcontext/ports";
@@ -52,8 +53,10 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
   checksum: fingerprint({ version: 2, codecVersion: 1, indexes: iamIndexes }) },
 { version: 3, id: "003-durable-execution-state", indexes: executionIndexes,
   checksum: fingerprint({ version: 3, codecVersion: 2, indexes: executionIndexes }) },
-{ version: 4, id: "004-sqs-execution-workers", indexes: outboxIndexes,
-  checksum: fingerprint({ version: 4, codecVersion: 1, indexes: outboxIndexes }) }];
+{ version: 4, id: "004-durable-knowledge-workspace", indexes: knowledgeIndexes,
+  checksum: fingerprint({ version: 4, codecVersion: 2, indexes: knowledgeIndexes }) },
+{ version: 5, id: "005-sqs-execution-workers", indexes: outboxIndexes,
+  checksum: fingerprint({ version: 5, codecVersion: 1, indexes: outboxIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -62,17 +65,17 @@ function compatible(expected: Index, actual: IndexDescriptionInfo) {
     actual.expireAfterSeconds === undefined && !actual.sparse && !actual.hidden;
 }
 async function pendingIndexes(db: Db, required: readonly Index[] = indexes) {
-  const pending: Index[] = [];
-  for (const name of names) {
-    const existing = await db.listCollections({ name },{ nameOnly: true }).hasNext();
-    const actual = existing ? await db.collection(name).listIndexes().toArray() : [];
-    for (const spec of required.filter(i => i.collection === name)) {
+  const existing = new Set((await db.listCollections({},{ nameOnly: true }).toArray()).map(c => c.name));
+  const collections = [...new Set(required.map(i => i.collection))];
+  const groups = await Promise.all(collections.map(async name => {
+    const actual = existing.has(name) ? await db.collection(name).listIndexes().toArray() : [];
+    return required.filter(i => i.collection === name).filter(spec => {
       const found = actual.find(i => i.name === spec.name);
       if (found && !compatible(spec,found)) fail("incompatible_index");
-      if (!found) pending.push(spec);
-    }
-  }
-  return pending;
+      return !found;
+    });
+  }));
+  return groups.flat();
 }
 export const verifyIndexes = (db: Db) => safe(async () => {
   if ((await pendingIndexes(db)).length) fail("incompatible_index");
@@ -87,7 +90,8 @@ export const createIndexes = (db: Db) => safe(async () => {
   await verifyIndexes(db);
 });
 export const validateRecords = (db: Db) => safe(async () => {
-  for (const name of names) {
+  const existing = new Set((await db.listCollections({},{ nameOnly: true }).toArray()).map(c => c.name));
+  for (const name of names.filter(name => existing.has(name))) {
     for await (const row of db.collection(name).find({})) decode(name,row);
   }
 });
@@ -121,13 +125,14 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
     try {
       await registry(db).updateOne({ _id: "registry" },{ $setOnInsert: { schemaVersion: 1, revision: 1, applied: [], outcome: "pending" } },{ upsert: true });
     } catch (e) { if (classify(e).code !== "duplicate") throw e; }
+    let validated = false;
     for (const migration of migrations) {
       const before = await readRegistry(db);
       if (!before) fail("migration_failed");
       if (before.applied.length >= migration.version) continue;
       try {
         const missing = await pendingIndexes(db,migration.indexes);
-        await validateRecords(db);
+        if (!validated) { await validateRecords(db); validated = true; }
         await runtime.transaction("schema-migration",async tx => {
           const current = await readRegistry(tx);
           if (!current) fail("migration_failed");
@@ -136,9 +141,10 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
           const lock = await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision },
             { $inc: { revision: 1 } });
           if (!lock.modifiedCount) fail("conflict");
-          for (const spec of missing) {
-            await tx.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
-              { name: spec.name, unique: spec.unique });
+          for (const collection of new Set(missing.map(i => i.collection))) {
+            await tx.collection(collection).createIndexes(missing.filter(i => i.collection === collection).map(spec => ({
+              key: Object.fromEntries(spec.keys.map(k => [k,1])),name: spec.name,unique: spec.unique
+            })));
           }
           const { id, version, checksum } = migration;
           await tx.collection<z.infer<typeof control>>("schema_control").updateOne({ _id: "registry", revision: current.revision + 1 },

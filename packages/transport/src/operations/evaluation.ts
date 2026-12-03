@@ -1,9 +1,9 @@
 import { apiContract } from "@agentcontext/contracts";
-import type { AuthenticationService, EvaluationService } from "@agentcontext/application";
+import type { EvaluationService } from "@agentcontext/application";
 import type { Handler } from "../index";
-import { actor, invalid, parseBody } from "../validation";
+import { type ActorAuthentication, actor, invalid, parseBody } from "../validation";
 
-export function evaluationOperations(service: () => Promise<EvaluationService>, authentication: () => Promise<AuthenticationService>) {
+export function evaluationOperations(service: () => Promise<EvaluationService>, authentication: () => Promise<ActorAuthentication>) {
   return {
     listEvaluationDatasets: async (request) => {
       const user = await actor(request, await authentication(), false);

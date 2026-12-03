@@ -36,7 +36,8 @@ export async function executionMutationActor(request: TransportRequest, authenti
   return { actor: {principalId:user.id, organisationId:user.organisationId, requestId:request.requestId}, current, sessionId };
 }
 
-export async function actor(request: TransportRequest, authentication: AuthenticationService, mutation: boolean): Promise<RequestActor> {
+export type ActorAuthentication = Pick<AuthenticationService,"authenticate" | "authenticateMutation">;
+export async function actor(request: TransportRequest, authentication: ActorAuthentication, mutation: boolean): Promise<RequestActor> {
   if (mutation) requireOrigin(request);
   const user = mutation
     ? await authentication.authenticateMutation(request.sessionToken ?? "", request.csrfToken ?? "")

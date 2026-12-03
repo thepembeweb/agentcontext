@@ -49,9 +49,9 @@ export class RefineryService {
       return { documents, accessRevision: await this.deps.ingestion.currentAccessRevision(actor, workspaceId), validUntil: null };
     }
 
-    const sessions = new Set(derived.map((document) => document.refinerySource?.sessionId));
-    const records = (await this.deps.reader.list(workspaceId)).filter((record) =>
-      record.session.workspaceId === workspaceId && sessions.has(record.session.id));
+    const sessions = new Set(derived.flatMap(document => document.refinerySource ? [document.refinerySource.sessionId] : []));
+    const found = await Promise.all([...sessions].map(id => this.deps.reader.find(workspaceId,id)));
+    const records = found.filter((record): record is RefineryRecord => record !== null && record.session.workspaceId === workspaceId);
     const visibleJobs = await this.deps.ingestion.filterVisibleJobsWithValidity(actor, workspaceId,
       records.map((record) => record.ingestionJobId));
     const visibleJobsById = new Map(visibleJobs.map((entry) => [entry.job.id, entry]));

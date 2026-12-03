@@ -68,6 +68,7 @@ jobs:
       - run: pnpm test:mongodb
       - run: pnpm test:iam:mongodb
       - run: pnpm test:execution:mongodb
+      - run: pnpm test:knowledge:mongodb
       - run: pnpm check:queue:infra
       - run: docker compose -f compose.queue.yml up -d --wait --wait-timeout 120 queue
       - run: pnpm test:queue:integration

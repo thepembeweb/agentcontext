@@ -146,6 +146,10 @@ export interface SourceSnapshot {
   metadata: Record<string, string>;
 }
 
+export const interruptedIngestionError = Object.freeze({
+  code: "EXECUTION_INTERRUPTED", message: "Execution stopped; check access and retry."
+});
+
 export interface IngestionJob {
   id: string;
   workspaceId: string;

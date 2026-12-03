@@ -6,6 +6,7 @@ import { ConnectorAccessModes, groupLimits, validGroupMembership } from "@agentc
 import { z } from "zod";
 import { fail } from "./errors";
 import { executionSchemas } from "./execution-schema";
+import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 import { outboxSchema } from "./outbox-schema";
 
 export const id = z.string().min(1).max(200);
@@ -45,6 +46,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 
 export const schemas = {
   ...executionSchemas,
+  ...knowledgeSchemas,
   exec_outbox: outboxSchema,
   iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
   iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),
@@ -93,7 +95,7 @@ export function decode<K extends CollectionName>(name: K, doc: unknown): Row<K> 
   if (doc.schemaVersion !== 1) fail("unsupported_schema");
   const { _id: _internal, ...record } = doc as Record<string,unknown>;
   const value = parse(schemas[name],record);
-  if (fingerprint(value) !== fingerprint(record)) fail("invalid_record");
+  if (fingerprint(value) !== fingerprint(record) || !validKnowledgeRecord(name,record)) fail("invalid_record");
   return value;
 }
 function canonical(value: unknown): unknown {

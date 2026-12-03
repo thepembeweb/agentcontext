@@ -1,0 +1,175 @@
+import { AuditService, AuthenticationError, CsrfError, EvaluationService, ExtractionFailure, extractIngestion, type extractSnapshot, IngestionService, KnowledgeFreshnessService, KnowledgeService,
+  PlatformConflictError, PlatformNotFoundError, PolicyAuthorisationService, PublicationService, RefineryService, ResourceGrantService, RetrievalService, SourceService,
+  type RequestActor } from "@agentcontext/application";
+import { connectorValidity, sourceAuthentication, type ConnectorUse, type CredentialAuthority, type User } from "@agentcontext/domain";
+import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
+  MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
+import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, knowledgeOperations, publicationOperations, refineryOperations, retrievalOperations,
+  sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
+
+export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean; processSnapshot?: typeof extractSnapshot };
+type Authenticator = (state: IamState,token: string,csrf?: string) => Promise<{ user: User; sessionId: string; deadline: number }>;
+const missing = (): never => { throw new PlatformNotFoundError("Knowledge resource unavailable"); };
+
+async function admit(runtime: MongoInfrastructure,org: string,ws: string,clock: Clock,authenticate: Authenticator,token: string,csrf?: string) {
+  let rejected: unknown;
+  try {
+    return await runtime.transaction("knowledge-admit",async tx => {
+      const state = new IamState(tx,org), platform = new IamPlatform(state);
+      try {
+        const identity = await authenticate(state,token,csrf);
+        const workspace = await state.workspace(ws), organisation = await state.organisation();
+        const mode = await state.one("workspace_modes",{ workspaceId: ws,status: "active" });
+        if (!mode || !organisation || workspace?.type !== "knowledge" || workspace.status !== "active") missing();
+        const grants = await platform.grants.listByWorkspace(ws);
+        const memberships = await platform.memberships.listByWorkspace(ws);
+        if (!memberships.some(m => m.userId === identity.user.id && m.status === "active")) missing();
+        const now = clock.now().getTime();
+        const actor = { organisationId: org,workspaceId: ws,principalId: identity.user.id,sessionId: identity.sessionId };
+        const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode!.authorityRevision,mode!.dependencyRevision,identity.deadline);
+        // Batched application filters return decisions without individual deadlines. A request-wide
+        // conservative bound also covers the independently authenticated reviewer's expiring grants.
+        for (const grant of grants) if (grant.expiresAt && Date.parse(grant.expiresAt) > now) request.narrow(Date.parse(grant.expiresAt));
+        return { request,grants,memberships,workspace: workspace!,organisation: organisation!,user: identity.user };
+      } catch (error) { rejected = error; throw error; }
+    });
+  } catch (error) { throw rejected ?? error; }
+}
+type Admission = Awaited<ReturnType<typeof admit>>;
+
+function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions) {
+  const { request,workspace,organisation } = a, { clock,actor,runtime } = request;
+  const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? []);
+  const refineryRepo = new MongoRefinery(request), publications = new MongoPublication(request,options.failIndex);
+  const evaluations = new MongoKnowledgeEvaluation(request);
+  const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
+  const accounts: AccountRepository = {
+    findById: async id => {
+      let found = accountsById.get(id);
+      if (!found) {
+        found = runtime.transaction("knowledge-account",tx => new IamState(tx,actor.organisationId).account({ id }));
+        accountsById.set(id,found);
+      }
+      return structuredClone(await found);
+    },
+    create: async () => missing(),findByEmail: async () => missing(),listUsersByOrganisation: async () => missing()
+  };
+  const workspaces = { findById: async (id: string) => id === workspace.id ? workspace : null,
+    listByOrganisation: async (id: string) => id === organisation.id ? [workspace] : [] };
+  const memberships = { listByWorkspace: async (ws: string) => ws === workspace.id ? a.memberships : [],
+    findByWorkspaceAndUser: async (ws: string,id: string) => ws === workspace.id ? a.memberships.find(m => m.userId === id) ?? null : null };
+  const organisations = { findById: async (id: string) => id === organisation.id ? organisation : null };
+  const audit = new AuditService(new MongoAuditEvents(runtime),clock,ids);
+  const governance = {
+    async prepare(who: RequestActor,ws: string,id: string) {
+      const managed = await sourceRepo.managed(ws,id);
+      if (!managed || who.organisationId !== organisation.id) return null;
+      const { fixture,resources } = managed, c = fixture.connector;
+      const credential: CredentialAuthority = { connectorId: id,ownership: c.ownership,ownerId: null,provider: c.provider,
+        authentication: sourceAuthentication(c.provider,false),version: 1,active: true,issuedAt: Date.parse(c.createdAt),
+        expiresAt: fixture.expiresAt,targets: resources.map(r => ({ providerResourceId: r.providerResourceId,capability: "read",region: null })) };
+      return { credential,policy: organisation.connectorPolicy,current: () => clock.now().getTime() < request.deadline,
+        validity: (use: ConnectorUse) => use.purpose === "background" ? null : connectorValidity(credential,organisation.connectorPolicy,ws,who.principalId,use,[],clock.now().getTime()) };
+    }
+  };
+  const authorisation = new PolicyAuthorisationService({ governance: () => governance,clock,accounts,organisations,workspaces,memberships,
+    access: { current: async () => request.iamRevision },grants: { listByWorkspace: async ws => ws === workspace.id ? a.grants : [] },sources: sourceRepo,audit });
+  const deps = { authorisation,clock,ids,audit,workspaces,organisations };
+  const sources = new SourceService({ ...deps,reader: sourceRepo,transactions: sourceRepo,knowledge: documents,governance,
+    ingestion: sourceRepo,refinery: refineryRepo,
+    catalogue: { github: [],jira: [],confluence: [] } });
+  const ingestion = new IngestionService({ reader: sourceRepo,transactions: sourceRepo,sources,clock,audit });
+  const refinery = new RefineryService({ ...deps,knowledge: documents,reader: refineryRepo,transactions: refineryRepo,ingestion,workflow: step => step() });
+  const knowledge = new KnowledgeService({ ...deps,reader: documents,transactions: documents,provenance: refinery });
+  const publication = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
+  const retrieval = new RetrievalService({ chunks: publications,publications,knowledge,refinery });
+  const freshness = new KnowledgeFreshnessService({ knowledge,publications,refinery: refineryRepo,sources,clock });
+  const evaluation = new EvaluationService({ ...deps,reader: evaluations,transactions: evaluations,retrieval });
+  const permissions = new ResourceGrantService({ ...deps,knowledge: documents,sources: sourceRepo,
+    documentProvenance: (who,ws,doc) => knowledge.documentProvenanceValidity(who,ws,doc),
+    agents: { listByWorkspace: async () => [] },grants: { listByWorkspace: async () => a.grants },
+    transactions: { addGrant: async () => missing(),removeGrant: async () => missing() } });
+  return { knowledge,sources,ingestion,sourceRepo,refinery,publication,retrieval,freshness,evaluation,permissions };
+}
+
+export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock: Clock,ids: IdGenerator,ws: string,authenticate: Authenticator,
+  options: ControlledKnowledgeOptions) {
+  let admission: Admission | undefined, services: ReturnType<typeof compose> | undefined;
+  let admittedToken: string | undefined, admittedCsrf: string | undefined;
+  async function open(token: string,csrf?: string) {
+    if (admission && token === admittedToken && csrf === admittedCsrf) return admission.user;
+    admission = await admit(runtime,org,ws,clock,authenticate,token,csrf);
+    admittedToken = token;
+    admittedCsrf = csrf;
+    services = compose(admission,ids,options);
+    return admission.user;
+  }
+  const auth: ActorAuthentication = { authenticate: token => open(token),authenticateMutation: (token,csrf) => open(token,csrf) };
+  const getAuth = async () => auth;
+  const source = sourceOperations(async () => services!.sources,getAuth);
+  const handlers: Partial<Record<Operation,Handler>> = {
+    evaluatePermission: evaluatePermissionOperation(getAuth,async () => services!.permissions),
+    ...knowledgeOperations(async () => services!.knowledge,getAuth),
+    ...publicationOperations(async () => services!.publication,getAuth),
+    ...evaluationOperations(async () => services!.evaluation,getAuth),
+    ...retrievalOperations(async () => services!.retrieval,async () => services!.freshness,getAuth),
+    listSources: source.listSources,getSource: source.getSource,createSource: source.createSource,updateSource: source.updateSource,
+    listSourceSnapshots: source.listSourceSnapshots,previewSource: source.previewSource,syncSource: source.syncSource,listConnectors: source.listConnectors,
+    ...ingestionOperations(async () => services!.ingestion,getAuth,async (workspaceId,id,authenticateActor) => {
+      const actor = await authenticateActor(auth), ingestion = services!.ingestion;
+      let job = await ingestion.get(actor,workspaceId,id);
+      if (job.status === "queued") job = (await ingestion.start(actor,workspaceId,id)).job;
+      if (job.status !== "running") throw new PlatformConflictError("Job is not runnable");
+      const access = await ingestion.access(actor,workspaceId,job,true);
+      const steps = [["normalising",25],["extracting",45],["analysing",70],["ready-for-refinement",90]] as const;
+      for (const [stage,progress] of steps.slice(0,2)) if (job.progress < progress) job = await ingestion.advance(actor,workspaceId,job,stage,progress);
+      if (job.status === "cancelled") return job;
+      await services!.sourceRepo.resumeProcessing(job,actor.requestId,access);
+      const output = await extractIngestion(job,access.snapshots,async () => { await admission!.request.disclose(); return true; },
+        options.processSnapshot).catch(async (error: unknown) => {
+        if (!(error instanceof ExtractionFailure)) throw error;
+        await ingestion.failRunning(job,actor);
+        throw new PlatformConflictError("Processing stopped; reload the ingestion job");
+      });
+      if (!output) throw new PlatformConflictError("Ingestion interrupted");
+      for (const [stage,progress] of steps.slice(2)) if (job.progress < progress) job = await ingestion.advance(actor,workspaceId,job,stage,progress);
+      return ingestion.complete(actor,workspaceId,job,output);
+    }),
+    ...refineryOperations(async () => services!.refinery,getAuth,async (_workspaceId,authenticateActor,prepare) => {
+      const actor = await authenticateActor(auth);
+      const execution = await prepare(services!.refinery,actor);
+      return execution.commit(actor,await execution.execute());
+    })
+  };
+  const recover: Partial<Record<Operation,(actor: RequestActor,id: string) => Promise<unknown>>> = {
+    createCollection: (actor,id) => services!.knowledge.getCollection(actor,ws,id),
+    createQuickNote: (actor,id) => services!.knowledge.getQuickNote(actor,ws,id),
+    createDocument: (actor,id) => services!.knowledge.getDocument(actor,ws,id),
+    promoteQuickNote: (actor,id) => services!.knowledge.getDocument(actor,ws,id),
+    createSource: (actor,id) => services!.sources.getSource(actor,ws,id),
+    createEvaluationDataset: async (actor,id) => (await services!.evaluation.listDatasetVersions(actor,ws,id)).find(d => d.version === 1),
+    runEvaluation: async (actor,id) => (await services!.evaluation.listRuns(actor,ws)).find(r => r.id === id)
+  };
+  async function replay(operation: Operation,input: TransportRequest,key?: string) {
+    const read = recover[operation];
+    if (!key || !read) return null;
+    if (!input.trustedOrigin) throw new CsrfError();
+    const user = await open(input.sessionToken ?? "",input.csrfToken ?? "");
+    let body: unknown;
+    try { body = JSON.parse(input.body ?? ""); } catch { throw new RequestError(400,"BAD_REQUEST","Invalid request"); }
+    const receipt = await admission!.request.bindCommand(key,operation,fingerprint({ operation,params: input.params,body }));
+    if (!receipt) return null;
+    const data = await read({ principalId: user.id,organisationId: user.organisationId,requestId: input.requestId },receipt.resourceId);
+    if (!data) missing();
+    if (fingerprint(data) !== receipt.resultDigest) throw new PlatformConflictError("Committed resource has changed");
+    return { status: 201,body: { data } };
+  }
+  return { handlers,replay, async disclose() {
+    if (!admission) throw new AuthenticationError();
+    try { await admission.request.disclose(); } catch (e) {
+      if (e instanceof PersistenceError && e.code === "not_found") missing();
+      throw e;
+    }
+  } };
+}
