@@ -8,7 +8,7 @@ import type { KnowledgeService } from "./knowledge";
 import type { RetrievalService } from "./retrieval";
 
 function selection(execution: ExecutionRecord, legacy: boolean) {
-  const scopes = execution.compositionSnapshot.knowledgeScopes;
+  const scopes = structuredClone(execution.compositionSnapshot.knowledgeScopes);
   const workspaces = [...new Set(scopes.map(scope => scope.workspaceId))].sort();
   if (!workspaces.length || (legacy ? workspaces.length !== 1 || scopes.some(s => s.type === "workspace") :
       workspaces.length > 4 || scopes.length > 16)) throw new ToolGatewayError("RESOURCE_SCOPE");
@@ -23,7 +23,7 @@ function selection(execution: ExecutionRecord, legacy: boolean) {
 }
 
 export interface PublishedKnowledgeDependencies {
-  knowledge: KnowledgeService; retrieval: RetrievalService; iam: AuthorisationService;
+  knowledge: KnowledgeService; retrieval: Pick<RetrievalService,"search"|"getCitation">; iam: AuthorisationService;
   current(proof: AuthorisationWriteProof, time: number): boolean;
   sourceGuard(citation: KnowledgeCitation): () => boolean;
   retained(citation: KnowledgeCitation, mode: "published" | "searchable" | "historical"): boolean;
@@ -38,7 +38,7 @@ type Operation =
 function projectCitation(citation: KnowledgeCitation, length: 1200 | 2400, title?: string) {
   if (citation.excerpt.length > guardrailLimits.sourceExcerptUnits ||
       !safeContent(title === undefined ? citation : [title, citation], guardrailLimits.sourceCitationBytes)) return null;
-  const projected = { ...citation, excerpt: citation.excerpt.slice(0, length) };
+  const projected = { ...citation, provenance: citation.provenance.map(entry => ({ ...entry })), excerpt: citation.excerpt.slice(0, length) };
   return safeContent(title === undefined ? projected : [title, projected], guardrailLimits.messageBytes) ? projected : null;
 }
 
@@ -55,6 +55,43 @@ export async function readScopedPublication(deps: PublishedKnowledgeDependencies
   return { excerpt: projected.excerpt, current: (time: number) => source() && deps.current(proof, time) && deps.retained(citation, "historical") };
 }
 
+export async function readKnowledgeTool(retrieval: PublishedKnowledgeDependencies["retrieval"],decode: Operation,
+  execution: ExecutionRecord,args: ModelJsonObject,withheld?: () => void): Promise<ModelJsonObject> {
+  const project = (...input: Parameters<typeof projectCitation>) => {
+    const result = projectCitation(...input);
+    if (!result) withheld?.();
+    return result;
+  };
+  const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
+  if (decode.kind === "exact") {
+    const p = decode.pointer(args);
+    if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
+    const citation = await retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
+    if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
+    const excerpt = project(citation, 2400);
+    if (!excerpt) throw new ToolGatewayError("OUTPUT_WITHHELD");
+    return { citation: excerpt };
+  }
+  const parameters = decode.kind === "search" ? decode.parameters(args) :
+    { query: decode.query(args), strategy: "lexical" as const, topK: 3, rerank: true };
+  const lists = await Promise.all(workspaces.map(workspaceId => retrieval.search(actor, workspaceId, {
+    ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
+  })));
+  if (decode.kind === "lexical") return { citations: lists[0]!.flatMap(hit => project(hit.citation, 1200, hit.title) ?? []) };
+  // Interleave workspace-local ranks. Scores retain their original M2 meaning.
+  const hits = [];
+  for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
+    const hit = list[i];
+    if (hit && hits.length < parameters.topK) {
+      const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
+      const citation = project(hit.citation, 1200, title);
+      if (!citation) continue;
+      hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation });
+    }
+  }
+  return { hits };
+}
+
 export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencies,
   registration: Omit<ProtectedKnowledgeTool, "read" | "authorise">, decode: Operation & {
     citations(value: ModelJson): KnowledgeCitation[];
@@ -68,41 +105,7 @@ export function createPublishedKnowledgeTool(deps: PublishedKnowledgeDependencie
         return (await readScopedPublication(deps, e, pointer)).current;
       }
     }),
-    async read(execution, args, withheld) {
-      const project = (...input: Parameters<typeof projectCitation>) => {
-        const result = projectCitation(...input);
-        if (!result) withheld?.();
-        return result;
-      };
-      const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");
-      if (decode.kind === "exact") {
-        const p = decode.pointer(args);
-        if (!permits(p.workspaceId,p.documentId,p.collectionId) || !decode.discovered(execution,p)) throw new ToolGatewayError("RESOURCE_SCOPE");
-        const citation = await deps.retrieval.getCitation(actor,p.workspaceId,p.documentId,p.revisionId,p.chunkId);
-        if (citation.collectionId !== p.collectionId) throw new ToolGatewayError("RESOURCE_SCOPE");
-        const excerpt = project(citation, 2400);
-        if (!excerpt) throw new ToolGatewayError("OUTPUT_WITHHELD");
-        return { citation: excerpt };
-      }
-      const parameters = decode.kind === "search" ? decode.parameters(args) :
-        { query: decode.query(args), strategy: "lexical" as const, topK: 3, rerank: true };
-      const lists = await Promise.all(workspaces.map(workspaceId => deps.retrieval.search(actor, workspaceId, {
-        ...parameters, documentScope: doc => permits(workspaceId,doc.id,doc.collectionId)
-      })));
-      if (decode.kind === "lexical") return { citations: lists[0]!.flatMap(hit => project(hit.citation, 1200, hit.title) ?? []) };
-      // Interleave workspace-local ranks. Scores retain their original M2 meaning.
-      const hits = [];
-      for (let i = 0; i < parameters.topK; i++) for (const list of lists) {
-        const hit = list[i];
-        if (hit && hits.length < parameters.topK) {
-          const { title, rank, lexicalScore, vectorScore, fusionScore, rerankScore } = hit;
-          const citation = project(hit.citation, 1200, title);
-          if (!citation) continue;
-          hits.push({ title, rank, lexicalScore, vectorScore, fusionScore, rerankScore, citation });
-        }
-      }
-      return { hits };
-    },
+    read: (execution,args,withheld) => readKnowledgeTool(deps.retrieval,decode,execution,args,withheld),
     async authorise(execution, value, historical = false) {
       try {
         const { workspaces, permits, actor } = selection(execution, decode.kind === "lexical");

@@ -342,7 +342,12 @@ export interface RetrievalEvidenceAvailability {
   status: "available" | "unavailable";
   supportingChunkCount: number;
 }
+export interface ProductionRanking {
+  profile: string; embedding: string; chunking: string; fusion: string | null; reranker: string | null;
+  corpusDigest: string; elapsedMs: number; reservedMicroUsd: number; estimatedMicroUsd: number | null; requests: number;
+}
 export interface RetrievalDiagnostics {
+  production?: ProductionRanking | undefined;
   authorizedDocumentCount: number;
   eligibleChunkCount: number;
   matchedChunkCount: number;
@@ -386,7 +391,8 @@ export interface EvaluationRun {
   workspaceId: string;
   datasetId: string;
   datasetVersion: number;
-  retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number };
+  retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number;
+    production?: ProductionRanking | undefined; corpus?: { documentId: string; revisionId: string; publicationId: string; generationId: string }[] | undefined };
   status: (typeof EvaluationRunStatuses)[number];
   results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null }[];
   aggregateMetrics: RetrievalMetrics | null;
@@ -413,6 +419,7 @@ export interface KnowledgeFreshnessSource {
 }
 
 export interface KnowledgeDocumentFreshness {
+  retrievalGenerations?: { active: string | null; pending: number; failed: number } | undefined;
   documentId: string;
   title: string;
   status: KnowledgeDocument["status"];

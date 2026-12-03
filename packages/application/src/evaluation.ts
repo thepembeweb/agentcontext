@@ -3,13 +3,14 @@ import type {
   AuthorisationService, Clock, EvaluationDirectory, EvaluationTransactions, IdGenerator, WorkspaceDirectory
 } from "@agentcontext/ports";
 import type { AuditService } from "./audit";
-import type { RetrievalService } from "./retrieval";
+import type { RetrievalService, RetrievalInput, RankedSearch } from "./retrieval";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 type CaseInput = Omit<EvaluationCase, "id">;
 export interface DatasetInput { name: string; description: string; cases: CaseInput[] }
 export interface DatasetUpdateInput extends DatasetInput { expectedVersion: number }
 export interface RunInput {
+  profile?: RetrievalInput["profile"]; rerank?: boolean | undefined;
   datasetId: string; datasetVersion: number; strategy: (typeof RetrievalStrategies)[number]; topK: number;
 }
 
@@ -113,7 +114,9 @@ export class EvaluationService {
       .map((dataset) => [datasetVersionKey(dataset), dataset])).values()];
     const accessible = await this.accessibleDatasetVersions(actor, workspaceId,
       datasets.filter((dataset): dataset is EvaluationDataset => dataset !== null), "historical");
-    return runs.filter((run) => accessible.has(datasetVersionKey({ id: run.datasetId, version: run.datasetVersion })));
+    const refs = runs.some(run => run.retrievalConfiguration.corpus) ? await this.deps.retrieval.historicalReferenceIds(actor,workspaceId) : null;
+    return runs.filter(run => accessible.has(datasetVersionKey({ id: run.datasetId, version: run.datasetVersion })) &&
+      (!run.retrievalConfiguration.corpus || run.retrievalConfiguration.corpus.every(c => refs?.documentIds.has(c.documentId) && refs.revisionIds.has(c.revisionId))));
   }
 
   async createDataset(actor: RequestActor, workspaceId: string, input: DatasetInput): Promise<EvaluationDataset> {
@@ -173,6 +176,7 @@ export class EvaluationService {
   }
 
   async run(actor: RequestActor, workspaceId: string, input: RunInput): Promise<EvaluationRun> {
+    actor = { ...actor }; input = { ...input };
     await this.requireWorkspace(workspaceId);
     const proof = await this.deps.authorisation.requireForWrite({ ...actor, workspaceId, action: "permission:manage" });
     if (!RetrievalStrategies.some((strategy) => strategy === input.strategy) ||
@@ -189,9 +193,20 @@ export class EvaluationService {
     }
     const createdAt = this.deps.clock.now().toISOString();
     const results: EvaluationRun["results"] = [];
+    let production: RankedSearch["production"], corpus: RankedSearch["corpus"];
     for (const testCase of dataset.cases) {
-      const retrieved = await this.deps.retrieval.preview(actor, workspaceId,
-        { query: testCase.query, strategy: input.strategy, topK: input.topK });
+      const ranked = await this.deps.retrieval.previewRanked(actor, workspaceId,
+        { query: testCase.query, strategy: input.strategy, topK: input.topK,profile: input.profile,rerank: input.rerank });
+      const retrieved = ranked.results;
+      if (ranked.production) {
+        const stats = ranked.production;
+        if (production && (production.corpusDigest !== stats.corpusDigest || production.profile !== stats.profile))
+          throw new PlatformConflictError("Evaluation corpus changed");
+        corpus = ranked.corpus;
+        production = production ? { ...stats,requests: production.requests+stats.requests,elapsedMs: production.elapsedMs+stats.elapsedMs,
+          reservedMicroUsd: production.reservedMicroUsd+stats.reservedMicroUsd,estimatedMicroUsd: production.estimatedMicroUsd === null ||
+            stats.estimatedMicroUsd === null ? null : production.estimatedMicroUsd+stats.estimatedMicroUsd } : stats;
+      }
       const failureCategory = testCase.expectedEvidenceAvailability === "available" && retrieved.length === 0
         ? "missing-evidence"
         : testCase.expectedEvidenceAvailability === "unavailable" && retrieved.length > 0
@@ -204,7 +219,7 @@ export class EvaluationService {
     }
     const run: EvaluationRun = {
       id: this.deps.ids.next("evaluation-run"), workspaceId, datasetId: dataset.id, datasetVersion: dataset.version,
-      retrievalConfiguration: { strategy: input.strategy, topK: input.topK }, status: "completed",
+      retrievalConfiguration: { strategy: input.strategy, topK: input.topK,...(production && { production,corpus }) }, status: "completed",
       results, aggregateMetrics: aggregate(results), createdAt, completedAt: this.deps.clock.now().toISOString()
     };
     const audit = this.deps.audit.createEvent({

@@ -1,0 +1,7 @@
+name: agentcontext-m67-search
+services:
+  search:
+    image: mongodb/mongodb-atlas-local:8.0.16
+    hostname: retrieval-search
+    ports:
+      - "127.0.0.1:27767:27017"

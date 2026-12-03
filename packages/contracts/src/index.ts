@@ -366,7 +366,7 @@ const publicationContract = c.router({
   retryPublicationIndexing: {
     method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/publications/:publicationId/retry-indexing",
     pathParams: PublicationParams, body: ResetInput,
-    responses: { 200: PublicationResponse, ...knowledgeErrors }, summary: "Retry deterministic publication indexing"
+    responses: { 200: PublicationResponse, ...knowledgeErrors }, summary: "Resume publication indexing or install the selected retrieval generation"
   }
 });
 

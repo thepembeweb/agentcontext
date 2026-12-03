@@ -5,8 +5,9 @@ import { apiContract } from "@agentcontext/contracts";
 import type { login } from "./iam-conformance";
 import type { client } from "./knowledge-conformance";
 
-export async function inProcess<T>(database: string,headers: Awaited<ReturnType<typeof login>>,work: (call: ReturnType<typeof client>) => Promise<T>) {
-  const child = fork(new URL("./knowledge-process.ts",import.meta.url),[database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
+export async function inProcess<T>(database: string,headers: Awaited<ReturnType<typeof login>>,work: (call: ReturnType<typeof client>) => Promise<T>,
+  fixture: "knowledge-process" | "retrieval-process" = "knowledge-process") {
+  const child = fork(new URL("./"+fixture+".ts",import.meta.url),[database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
   const exit = once(child,"exit");
   try {
     const address = await Promise.race([once(child,"message").then(([url]) => String(url)),exit.then(() => { throw new Error("Child failed to start"); })]);

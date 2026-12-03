@@ -67,5 +67,10 @@ jobs:
       - run: pnpm test:iam:mongodb
       - run: pnpm test:execution:mongodb
       - run: pnpm test:knowledge:mongodb
+      - run: pnpm test:retrieval:conformance
+      - run: docker compose -f compose.retrieval.yml up -d --wait --wait-timeout 180
+      - run: pnpm test:retrieval:mongodb
+      - if: always()
+        run: docker compose -f compose.retrieval.yml down -v
       - if: always()
         run: docker compose -f compose.mongodb.yml down

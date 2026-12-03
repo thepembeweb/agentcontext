@@ -174,8 +174,9 @@ export class PublicationService {
       .find((item) => item.id === publicationId);
     if (!publication) throw new PlatformNotFoundError("Publication not found");
     if (this.deps.transactions.resumableIndexing && publication.status === "published" && publication.indexingStatus === "indexed" &&
-      document.searchableRevisionId === publication.revisionId) return publication;
-    const interrupted = this.deps.transactions.resumableIndexing && ["pending","indexing"].includes(publication.indexingStatus);
+      document.searchableRevisionId === publication.revisionId && !this.deps.transactions.productionIndexing) return publication;
+    const interrupted = this.deps.transactions.resumableIndexing && (["pending","indexing"].includes(publication.indexingStatus) ||
+      (this.deps.transactions.productionIndexing && publication.indexingStatus === "indexed"));
     if ((!interrupted && publication.indexingStatus !== "failed") || publication.status !== "published") {
       throw new PlatformConflictError("Publication is not eligible for indexing retry");
     }

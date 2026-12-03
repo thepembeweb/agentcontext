@@ -10,6 +10,8 @@ import { failureCode, normalise, retryHint, usageOf } from "./response";
 import { InvalidResponseBody, readResponseBody } from "./response-body";
 export { capabilities, modelId, profile, quote } from "./catalog";
 
+export { createEmbeddingProvider } from "./embeddings";
+export { readResponseBody } from "./response-body";
 export type CredentialSource = () => string | undefined;
 export const environmentCredential: CredentialSource = () => process.env.OPENAI_API_KEY;
 

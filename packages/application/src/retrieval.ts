@@ -2,6 +2,8 @@ import type {
   KnowledgeChunk, KnowledgeDocument, KnowledgeCitation, RetrievalResult, RetrievalSearchResponse
 } from "@agentcontext/domain";
 import type { PublicationDirectory, RetrievalDirectory } from "@agentcontext/ports";
+import type { ProductionRanking, RetrievalTier, EvaluationRun } from "@agentcontext/domain";
+import type { ProductionRanker } from "./production-ranking";
 import { AuthorisationStateChangedError } from "./authorisation";
 import type { KnowledgeService } from "./knowledge";
 import type { RefineryService } from "./refinery";
@@ -16,6 +18,7 @@ export interface RetrievalInput {
   documentScope?: (document: KnowledgeDocument) => boolean;
   tags?: string[] | undefined;
   rerank?: boolean | undefined;
+  profile?: RetrievalTier | undefined;
 }
 
 const EMBEDDING_DIMENSIONS = 256;
@@ -76,7 +79,9 @@ interface ReferenceIds {
   chunkIds: ReadonlySet<string>;
 }
 
-interface RankedSearch {
+export interface RankedSearch {
+  production?: ProductionRanking;
+  corpus?: EvaluationRun["retrievalConfiguration"]["corpus"];
   results: RetrievalResult[];
   authorizedDocumentCount: number;
   eligibleChunkCount: number;
@@ -94,6 +99,7 @@ interface EligibleCandidates {
 
 export class RetrievalService {
   constructor(private readonly deps: {
+    production?: ProductionRanker;
     chunks: RetrievalDirectory;
     publications: PublicationDirectory;
     knowledge: KnowledgeService;
@@ -106,6 +112,7 @@ export class RetrievalService {
 
   async searchWithDiagnostics(actor: RequestActor, workspaceId: string,
     input: RetrievalInput): Promise<RetrievalSearchResponse> {
+    input = this.capture(input);
     const ranked = await this.searchCore(actor, workspaceId, input, false);
     return {
       data: ranked.results,
@@ -119,7 +126,8 @@ export class RetrievalService {
         matchedChunkCount: ranked.matchedChunkCount,
         returnedResultCount: ranked.results.length,
         filtersApplied: Boolean(input.collectionIds?.length || input.tags?.length),
-        rerankingApplied: input.rerank === true
+        rerankingApplied: ranked.production ? ranked.production.reranker !== null : input.rerank === true,
+        ...(ranked.production && { production: ranked.production })
       }
     };
   }
@@ -170,15 +178,31 @@ export class RetrievalService {
       provenance: chunk.provenance.map((entry) => ({ ...entry })) };
   }
 
+  previewRanked(actor: RequestActor, workspaceId: string, input: RetrievalInput) {
+    return this.searchCore(actor,workspaceId,input,true);
+  }
+
+  private capture(input: RetrievalInput): RetrievalInput {
+    return { ...input,collectionIds: input.collectionIds && [...input.collectionIds],tags: input.tags && [...input.tags] };
+  }
   private async searchCore(actor: RequestActor, workspaceId: string, input: RetrievalInput,
     preview: boolean): Promise<RankedSearch> {
     // Rank, revalidate and re-snapshot; grant expiry changes the candidate signature without an
     // access-revision bump, so eligibility changes trigger a bounded rerun before failing closed.
+    actor = { ...actor };
+    input = this.capture(input);
+    if (!this.deps.production && input.profile) throw new Error("Production profile requires production retrieval");
+    const started = this.deps.production?.now() ?? 0;
     let candidates: EligibleCandidates | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       const initial = candidates ?? await this.candidates(actor, workspaceId, preview);
       candidates = null;
-      const ranked = await this.rank(workspaceId, initial, input);
+      const current = async () => {
+        const final = await this.candidates(actor,workspaceId,preview);
+        if (final.signature !== initial.signature || final.accessRevision !== initial.accessRevision) throw new AuthorisationStateChangedError();
+      };
+      const ranked = this.deps.production ? await this.deps.production.rank(this.searchable(initial,input),
+        initial.activePublications.map(p => p.id),input,current,started) : await this.rank(workspaceId, initial, input);
       try {
         const validated = await this.revalidate(actor, workspaceId, initial.accessRevision, ranked.results, preview);
         const final = await this.candidates(actor, workspaceId, preview);
@@ -186,9 +210,10 @@ export class RetrievalService {
             validated.length === ranked.results.length) {
           return { ...ranked, results: validated };
         }
+        if (this.deps.production) throw new AuthorisationStateChangedError();
         candidates = final;
       } catch (error) {
-        if (!(error instanceof AuthorisationStateChangedError)) throw error;
+        if (this.deps.production || !(error instanceof AuthorisationStateChangedError)) throw error;
       }
     }
     throw new AuthorisationStateChangedError();
@@ -201,6 +226,8 @@ export class RetrievalService {
       : await this.deps.knowledge.retrievalSnapshot(actor, workspaceId);
     const authorized = await this.deps.refinery.filterDocumentProvenance(actor, workspaceId, snapshot.documents);
     if (authorized.accessRevision !== snapshot.accessRevision) throw new AuthorisationStateChangedError();
+    this.deps.production?.narrow(snapshot.validUntil);
+    this.deps.production?.narrow(authorized.validUntil);
     const retained = (await this.deps.publications.listAllPublications(workspaceId,authorized.documents.map(d => d.id)))
       .filter((item) => item.workspaceId === workspaceId &&
         (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed");
@@ -253,7 +280,9 @@ export class RetrievalService {
     const indexedPublications = new Set(publications.filter((item) => item.workspaceId === workspaceId &&
       (item.status === "published" || item.status === "superseded") && item.indexingStatus === "indexed")
       .map((item) => `${item.documentId}\u0000${item.revisionId}\u0000${item.id}`));
-    const eligibleChunks = chunks.filter((chunk) =>
+    const activeChunks = this.deps.production && !historical ? await this.deps.production.activeChunks(finalAuthorized.documents.filter(d => eligibleDocuments.has(d.id)),
+      publications.filter(p => eligibleDocuments.get(p.documentId) === p.revisionId).map(p => p.id)) : null;
+    const eligibleChunks = chunks.filter((chunk) => (!activeChunks || activeChunks.has(chunk.id)) &&
       (historical ? eligibleDocuments.has(chunk.documentId) : eligibleDocuments.get(chunk.documentId) === chunk.revisionId) &&
       chunk.workspaceId === workspaceId &&
       indexedPublications.has(`${chunk.documentId}\u0000${chunk.revisionId}\u0000${chunk.publicationId}`));
@@ -306,12 +335,15 @@ export class RetrievalService {
     });
   }
 
-  private async rank(workspaceId: string, candidates: EligibleCandidates, input: RetrievalInput): Promise<RankedSearch> {
-    const searchable = candidates.documents.filter((document) => document.status !== "archived" && document.archivedAt === null &&
+  private searchable(candidates: EligibleCandidates,input: RetrievalInput) {
+    return candidates.documents.filter((document) => document.status !== "archived" && document.archivedAt === null &&
       document.searchableRevisionId !== null && (!input.documentScope || input.documentScope(document)) &&
       (!input.collectionIds?.length || input.collectionIds.includes(document.collectionId)) &&
       (!input.tags?.length || input.tags.every((tag) =>
         document.tags.some((documentTag) => documentTag.toLowerCase() === tag.toLowerCase()))));
+  }
+  private async rank(workspaceId: string, candidates: EligibleCandidates, input: RetrievalInput): Promise<RankedSearch> {
+    const searchable = this.searchable(candidates,input);
     const published = new Map(searchable.map((document) => [document.id, document]));
     const publicationKeys = candidates.publicationKeys;
     const terms = tokenize(input.query);
@@ -346,23 +378,23 @@ export class RetrievalService {
       eligibleChunkCount,
       matchedChunkCount: ranked.length,
       results: ordered.slice(0, input.topK).map(({ chunk, scores, rerankScore }, index) =>
-        this.toResult(chunk, scores, rerankScore, index + 1, input.strategy))
+        toRetrievalResult(chunk,input.strategy === "vector" ? null : scores.lexical,input.strategy === "lexical" ? null : scores.vector,
+          input.strategy === "hybrid" ? (scores.lexical+(scores.vector ?? 0))/2 : null,rerankScore,index+1))
     };
   }
 
-  private toResult(chunk: KnowledgeChunk, scores: ChunkScores, rerankScore: number | null, rank: number,
-    strategy?: RetrievalInput["strategy"]): RetrievalResult {
+}
+
+export function toRetrievalResult(chunk: KnowledgeChunk,lexicalScore: number | null,vectorScore: number | null,
+  fusionScore: number | null,rerankScore: number | null,rank: number): RetrievalResult {
     const excerpt = chunk.content.length > 5000 ? `${chunk.content.slice(0, 4997)}...` : chunk.content;
     return {
       chunkId: chunk.id, documentId: chunk.documentId, revisionId: chunk.revisionId,
       title: chunk.metadata.title ?? "Published document", excerpt,
-      lexicalScore: strategy === "vector" ? null : scores.lexical,
-      vectorScore: strategy === "lexical" ? null : scores.vector,
-      fusionScore: strategy === "hybrid" ? (scores.lexical + (scores.vector ?? 0)) / 2 : null,
+      lexicalScore,vectorScore,fusionScore,
       rerankScore, rank,
       citation: { workspaceId: chunk.workspaceId, collectionId: chunk.collectionId,
         documentId: chunk.documentId, revisionId: chunk.revisionId, chunkId: chunk.id,
         headingPath: [...chunk.headingPath], excerpt, provenance: chunk.provenance.map((entry) => ({ ...entry })) }
     };
-  }
 }

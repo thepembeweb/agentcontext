@@ -42,4 +42,5 @@ export * from "./scout-reports";
 export * from "./agent-task";
 export * from "./task-monitoring";
 export * from "./knowledge-chunks";
+export * from "./production-retrieval";
 export * from "./publication-transition";

@@ -85595,6 +85595,14 @@
                   },
                   "rerank": {
                     "type": "boolean"
+                  },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "balanced",
+                      "deep"
+                    ]
                   }
                 },
                 "required": [
@@ -85784,6 +85792,76 @@
                     "diagnostics": {
                       "type": "object",
                       "properties": {
+                        "production": {
+                          "type": "object",
+                          "properties": {
+                            "profile": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "embedding": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "chunking": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "fusion": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "nullable": true
+                            },
+                            "reranker": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "nullable": true
+                            },
+                            "corpusDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "elapsedMs": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "reservedMicroUsd": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "estimatedMicroUsd": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "nullable": true
+                            },
+                            "requests": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "profile",
+                            "embedding",
+                            "chunking",
+                            "fusion",
+                            "reranker",
+                            "corpusDigest",
+                            "elapsedMs",
+                            "reservedMicroUsd",
+                            "estimatedMicroUsd",
+                            "requests"
+                          ],
+                          "additionalProperties": false
+                        },
                         "authorizedDocumentCount": {
                           "type": "integer",
                           "minimum": 0
@@ -86710,6 +86788,32 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "retrievalGenerations": {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "nullable": true
+                              },
+                              "pending": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "failed": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "pending",
+                              "failed"
+                            ],
+                            "additionalProperties": false
+                          },
                           "documentId": {
                             "type": "string",
                             "minLength": 1,
@@ -89601,6 +89705,111 @@
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": 100
+                              },
+                              "production": {
+                                "type": "object",
+                                "properties": {
+                                  "profile": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "embedding": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "chunking": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "fusion": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "reranker": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "corpusDigest": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "elapsedMs": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reservedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "estimatedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "nullable": true
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "profile",
+                                  "embedding",
+                                  "chunking",
+                                  "fusion",
+                                  "reranker",
+                                  "corpusDigest",
+                                  "elapsedMs",
+                                  "reservedMicroUsd",
+                                  "estimatedMicroUsd",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "corpus": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "publicationId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "generationId": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "documentId",
+                                    "revisionId",
+                                    "publicationId",
+                                    "generationId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 128
                               }
                             },
                             "required": [
@@ -90160,6 +90369,17 @@
                       "hybrid"
                     ]
                   },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "balanced",
+                      "deep"
+                    ]
+                  },
+                  "rerank": {
+                    "type": "boolean"
+                  },
                   "topK": {
                     "default": 10,
                     "type": "integer",
@@ -90222,6 +90442,111 @@
                               "type": "integer",
                               "minimum": 1,
                               "maximum": 100
+                            },
+                            "production": {
+                              "type": "object",
+                              "properties": {
+                                "profile": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "embedding": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "chunking": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "fusion": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "nullable": true
+                                },
+                                "reranker": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "nullable": true
+                                },
+                                "corpusDigest": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "elapsedMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "reservedMicroUsd": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "estimatedMicroUsd": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "nullable": true
+                                },
+                                "requests": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "profile",
+                                "embedding",
+                                "chunking",
+                                "fusion",
+                                "reranker",
+                                "corpusDigest",
+                                "elapsedMs",
+                                "reservedMicroUsd",
+                                "estimatedMicroUsd",
+                                "requests"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "corpus": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "documentId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "revisionId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "publicationId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "generationId": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "documentId",
+                                  "revisionId",
+                                  "publicationId",
+                                  "generationId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 128
                             }
                           },
                           "required": [
@@ -94483,7 +94808,7 @@
     },
     "/api/v1/workspaces/{id}/documents/{documentId}/publications/{publicationId}/retry-indexing": {
       "post": {
-        "summary": "Retry deterministic publication indexing",
+        "summary": "Resume publication indexing or install the selected retrieval generation",
         "tags": [],
         "parameters": [
           {
