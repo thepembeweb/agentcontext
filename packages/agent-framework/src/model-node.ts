@@ -32,7 +32,8 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
   const fingerprint = await requestFingerprint(request.data);
   const access = await run.graphAccess();
   const traceModel = safeTraceObserver(access.traceModel, access.traceLost);
-  let result = access.modelOutcome(modelCallId, fingerprint);
+  const persistence = run.persistence ?? access;
+  let result = await persistence.modelOutcome(modelCallId, fingerprint);
   const replay = result !== null;
   if (!result) {
     const available = access.budget();
@@ -61,6 +62,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
         try {
           await barrier?.("before-provider-issue");
           const current = await run.graphAccess();
+          await run.persistence?.markModelIssue(modelCallId, fingerprint);
           return () => {
             try { return current.timeAllowance().remainingMs; } catch (error) { dispatchError = error; throw error; }
           };
@@ -78,7 +80,7 @@ export async function runModelNode(run: GraphRun, model: ModelGateway, state: Ru
       const persisted = ModelResultDto.parse(serialised);
       const blocked = modelOutputBlock(persisted.outcome, trustedSystemMessages);
       if (blocked) persisted.outcome = { kind: "failure", code: blocked };
-      (await run.graphAccess()).completeModel(modelCallId, fingerprint, persisted);
+      await (run.persistence ?? await run.graphAccess()).completeModel(modelCallId, fingerprint, persisted);
       result = persisted;
     } catch (error) {
       // Accounting evidence already incurred can settle even if protected outcome persistence is denied.

@@ -19,6 +19,10 @@ export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records"
 export { MongoConnectorMigrations } from "./connector-migration";
 export { fingerprint } from "./schema";
 export type { TransactionContext } from "./transaction";
+export { MongoExecutionStore, type ExecutionAuthority } from "./execution-store";
+export { MongoGraphState } from "./execution-graph";
+export { MongoExecutionTools } from "./execution-tools";
+export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies } from "./execution-governance";
 
 export async function openRepositories(config: MongoSettings, dependencies: { iam: Authority; clock: Clock; ids: IdGenerator; observe?: (event: Diagnostic) => void }) {
   const runtime = await MongoInfrastructure.open(config,dependencies.observe);

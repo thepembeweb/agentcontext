@@ -138,6 +138,7 @@ export type ExecutionHandlerResult =
 export interface ExecutionHandler {
   execute(input: {
     readonly execution: ExecutionRecord;
+    readonly persistence?: import("./graph-runtime").DurableGraphPersistence;
     readonly signal: AbortSignal;
     readonly budget: ExecutionModelBudget;
     readonly lease: ExecutionLease;

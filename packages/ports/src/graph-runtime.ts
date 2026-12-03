@@ -11,6 +11,17 @@ export interface GraphPendingWrite {
   readonly value: ModelJson;
 }
 
+/** Awaited persistence operations used by the native saver and the model issue boundary. */
+export interface DurableGraphPersistence {
+  checkpoint(id?: string): Promise<ExecutionCheckpoint | null>;
+  checkpoints(): Promise<readonly ExecutionCheckpoint[]>;
+  pending(checkpointId: string): Promise<readonly GraphPendingWrite[]>;
+  putPending(checkpointId: string, writes: readonly GraphPendingWrite[]): Promise<void>;
+  markModelIssue(callId: string, requestHash: string): Promise<void>;
+  modelOutcome(callId: string, requestHash: string): Promise<ModelResult | null>;
+  completeModel(callId: string, requestHash: string, value: ModelResult): Promise<void>;
+}
+
 /** Worker-owned root namespace. Every method checks scope and authority synchronously at use. */
 export interface ExecutionGraphAccess {
   checkpointRestored?(id: string): void;
