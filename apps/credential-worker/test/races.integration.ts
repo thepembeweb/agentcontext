@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
 import { awsLambdaId } from "@agentcontext/domain";
@@ -37,7 +40,7 @@ it("durable candidates expire exclusively and a verifier cannot issue new work a
   } finally { writer.close(); reader.close(); inspector.close(); cleanup.close(); await f.close(); }
 },30000);
 
-it("durable unknown MongoDB installation acknowledgement recovers once through a fresh client",async () => {
+it("durable unknown MongoDB installation acknowledgement recovers through an independent process without rewriting the version",async () => {
   const f = await openFixture(), { actor,binding } = f;
   const config = { ...testSettings(f.database),appName: "m611a-uncertain-install",retries: 0 };
   const origin = await MongoInfrastructure.open(config), writer = secretAdministration(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
@@ -50,6 +53,9 @@ it("durable unknown MongoDB installation acknowledgement recovers once through a
         appName: config.appName,writeConcernError: { code: 64,errmsg: "synthetic lost acknowledgement" },errorLabels: ["UnknownTransactionCommitResult"] } });
       return result;
     } })).rejects.toMatchObject({ code: "unknown_outcome" });
+    // The original client received no definitive acknowledgement. Start recovery with no inherited client or process state.
+    await promisify(execFile)(process.execPath,["--import","tsx",fileURLToPath(new URL("./managed-child.ts",import.meta.url)),
+      f.database,actor.workspaceId,"recover",command.operationId,"0"],{ windowsHide: true });
     const fresh = await MongoInfrastructure.open(testSettings(f.database));
     try {
       const recovered = lifecycle(fresh);
