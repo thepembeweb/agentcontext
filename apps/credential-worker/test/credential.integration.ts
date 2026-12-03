@@ -2,14 +2,17 @@ import { fork } from "node:child_process";
 import { once } from "node:events";
 import { expect,it } from "vitest";
 import { validateRecords,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
-import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
+import { secretAdministration,secretInspection,secretResolution,secretRetirement,type SecretDiagnostic } from "@agentcontext/adapters-secrets-manager";
 import { SecretFailure, versionReference } from "@agentcontext/credential-management";
 import { aws,clock,openFixture,target,value } from "./fixture";
 
 const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,targets: [target] }) };
 it("durable lifecycle preserves continuity, journals uncertain writes, fences competing rotation and excludes material",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
-  const writer = secretAdministration(aws), inspector = secretInspection(aws), reader = secretResolution(aws), retirement = secretRetirement(aws);
+  const diagnostics: SecretDiagnostic[] = [];
+  const observe = (event: SecretDiagnostic) => { diagnostics.push(event); };
+  const writer = secretAdministration(aws,observe), inspector = secretInspection(aws,observe),
+    reader = secretResolution(aws,observe), retirement = secretRetirement(aws,observe);
   const initial = value(), replacement = value();
   const command = (operationId: string,expectedRevision: number) => ({ operationId,expectedRevision,expiresAt: null,connectorId: binding.connectorId });
   const active = (credentialVersion: number) => service.active(actor,binding,{ ...target,credentialVersion,purpose: "interactive" });
@@ -28,11 +31,11 @@ it("durable lifecycle preserves continuity, journals uncertain writes, fences co
     expect(await service.submit(actor,binding,command("create",0),initial,counted,inspector)).toBe("stored");
     expect(writes).toBe(1);
     await expect(service.activate(actor,binding,"create")).rejects.toThrow();
-    await service.verify(actor,binding,"create",verifier); await service.activate(actor,binding,"create");
+    await service.verify(actor,binding,"create",reader,verifier); await service.activate(actor,binding,"create");
     expect((await active(1)).reference).toEqual(versionReference(binding,"create"));
     await service.submit(actor,binding,command("rotate",1),replacement,counted,inspector);
     await service.submit(actor,binding,command("stale",1),value(),counted,inspector);
-    await service.verify(actor,binding,"rotate",verifier); await service.verify(actor,binding,"stale",verifier);
+    await service.verify(actor,binding,"rotate",reader,verifier); await service.verify(actor,binding,"stale",reader,verifier);
     expect(JSON.stringify(await reader.readExact((await active(1)).reference,binding.authentication)) === JSON.stringify(initial)).toBe(true);
     await service.activate(actor,binding,"rotate");
     await expect(service.activate(actor,binding,"stale")).rejects.toThrow();
@@ -57,7 +60,13 @@ it("durable lifecycle preserves continuity, journals uncertain writes, fences co
       operations: await f.db.collection("connector_credential_operations").countDocuments(),audit: await f.db.collection("audit_events").countDocuments(),
       writes,forbidden };
     expect(counts).toEqual({ credentials: 1,versions: 3,activePointers: 0,operations: 3,audit: 15,writes: 3,forbidden: 0 });
-    console.log("Credential evidence",JSON.stringify(counts));
+    expect(JSON.stringify(diagnostics).includes("synthetic-canary-")).toBe(false);
+    const providerCalls: Record<string,number> = {};
+    for (const event of diagnostics) providerCalls[event.operation] = (providerCalls[event.operation] ?? 0)+1;
+    expect(providerCalls.CreateSecret).toBe(1);
+    expect(providerCalls.PutSecretValue).toBe(2);
+    expect(providerCalls.DeleteSecret).toBe(1);
+    console.log("Credential evidence",JSON.stringify({ ...counts,providerCalls }));
   } finally { writer.close(); inspector.close(); reader.close(); retirement.close(); await f.close(); }
 },30000);
 it("durable independent-process recovery preserves original attribution after session revocation",async () => {

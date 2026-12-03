@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { expect,it } from "vitest";
-import { secretAdministration,secretInspection,secretRetirement } from "@agentcontext/adapters-secrets-manager";
+import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { ActionBoundary, type CredentialBinding } from "@agentcontext/credential-management";
 import { aws,clock,openFixture,target,value } from "./fixture";
 
 it("durable independent personal credentials require exact delegation and an eligible owner at final issue",async () => {
   const f = await openFixture(), { actor,second,service } = f;
   const writer = secretAdministration(aws), inspector = secretInspection(aws),retirement = secretRetirement(aws);
+  const reader = secretResolution(aws);
   const binding: CredentialBinding = { ...f.binding,workspaceId: actor.workspaceId,ownerId: actor.principalId,authentication: "github-fine-grained-token" };
   const expiresAt = clock.now().getTime()+3600000;
   const cmd = { operationId: "personal",expectedRevision: 0,connectorId: binding.connectorId,expiresAt };
@@ -20,7 +21,7 @@ it("durable independent personal credentials require exact delegation and an eli
     await f.db.collection("iam_organisations").updateOne({ id: actor.organisationId },{ $set: { "connectorPolicy.allowIndependentConnectors": true } });
     await expect(service.submit(second,binding,cmd,token,writer,inspector)).rejects.toThrow();
     await service.submit(actor,binding,cmd,token,writer,inspector);
-    await service.verify(actor,binding,"personal",{ verify: async challenge => ({ challenge,targets: [target] }) });
+    await service.verify(actor,binding,"personal",reader,{ verify: async challenge => ({ challenge,targets: [target] }) });
     await service.activate(actor,binding,"personal");
     await expect(service.active(second,binding,use)).rejects.toThrow();
     const grant = await service.delegate(actor,binding,{ expectedRevision: 2,expectedCredentialVersion: 1,principalId: second.principalId,
@@ -43,7 +44,7 @@ it("durable independent personal credentials require exact delegation and an eli
       fence: { executionId: "execution",workerId: "worker",leaseId: "lease",simulationGeneration: 1,fencingToken: 1 } } })).rejects.toThrow();
     expect(dispatched).toBe(false);
     await service.cleanup(actor,binding,2,retirement);
-  } finally { writer.close(); inspector.close(); retirement.close(); await f.close(); }
+  } finally { reader.close(); writer.close(); inspector.close(); retirement.close(); await f.close(); }
 },30000);
 
 it("durable recovery classifies orphaned material after rollback and a revocation races pending storage",async () => {

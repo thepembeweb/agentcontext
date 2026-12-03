@@ -28,7 +28,11 @@ async function safe<T>(write: boolean, work: () => Promise<T>): Promise<T> {
     throw new SecretFailure(write && (!code || code === "timeout") ? "unknown-outcome" : code ?? "unavailable");
   }
 }
-function scoped(configured: Settings) {
+const operations = ["CreateSecret","PutSecretValue","GetSecretValue","DescribeSecret","ListSecretVersionIds",
+  "UpdateSecretVersionStage","DeleteSecret"] as const;
+export type SecretDiagnostic = { operation: typeof operations[number]; outcome: "success" | "failure" };
+type Observer = (event: SecretDiagnostic) => void;
+function scoped(configured: Settings, observe?: Observer) {
   const result = config.safeParse(configured);
   if (!result.success) throw new SecretFailure("invalid-configuration");
   const c = result.data;
@@ -41,6 +45,19 @@ function scoped(configured: Settings) {
   const client = new SecretsManagerClient({ region: c.region, maxAttempts: 1,
     endpoint: c.mode === "live" ? "https://secretsmanager."+c.region+".amazonaws.com" : "http://127.0.0.1:51161",
     ...(c.mode === "local-test" && { credentials: { accessKeyId: "testing",secretAccessKey: "testing" } }) });
+  if (observe) client.middlewareStack.add((next,context) => async args => {
+    const operation = operations.find(op => op+"Command" === context.commandName);
+    let outcome: SecretDiagnostic["outcome"] = "failure";
+    try {
+      const response = await next(args);
+      outcome = "success";
+      return response;
+    } finally {
+      if (operation) {
+        try { observe({ operation,outcome }); } catch { /* Diagnostics cannot change a provider result. */ }
+      }
+    }
+  },{ step: "initialize",name: "safeOperationCount" });
   function target(input: SecretReference) {
     const parsed = reference.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
@@ -62,8 +79,8 @@ function scoped(configured: Settings) {
   }
   return { c, client, target, options, close: () => client.destroy() };
 }
-export function secretAdministration(settings: Settings): SecretWriter & { close(): void } {
-  const { c,client,target,options,close } = scoped(settings);
+export function secretAdministration(settings: Settings, observe?: Observer): SecretWriter & { close(): void } {
+  const { c,client,target,options,close } = scoped(settings,observe);
   return { close, async store(input,value,initial,signal) {
     const { ref,name,verify,stage } = target(input);
     const fields = { ClientRequestToken: ref.versionId, SecretString: JSON.stringify(validateMaterial(value)) };
@@ -77,8 +94,8 @@ export function secretAdministration(settings: Settings): SecretWriter & { close
     });
   } };
 }
-export function secretResolution(settings: Settings): SecretReader & { close(): void } {
-  const { client,target,options,close } = scoped(settings);
+export function secretResolution(settings: Settings, observe?: Observer): SecretReader & { close(): void } {
+  const { client,target,options,close } = scoped(settings,observe);
   return { close, async readExact(input,authentication,signal) {
     const { ref,name,verify } = target(input);
     return safe(false,async () => {
@@ -94,8 +111,8 @@ export function secretResolution(settings: Settings): SecretReader & { close(): 
     });
   } };
 }
-export function secretInspection(settings: Settings): SecretInspector & { close(): void } {
-  const { c,client,target,options,close } = scoped(settings);
+export function secretInspection(settings: Settings, observe?: Observer): SecretInspector & { close(): void } {
+  const { c,client,target,options,close } = scoped(settings,observe);
   return { close, async inspect(input) {
     const { ref,name,verify } = target(input);
     try {
@@ -124,19 +141,21 @@ export function secretInspection(settings: Settings): SecretInspector & { close(
   } };
 }
 /** Only the cleanup workload receives this capability. AWS deletion applies to every version of an object. */
-export function secretRetirement(settings: Settings): SecretRetirement & { close(): void } {
-  const { client,target,options,close } = scoped(settings);
+export function secretRetirement(settings: Settings, observe?: Observer): SecretRetirement & { close(): void } {
+  const { client,target,options,close } = scoped(settings,observe);
   return { close, async retire(input) {
     const { ref,name,verify,stage } = target(input);
     await safe(true,async () => verify(await client.send(new UpdateSecretVersionStageCommand({
       SecretId: name,VersionStage: stage,RemoveFromVersionId: ref.versionId }),options())));
   }, async scheduleDeletion(input) {
-    const { name,verify } = target(input);
+    const { ref,name,verify } = target(input);
     await safe(true,async () => {
       const metadata = await client.send(new DescribeSecretCommand({ SecretId: name }),options());
       verify(metadata);
+      if (!metadata.ARN || !Object.hasOwn(metadata.VersionIdsToStages ?? {},ref.versionId)) throw new SecretFailure("unsupported-state");
       if (metadata.DeletedDate) return;
-      const result = await client.send(new DeleteSecretCommand({ SecretId: name,RecoveryWindowInDays: 7 }),options());
+      // Pin the observed ARN so that a newly-created object at the same name cannot be deleted.
+      const result = await client.send(new DeleteSecretCommand({ SecretId: metadata.ARN,RecoveryWindowInDays: 7 }),options());
       verify(result);
       if (!result.DeletionDate || !Number.isFinite(result.DeletionDate.getTime())) throw new SecretFailure("unknown-outcome");
     });

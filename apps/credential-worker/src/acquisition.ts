@@ -19,7 +19,7 @@ export class CredentialAcquisition {
     const p = admitted.data;
     const current = () => this.runtime.transaction("credential-acquisition",async tx => {
       const state = new IamState(tx,actor.organisationId), ws = actor.workspaceId;
-      const job = await state.one("knowledge_jobs",{ workspaceId: ws,id: p.jobId,"value.status": "running",
+      const job = await state.one("knowledge_jobs",{ workspaceId: ws,id: p.jobId,"value.status": "running","value.currentStage": "fetching",
         stageOperationId: p.stageOperationId,bindingVersion: p.bindingRevision,createdBy: actor.principalId });
       if (!job) throw new PersistenceError("not_found");
       const source = await state.one("source_bindings",{ workspaceId: ws,id: job.value.sourceId,revision: p.bindingRevision });

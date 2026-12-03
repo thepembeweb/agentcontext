@@ -10,7 +10,7 @@
     "credentials": "pnpm --filter @agentcontext/credential-worker operator",
     "test:secrets:conformance": "pnpm --filter @agentcontext/credential-management --filter @agentcontext/adapters-secrets-manager test",
     "test:secrets:integration": "pnpm --filter @agentcontext/credential-worker test:integration",
-    "test:secrets:mongodb": "pnpm --filter @agentcontext/credential-worker test:integration --testNamePattern durable",
+    "test:secrets:mongodb": "pnpm --filter @agentcontext/credential-worker test:mongodb",
     "mongo": "pnpm --filter @agentcontext/adapters-mongodb operator",
     "iam": "pnpm --filter @agentcontext/api iam",
     "queue": "pnpm --filter @agentcontext/api queue",

@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { CreateConnectorGrantInput } from "@agentcontext/contracts";
 import { credentialBinding, credentialIdentity, internalId, resubmissionProof, SecretFailure, storageCommand,
   validateMaterial, versionReference, type CredentialBinding, type SecretInspector, type SecretReference,
-  type SecretRetirement, type SecretWriter, type StorageCommand } from "@agentcontext/credential-management";
+  type SecretRetirement, type SecretReader, type SecretMaterial, type SecretWriter, type StorageCommand } from "@agentcontext/credential-management";
 import { defaultConnectorRestrictions, connectorAuthorityEvidence, credentialStatus, permitsCredential, sameConnectorTarget,
   type ConnectorTarget, type ConnectorUse, type CredentialAuthority, type OrganisationConnectorPolicy } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
@@ -23,7 +23,7 @@ export interface CredentialPermission {
 }
 export interface CredentialVerifier {
   /** Isolated trusted verifier, returns the actual verified scope for this immutable challenge. */
-  verify(challenge: VerificationChallenge): Promise<{ challenge: VerificationChallenge; targets: ConnectorTarget[] }>;
+  verify(challenge: VerificationChallenge, material: SecretMaterial): Promise<{ challenge: VerificationChallenge; targets: ConnectorTarget[] }>;
 }
 export interface VerificationChallenge {
   binding: CredentialBinding; ref: SecretReference; operationId: string; revision: number; expiresAt: number | null;
@@ -173,16 +173,20 @@ export class MongoCredentialLifecycle {
       return status;
     });
   }
-  async verify(who: Attribution, input: CredentialBinding, id: string, verifier: CredentialVerifier) {
+  async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
-    const challenge = await this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace }) => {
+    const current = () => this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace,policy,targets }) => {
       const op = await this.operation(state,binding,operationId);
       requireMatch(op.state === "stored" && credential?.revokedAt === null && credential.revision === op.command.expectedRevision);
-      assertLive(this.clock.now().getTime(),op.command.expiresAt);
+      requireMatch(credentialStatus(asAuthority(binding,credential.revision+1,op.createdAt,op.command.expiresAt,targets),policy,false,this.clock.now().getTime()) === "active");
       return { binding,ref: op.ref,operationId,revision: credential.revision,expiresAt: op.command.expiresAt,
         authorityRevision,dependencyRevision: workspace.dependencyRevision };
     });
-    const evidence = await verifier.verify(structuredClone(challenge)).catch(() => fail("unavailable"));
+    const challenge = await current();
+    const material = await reader.readExact(challenge.ref,binding.authentication);
+    requireMatch(material.authentication === binding.authentication && fingerprint(await current()) === fingerprint(challenge));
+    if (material.authentication === "temporary-session") assertLive(this.clock.now().getTime(),material.expiresAt);
+    const evidence = await verifier.verify(structuredClone(challenge),material).catch(() => fail("unavailable"));
     requireMatch(fingerprint(evidence.challenge) === fingerprint(challenge));
     const verified = parse(verifiedTargets,evidence.targets);
     await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,authorityRevision,workspace }) => {
@@ -199,7 +203,11 @@ export class MongoCredentialLifecycle {
     return this.transaction(who,input,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets }) => {
       const op = await this.operation(state,binding,operationId);
       requireMatch(credential?.revokedAt === null);
-      if (op.state === "activated" && credential.activeVersion === op.ref.versionId) return;
+      if (op.state === "activated" && credential.activeVersion === op.ref.versionId) {
+        requireMatch(op.targets && credentialStatus(asAuthority(binding,credential.revision,op.createdAt,op.command.expiresAt,op.targets),
+          policy,false,this.clock.now().getTime()) === "active");
+        return;
+      }
       requireMatch(op.state === "verified" && op.targets && op.targets.every(t => targets.some(r => sameConnectorTarget(t,r))) &&
         op.authorityRevision === authorityRevision && op.dependencyRevision === workspace.dependencyRevision &&
         op.command.expectedRevision === credential.revision);
@@ -263,15 +271,21 @@ export class MongoCredentialLifecycle {
     });
   }
   inspect(who: Attribution,input: CredentialBinding,id: string) {
-    return this.transaction(who,input,"recover",async ({ state,binding,credential }) => {
+    return this.transaction(who,input,"recover",async ({ state,binding,credential,policy }) => {
       const op = await this.operation(state,binding,id);
       requireMatch(credential);
       const installed = await state.one("connector_credential_versions",{ credentialId: credential.credentialId,"ref.versionId": op.ref.versionId });
       const relationship = op.ref.versionId === credential.activeVersion ? "active" : op.state === "activated" ? "historical" :
         installed && (op.state === "orphan" || credential.revokedAt !== null || credential.revision !== op.command.expectedRevision) ? "confirmed-orphan" :
         ["unknown","failed"].includes(op.state) ? "unknown" : "pending";
-      return { credentialId: credential.credentialId,revision: credential.revision,provider: binding.provider,relationship,
-        authentication: binding.authentication,active: credential.activeVersion !== null,revokedAt: credential.revokedAt,
+      const selected = credential.activeVersion === null ? null : await state.one("connector_credential_versions",{
+        credentialId: credential.credentialId,"ref.versionId": credential.activeVersion });
+      const activated = selected && await this.operation(state,binding,selected.operationId);
+      const status = credential.revokedAt !== null ? "revoked" : selected && activated?.targets ?
+        credentialStatus(asAuthority(binding,credential.revision,selected.createdAt,selected.expiresAt,activated.targets),
+          policy,false,this.clock.now().getTime()) : "pending";
+      return { credentialId: credential.credentialId,revision: credential.revision,provider: binding.provider,relationship,status,
+        authentication: binding.authentication,active: status === "active",revokedAt: credential.revokedAt,
         cleanup: credential.cleanup,state: op.state,operationId: op.operationId,expiresAt: op.command.expiresAt,
         originalActor: op.original.principalId,recoveryActor: op.recoveredBy?.principalId ?? null,failure: op.failure };
     });

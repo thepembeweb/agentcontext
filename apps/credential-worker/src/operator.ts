@@ -64,8 +64,7 @@ async function run() {
         if (!local) throw new SecretFailure("access-denied");
         const reader = secretResolution(config);
         try {
-          await service.verify(actor,c.binding,c.operationId,{ async verify(challenge) {
-            const value = await reader.readExact(challenge.ref,challenge.binding.authentication);
+          await service.verify(actor,c.binding,c.operationId,reader,{ async verify(challenge,value) {
             if (value.authentication !== "github-installation" || !value.privateKey.startsWith("synthetic-")) throw new SecretFailure("unsupported-state");
             return { challenge,targets: [{ providerResourceId: "sample",capability: "read",region: null }] };
           } });

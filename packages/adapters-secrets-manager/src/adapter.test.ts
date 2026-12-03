@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { afterEach,expect,it,vi } from "vitest";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { versionReference } from "@agentcontext/credential-management";
-import { secretAdministration,secretInspection,secretResolution,type Settings } from "./index";
+import { secretAdministration,secretInspection,secretResolution,secretRetirement,type Settings } from "./index";
 
 // Select the promise overload of the SDK for command-boundary observation.
 const sender = SecretsManagerClient.prototype as unknown as { send(command: { input: unknown }): Promise<unknown> };
@@ -43,4 +43,13 @@ it("preserves unknown writes and denies unsafe endpoint configuration",async () 
   try { await expect(writer.store(ref,material,true)).rejects.toThrow(/^unknown-outcome$/u); }
   finally { writer.close(); }
   expect(() => secretInspection({ ...settings,environment: "production" })).toThrow("invalid-configuration");
+});
+
+it("refuses to delete an object recreated under the original name",async () => {
+  const retirement = secretRetirement(settings);
+  const send = vi.spyOn(sender,"send").mockResolvedValue({ ...receipt,VersionIdsToStages: { ["a".repeat(64)]: ["AWSCURRENT"] } });
+  try {
+    await expect(retirement.scheduleDeletion(ref)).rejects.toThrow("unsupported-state");
+    expect(send.mock.calls.map(c => c[0].constructor.name)).toEqual(["DescribeSecretCommand"]);
+  } finally { retirement.close(); }
 });

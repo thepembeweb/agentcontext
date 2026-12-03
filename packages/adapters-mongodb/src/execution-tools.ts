@@ -21,8 +21,8 @@ function budget(u: ExecutionUnit): ToolInvocationBudget {
   return { logicalLimit: row.value.effectiveLimits.maxToolInvocations,retryLimit: row.value.effectiveLimits.maxRetries,
     logicalInvocations: row.logicalTools,dispatchAttempts: row.attempts,retries: row.retries };
 }
-async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,action: string) {
-  await appendAudit(u.tx,{ id: "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
+async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,action: string,observationId?: string) {
+  await appendAudit(u.tx,{ id: observationId ?? "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
     workspaceId: u.scope.workspaceId,actorId: u.row.principalId,requestId: u.row.value.correlationId,resourceType: "tool",resourceId: r.tool.id,
     action,outcome: "success",timestamp: new Date(u.now).toISOString(),metadata: { correlationId: u.row.value.correlationId } });
 }
@@ -39,7 +39,7 @@ async function replace(u: ExecutionUnit, r: ToolInvocationRecord, status: ToolIn
   const { attempts: _history,...metadata } = r;
   const value = { ...metadata,status,updatedAt: new Date(u.now).toISOString(),revision: next(r.revision) };
   const row = decode("exec_invocations",{ ...u.scope,schemaVersion: 1,value });
-  if (!(await u.tx.collection("exec_invocations").replaceOne({ ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision },row)).matchedCount) fail("conflict");
+  if (!(await u.tx.collection("exec_invocations").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision },{ $set: { value: row.value } })).matchedCount) fail("conflict");
   return value.revision;
 }
 type ToolCheck = (u: ExecutionUnit, intent: ToolInvocationIntent, stage: "admission" | "claim" | "issue" | "result") =>
@@ -191,6 +191,9 @@ export class MongoExecutionTools implements DurableToolEffects {
           r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
           r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
         const connectorId = r.connectorId, resource = r.resource;
+        const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
+        if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
+          (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
         return this.guarded(u,r,"issue",async required => {
           const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
           const state = new IamState(u.tx,actor.organisationId);
@@ -202,12 +205,19 @@ export class MongoExecutionTools implements DurableToolEffects {
           if (!credential) fail("not_found");
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
             capability,credentialVersion: identity.credentialRevision,purpose: "interactive" },u.tx);
+          // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
+          const pin = fingerprint([credential.credentialId,selected.revision,selected.reference.versionId]);
+          const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
           if (proof) {
+            if (!await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
             if (!await this.recordIssue(u,r,receipt,approval?.id ?? null,proof)) fail("conflict");
           } else {
             const pending = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,issuedAt: null,outcome: null });
             if (!pending) fail("conflict");
-            await auditTool(u,r,receipt,"credential:resolution-authorized");
+            const pinned = await u.tx.collection("exec_invocations").updateOne({ ...invocationKey,
+              $or: [{ credentialPin: { $exists: false } },{ credentialPin: pin }] },{ $set: { credentialPin: pin } });
+            if (!pinned.matchedCount) fail("conflict");
+            await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           return selected;
