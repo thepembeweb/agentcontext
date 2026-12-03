@@ -12,6 +12,7 @@ import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, 
   sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
 
 export type ProductionRetrievalOptions = { embedding: EmbeddingProvider; voyage: RerankingProvider; distribution: RetrievalDistribution;
+  supportedEmbeddings?: readonly EmbeddingProvider[]; allowProfileMigration?: boolean;
   defaultTier: RetrievalTier; chunking?: ChunkingProfile; retryUncertain?: boolean };
 export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
   productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
@@ -94,12 +95,29 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     if (proof.revision !== request.iamRevision) missing();
     request.narrow(proof.validUntil);
     await request.disclose();
-  },config.chunking,config.retryUncertain);
+  },config.chunking,config.retryUncertain,undefined,config.allowProfileMigration ? async doc => {
+    const who = { ...actor,requestId: "retrieval-migration" };
+    const proof = await authorisation.requireForWrite({ ...who,workspaceId: workspace.id,action: "permission:manage" });
+    if (proof.revision !== request.iamRevision) missing();
+    request.narrow(proof.validUntil);
+    if (doc) {
+      const publish = await publication.indexingAccess(who,doc);
+      if (publish.revision !== request.iamRevision) missing();
+      request.narrow(publish.validUntil);
+    }
+    await request.disclose();
+  } : undefined,config.supportedEmbeddings);
   const publications = store ?? new MongoPublication(request,options.failIndex);
   const production = store && config && new ProductionRanker({ store,embedding: config.embedding,voyage: config.voyage,search: store.atlas,
+    resolve: async vector => {
+      const active = await store.serving();
+      const provider = [config.embedding,...(config.supportedEmbeddings ?? [])].find(p => p.configuration.version === active.embedding.version);
+      if (vector && !provider) throw new PlatformConflictError("Serving embedding profile is unavailable");
+      return { embedding: provider ?? config.embedding,version: active.embedding.version,search: active.atlas,chunking: active.chunking };
+    },
     ids,narrow: deadline => request.narrow(deadline),defaultTier: config.defaultTier,organisationId: organisation.id,workspaceId: workspace.id,monotonic: () => performance.now(),
     ...(config.chunking && { chunking: config.chunking.version }),remainingAuthorityMs: () => request.deadline-clock.now().getTime(),disclose: () => request.disclose() });
-  const publication = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
+  const publication: PublicationService = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
   const retrieval = new RetrievalService({ chunks: publications,publications,knowledge,refinery,...(production && { production }) });
   const freshness = new KnowledgeFreshnessService({ knowledge,publications,refinery: refineryRepo,sources,clock,
     ...(store && { generationState: doc => store.freshness(doc) }) });

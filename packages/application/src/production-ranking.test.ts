@@ -10,8 +10,9 @@ function fixture() {
     contentHash: "a".repeat(64),embeddingReference: null,indexVersion: "markdown-v1" };
   const member = { generationId: "generation",chunk };
   let now = 0,valid = true,id = 0;
+  const settle = vi.fn(async (_id: string,_tokens: number | null,_success: boolean) => {});
   const store = { pinProfile: async () => "balanced-v1",pin: async () => [member],permit: vi.fn(async () => {}),
-    issue: vi.fn(async () => {}),settle: vi.fn(async () => {}) };
+    issue: vi.fn(async (id: string) => ({ settle: (tokens: number | null,success: boolean) => settle(id,tokens,success) })),settle };
   const hit = { generationId: member.generationId,chunkId: chunk.id,score: 12 };
   const vector = Array<number>(1536).fill(0.5);
   const search = { lexical: vi.fn(async (_s: SearchScope) => [hit]),vector: vi.fn(async (_s: SearchScope) => [hit]) };

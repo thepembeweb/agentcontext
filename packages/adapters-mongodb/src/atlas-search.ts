@@ -46,9 +46,9 @@ export class AtlasSearch implements SearchProvider {
     const names = (await this.rows.listSearchIndexes().toArray()).map(i => i.name);
     for (const index of this.indexes) if (!names.includes(index.name)) await this.rows.createSearchIndex(index);
   }
-  async ready(timeoutMs: number = retrievalLimits.timeoutMs) {
+  async ready(timeoutMs: number = retrievalLimits.timeoutMs,lexicalOnly = false) {
     const rows: Document[] = await safe(() => this.rows.listSearchIndexes({ timeoutMS: Math.max(1,Math.floor(timeoutMs)) }).toArray());
-    return this.indexes.every(expected => rows.some(i => i.name === expected.name && i.status === "READY" && i.queryable === true &&
+    return this.indexes.filter(index => !lexicalOnly || index.name === lexicalIndex).every(expected => rows.some(i => i.name === expected.name && i.status === "READY" && i.queryable === true &&
       same(i.latestDefinition,expected.definition)));
   }
   private async hits(stage: Document, scope: SearchScope, limit: number, timeoutMs: number, vector: boolean) {
@@ -67,7 +67,7 @@ export class AtlasSearch implements SearchProvider {
   }
   async lexical(scope: SearchScope,query: string,limit: number,timeoutMs: number) {
     const started = performance.now();
-    requireState(await this.ready(timeoutMs));
+    requireState(await this.ready(timeoutMs,true));
     timeoutMs -= performance.now()-started;
     return this.hits({ $search: { index: lexicalIndex,compound: { filter: lexicalFilter(scope,this.configuration.version),minimumShouldMatch: 1,
       should: [["content",1],["title",2],["headingPath",1.5]].map(([path,value]) => ({ text: { path,query,score: { boost: { value } } } })) } } },

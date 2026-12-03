@@ -1,23 +1,33 @@
 import { openDurableIam } from "../src/durable-iam";
 import { chunkingV1 } from "@agentcontext/domain";
-import { MongoRetrieval } from "@agentcontext/adapters-mongodb";
 import { actor,clock } from "../../../packages/adapters-mongodb/test/fixtures";
 import { fixtureProviders,localSearchSettings } from "./retrieval-fixture";
 
-const providers = fixtureProviders();
-if (process.argv[3] === "interrupt" || process.argv[3] === "resume") {
+const providers = fixtureProviders(process.argv[3] === "embedding" ? "compact" : "native");
+if (process.argv[3] === "chunking") providers.chunking = { ...chunkingV1,version: "narrow-markdown-v1",target: 100,maximum: 200,overlap: 16 };
+if (["interrupt","resume","after-issue"].includes(process.argv[3] ?? "")) {
   providers.chunking = { ...chunkingV1,version: "fixture-four-bytes-v1",maximum: 4,target: 4,overlap: 0 };
 }
 if (process.argv[3] === "interrupt") {
-  const issue = MongoRetrieval.prototype.issue;
-  let batches = 0;
-  MongoRetrieval.prototype.issue = async function(...args) {
-    if (args[1] === "document-embedding" && ++batches === 2) {
+  let checks = 0;
+  providers.distribution = { async permits(gate) {
+    if (gate.purpose === "document-embedding" && ++checks === 4) {
       process.send?.("batch-persisted");
       await new Promise<void>(() => {});
     }
-    return issue.apply(this,args);
-  };
+    return true;
+  } };
+}
+if (process.argv[3] === "after-issue") {
+  const embedding = providers.embedding;
+  let entries = 0;
+  providers.embedding = { configuration: embedding.configuration,async embed(inputs,signal) {
+    if (++entries === 2) {
+      process.send?.("second-issued");
+      await new Promise<void>(resolve => process.once("message",() => resolve()));
+    }
+    return embedding.embed(inputs,signal);
+  } };
 }
 const host = await openDurableIam(localSearchSettings(process.argv[2] ?? ""),{ organisationId: actor.organisationId,clock,
   origin: "https://iam.example.test",knowledge: { productionRetrieval: providers } });

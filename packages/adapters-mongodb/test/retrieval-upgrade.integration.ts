@@ -31,9 +31,15 @@ it("upgrades populated published 004 without rewriting historical chunk, generat
     await applyMigrations(f.runtime,clock);
     await applyMigrations(f.runtime,clock);
     expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({ id: "005-production-retrieval",version: 5,
-      checksum: "6b183d8c0abfb956500080584acfb4552fe18b3aeaa1f582111c2ec916ebc0c7" })]);
+      checksum: "e179fbb2dcab2a6e791a9ced1fa5883a15c1b650bc18fcfc8af4de9e54e9237b" })]);
     expect(await history()).toEqual(before);
     expect(await f.db.collection("retrieval_active").countDocuments({})).toBe(0);
     await validateRecords(f.db);
+    const registry = f.db.collection("schema_control");
+    await registry.updateOne({ schemaVersion: 1 },{ $set: { "applied.4.checksum": "6b183d8c0abfb956500080584acfb4552fe18b3aeaa1f582111c2ec916ebc0c7" } });
+    const reviewed = await registry.findOne({});
+    await expect(applyMigrations(f.runtime,clock)).rejects.toMatchObject({ code: "migration_failed" });
+    expect(await registry.findOne({})).toEqual(reviewed);
+    expect(await history()).toEqual(before);
   } finally { await f.close(); }
 });

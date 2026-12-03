@@ -10,14 +10,14 @@ export type ChunkingProfile = Readonly<typeof chunkingV1> | (Omit<typeof chunkin
   { version: string; target: number; maximum: number; overlap: number; maxChunks: number });
 export const embeddingV1 = Object.freeze({
   version: "openai-small-1536-v1", provider: "openai", model: "text-embedding-3-small", dimensions: 1536,
-  normalization: "provider", maxInput: 8191, batchSize: 8, pricing: "usd-2026-12-03-v1", microUsdPerMillion: 20000
+  normalization: "provider", maxInput: 8191, batchSize: 8, pricing: "openai-embedding-usd-2026-12-03-v1",billingUnit: "input-token", microUsdPerMillion: 20000
 });
 export const embeddingProfiles = Object.freeze({
   native: embeddingV1,
   compact: Object.freeze({ ...embeddingV1,version: "openai-small-1024-v1",dimensions: 1024 } as const)
 });
 export type EmbeddingConfiguration = (typeof embeddingProfiles)[keyof typeof embeddingProfiles];
-export const voyageV1 = Object.freeze({ version: "voyage-lite-v1", model: "rerank-2.5-lite", microUsdPerMillion: 20000 });
+export const voyageV1 = Object.freeze({ version: "voyage-lite-v1", model: "rerank-2.5-lite",pricing: "voyage-rerank-usd-2026-12-03-v1",billingUnit: "processed-token", microUsdPerMillion: 20000 });
 export const retrievalProfiles = Object.freeze({
   fast: Object.freeze({ version: "fast-v1", lexical: 16, vector: 16, rerank: 0, topK: 10, latencyMs: 4000, microUsd: 200 }),
   balanced: Object.freeze({ version: "balanced-v1", lexical: 32, vector: 32, rerank: 12, topK: 10, latencyMs: 12000, microUsd: 2500 }),
@@ -28,7 +28,7 @@ export const retrievalLimits = Object.freeze({ queryBytes: 2048, documentBytes: 
   members: 4096, rrfK: 60, annMultiplier: 20, timeoutMs: 10000, maxIndexMs: 120000, maxIndexMicroUsd: 30000 });
 const encoder = new TextEncoder();
 export const tokenBound = (value: string) => encoder.encode(value).length;
-export const estimateMicroUsd = (tokens: number, rate = embeddingV1.microUsdPerMillion) => Math.ceil(tokens * rate / 1_000_000);
+export const estimateMicroUsd = (tokens: number, rate: number = embeddingV1.microUsdPerMillion) => Math.ceil(tokens * rate / 1_000_000);
 export async function retrievalDigest(text: string) {
   const hash = await crypto.subtle.digest("SHA-256",encoder.encode(text));
   return Array.from(new Uint8Array(hash),b => b.toString(16).padStart(2,"0")).join("");

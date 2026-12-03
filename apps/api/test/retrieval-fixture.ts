@@ -1,4 +1,5 @@
 import type { ProductionRetrievalOptions } from "../src/durable-knowledge";
+import type { EmbeddingProvider } from "@agentcontext/ports";
 import { embeddingProfiles } from "@agentcontext/domain";
 
 export function localSearchSettings(database: string) {
@@ -7,8 +8,9 @@ export function localSearchSettings(database: string) {
 }
 // Provider fixtures exist only in tests. Search queries execute against Atlas Local.
 export function fixtureProviders(profile: keyof typeof embeddingProfiles = "native"): ProductionRetrievalOptions {
-  const config = embeddingProfiles[profile];
-  return { defaultTier: "balanced",distribution: { permits: async () => true },
-    embedding: { configuration: config,embed: async texts => ({ vectors: texts.map(() => [1,...Array<number>(config.dimensions-1).fill(0)]),tokens: texts.length*8 }) },
+  const supportedEmbeddings: EmbeddingProvider[] = Object.values(embeddingProfiles).map(configuration => ({
+    configuration,embed: async texts => ({ vectors: texts.map(() => [1,...Array<number>(configuration.dimensions-1).fill(0)]),tokens: texts.length*8 }) }));
+  return { defaultTier: "balanced",distribution: { permits: async () => true },allowProfileMigration: true,supportedEmbeddings,
+    embedding: supportedEmbeddings.find(p => p.configuration.version === embeddingProfiles[profile].version)!,
     voyage: { rank: async (_query,docs) => ({ order: docs.map((_,index) => ({ index,score: 1/(index+1) })),tokens: docs.length*10 }) } };
 }

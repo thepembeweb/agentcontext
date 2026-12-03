@@ -8,11 +8,11 @@ export interface ProductionRankingStore {
   pinProfile(tier: RetrievalTier): Promise<string>;
   pin(documents: readonly KnowledgeDocument[],publications: readonly string[]): Promise<GenerationMember[]>;
   permit(purpose: DistributionPurpose,documentId: string | null,revisionId: string | null): Promise<void>;
-  issue(id: string,kind: DistributionPurpose,profile: string,inputs: string[],reserved: number,generation: null): Promise<void>;
-  settle(id: string,tokens: number | null,success: boolean): Promise<void>;
+  issue(id: string,kind: Exclude<DistributionPurpose,"document-embedding">,profile: string,inputs: string[],reserved: number,generation: null): Promise<{ settle(tokens: number | null,success: boolean): Promise<void> }>;
 }
 export class ProductionRanker {
   constructor(private readonly deps: { store: ProductionRankingStore; embedding: EmbeddingProvider; voyage: RerankingProvider;
+    resolve?: (vector: boolean) => Promise<{ embedding: EmbeddingProvider; version: string; search: SearchProvider; chunking: string }>;
     search: SearchProvider; ids: IdGenerator; defaultTier: RetrievalTier; monotonic: () => number; disclose: () => Promise<void>;
     narrow: (deadline: number | null) => void; remainingAuthorityMs: () => number; organisationId: string; workspaceId: string; chunking?: string }) {}
 
@@ -21,7 +21,8 @@ export class ProductionRanker {
     input = { ...input };
     documents = structuredClone(documents);
     publications = [...publications];
-    const d = this.deps, { store } = d, tier = input.profile ?? d.defaultTier, profile = retrievalProfiles[tier];
+    const serving = await this.deps.resolve?.(input.strategy !== "lexical");
+    const d = { ...this.deps,...serving }, { store } = d, tier = input.profile ?? d.defaultTier, profile = retrievalProfiles[tier];
     const rerank = input.rerank ?? (profile.rerank > 0 && input.strategy === "hybrid");
     if (!input.query.trim() || tokenBound(input.query) > retrievalLimits.queryBytes || !Number.isSafeInteger(input.topK) ||
         input.topK < 1 || input.topK > profile.topK || (rerank && !profile.rerank)) throw new PlatformInvalidInputError("Retrieval profile limit exceeded");
@@ -49,12 +50,13 @@ export class ProductionRanker {
     let reserved = 0, estimated: number | null = 0, requests = 0;
     async function paid<T extends { tokens: number | null }>(kind: "query-embedding" | "rerank",texts: string[],bound: number,
       permit: () => Promise<void>,invoke: (signal: AbortSignal) => Promise<T>) {
-      const exposure = estimateMicroUsd(bound);
+      const rate = kind === "rerank" ? voyageV1.microUsdPerMillion : d.embedding.configuration.microUsdPerMillion;
+      const exposure = estimateMicroUsd(bound,rate);
       if (reserved+exposure > profile.microUsd) throw new PlatformConflictError("Retrieval provider budget exhausted");
       remaining();
       await permit();
       const id = d.ids.next("retrieval-operation");
-      await store.issue(id,kind,kind === "rerank" ? voyageV1.version : d.embedding.configuration.version,
+      const attempt = await store.issue(id,kind,kind === "rerank" ? voyageV1.version : d.embedding.configuration.version,
         await Promise.all(texts.map(retrievalDigest)),exposure,null);
       reserved += exposure;
       requests++;
@@ -66,11 +68,11 @@ export class ProductionRanker {
         tokens = null;
         const result = await invoke(signal);
         tokens = result.tokens;
-        await store.settle(id,tokens,true);
-        estimated = estimated === null || tokens === null ? null : estimated+estimateMicroUsd(tokens);
+        await attempt.settle(tokens,true);
+        estimated = estimated === null || tokens === null ? null : estimated+estimateMicroUsd(tokens,rate);
         remaining();
         return result;
-      } catch (error) { await store.settle(id,tokens,false); throw error; }
+      } catch (error) { await attempt.settle(tokens,false); throw error; }
     }
     await revalidate();
     let lex: SearchHit[] = [], vec: SearchHit[] = [];
@@ -109,7 +111,7 @@ export class ProductionRanker {
     const results = order.slice(0,input.topK).map(({ hit,score },i) => toRetrievalResult(canonical.get(hit.chunkId)!.chunk,
       hit.lexical,hit.vector,input.strategy === "hybrid" ? hit.fusion : null,score,i+1));
     return { results,authorizedDocumentCount: documents.length,eligibleChunkCount: members.length,matchedChunkCount: ranked.length,corpus,
-      production: { profile: version,chunking: d.chunking ?? chunkingV1.version,embedding: d.embedding.configuration.version,
+      production: { profile: version,chunking: d.chunking ?? chunkingV1.version,embedding: serving?.version ?? d.embedding.configuration.version,
         fusion: input.strategy === "hybrid" ? "rrf-v1" : null,reranker: rerank && order.length ? voyageV1.version : null,
         corpusDigest,timing,elapsedMs: Math.ceil(d.monotonic()-started),reservedMicroUsd: reserved,estimatedMicroUsd: estimated,requests } };
   }

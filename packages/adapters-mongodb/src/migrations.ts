@@ -56,7 +56,7 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 4, id: "004-durable-knowledge-workspace", indexes: knowledgeIndexes,
   checksum: fingerprint({ version: 4, codecVersion: 2, indexes: knowledgeIndexes }) },
 { version: 5, id: "005-production-retrieval", indexes: retrievalIndexes,
-  checksum: fingerprint({ version: 5, codecVersion: 1, indexes: retrievalIndexes }) }];
+  checksum: fingerprint({ version: 5, codecVersion: 2, indexes: retrievalIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
