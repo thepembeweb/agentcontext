@@ -1,0 +1,46 @@
+name: agentcontext-m65
+services:
+  mongodb:
+    image: mongo:8.0.16
+    command: ["mongod", "--replSet", "acrs", "--bind_ip_all", "--port", "27165", "--setParameter", "enableTestCommands=1"]
+    ports:
+      - "127.0.0.1:27165:27165"
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --port
+        - "27165"
+        - --quiet
+        - --eval
+        - "try { if (db.hello().isWritablePrimary) quit(0); if (!db.hello().setName) rs.initiate({_id:'acrs',members:[{_id:0,host:'localhost:27165'}]}); } catch(e) {} quit(1)"
+      interval: 2s
+      timeout: 8s
+      retries: 45
+  standalone:
+    image: mongo:8.0.16
+    command: ["mongod", "--bind_ip_all", "--port", "27166"]
+    ports:
+      - "127.0.0.1:27166:27166"
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    healthcheck:
+      test: ["CMD", "mongosh", "--port", "27166", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 2s
+      timeout: 8s
+      retries: 30
+  queue:
+    image: softwaremill/elasticmq:1.6.12
+    healthcheck:
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:9324"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+    ports:
+      - "127.0.0.1:9325:9324"
+    volumes:
+      - ./infra/queue/elasticmq.conf:/opt/elasticmq.conf:ro

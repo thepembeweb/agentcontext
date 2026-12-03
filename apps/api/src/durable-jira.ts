@@ -18,18 +18,24 @@ export interface DurableJiraControls {
   provider: ProviderWriteAdapter;
   gateway: ProtectedToolGateway;
 }
+export type JiraAuthorityControls = Pick<DurableJiraControls,"connectorId"|"projectKey"> & {
+  provider: Pick<ProviderWriteAdapter,"id"|"kind"|"guarantee"|"capability">
+};
 type Subject = Pick<ExecutionUnit,"row" | "scope" | "tx" | "now">;
 const deny = (): never => { throw new PersistenceError("not_found"); };
 
-export async function jiraAuthority(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, control: DurableJiraControls) {
-  const { workspaceId,organisationId } = actor, snapshot = record.compositionSnapshot, principal = actor.principalId;
-  const connectorId = control.connectorId, projectId = jiraProjectId(control.projectKey);
-  const [tool] = snapshot.tools, [binding] = snapshot.connectorBindings;
-  if (!tool || snapshot.tools.length !== 1 || !isJiraCreate(tool.tool) || tool.connectorId !== connectorId ||
-      snapshot.connectorBindings.length !== 1 || !binding || binding.connectorId !== connectorId || binding.mode !== "managed" ||
-      fingerprint(binding.resourceIds) !== fingerprint([projectId]) || fingerprint(binding.requiredCapabilities) !== fingerprint([jiraCreate.capability]) ||
-      snapshot.graph.id !== "graph-workflow" || snapshot.graph.version !== 1 || control.provider.id !== jiraCreate.adapterId ||
-      control.provider.kind !== "write" || control.provider.guarantee !== jiraCreate.effect || control.provider.capability !== jiraCreate.capability) return deny();
+export function matchesJiraInstallation(snapshot: ExecutionRecord["compositionSnapshot"],control: JiraAuthorityControls) {
+  const [tool] = snapshot.tools,[binding] = snapshot.connectorBindings;
+  return snapshot.graph.id === "graph-workflow" && snapshot.graph.version === 1 &&
+    snapshot.tools.length === 1 && tool && isJiraCreate(tool.tool) && tool.connectorId === control.connectorId &&
+    snapshot.connectorBindings.length === 1 && binding && binding.connectorId === control.connectorId && binding.mode === "managed" &&
+    fingerprint(binding.resourceIds) === fingerprint([jiraProjectId(control.projectKey)]) && fingerprint(binding.requiredCapabilities) === fingerprint([jiraCreate.capability]) &&
+    control.provider.id === jiraCreate.adapterId && control.provider.kind === "write" && control.provider.guarantee === jiraCreate.effect && control.provider.capability === jiraCreate.capability;
+}
+export async function jiraAuthority(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, control: JiraAuthorityControls) {
+  const { workspaceId,organisationId,principalId: principal } = actor;
+  const connectorId = control.connectorId,projectId = jiraProjectId(control.projectKey);
+  if (!matchesJiraInstallation(record.compositionSnapshot,control)) return deny();
   const state = new IamState(tx,organisationId), platform = new IamPlatform(state);
   const mode = await state.one("workspace_modes",{ workspaceId,mode: "managed",status: "active" });
   const activation = await state.one("connector_activations",{ workspaceId,id: connectorId,mode: "managed",status: "active" });
@@ -50,14 +56,14 @@ function policyContext(u: Subject,i: ToolInvocationIntent,role: WorkspaceRole): 
     tool: i.tool,invocationId: i.invocationId,argumentHash: i.argumentsHash,resource: i.resource,connectorId: i.connectorId,
     capability: jiraCreate.capability,attemptId: null };
 }
-async function rule(u: Subject,control: DurableJiraControls,intent: ToolInvocationIntent) {
+async function rule(u: Subject,control: JiraAuthorityControls,intent: ToolInvocationIntent) {
   if (!u.row.authorityRole || intent.resource?.id !== jiraProjectId(control.projectKey) || intent.resource.region || intent.resource.members ||
       !isJiraCreate(intent.tool) || intent.connectorId !== control.connectorId) return deny();
   const decision = await currentExecutionPolicy(u.tx,policyContext(u,intent,u.row.authorityRole),u.now);
   if (decision.effect !== "approval-required") return deny();
   return decision;
 }
-async function reviewerValidity(u: Subject,state: IamState,control: DurableJiraControls,minimumRole: WorkspaceRole,reviewerId?: string) {
+async function reviewerValidity(u: Subject,state: IamState,control: JiraAuthorityControls,minimumRole: WorkspaceRole,reviewerId?: string) {
   const { workspaceId,organisationId } = u.scope;
   const possible = await u.tx.collection("iam_memberships").page({ organisationId,workspaceId,status: "active",
     role: { $in: WorkspaceRoles.slice(0,WorkspaceRoles.indexOf(minimumRole)+1) },
@@ -80,7 +86,7 @@ async function reviewerValidity(u: Subject,state: IamState,control: DurableJiraC
   }
   return deny();
 }
-async function assessProposal(u: Subject,actor: Attribution,control: DurableJiraControls,b: ApprovalBinding) {
+async function assessProposal(u: Subject,actor: Attribution,control: JiraAuthorityControls,b: ApprovalBinding) {
   const state = new IamState(u.tx,u.scope.organisationId);
   const intent = await state.one("exec_invocations",{ ...u.scope,"value.invocationId": b.invocationId });
   if (!intent || b.preview.operation !== "jira-create-issue@1" || b.preview.parameters.projectKey !== control.projectKey ||
@@ -105,7 +111,7 @@ async function assessProposal(u: Subject,actor: Attribution,control: DurableJira
     minimumRole,actorRole: member.role,validUntil,expiresAt: Math.min(validUntil,u.row.deadlineMs!,...rules.map(r => u.now+r.lifetimeMs)) };
 }
 
-async function currentConsumption(u: Subject,actor: Attribution,control: DurableJiraControls,invocationId: string) {
+async function currentConsumption(u: Subject,actor: Attribution,control: JiraAuthorityControls,invocationId: string) {
   const state = new IamState(u.tx,actor.organisationId);
   const approval = await state.one("exec_approvals",{ ...u.scope,"value.binding.invocationId": invocationId,"value.status": "consumed" });
   if (!approval || !approval.value.consumption) return deny();
@@ -113,7 +119,7 @@ async function currentConsumption(u: Subject,actor: Attribution,control: Durable
   if (current.epoch !== approval.value.epoch || fingerprint(current.binding) !== fingerprint(approval.value.binding)) return deny();
   return current.validUntil;
 }
-export async function jiraDisclosure(tx: TransactionContext,actor: Attribution,e: ExecutionRecord,control: DurableJiraControls,time: number) {
+export async function jiraDisclosure(tx: TransactionContext,actor: Attribution,e: ExecutionRecord,control: JiraAuthorityControls,time: number) {
   const scope = { organisationId: e.organisationId,workspaceId: e.workspaceId,executionId: e.id,simulationGeneration: e.simulationGeneration };
   const state = new IamState(tx,actor.organisationId), row = await state.one("exec_records",scope);
   if (!row) return deny();

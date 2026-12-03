@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "iam": "tsx src/iam-operator.ts",
+    "queue": "tsx src/queue-process.ts",
+    "queue:api": "tsx src/queue-api.ts",
+    "test:queue:integration": "vitest run --config vitest.queue.config.ts",
     "test:iam:mongodb": "vitest run --config vitest.iam.config.ts",
     "test:execution:mongodb": "vitest run --config vitest.execution.config.ts",
     "test:knowledge:mongodb": "vitest run --config vitest.knowledge.config.ts",
@@ -19,6 +22,7 @@
     "@agentcontext/adapters-mock": "workspace:*",
     "@agentcontext/adapters-openai": "workspace:*",
     "@agentcontext/adapters-mongodb": "workspace:*",
+    "@agentcontext/adapters-sqs": "workspace:*",
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",

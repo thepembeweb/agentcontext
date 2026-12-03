@@ -149,6 +149,7 @@ export class MongoExecutionApprovals {
       const status = effectiveApprovalStatus(row,u.now,rule.epoch);
       const value = await this.write(u,{ ...row,revision: next(row.revision),status: status === "pending" ? resolution.decision : status,
         resolution: status === "pending" ? { ...resolution,actorId: principal,at: new Date(u.now).toISOString() } : null },row.revision);
+      if (value.status !== "approved" && u.row.suspension?.approvalId === id && u.row.recovery && !u.row.recovery.claimId) u.row.recovery.dueMs = Math.min(u.row.recovery.dueMs,u.now);
       if (this.store.clock.now().getTime() >= rule.validUntil || this.store.clock.now().getTime() >= u.row.deadlineMs!) fail("not_found");
       return value;
     });

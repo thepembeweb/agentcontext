@@ -7,10 +7,12 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
+  "@agentcontext/adapters-sqs": ["@agentcontext/contracts", "@agentcontext/ports"],
   "@agentcontext/adapters-mongodb": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
     "@agentcontext/adapters-mongodb",
     "@agentcontext/adapters-openai",
+    "@agentcontext/adapters-sqs",
     "@agentcontext/adapters-mock",
     "@agentcontext/agent-framework",
     "@agentcontext/application",
