@@ -29,7 +29,8 @@ export const knowledgeSchemas = {
   knowledge_revisions: row(DocumentRevisionDto),
   knowledge_notes: row(QuickNoteDto),
   knowledge_snapshots: row(SourceSnapshotDto).extend({ bindingVersion: positive, ordinal }),
-  knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive,createdBy: id,updatedBy: id,updatedAt: IngestionJobDto.shape.createdAt }),
+  knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive,createdBy: id,updatedBy: id.nullable(),
+    stageOperationId: id.optional(),updatedAt: IngestionJobDto.shape.createdAt }),
   knowledge_job_evidence: extraction,
   knowledge_refineries: row(refinery),
   knowledge_questions: part.extend({ value: RefinementSessionDto.shape.questions.element }),
@@ -52,6 +53,8 @@ export const knowledgeSchemas = {
   knowledge_runs: row(EvaluationRunDto.omit({ results: true })).extend({ principalId: id }),
   knowledge_results: row(EvaluationRunDto.shape.results.element).extend({ runId: id, ordinal }),
   knowledge_receipts: header.extend({ principalId: id, sessionId: id, action: id, fingerprint: z.string().regex(/^[0-9a-f]{64}$/u),
+    failure: z.object({ jobId: id,attempt: positive,sourceId: id,bindingVersion: positive,stageRevision: positive,
+      stageOperationId: id,admissionOperationId: id,priorDigest: id,auditId: id,requestId: id,completedAt: IngestionJobDto.shape.createdAt }).strict().optional(),
     command: z.object({ operation: id,digest: id,resourceId: id,resultDigest: id }).strict().optional() })
 };
 export type KnowledgeTable = keyof typeof knowledgeSchemas;

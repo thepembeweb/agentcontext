@@ -2,7 +2,7 @@ import {
   ConnectorAccessModes, managedSourceResource, OrganisationRoles, PublicationPolicies, ResourcePermissionMap, UserStatuses, WorkspaceRoles, WorkspaceTypes,
   type Agent, type AuditEvent, type Connector, type ConnectorInstallation, type ConnectorResource, type ConnectorWorkspaceShare, type DocumentRevision, type IngestionJob, type IngestionOutput, type KnowledgeCollection, type KnowledgeDocument, type KnowledgeSource, type QuickNote, type SourceSnapshot, type Organisation, type ResourceGrant, type User, type Workspace,
   type WorkspaceMembership, type WorkspaceRole, type RefineryRecord, type PublicationPolicy, type Publication, type PublicationReview,
-  createChunks, type EvaluationDataset, type EvaluationRun
+  createChunks, validPublicationTransition, type EvaluationDataset, type EvaluationRun
 } from "@agentcontext/domain";
 import type {
   AccessRevision, AccountRecord, AgentReader, AgentTransactions, MembershipRepository, OrganisationRepository, PlatformTransactions, PlatformWriteResult,
@@ -995,90 +995,17 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const revision = this.state.revisions.get(review.revisionId);
       if (!revision || revision.workspaceId !== workspace.id || revision.documentId !== stored.id ||
           stored.currentDraftRevisionId !== revision.id || revision.createdBy !== review.authorId) return "conflict";
-      if (review.workspaceId !== workspace.id || review.documentId !== stored.id || !review.id ||
-          JSON.stringify({ ...document, status: stored.status, publishedRevisionId: stored.publishedRevisionId,
-            searchableRevisionId: stored.searchableRevisionId, updatedAt: stored.updatedAt }) !== JSON.stringify(stored) ||
-          !Number.isFinite(Date.parse(document.updatedAt))) throw new Error("Invalid publication document transition");
       this.validateAudit(audit, workspace);
-      if (audit.resourceType !== "publication-review" || audit.resourceId !== review.id || audit.outcome !== "success") {
-        throw new Error("Invalid publication review audit");
-      }
-      if (audit.metadata.revisionId !== review.revisionId || !Number.isFinite(Date.parse(review.submittedAt))) {
-        throw new Error("Invalid publication review metadata");
-      }
-      if (!previous) {
-        if (audit.action !== "publication:submit" || review.status !== "awaiting-review" || review.version !== 1 ||
-            review.submittedBy !== audit.actorId || review.changeRequest !== null || review.approvals.length !== 0 ||
-            stored.publishedRevisionId === review.revisionId || document.status !== "in-review" ||
-            document.publishedRevisionId !== stored.publishedRevisionId || publication !== null ||
-            this.state.publicationReviews.has(review.id) || [...this.state.publicationReviews.values()].some((item) =>
-              item.documentId === stored.id && item.revisionId === review.revisionId)) return "conflict";
-      } else {
-        if (JSON.stringify(this.state.publicationReviews.get(previous.id)) !== JSON.stringify(previous) ||
-            review.id !== previous.id || review.version !== previous.version + 1 ||
-            JSON.stringify({ ...review, status: previous.status, version: previous.version, changeRequest: previous.changeRequest,
-              approvals: previous.approvals }) !== JSON.stringify(previous)) return "conflict";
-        if (audit.action === "publication:changes-requested") {
-          if (previous.status !== "awaiting-review" || review.status !== "changes-requested" || !review.changeRequest ||
-              review.changeRequest.requestedBy !== audit.actorId || !review.changeRequest.message.trim() ||
-              review.changeRequest.message.length > 1000 || JSON.stringify(review.approvals) !== JSON.stringify(previous.approvals) ||
-              document.status !== "draft" || document.publishedRevisionId !== stored.publishedRevisionId || publication !== null) {
-            throw new Error("Invalid change request");
-          }
-        } else if (audit.action === "publication:approval:invalidate") {
-          const previousApproval = previous.approvals.at(-1);
-          const invalidatedApproval = review.approvals.at(-1);
-          if (previous.status !== "approved" || review.status !== "awaiting-review" || !previousApproval ||
-            previousApproval.invalidatedAt !== null || !invalidatedApproval ||
-            invalidatedApproval.invalidatedAt !== audit.timestamp ||
-            JSON.stringify({ ...invalidatedApproval, invalidatedAt: previousApproval.invalidatedAt }) !== JSON.stringify(previousApproval) ||
-            JSON.stringify(review.approvals.slice(0, -1)) !== JSON.stringify(previous.approvals.slice(0, -1)) ||
-            document.status !== stored.status || document.publishedRevisionId !== stored.publishedRevisionId ||
-            document.searchableRevisionId !== stored.searchableRevisionId || publication !== null ||
-            audit.metadata.reviewerId !== previousApproval.reviewerId || audit.metadata.authorId !== previousApproval.authorId ||
-            audit.metadata.revisionId !== previousApproval.revisionId || audit.metadata.reviewPolicy !== previousApproval.policy ||
-            audit.metadata.selfApproval !== previousApproval.selfApproval) {
-          throw new Error("Invalid publication approval invalidation");
-          }
-        } else if (audit.action === "publication:approve") {
-          const approval = review.approvals.at(-1);
-          const organisation = this.state.organisations.get(workspace.organisationId);
-          const member = approval && [...this.state.memberships.values()].find((item) =>
-            item.workspaceId === workspace.id && item.userId === approval.reviewerId && item.status === "active");
-          const effective = organisation?.publicationPolicy.requireIndependentReview ? "require-independent-reviewer" : workspace.publicationPolicy;
-          if (previous.status !== "awaiting-review" || review.status !== "approved" || !approval || !organisation ||
-              review.approvals.length !== previous.approvals.length + 1 ||
-              JSON.stringify(review.approvals.slice(0, -1)) !== JSON.stringify(previous.approvals) ||
-              approval.reviewerId !== audit.actorId || approval.authorId !== revision.createdBy ||
-              approval.revisionId !== revision.id || approval.policy !== effective ||
-              approval.selfApproval !== (approval.reviewerId === revision.createdBy) ||
-              (approval.selfApproval && (effective !== "allow-owner-self-approval" || member?.role !== "owner")) ||
-              approval.invalidatedAt !== null || !approval.id || !Number.isFinite(Date.parse(approval.approvedAt)) ||
-              audit.metadata.reviewerId !== approval.reviewerId || audit.metadata.authorId !== approval.authorId ||
-              audit.metadata.reviewPolicy !== approval.policy || audit.metadata.selfApproval !== approval.selfApproval || publication !== null ||
-              document.status !== "in-review" || document.publishedRevisionId !== stored.publishedRevisionId) {
-            throw new Error("Invalid publication approval");
-          }
-        } else if (audit.action === "publication:publish") {
-          const approval = previous.approvals.at(-1);
-          const organisation = this.state.organisations.get(workspace.organisationId);
-          const member = approval && [...this.state.memberships.values()].find((item) =>
-            item.workspaceId === workspace.id && item.userId === approval.reviewerId && item.status === "active");
-          if (previous.status !== "approved" || review.status !== "published" || !approval || approval.invalidatedAt ||
-              !organisation || (approval.selfApproval && (organisation.publicationPolicy.requireIndependentReview ||
-                workspace.publicationPolicy !== "allow-owner-self-approval" || member?.role !== "owner")) ||
-              JSON.stringify(review.approvals) !== JSON.stringify(previous.approvals) || !publication ||
-              publication.workspaceId !== workspace.id || publication.documentId !== stored.id || publication.revisionId !== revision.id ||
-              publication.approvedBy !== approval.reviewerId || publication.publishedBy !== audit.actorId ||
-              publication.status !== "published" || !publication.id || !Number.isFinite(Date.parse(publication.publishedAt)) ||
-              audit.metadata.reviewerId !== approval.reviewerId || audit.metadata.authorId !== approval.authorId ||
-              audit.metadata.reviewPolicy !== approval.policy || audit.metadata.selfApproval !== approval.selfApproval ||
-              this.state.publications.has(publication.id) ||
-              document.status !== "published" || document.publishedRevisionId !== revision.id) {
-            throw new Error("Invalid publication");
-          }
-        } else throw new Error("Invalid publication review action");
-      }
+      if (previous ? JSON.stringify(this.state.publicationReviews.get(previous.id)) !== JSON.stringify(previous) :
+        this.state.publicationReviews.has(review.id) || [...this.state.publicationReviews.values()].some(item =>
+          item.documentId === stored.id && item.revisionId === review.revisionId)) return "conflict";
+      const organisation = this.state.organisations.get(workspace.organisationId);
+      const reviewer = (audit.action === "publication:publish" ? previous : review)?.approvals.at(-1)?.reviewerId;
+      const member = [...this.state.memberships.values()].find(item => item.workspaceId === workspace.id &&
+        item.status === "active" && item.userId === reviewer);
+      if (!organisation || (publication && this.state.publications.has(publication.id)) ||
+        !validPublicationTransition(data,organisation.publicationPolicy.requireIndependentReview ?
+          "require-independent-reviewer" : workspace.publicationPolicy,member?.role ?? null)) return "conflict";
       if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
       if (publication) {
         for (const existing of this.state.publications.values()) {

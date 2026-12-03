@@ -1,4 +1,5 @@
-import { createChunks, type AuditEvent, type KnowledgeDocument, type Publication, type PublicationReview } from "@agentcontext/domain";
+import { createChunks, validPublicationTransition, type AuditEvent, type KnowledgeDocument, type Publication, type PublicationReview } from "@agentcontext/domain";
+import { IamState } from "./iam-state";
 import { KnowledgeChunkDto } from "@agentcontext/contracts";
 import type { AuthorisationWriteProof as Proof, PublicationCommit, PublicationDirectory, PublicationTransactions, RetrievalDirectory } from "@agentcontext/ports";
 import { KnowledgeRequest, KnowledgeRows, requireState, retainGeneration, same } from "./knowledge-state";
@@ -38,39 +39,38 @@ export class MongoPublication implements PublicationDirectory, PublicationTransa
   commitReview(input: PublicationCommit) {
     return this.request.commit("review",input,[input.audit],input.proof,input.previousReview ? "updated" : "created",async (r,c) => {
       const { previousDocument: before,updatedDocument: doc,previousReview: prior,updatedReview: next,publication } = c;
-      requireState((await r.one("knowledge_collections",{ id: before.collectionId }))?.value.status === "active" && before.status !== "archived" &&
-        next.documentId === before.id && next.revisionId === before.currentDraftRevisionId &&
-        (await r.one("knowledge_revisions",{ id: next.revisionId,"value.documentId": before.id }))?.value.createdBy === next.authorId &&
-        same(before,{ ...doc,status: before.status,publishedRevisionId: before.publishedRevisionId,updatedAt: before.updatedAt }));
+      const state = new IamState(r.tx,r.scope.organisationId);
+      const workspace = await state.workspace(r.scope.workspaceId), org = await state.organisation();
+      const reviewer = (c.audit.action === "publication:publish" ? prior : next)?.approvals.at(-1)?.reviewerId;
+      const member = reviewer && await state.one("iam_memberships",{ workspaceId: r.scope.workspaceId,userId: reviewer,status: "active" });
       const stored = await r.one("knowledge_reviews",{ id: next.id });
-      requireState(same(stored && await review(r,stored),prior) && next.version === (prior?.version ?? 0)+1);
+      const document = await r.one("knowledge_documents",{ id: before.id });
+      requireState(workspace?.status === "active" && org && before.status !== "archived" &&
+        document && same(document.value,before) &&
+        (await r.one("knowledge_collections",{ id: before.collectionId }))?.value.status === "active" &&
+        (await r.one("knowledge_revisions",{ id: next.revisionId,"value.documentId": before.id }))?.value.createdBy === next.authorId &&
+        same(stored && await review(r,stored),prior) && validPublicationTransition(c,org.publicationPolicy.requireIndependentReview ?
+          "require-independent-reviewer" : workspace.publicationPolicy,member ? member.role : null));
       const { approvals,...metadata } = next;
       if (prior && stored) await r.replace("knowledge_reviews",next.id,stored.revision,{ value: metadata });
       else await r.insert("knowledge_reviews",{ id: next.id,value: metadata });
-      for (const [ordinal,a] of approvals.entries()) {
-        const previous = prior?.approvals[ordinal];
-        requireState(a.revisionId === next.revisionId && a.authorId === next.authorId);
-        if (!previous) await r.insert("knowledge_approvals",{ id: a.id,reviewId: next.id,ordinal,value: a,auditId: c.audit.id,
-          authorityRevision: c.proof.revision,dependencyRevision: this.request.dependencyRevision,validUntil: c.proof.validUntil,invalidatedAt: null,
-          scope: { collectionId: doc.collectionId,sourceNote: doc.sourceNote,refinerySource: doc.refinerySource } });
-        else if (!same(a,previous)) {
-          requireState(previous.invalidatedAt === null && a.invalidatedAt === c.audit.timestamp && same(previous,{ ...a,invalidatedAt: null }));
-          const original = await r.one("knowledge_approvals",{ id: a.id,reviewId: next.id,ordinal,invalidatedAt: null });
-          requireState(original && same(original.value,previous));
-          await r.replace("knowledge_approvals",a.id,original.revision,{ ...original,invalidatedAt: a.invalidatedAt });
-        }
+      if (c.audit.action === "publication:approve") {
+        const approval = approvals.at(-1)!;
+        await r.insert("knowledge_approvals",{ id: approval.id,reviewId: next.id,ordinal: approvals.length-1,value: approval,
+          auditId: c.audit.id,authorityRevision: c.proof.revision,dependencyRevision: this.request.dependencyRevision,
+          validUntil: c.proof.validUntil,invalidatedAt: null,scope: { collectionId: doc.collectionId,sourceNote: doc.sourceNote,refinerySource: doc.refinerySource } });
+      } else if (c.audit.action === "publication:approval:invalidate") {
+        const previous = prior!.approvals.at(-1)!;
+        const original = await r.one("knowledge_approvals",{ id: previous.id,reviewId: next.id,ordinal: approvals.length-1,invalidatedAt: null });
+        requireState(original && same(original.value,previous));
+        await r.replace("knowledge_approvals",original.id,original.revision,{ ...original,invalidatedAt: c.audit.timestamp });
       }
-      requireState(approvals.length >= (prior?.approvals.length ?? 0));
       if (publication) {
-        const approval = approvals.at(-1);
-        requireState(prior?.status === "approved" && next.status === "published" && publication.revisionId === next.revisionId &&
-          approval && !approval.invalidatedAt && publication.approvedBy === approval.reviewerId && publication.documentId === doc.id &&
-          publication.publishedBy === this.request.actor.principalId && doc.publishedRevisionId === publication.revisionId);
         for (const p of await r.list("knowledge_publications",{ "value.documentId": doc.id,"value.status": "published" }))
           await r.replace("knowledge_publications",p.id,p.revision,{ title: p.title,value: { ...p.value,status: "superseded" } });
         await r.insert("knowledge_publications",{ id: publication.id,title: doc.title,value: publication });
       }
-      await r.change("knowledge_documents",before,doc);
+      await r.replace("knowledge_documents",before.id,document.revision,{ value: doc });
     });
   }
 

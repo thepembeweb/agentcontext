@@ -254,8 +254,10 @@ export class PublicationService {
   private async commit(actor: RequestActor, document: KnowledgeDocument, previous: PublicationReview, updated: PublicationReview,
     nextDocument: KnowledgeDocument, action: AuditAction, proof: AuthorisationWriteProof,
     approval?: PublicationApproval, publication: Publication | null = null) {
+    const audit = this.event(actor, updated, action, approval);
+    if (action === "publication:approval:invalidate" && approval?.invalidatedAt) audit.timestamp = approval.invalidatedAt;
     const result = await this.deps.transactions.commitReview({ previousDocument: document, updatedDocument: nextDocument,
-      previousReview: previous, updatedReview: updated, publication, audit: this.event(actor, updated, action, approval), proof }, this.deps.clock);
+      previousReview: previous, updatedReview: updated, publication, audit, proof }, this.deps.clock);
     if (result !== "updated") throw new PlatformConflictError("Review, draft or access changed; reload");
   }
 

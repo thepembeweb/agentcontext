@@ -1,5 +1,4 @@
-import { fork } from "node:child_process";
-import { once } from "node:events";
+import { inProcess } from "./knowledge-process-client";
 import { expect,it,vi } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
 import { MongoKnowledgeSources } from "@agentcontext/adapters-mongodb";
@@ -9,22 +8,6 @@ import { client } from "./knowledge-conformance";
 import { openDurableIam } from "../src/durable-iam";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 
-async function inProcess<T>(database: string,headers: Awaited<ReturnType<typeof login>>,work: (call: ReturnType<typeof client>) => Promise<T>) {
-  const child = fork(new URL("./knowledge-process.ts",import.meta.url),[database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
-  const exit = once(child,"exit");
-  try {
-    const address = await Promise.race([once(child,"message").then(([url]) => String(url)),exit.then(() => { throw new Error("Child failed to start"); })]);
-    return await work(async (op,params = {},body,status = 200) => {
-      const route = apiContract[op];
-      const path = route.path.replace(/:(\w+)/gu,(_match,key: string) => encodeURIComponent(params[key]!));
-      const response = await fetch(address+path,{ method: route.method,headers: { ...headers,...(body && { "content-type": "application/json" }) },
-        ...(body && { body: JSON.stringify(body) }) });
-      const json: unknown = await response.json();
-      expect(response.status,op+" "+JSON.stringify(json)).toBe(status);
-      return json;
-    });
-  } finally { if (child.connected) child.disconnect(); await exit; }
-}
 
 it("retains multi-resource refresh history, rejects a superseded sync and resumes extraction and interview in fresh processes",async () => {
   const f = await testDatabase();

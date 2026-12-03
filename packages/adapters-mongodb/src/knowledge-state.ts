@@ -73,6 +73,9 @@ export class KnowledgeRequest {
       receipt.command?.operation === operation && receipt.command.digest === digest);
     return receipt.command;
   }
+  receiptId(action: string,digest: string) {
+    return fingerprint([this.actor,action,digest]);
+  }
   get dependencyRevision() { return this.dependency; }
   private expiresAt: number;
   get deadline() { return this.expiresAt; }
@@ -118,7 +121,7 @@ export class KnowledgeRequest {
     if (bound && !result) fail("invalid_input");
     const recovery = bound && result ? { operation: bound.operation,digest: bound.digest,resourceId: result.id,resultDigest: fingerprint(result.value) } : null;
     const hash = fingerprint({ action,command,audit });
-    const key = bound?.id ?? audit[0]?.id ?? fingerprint([this.actor,action,hash]);
+    const key = bound?.id ?? audit[0]?.id ?? this.receiptId(action,hash);
     try {
       await this.runtime.transaction("knowledge-"+action,async tx => {
         await this.fence(tx,true);

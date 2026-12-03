@@ -1,7 +1,7 @@
 import type {
   Agent, AuditEvent, Connector, ConnectorInstallation, ConnectorResource, ConnectorWorkspaceShare, DemoPrincipal, DocumentRevision, IngestionJob, IngestionOutput, KnowledgeCollection, KnowledgeDocument, KnowledgeSource, QuickNote, SourceSnapshot, Organisation, Permission, ResourceGrant, ResourceType, Session, User,
   UserCredential, Workspace, WorkspaceMembership, WorkspaceRole, RefineryRecord, PublicationPolicy, Publication, PublicationReview, KnowledgeChunk,
-  EvaluationDataset, EvaluationRun
+  EvaluationDataset, EvaluationRun, PublicationTransition
 } from "@agentcontext/domain";
 
 export type * from "./trigger";
@@ -63,13 +63,7 @@ export interface EvaluationTransactions {
     proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult>;
 }
 
-export interface PublicationCommit {
-  previousDocument: KnowledgeDocument;
-  updatedDocument: KnowledgeDocument;
-  previousReview: PublicationReview | null;
-  updatedReview: PublicationReview;
-  publication: Publication | null;
-  audit: AuditEvent;
+export interface PublicationCommit extends PublicationTransition {
   proof: AuthorisationWriteProof;
 }
 

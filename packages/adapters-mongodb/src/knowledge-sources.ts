@@ -4,12 +4,34 @@ import { IngestionOutputDto } from "@agentcontext/contracts";
 import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from "./knowledge-state";
 import { fingerprint } from "./schema";
 import { fail } from "./errors";
+import { prepareFailure,type AdmittedStage } from "./ingestion-failure";
 
 export type ManagedSourceFixture = { connector: Extract<Connector,{ workspaceId: null }>; installationId: string; expiresAt: number };
 const unsupported = async (): Promise<never> => fail("not_found");
 
 export class MongoKnowledgeSources implements SourceDirectory, SourceTransactions, IngestionDirectory, IngestionTransactions {
   readonly fixtures: readonly ManagedSourceFixture[];
+  private stage: AdmittedStage | undefined;
+  // The controlled host calls this only after IngestionService.access admits the original source and snapshots.
+  async resumeProcessing(previous: IngestionJob,requestId: string,access: { source: KnowledgeSource; snapshots: readonly SourceSnapshot[]; proof: Proof }) {
+    const priorDigest = fingerprint(previous);
+    if (this.stage?.priorDigest === priorDigest && this.stage.requestId === requestId) return;
+    const job = structuredClone(previous),sourceDigest = fingerprint(access.source),proof = { ...access.proof };
+    requireState(job.status === "running" && access.source.id === job.sourceId && same(job.snapshotIds,access.snapshots.map(s => s.id)));
+    const expected = await this.request.read(job.workspaceId,r => r.one("knowledge_jobs",{ id: job.id }));
+    requireState(expected?.stageOperationId && same(expected.value,job));
+    const origin = { jobId: job.id,sourceId: job.sourceId,attempt: job.attempt,stageRevision: expected.revision,
+      stageOperationId: expected.stageOperationId,bindingVersion: expected.bindingVersion,priorDigest };
+    const command = { ...origin,requestId };
+    const result = await this.request.commit("job-resume",command,[],proof,"updated",async (r,c) => {
+      const row = await r.one("knowledge_jobs",{ id: c.jobId,revision: c.stageRevision,stageOperationId: c.stageOperationId,bindingVersion: c.bindingVersion });
+      const binding = await r.one("source_bindings",{ id: c.sourceId });
+      requireState(row && fingerprint(row.value) === c.priorDigest && binding && fingerprint(binding.value) === sourceDigest);
+    });
+    requireState(result === "updated");
+    const digest = fingerprint({ action: "job-resume",command,audit: [] });
+    this.stage = { actor: this.request.actor,...command,admissionOperationId: this.request.receiptId("job-resume",digest) };
+  }
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[]) {
     this.fixtures = structuredClone(fixtures);
@@ -115,14 +137,20 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     });
   }
   findOutput(ws: string,id: string) { return this.request.read(ws,r => ingestionOutput(r,id)); }
-  updateJob(previous: IngestionJob,updated: IngestionJob,source: KnowledgeSource,snapshots: readonly SourceSnapshot[],
+  async updateJob(previous: IngestionJob,updated: IngestionJob,source: KnowledgeSource,snapshots: readonly SourceSnapshot[],
     output: IngestionOutput | null,audit: AuditEvent,proof: Proof) {
-    return this.request.commit("job-update",{ previous,updated,source,snapshots,output,at: audit.timestamp },[audit],proof,"updated",async (r,c) => {
+    let stage: AdmittedStage | undefined;
+    const result = await this.request.commit("job-update",{ previous,updated,source,snapshots,output,at: audit.timestamp,
+      operationId: audit.id,requestId: audit.requestId },[audit],proof,"updated",async (r,c) => {
       const job = await r.one("knowledge_jobs",{ id: c.previous.id });
       requireState(job && same(job.value,c.previous) && c.updated.id === job.id && c.updated.sourceId === job.value.sourceId &&
         c.source.id === job.value.sourceId && same(c.updated.snapshotIds,job.value.snapshotIds) &&
         same(c.snapshots.map(s => s.id),job.value.snapshotIds) && same((await r.one("source_bindings",{ id: c.source.id }))?.value ?? null,c.source));
-      await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,updatedBy: this.request.actor.principalId,updatedAt: c.at });
+      if (c.updated.status === "running") stage = { actor: this.request.actor,jobId: job.id,sourceId: job.value.sourceId,
+        attempt: c.updated.attempt,stageRevision: job.revision+1,stageOperationId: c.operationId,bindingVersion: job.bindingVersion,
+        priorDigest: fingerprint(c.updated),requestId: c.requestId,admissionOperationId: c.operationId };
+      await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,stageOperationId: c.operationId,
+        updatedBy: this.request.actor.principalId,updatedAt: c.at });
       if (c.output) {
         requireState(c.updated.status === "completed" && c.output.jobId === job.id && c.output.workspaceId === r.scope.workspaceId &&
           same(c.output.sources.map(s => s.snapshotId),job.value.snapshotIds) && c.output.claims.every(s => job.value.snapshotIds.includes(s.snapshotId)));
@@ -133,15 +161,16 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
         }
       }
     });
+    if (result === "updated") this.stage = stage;
+    return result;
+  }
+  prepareRunningFailure(previous: IngestionJob,updated: IngestionJob,audit: AuditEvent) {
+    requireState(this.stage);
+    requireState(Date.parse(audit.timestamp) <= this.request.clock.now().getTime());
+    return prepareFailure(this.stage,previous,updated,audit);
   }
   failRunningJob(previous: IngestionJob,updated: IngestionJob,audit: AuditEvent) {
-    return this.request.commit("job-fail",{ previous,updated,at: audit.timestamp },[audit],{ revision: this.request.iamRevision,evaluatedAt: this.request.clock.now().getTime(),validUntil: null },
-      "updated",async (r,c) => {
-        const job = await r.one("knowledge_jobs",{ id: c.previous.id });
-        requireState(job && same(job.value,c.previous) && job.value.status === "running" && c.updated.status === "failed" &&
-          c.updated.id === job.id && c.updated.sourceId === job.value.sourceId && same(c.updated.snapshotIds,job.value.snapshotIds));
-        await r.replace("knowledge_jobs",job.id,job.revision,{ ...job,value: c.updated,updatedBy: this.request.actor.principalId,updatedAt: c.at });
-      });
+    return this.prepareRunningFailure(previous,updated,audit)(this.request.runtime);
   }
 }
 export async function ingestionOutput(r: KnowledgeRows,jobId: string) {

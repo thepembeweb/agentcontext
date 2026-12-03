@@ -51,6 +51,14 @@ it("fences exact managed resources and a racing share withdrawal before snapshot
           vi.spyOn(MongoKnowledgeSources.prototype,"commitSourceSync").mockImplementationOnce(async function(this: MongoKnowledgeSources,c) {
             entered.release(); await resume.wait; return original.call(this,c);
           });
+          const job = { ...p,jobId: result.job!.id },stageEntered = latch(),stageResume = latch();
+          const update = MongoKnowledgeSources.prototype.updateJob;
+          vi.spyOn(MongoKnowledgeSources.prototype,"updateJob").mockImplementation(async function(this: MongoKnowledgeSources,...args) {
+            if (args[1].currentStage === "analysing") { stageEntered.release(); await stageResume.wait; }
+            return update.apply(this,args);
+          });
+          const processing = call("runIngestionJob",job,{},409);
+          await Promise.race([stageEntered.wait,processing.then(() => { throw new Error("Missing stage barrier"); })]);
           const race = call("syncSource",sp,{},409);
           try {
             await entered.wait;
@@ -59,8 +67,11 @@ it("fences exact managed resources and a racing share withdrawal before snapshot
               await tx.collection("connector_shares").updateOne({ ...scope,connectorId: git.connectorId },{ $set: { status: "revoked" },$inc: { revision: 1 } });
               await advanceWorkspaceRevision(tx,scope,"dependencyRevision",Number(mode!.dependencyRevision));
             });
-          } finally { resume.release(); }
-          await race;
+          } finally { resume.release(); stageResume.release(); }
+          await Promise.all([race,processing]);
+          expect(await f.db.collection("knowledge_jobs").findOne({ id: job.jobId })).toMatchObject({ value: { status: "running",currentStage: "extracting" } });
+          expect(await f.db.collection("audit_events").countDocuments({ action: "ingestion:fail" })).toBe(0);
+          await counts(f,{ knowledge_job_evidence: 0 });
           await counts(f,{ knowledge_snapshots: 2,knowledge_jobs: 1,source_binding_versions: 2 });
           await call("listSourceSnapshots",sp,undefined,404);
           await call("evaluatePermission",p,permission,404);

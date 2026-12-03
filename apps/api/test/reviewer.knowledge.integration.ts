@@ -1,6 +1,6 @@
 import { expect,it,vi } from "vitest";
 import { apiContract } from "@agentcontext/contracts";
-import { KnowledgeRequest } from "@agentcontext/adapters-mongodb";
+import { KnowledgeRequest,MongoPublication } from "@agentcontext/adapters-mongodb";
 import { clock } from "../../../packages/adapters-mongodb/test/fixtures";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { bootstrap,counts,latch,options } from "./iam-fixture";
@@ -40,6 +40,14 @@ it("rechecks independent reviewer expiry at commit and originating note access a
       const review = apiContract.submitPublicationReview.responses[201].parse(await call("submitPublicationReview",{ ...p,documentId: doc.id },{
         expectedRevisionId: doc.currentDraftRevisionId },201)).data;
       const rp = { ...p,reviewId: review.id };
+      const reviewWrite = MongoPublication.prototype.commitReview;
+      vi.spyOn(MongoPublication.prototype,"commitReview").mockImplementationOnce(async function(this: MongoPublication,c) {
+        const inconsistent = structuredClone(c);
+        inconsistent.updatedReview.approvals.at(-1)!.selfApproval = true;
+        inconsistent.audit.metadata.selfApproval = true;
+        expect(await reviewWrite.call(this,inconsistent)).toBe("conflict");
+        return reviewWrite.call(this,c);
+      });
       await reviewer("approvePublicationReview",rp,{ expectedVersion: 1 });
       const entered = latch(),resume = latch(),commit = KnowledgeRequest.prototype.commit;
       vi.spyOn(KnowledgeRequest.prototype,"commit").mockImplementationOnce(async function(this: KnowledgeRequest,...args) {

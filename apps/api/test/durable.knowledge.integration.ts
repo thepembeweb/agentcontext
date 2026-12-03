@@ -54,7 +54,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     expect(await f.db.collection("knowledge_documents").countDocuments({ "value.searchableRevisionId": { $ne: null } })).toBe(1);
     await validateRecords(f.db);
     const migration = (await migrationStatus(f.db))!.applied.at(-1)!;
-    expect(migration).toMatchObject({ version: 3,id: "003-durable-knowledge-workspace",checksum: "a7a5da244710e454536ef7fdb8f9d66986d245129a42ca494c0b53265fc1f766" });
+    expect(migration).toMatchObject({ version: 3,id: "003-durable-knowledge-workspace",checksum: "38b6b62b237985d067a415bdf39bbad66ef9a911da7946fb37b2f90eb33cc5ec" });
     const child = fork(new URL("./knowledge-process.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
     const exit = once(child,"exit");
     try {

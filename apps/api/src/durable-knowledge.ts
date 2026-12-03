@@ -1,4 +1,4 @@
-import { AuditService, AuthenticationError, CsrfError, EvaluationService, extractIngestion, IngestionService, KnowledgeFreshnessService, KnowledgeService,
+import { AuditService, AuthenticationError, CsrfError, EvaluationService, ExtractionFailure, extractIngestion, type extractSnapshot, IngestionService, KnowledgeFreshnessService, KnowledgeService,
   PlatformConflictError, PlatformNotFoundError, PolicyAuthorisationService, PublicationService, RefineryService, ResourceGrantService, RetrievalService, SourceService,
   type RequestActor } from "@agentcontext/application";
 import { connectorValidity, sourceAuthentication, type ConnectorUse, type CredentialAuthority, type User } from "@agentcontext/domain";
@@ -8,7 +8,7 @@ import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports"
 import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, knowledgeOperations, publicationOperations, refineryOperations, retrievalOperations,
   sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
 
-export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean };
+export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean; processSnapshot?: typeof extractSnapshot };
 type Authenticator = (state: IamState,token: string,csrf?: string) => Promise<{ user: User; sessionId: string; deadline: number }>;
 const missing = (): never => { throw new PlatformNotFoundError("Knowledge resource unavailable"); };
 
@@ -90,7 +90,7 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     documentProvenance: (who,ws,doc) => knowledge.documentProvenanceValidity(who,ws,doc),
     agents: { listByWorkspace: async () => [] },grants: { listByWorkspace: async () => a.grants },
     transactions: { addGrant: async () => missing(),removeGrant: async () => missing() } });
-  return { knowledge,sources,ingestion,refinery,publication,retrieval,freshness,evaluation,permissions };
+  return { knowledge,sources,ingestion,sourceRepo,refinery,publication,retrieval,freshness,evaluation,permissions };
 }
 
 export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock: Clock,ids: IdGenerator,ws: string,authenticate: Authenticator,
@@ -124,7 +124,14 @@ export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock:
       const access = await ingestion.access(actor,workspaceId,job,true);
       const steps = [["normalising",25],["extracting",45],["analysing",70],["ready-for-refinement",90]] as const;
       for (const [stage,progress] of steps.slice(0,2)) if (job.progress < progress) job = await ingestion.advance(actor,workspaceId,job,stage,progress);
-      const output = await extractIngestion(job,access.snapshots,async () => { await admission!.request.disclose(); return true; });
+      if (job.status === "cancelled") return job;
+      await services!.sourceRepo.resumeProcessing(job,actor.requestId,access);
+      const output = await extractIngestion(job,access.snapshots,async () => { await admission!.request.disclose(); return true; },
+        options.processSnapshot).catch(async (error: unknown) => {
+        if (!(error instanceof ExtractionFailure)) throw error;
+        await ingestion.failRunning(job,actor);
+        throw new PlatformConflictError("Processing stopped; reload the ingestion job");
+      });
       if (!output) throw new PlatformConflictError("Ingestion interrupted");
       for (const [stage,progress] of steps.slice(2)) if (job.progress < progress) job = await ingestion.advance(actor,workspaceId,job,stage,progress);
       return ingestion.complete(actor,workspaceId,job,output);
