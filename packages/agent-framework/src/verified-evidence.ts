@@ -8,7 +8,7 @@ const invalid = (): never => { throw new GraphExecutionError("INVALID_GRAPH_STAT
 /** Rebuild provenance from the successful ledger attempt, linked checkpoint and current protected result. */
 export async function* verifiedToolEvidence(run: GraphRun, gateway: ToolGateway, messages: readonly ModelMessage[]) {
   const seen = new Set<string>();
-  const checkpoints = (await run.graphAccess()).checkpoints();
+  const checkpoints = await (run.persistence ?? await run.graphAccess()).checkpoints();
   for (const msg of messages) {
     if (msg.role !== "assistant" || !("toolCalls" in msg)) continue;
     for (const [ordinal, call] of msg.toolCalls.entries()) {

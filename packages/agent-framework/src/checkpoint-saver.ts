@@ -36,24 +36,25 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
 
   async committed(id: unknown): Promise<void> {
     if (typeof id !== "string") throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
-    const access = await this.run.graphAccess();
-    if (!access.checkpoint(id) && this.coordinated) {
-      const signal = this.run.signal;
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          signal.removeEventListener("abort", done);
-          this.waiting.get(id)?.delete(done);
-          resolve();
-        };
-        if (this.persistenceError || signal.aborted || access.checkpoint(id)) return resolve();
-        const waiters = this.waiting.get(id) ?? new Set();
-        waiters.add(done);
-        this.waiting.set(id, waiters);
-        signal.addEventListener("abort", done, { once: true });
-      });
+    const access = this.run.persistence ?? await this.run.graphAccess();
+    const signal = this.run.signal;
+    // Subscribe before the awaited read. A concurrent Mongo commit may wake us during that read.
+    let notify!: () => void;
+    const committed = new Promise<void>(resolve => { notify = resolve; });
+    const waiters = this.waiting.get(id) ?? new Set();
+    waiters.add(notify);
+    this.waiting.set(id,waiters);
+    signal.addEventListener("abort",notify,{ once: true });
+    try {
+      if (await access.checkpoint(id)) return;
+      if (this.coordinated && !signal.aborted && !this.persistenceError) await committed;
+      if (this.persistenceError) throw this.persistenceError.cause;
+      if (!await access.checkpoint(id)) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
+    } finally {
+      signal.removeEventListener("abort",notify);
+      waiters.delete(notify);
+      if (!waiters.size && this.waiting.get(id) === waiters) this.waiting.delete(id);
     }
-    if (this.persistenceError) throw this.persistenceError.cause;
-    if (!(await this.run.graphAccess()).checkpoint(id)) throw new GraphExecutionError("CHECKPOINT_PERSISTENCE_FAILED");
   }
 
   private scope(config: Config): string | undefined {
@@ -94,7 +95,7 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
     }
     const { checkpoint, metadata } = parsed.data;
     this.stateOf(checkpoint);
-    const rows = [...(await this.run.graphAccess()).pending(record.id)].sort((a, b) =>
+    const rows = [...await (this.run.persistence ?? await this.run.graphAccess()).pending(record.id)].sort((a, b) =>
       compareWritesSortKeys(writesSortKey(a.taskPath, a.taskId, a.index), writesSortKey(b.taskPath, b.taskId, b.index)));
     return {
       config: this.config(record.id), checkpoint, metadata,
@@ -106,7 +107,7 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
   async getTuple(config: Config) {
     const id = this.scope(config);
     const access = await this.run.graphAccess();
-    const checkpoint = access.checkpoint(id);
+    const checkpoint = await (this.run.persistence ?? access).checkpoint(id);
     if (!checkpoint) return undefined;
     const tuple = await this.tuple(checkpoint);
     safeTraceObserver(access.checkpointRestored, access.traceLost)(checkpoint.id);
@@ -116,7 +117,7 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
   async *list(config: Config, options: CheckpointListOptions = {}) {
     const id = this.scope(config);
     const before = options.before && this.scope(options.before);
-    const records = (await this.run.graphAccess()).checkpoints();
+    const records = await (this.run.persistence ?? await this.run.graphAccess()).checkpoints();
     const ceiling = before ? records.find((r) => r.id === before)?.sequence ?? 0 : Infinity;
     let remaining = options.limit ?? Infinity;
     for (const record of [...records].reverse()) {
@@ -192,7 +193,7 @@ export class ExecutionCheckpointSaver extends BaseCheckpointSaver {
       return { taskId, taskPath, channel, index: WRITES_IDX_MAP[channel] ?? ordinal, value: parsed.data };
     });
     await this.barrier?.("before-pending-writes");
-    (await this.run.graphAccess()).putPending(id, rows);
+    await (this.run.persistence ?? await this.run.graphAccess()).putPending(id, rows);
     await this.barrier?.("after-pending-writes");
   }
 

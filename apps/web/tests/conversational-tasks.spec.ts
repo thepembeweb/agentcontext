@@ -151,6 +151,7 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     await expect(editor).toBeVisible();
     await expect(editor.getByRole("button", { name: "Publish replacement version" })).toHaveCount(0);
     await editor.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(editor).toContainText("paused · Version 1 · Revision");
     await expect(editor.getByLabel("Local time")).toHaveValue("09:00");
     await editor.getByLabel("Investigation procedure").fill("Summarise the memory limit first.");
     await editor.getByRole("button", { name: "Review task configuration" }).click();

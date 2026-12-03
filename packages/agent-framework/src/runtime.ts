@@ -212,7 +212,7 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       const suspension = access.suspension();
       let command: Command<string, Record<string, never>, never> | undefined;
       if (suspension) {
-        const checkpoint = access.checkpoint();
+        const checkpoint = await (run.persistence ?? access).checkpoint();
         if (!this.deps.approvals || checkpoint?.id !== suspension.checkpointId) throw new GraphExecutionError("INCOMPATIBLE_CHECKPOINT");
         const state = RuntimeGraphStateDto.parse(NativeGraphEnvelopeDto.parse(checkpoint.state).checkpoint.channel_values.data);
         validateHistory(state);
@@ -246,10 +246,10 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
       const outcome = state.data.outcome;
       if (graph.kind === "monitoring") {
         const access = await run.graphAccess(), link = state.data.edge?.links[0];
-        if (!link || !access.checkpoints().some(cp => cp.invocationResults?.some(r => r.invocationId === link.invocationId &&
+        if (!link || !(await (run.persistence ?? access).checkpoints()).some(cp => cp.invocationResults?.some(r => r.invocationId === link.invocationId &&
             r.attemptId === link.attemptId))) throw new GraphExecutionError("INVALID_GRAPH_STATE");
         await this.deps.barrier?.("before-artifact");
-        (await run.graphAccess()).stageResult(LambdaMonitoringResultDto.parse({ kind: "lambda-monitoring", executionId: run.execution.id,
+        await (await run.graphAccess()).stageResult(LambdaMonitoringResultDto.parse({ kind: "lambda-monitoring", executionId: run.execution.id,
           input: access.protectedInput(), evidence: { ...link, resultRef: "tool:" + link.attemptId } }));
         await this.deps.barrier?.("before-terminal");
         return { status: "succeeded", summary: "Protected Lambda measurement available." };
@@ -260,7 +260,7 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
             results[0]?.role !== "tool") throw new GraphExecutionError("INVALID_GRAPH_STATE");
         const result = JiraToolResultDto.parse(results[0].value);
         await this.deps.barrier?.("before-artifact");
-        (await run.graphAccess()).stageResult({kind:"jira-task",executionId:run.execution.id,...result});
+        await (await run.graphAccess()).stageResult({kind:"jira-task",executionId:run.execution.id,...result});
         await this.deps.barrier?.("before-terminal");
         (await run.graphAccess()).check();
         return {status:"succeeded",summary:"Protected synthetic task result available."};
@@ -270,7 +270,7 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
         if (outcome.kind !== "structured" || !decision.safeParse(outcome.value).success) throw new GraphExecutionError("INVALID_GRAPH_STATE");
         const report = graph.kind === "knowledge" ? await buildKnowledgeAnswer(run,this.deps.tools,state.data) : await buildInvestigationReport(run,this.deps.tools,state.data);
         await this.deps.barrier?.("before-artifact");
-        (await run.graphAccess()).stageResult(JSON.parse(JSON.stringify(report)));
+        await (await run.graphAccess()).stageResult(JSON.parse(JSON.stringify(report)));
         await this.deps.barrier?.("before-terminal");
         (await run.graphAccess()).check();
         return { status: "succeeded", summary: graph.kind === "knowledge" ? "Protected knowledge answer available." : "Protected investigation report available." };

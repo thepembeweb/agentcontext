@@ -5,6 +5,7 @@ import { AgentProfileDto, AgentProfileVersionDto } from "@agentcontext/contracts
 import { ConnectorAccessModes, groupLimits, validGroupMembership } from "@agentcontext/domain";
 import { z } from "zod";
 import { fail } from "./errors";
+import { executionSchemas } from "./execution-schema";
 import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 
 export const id = z.string().min(1).max(200);
@@ -43,6 +44,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  ...executionSchemas,
   ...knowledgeSchemas,
   iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
   iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),

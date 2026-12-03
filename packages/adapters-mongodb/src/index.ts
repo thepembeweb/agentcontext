@@ -19,6 +19,10 @@ export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records"
 export { MongoConnectorMigrations } from "./connector-migration";
 export { fingerprint } from "./schema";
 export type { TransactionContext } from "./transaction";
+export { MongoExecutionStore, type ExecutionAuthority } from "./execution-store";
+export { MongoGraphState } from "./execution-graph";
+export { MongoExecutionTools } from "./execution-tools";
+export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies } from "./execution-governance";
 export { KnowledgeRequest } from "./knowledge-state";
 export { MongoKnowledgeDocuments } from "./knowledge-documents";
 export { MongoKnowledgeSources, type ManagedSourceFixture } from "./knowledge-sources";
@@ -35,3 +39,5 @@ export async function openRepositories(config: MongoSettings, dependencies: { ia
       migrations: new MongoConnectorMigrations(boundary,dependencies.ids), close: () => runtime.close() };
   } catch (error) { await runtime.close(); throw error; }
 }
+export type { ExecutionUnit } from "./execution-unit";
+export { readAuthorityInterval } from "./execution-history";

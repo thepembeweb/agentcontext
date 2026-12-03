@@ -48,38 +48,7 @@ export function executionToolLedger(deps: {
     };
   }
 
-  function invocationFor({ namespace, nodeId, occurrence, ordinal }: ToolOccurrence) {
-    const graph = execution.compositionSnapshot.graph;
-    return sha256(JSON.stringify(["agentcontext-invocation-v1", scope.organisationId, scope.workspaceId,
-      scope.executionId, scope.simulationGeneration, graph.id, graph.version, namespace, nodeId, occurrence, ordinal]));
-  }
-
-  async function prepare(raw: unknown): Promise<ToolInvocationIntent | "invalid" | "unpinned_tool"> {
-    const parsed = codecs.intentInput.safeParse(raw);
-    if (!parsed.success) return "invalid";
-    const input = parsed.data;
-    if (!eligibleToolPayload(input.tool, input.arguments)) return "invalid";
-    const canonicalArguments = canonicalJson(input.arguments);
-    const snapshot = execution.compositionSnapshot;
-    const binding = snapshot.tools.find(({ tool }) => tool.id === input.tool.id && tool.version === input.tool.version);
-    if (!binding) return "unpinned_tool";
-    const definition = codecs.tool.safeParse(await deps.compositions.findTool(binding.tool));
-    if (!definition.success || definition.data.id !== binding.tool.id || definition.data.version !== binding.tool.version) {
-      return "unpinned_tool";
-    }
-    const connectorId = binding.connectorId ?? null;
-    const connector = snapshot.connectorBindings.find((candidate) => candidate.connectorId === connectorId);
-    const resource = input.resource;
-    if ((connectorId && !connector) || (resource && [resource, ...(resource.members ?? [])].some(row =>
-      !connector?.resourceIds.includes(row.id) || (row.region !== undefined && !connector.regions?.includes(row.region))))) return "invalid";
-    const [invocationId, argumentsHash] = await Promise.all([invocationFor(input.occurrence), sha256(canonicalArguments)]);
-    const idempotencyKey = await toolOperationKey(invocationId,binding.tool,connectorId,resource,argumentsHash);
-    return {
-      invocationId, idempotencyKey, occurrence: input.occurrence, checkpointId: input.checkpointId, tool: binding.tool,
-      argumentsHash, argumentHashAlgorithm: toolArgumentsHashAlgorithm,
-      proposal: input.proposal, resource, connectorId, effect: definition.data.sideEffect, maxAttempts: definition.data.maxAttempts
-    };
-  }
+  const { invocationFor, prepare } = prepareExecutionInvocations(execution,deps.compositions,codecs);
 
   function receiptFromThisLease(receipt: ToolAttemptReceipt): ToolAttemptReceipt | null {
     const parsed = codecs.receipt.safeParse(receipt);
@@ -129,4 +98,42 @@ export function executionToolLedger(deps: {
       return current() ? repository.retainLateEvidence(scope, trusted, evidence.data) : "unavailable";
     }
   };
+}
+
+export function prepareExecutionInvocations(execution: ExecutionRecord,compositions: Pick<CompositionRepository,"findTool">,
+  codecs: Pick<ToolLedgerCodecs,"intentInput" | "tool">) {
+  function invocationFor({ namespace, nodeId, occurrence, ordinal }: ToolOccurrence) {
+    const graph = execution.compositionSnapshot.graph;
+    const scope = execution;
+    return sha256(JSON.stringify(["agentcontext-invocation-v1", scope.organisationId, scope.workspaceId,
+      scope.id, scope.simulationGeneration, graph.id, graph.version, namespace, nodeId, occurrence, ordinal]));
+  }
+
+  async function prepare(raw: unknown): Promise<ToolInvocationIntent | "invalid" | "unpinned_tool"> {
+    const parsed = codecs.intentInput.safeParse(raw);
+    if (!parsed.success) return "invalid";
+    const input = parsed.data;
+    if (!eligibleToolPayload(input.tool, input.arguments)) return "invalid";
+    const canonicalArguments = canonicalJson(input.arguments);
+    const snapshot = execution.compositionSnapshot;
+    const binding = snapshot.tools.find(({ tool }) => tool.id === input.tool.id && tool.version === input.tool.version);
+    if (!binding) return "unpinned_tool";
+    const definition = codecs.tool.safeParse(await compositions.findTool(binding.tool));
+    if (!definition.success || definition.data.id !== binding.tool.id || definition.data.version !== binding.tool.version) {
+      return "unpinned_tool";
+    }
+    const connectorId = binding.connectorId ?? null;
+    const connector = snapshot.connectorBindings.find((candidate) => candidate.connectorId === connectorId);
+    const resource = input.resource;
+    if ((connectorId && !connector) || (resource && [resource, ...(resource.members ?? [])].some(row =>
+      !connector?.resourceIds.includes(row.id) || (row.region !== undefined && !connector.regions?.includes(row.region))))) return "invalid";
+    const [invocationId, argumentsHash] = await Promise.all([invocationFor(input.occurrence), sha256(canonicalArguments)]);
+    const idempotencyKey = await toolOperationKey(invocationId,binding.tool,connectorId,resource,argumentsHash);
+    return {
+      invocationId, idempotencyKey, occurrence: input.occurrence, checkpointId: input.checkpointId, tool: binding.tool,
+      argumentsHash, argumentHashAlgorithm: toolArgumentsHashAlgorithm,
+      proposal: input.proposal, resource, connectorId, effect: definition.data.sideEffect, maxAttempts: definition.data.maxAttempts
+    };
+  }
+  return { invocationFor,prepare };
 }
