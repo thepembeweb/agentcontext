@@ -1,0 +1,28 @@
+{
+  "name": "@agentcontext/credential-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "operator": "tsx src/operator.ts",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
+  },
+  "dependencies": {
+    "@agentcontext/adapters-mongodb": "workspace:*",
+    "@agentcontext/adapters-secrets-manager": "workspace:*",
+    "@agentcontext/application": "workspace:*",
+    "@agentcontext/credential-management": "workspace:*",
+    "@agentcontext/domain": "workspace:*",
+    "@agentcontext/ports": "workspace:*",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.11",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

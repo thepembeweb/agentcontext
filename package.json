@@ -7,6 +7,10 @@
     "pnpm": ">=10.26.0"
   },
   "scripts": {
+    "credentials": "pnpm --filter @agentcontext/credential-worker operator",
+    "test:secrets:conformance": "pnpm --filter @agentcontext/credential-management --filter @agentcontext/adapters-secrets-manager test",
+    "test:secrets:integration": "pnpm --filter @agentcontext/credential-worker test:integration",
+    "test:secrets:mongodb": "pnpm --filter @agentcontext/credential-worker test:integration --testNamePattern durable",
     "mongo": "pnpm --filter @agentcontext/adapters-mongodb operator",
     "iam": "pnpm --filter @agentcontext/api iam",
     "queue": "pnpm --filter @agentcontext/api queue",
@@ -26,6 +30,7 @@
     "lint": "turbo run lint && eslint . --max-warnings=0",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:integration:secrets:live": "tsx packages/adapters-secrets-manager/scripts/live.ts",
     "test:integration:openai": "tsx packages/adapters-openai/scripts/live.ts",
     "test:contract": "pnpm --filter @agentcontext/contracts test && pnpm --filter @agentcontext/api test",
     "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",

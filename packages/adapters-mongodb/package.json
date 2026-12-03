@@ -18,6 +18,7 @@
     "operator": "tsx src/operator.ts"
   },
   "dependencies": {
+    "@agentcontext/credential-management": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",
     "@agentcontext/ports": "workspace:*",

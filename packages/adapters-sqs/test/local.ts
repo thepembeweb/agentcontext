@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { CreateQueueCommand,DeleteQueueCommand,GetQueueAttributesCommand,ReceiveMessageCommand,SendMessageCommand,ChangeMessageVisibilityCommand,SQSClient } from "@aws-sdk/client-sqs";
 import { SqsExecutionQueue,queueSettings } from "../src";
 
-const endpoint = "http://127.0.0.1:9325";
+const endpoint = (process.env.AGENTCONTEXT_TEST_STACK === "m611a" ? "http://127.0.0.1:9331" : "http://127.0.0.1:9325");
 const region = "us-east-1";
 export async function disposableQueue() {
   const prefix = "m65-"+randomUUID();

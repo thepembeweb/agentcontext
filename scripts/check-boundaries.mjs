@@ -7,8 +7,11 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
+  "@agentcontext/credential-worker": ["@agentcontext/adapters-mongodb", "@agentcontext/adapters-secrets-manager", "@agentcontext/application", "@agentcontext/credential-management", "@agentcontext/domain", "@agentcontext/ports"],
+  "@agentcontext/credential-management": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
+  "@agentcontext/adapters-secrets-manager": ["@agentcontext/credential-management"],
   "@agentcontext/adapters-sqs": ["@agentcontext/contracts", "@agentcontext/ports"],
-  "@agentcontext/adapters-mongodb": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
+  "@agentcontext/adapters-mongodb": ["@agentcontext/credential-management", "@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
     "@agentcontext/adapters-mongodb",
     "@agentcontext/adapters-sqs",
@@ -177,6 +180,9 @@ for (const { directory, manifest } of workspacePackages.values()) {
         );
       }
 
+      if (specifier === "@aws-sdk/client-secrets-manager" && manifest.name !== "@agentcontext/adapters-secrets-manager") {
+        errors.push(`${path.relative(root, file)} imports the connector secret SDK outside its isolated adapter.`);
+      }
       const moduleName = specifier.replace(/^node:/, "");
       if (!testFile &&
           (manifest.name === "@agentcontext/domain" || manifest.name === "@agentcontext/application") &&
@@ -188,7 +194,8 @@ for (const { directory, manifest } of workspacePackages.values()) {
         (specifier.startsWith("node:") ||
         nodeBuiltins.has(moduleName) ||
         /^(?:openai|mongodb|@agentcontext\/adapters-(?:openai|mongodb))(?:\/|$)/u.test(moduleName) ||
-        moduleName === "fastify" ||
+        moduleName.startsWith("@aws-sdk/") || moduleName.startsWith("@agentcontext/credential-management") ||
+        moduleName.startsWith("@agentcontext/adapters-secrets-manager") || moduleName === "fastify" ||
         moduleName.startsWith("@langchain/"))
       ) {
         errors.push(

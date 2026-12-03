@@ -34,6 +34,14 @@ export class IamState {
     return this.read(async () => (await this.tx.collection(name).list({ ...filter, organisationId: this.organisationId },0))
       .map(doc => decode(name,doc)));
   }
+  bounded<K extends CollectionName>(name: K, filter: Document, limit: number) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256) fail("invalid_input");
+    return this.read(async () => {
+      const rows = await this.tx.collection(name).list({ ...filter, organisationId: this.organisationId },limit+1);
+      if (rows.length > limit) fail("invalid_input");
+      return rows.map(row => decode(name,row));
+    });
+  }
   async insert<K extends CollectionName>(name: K, value: unknown) {
     const record = decode(name,value);
     await this.tx.collection(name).insertOne(record);

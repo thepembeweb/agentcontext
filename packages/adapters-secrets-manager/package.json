@@ -1,0 +1,27 @@
+{
+  "name": "@agentcontext/adapters-secrets-manager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "node": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src test"
+  },
+  "dependencies": {
+    "@agentcontext/credential-management": "workspace:*",
+    "@aws-sdk/client-secrets-manager": "3.1184.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.11",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

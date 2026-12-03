@@ -65,11 +65,12 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M6.5 SQS and execution workers](../docs/milestone-6/m6.05-sqs-execution-workers.md) | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Duplicate delivery and crash recovery |
 | [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
 | M6.7 Production retrieval | M6.3 | Embeddings, Atlas Search/Vector Search, hybrid and index activation | Permission filtering and replacement failure continuity |
-| M6.8 Live AWS connector | M6.2,M6.11 secret foundation | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
-| M6.9 Live GitHub connector | M6.2,M6.11 secret foundation | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
-| M6.10 Live Atlassian connectors | M6.2,M6.11 secret foundation | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
-| M6.11 Secrets, triggers and artifacts | M6.2,M6.4,M6.5 for triggers | Secrets Manager foundation first; rotation, EventBridge and S3 | No secrets in outputs; scoped scheduling and artifacts |
-| M6.12 Live integration acceptance | M6.1â€“M6.11 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
+| M6.8 Live AWS connector | M6.2, accepted M6.11A | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
+| M6.9 Live GitHub connector | M6.2, accepted M6.11A | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
+| M6.10 Live Atlassian connectors | M6.2, accepted M6.11A | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
+| M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Scoped resolution, trusted action identity and physical isolation |
+| M6.11B Triggers, Durable Tasks and Artifacts | M6.11A, M6.2, M6.4, M6.5 | EventBridge, durable tasks and occurrences, background consent, scheduled execution identity and transactional dispatch | S3 artifacts, durable notifications, retention and cleanup |
+| M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A and M6.11B | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 
 ### Durable connector mode migration conformance
 
@@ -91,7 +92,7 @@ M6.12 must exercise those guarantees across process crashes, concurrent confirma
 | M7.8 Production acceptance | M7.1â€“M7.7 | Load/failure injection, runbooks and release decision | Explicit release approval; no production certification assumed |
 
 ## Sequencing and subassignments
-M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. M6.11 secret foundation precedes M6.8â€“10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
+M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. Accepted M6.11A precedes M6.8â€“10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
 
 ## Package assignment protocol
 Each assignment identifies baseline SHA, target branch, predecessor acceptance, relevant specs/ADRs, exact scope and exclusions, contracts, implementation, security invariants, focused tests, acceptance criteria and completion evidence. Read persistent engineering instructions. No speculative scaffolding. Keep contracts canonical; shared application rules, browser-safe mock, actual simulated graph, no live credentials before M6. Run affected tests and full milestone gates; document exact commands/results and limitations. Independent review of pinned commit before integration. Stop at package boundary. Use milestone integration branch and short-lived package branches or reviewed sequential commits; parallelise only stable non-conflicting contracts. Do not merge without approval.
@@ -110,7 +111,7 @@ M3â€“M5 infrastructure-free. M6 real adapters and controlled integration; M
 | [M5.14 Conditional monitoring and delivery](../docs/milestone-5/m5.14-conditional-monitoring-delivery.md) | M5.12,M5.2 | Verdicts, condition state, outbox, dedup, stop rule, in-app channels | Silent no-match; one notification per match; retry and revocation tests |
 | M5.15 [Task management and notification centre](../docs/milestone-5/m5.15-task-management-notification-centre.md) | M5.13,M5.14 | Management UI, inbox, history and deep links | Permission-aware lifecycle and delivery journeys |
 
-M5.11 depends additionally on M5.12â€“M5.15. M6.11 includes durable task/run/notification/outbox storage and EventBridge scheduling; M7 validates operational recovery. See [spec 15](15-agent-tasks-notifications.md). M3/M4 unchanged.
+M5.11 depends additionally on M5.12â€“M5.15. M6.11B includes durable task/run/notification/outbox storage and EventBridge scheduling; M7 validates operational recovery. See [spec 15](15-agent-tasks-notifications.md). M3/M4 unchanged.
 
 ## M5.10 integration handoff
 

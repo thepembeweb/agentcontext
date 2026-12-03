@@ -1,0 +1,322 @@
+import type { z } from "zod";
+import { CreateConnectorGrantInput } from "@agentcontext/contracts";
+import { credentialBinding, credentialIdentity, internalId, resubmissionProof, SecretFailure, storageCommand,
+  validateMaterial, versionReference, type CredentialBinding, type SecretInspector, type SecretReference,
+  type SecretRetirement, type SecretWriter, type StorageCommand } from "@agentcontext/credential-management";
+import { defaultConnectorRestrictions, connectorAuthorityEvidence, credentialStatus, permitsCredential, sameConnectorTarget,
+  type ConnectorTarget, type ConnectorUse, type CredentialAuthority, type OrganisationConnectorPolicy } from "@agentcontext/domain";
+import type { Clock, IdGenerator } from "@agentcontext/ports";
+import type { MongoInfrastructure } from "./connection";
+import { verifiedTargets } from "./credential-schema";
+import { fail } from "./errors";
+import { IamState } from "./iam-state";
+import { actorOf, advanceWorkspaceRevision, appendAudit, tenantOf } from "./records";
+import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
+import type { TransactionContext } from "./transaction";
+
+type Credential = Row<"connector_credentials">;
+type Operation = Row<"connector_credential_operations">;
+type Intent = "bind" | "manage" | "recover" | "use";
+export interface CredentialPermission {
+  /** Check current management/use entitlement, membership, owner and session in the supplied transaction. */
+  fence(tx: TransactionContext, actor: Attribution, binding: CredentialBinding, intent: Intent): Promise<number>;
+}
+export interface CredentialVerifier {
+  /** Isolated trusted verifier, returns the actual verified scope for this immutable challenge. */
+  verify(challenge: VerificationChallenge): Promise<{ challenge: VerificationChallenge; targets: ConnectorTarget[] }>;
+}
+export interface VerificationChallenge {
+  binding: CredentialBinding; ref: SecretReference; operationId: string; revision: number; expiresAt: number | null;
+  authorityRevision: number; dependencyRevision: number;
+}
+function requireMatch(condition: unknown): asserts condition { if (!condition) fail("conflict"); }
+function attribution(actor: Attribution) {
+  return { principalId: actor.principalId,sessionId: actor.sessionId,workspaceId: actor.workspaceId };
+}
+function assertLive(now: number, end: number | null) {
+  if (!Number.isFinite(now) || (end !== null && now >= end)) fail("not_found");
+}
+function asAuthority(binding: CredentialBinding, version: number, issuedAt: number, expiresAt: number | null, targets: ConnectorTarget[]): CredentialAuthority {
+  const { organisationId,workspaceId } = binding;
+  return { ...binding, ownership: workspaceId === null ? { type: "organisation",organisationId } :
+    { type: "workspace",organisationId,workspaceId },active: true,version,issuedAt,expiresAt,targets };
+}
+export class MongoCredentialLifecycle {
+  private readonly receiptKey: Uint8Array | undefined;
+  constructor(private readonly runtime: MongoInfrastructure, private readonly clock: Clock, private readonly ids: IdGenerator,
+    private readonly permission: CredentialPermission, receiptKey?: Uint8Array) {
+    if (receiptKey && receiptKey.byteLength !== 32) fail("invalid_input");
+    this.receiptKey = receiptKey && Uint8Array.from(receiptKey);
+  }
+  private async transaction<T>(who: Attribution, input: CredentialBinding, intent: Intent, work: (ctx: {
+    tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding; key: { organisationId: string; credentialId: string };
+    credential: Credential | null; policy: OrganisationConnectorPolicy; workspace: Row<"workspace_modes">; authorityRevision: number;
+    targets: ConnectorTarget[]; validUntil: number;
+  }) => Promise<T>, existing?: TransactionContext) {
+    const actor = actorOf(who), binding = parse(credentialBinding,input);
+    if (binding.organisationId !== actor.organisationId || (binding.workspaceId !== null && binding.workspaceId !== actor.workspaceId)) fail("not_found");
+    const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
+    const run = async (tx: TransactionContext) => {
+      const state = new IamState(tx,actor.organisationId);
+      const validUntil = await this.permission.fence(tx,actor,binding,intent);
+      const org = await state.orgRow(), workspace = await state.one("workspace_modes",tenantOf(actor));
+      if (!org || !workspace || workspace.status !== "active" || !Number.isFinite(validUntil)) fail("not_found");
+      const { connectorPolicy: policy } = org;
+      const credential = await state.one("connector_credentials",key);
+      if (credential && fingerprint(credential.binding) !== fingerprint(binding)) fail("not_found");
+      const connector = await state.one("connector_activations",{ ...tenantOf(actor),id: binding.connectorId,originId: binding.originId,
+        mode: workspace.mode,status: "active" });
+      const managed = binding.workspaceId === null;
+      let targets: ConnectorTarget[] = [];
+      if (intent !== "recover") {
+        if (!connector || (workspace.mode === "managed") !== managed ||
+          !permitsCredential(policy,binding.provider,binding.authentication,!managed) ||
+          (managed && !await state.one("connector_shares",{ ...tenantOf(actor),connectorId: binding.connectorId,status: "active" }))) fail("not_found");
+        targets = connector.resources.filter(r => r.member.provider === binding.provider).flatMap(r =>
+          r.capabilities.map(capability => ({ providerResourceId: r.member.providerResourceId,region: r.member.region,capability })));
+        if (!targets.length || credentialStatus(asAuthority(binding,1,this.clock.now().getTime(),null,targets),policy,false,this.clock.now().getTime()) !== "active") fail("not_found");
+      }
+      assertLive(this.clock.now().getTime(),validUntil);
+      const result = await work({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision: org.revision,targets,validUntil });
+      assertLive(this.clock.now().getTime(),validUntil);
+      return result;
+    };
+    return existing ? run(existing) : this.runtime.transaction("credential-"+intent,run);
+  }
+  private async audit(tx: TransactionContext, actor: Attribution, credentialId: string, action: string, operationId: string) {
+    await appendAudit(tx,{ id: this.ids.next("credential-audit"),...tenantOf(actor),actorId: actor.principalId,resourceId: credentialId,
+      resourceType: "connector-credential", action: "credential:"+action,requestId: operationId,
+      outcome: "success",timestamp: this.clock.now().toISOString(),metadata: {} });
+  }
+  private async operation(state: IamState, binding: CredentialBinding, operationId: string) {
+    const ref = versionReference(binding,parse(internalId,operationId));
+    const op = await state.one("connector_credential_operations",{ credentialId: ref.credentialId,operationId });
+    if (!op || fingerprint(op.ref) !== fingerprint(ref) || op.command.connectorId !== binding.connectorId) fail("not_found");
+    return op;
+  }
+  private async update(tx: TransactionContext, op: Operation, fields: Partial<Operation>) {
+    const next = decode("connector_credential_operations",{ ...op,...fields });
+    const changed = await tx.collection("connector_credential_operations").replaceOne({ organisationId: op.organisationId,
+      credentialId: op.credentialId,operationId: op.operationId,state: op.state,attempts: op.attempts },next);
+    requireMatch(changed.matchedCount);
+  }
+  async submit(who: Attribution, input: CredentialBinding, request: StorageCommand, value: unknown, writer: SecretWriter, inspector: SecretInspector) {
+    const actor = actorOf(who), binding = parse(credentialBinding,input), command = parse(storageCommand,request);
+    const material = validateMaterial(value), ref = versionReference(binding,command.operationId);
+    if (material.authentication !== binding.authentication || command.connectorId !== binding.connectorId ||
+      (material.authentication === "temporary-session" && command.expiresAt !== material.expiresAt)) fail("invalid_input");
+    if (!this.receiptKey) fail("invalid_input");
+    const proof = resubmissionProof(this.receiptKey,ref,material);
+    const admitted = await this.transaction(actor,binding,"manage",async ({ state,tx,key,credential }) => {
+      const old = await state.one("connector_credential_operations",{ ...key,operationId: command.operationId });
+      if (old) {
+        requireMatch(old.proof === proof && fingerprint(old.command) === fingerprint(command) &&
+          fingerprint(old.original) === fingerprint(attribution(actor)));
+        if (!["admitted","unknown","failed"].includes(old.state)) return { state: old.state, retry: false };
+      }
+      assertLive(this.clock.now().getTime(),command.expiresAt);
+      requireMatch((credential?.revision ?? 0) === command.expectedRevision && (credential?.revokedAt ?? null) === null &&
+        (!credential || credential.activeVersion || credential.initialOperation === command.operationId));
+      const now = this.clock.now().getTime();
+      if (!credential) assertLive(now,await this.permission.fence(tx,actor,binding,"bind"));
+      if (!credential) await state.insert("connector_credentials",{ schemaVersion: 1,...key,binding,revision: 0,
+        activeVersion: null,initialOperation: command.operationId,createdBy: actor.principalId,createdAt: now,revokedAt: null,cleanup: "none" });
+      if (old) await this.update(tx,old,{ attempts: old.attempts+1,state: "admitted",failure: null });
+      else await state.insert("connector_credential_operations",{ schemaVersion: 1,...key,command,operationId: command.operationId,proof,
+        original: attribution(actor),recoveredBy: null,ref,createdAt: now,attempts: 1,state: "admitted",failure: null,verifiedAt: null,
+        authorityRevision: null,dependencyRevision: null,targets: null });
+      await this.audit(tx,actor,key.credentialId,"admitted",command.operationId);
+      return { state: "admitted" as const,retry: !!old };
+    });
+    if (admitted.state !== "admitted") return admitted.state;
+    try {
+      if (!admitted.retry || await inspector.inspect(ref) !== "present") {
+        await this.transaction(actor,binding,"manage",async ({ state,credential }) => {
+          const op = await this.operation(state,binding,command.operationId);
+          requireMatch(op.state === "admitted" && credential?.revokedAt === null && credential.revision === command.expectedRevision);
+          assertLive(this.clock.now().getTime(),command.expiresAt);
+        });
+        await writer.store(ref,material,command.expectedRevision === 0);
+      }
+    } catch (error) {
+      const failure = error instanceof SecretFailure ? error.code : "unknown-outcome";
+      await this.transaction(actor,binding,"recover",async ({ tx,state }) => {
+        const op = await this.operation(state,binding,command.operationId);
+        if (["admitted","unknown","failed"].includes(op.state)) {
+          await this.audit(tx,actor,op.credentialId,"storage-failure",op.operationId);
+          await this.update(tx,op,{ failure,state: ["conflict","unknown-outcome","timeout","unavailable","unsupported-state"].includes(failure) ? "unknown" : "failed" });
+        }
+      });
+      throw new SecretFailure(failure);
+    }
+    return this.reconcile(actor,binding,command.operationId,inspector);
+  }
+  async reconcile(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector) {
+    const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
+    const op = await this.transaction(actor,binding,"recover",({ state }) => this.operation(state,binding,operationId));
+    if (!["admitted","unknown","failed"].includes(op.state)) return op.state;
+    const observation = await inspector.inspect(op.ref);
+    return this.transaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
+      const current = await this.operation(state,binding,operationId);
+      if (!["admitted","unknown","failed"].includes(current.state)) return current.state;
+      requireMatch(credential);
+      const recoveredBy = attribution(actor);
+      if (observation !== "present") {
+        await this.update(tx,current,{ state: "unknown",recoveredBy,failure: "unknown-outcome" });
+        return "unknown" as const;
+      }
+      await state.insert("connector_credential_versions",{ schemaVersion: 1,...key,ref: op.ref,operationId,
+        expiresAt: op.command.expiresAt,createdAt: op.createdAt,createdBy: op.original.principalId });
+      const status = credential.revokedAt !== null || credential.revision !== op.command.expectedRevision ? "orphan" : "stored";
+      await this.update(tx,current,{ state: status,recoveredBy,failure: null });
+      await this.audit(tx,actor,key.credentialId,status,operationId);
+      return status;
+    });
+  }
+  async verify(who: Attribution, input: CredentialBinding, id: string, verifier: CredentialVerifier) {
+    const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
+    const challenge = await this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace }) => {
+      const op = await this.operation(state,binding,operationId);
+      requireMatch(op.state === "stored" && credential?.revokedAt === null && credential.revision === op.command.expectedRevision);
+      assertLive(this.clock.now().getTime(),op.command.expiresAt);
+      return { binding,ref: op.ref,operationId,revision: credential.revision,expiresAt: op.command.expiresAt,
+        authorityRevision,dependencyRevision: workspace.dependencyRevision };
+    });
+    const evidence = await verifier.verify(structuredClone(challenge)).catch(() => fail("unavailable"));
+    requireMatch(fingerprint(evidence.challenge) === fingerprint(challenge));
+    const verified = parse(verifiedTargets,evidence.targets);
+    await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,authorityRevision,workspace }) => {
+      const op = await this.operation(state,binding,operationId);
+      requireMatch(op.state === "stored" && credential?.revokedAt === null && credential.revision === challenge.revision &&
+        authorityRevision === challenge.authorityRevision && workspace.dependencyRevision === challenge.dependencyRevision &&
+        verified.every(t => targets.some(r => sameConnectorTarget(t,r))));
+      assertLive(this.clock.now().getTime(),op.command.expiresAt);
+      await this.update(tx,op,{ state: "verified",targets: verified,verifiedAt: this.clock.now().getTime(),authorityRevision,dependencyRevision: workspace.dependencyRevision });
+      await this.audit(tx,actor,op.credentialId,"verified",operationId);
+    });
+  }
+  activate(who: Attribution,input: CredentialBinding,operationId: string) {
+    return this.transaction(who,input,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets }) => {
+      const op = await this.operation(state,binding,operationId);
+      requireMatch(credential?.revokedAt === null);
+      if (op.state === "activated" && credential.activeVersion === op.ref.versionId) return;
+      requireMatch(op.state === "verified" && op.targets && op.targets.every(t => targets.some(r => sameConnectorTarget(t,r))) &&
+        op.authorityRevision === authorityRevision && op.dependencyRevision === workspace.dependencyRevision &&
+        op.command.expectedRevision === credential.revision);
+      const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": op.ref.versionId,operationId });
+      requireMatch(version && fingerprint(version.ref) === fingerprint(op.ref));
+      const now = this.clock.now().getTime();
+      requireMatch(credentialStatus(asAuthority(binding,credential.revision+1,version.createdAt,version.expiresAt,op.targets),policy,false,now) === "active");
+      const result = await tx.collection("connector_credentials").updateOne({ ...key,revision: credential.revision,revokedAt: null },
+        { $inc: { revision: 1 },$set: { activeVersion: op.ref.versionId } });
+      requireMatch(result.modifiedCount);
+      await this.update(tx,op,{ state: "activated" });
+      await advanceWorkspaceRevision(tx,workspace,"dependencyRevision",workspace.dependencyRevision);
+      await this.audit(tx,actor,key.credentialId,credential.activeVersion ? "rotated" : "activated",operationId);
+      requireMatch(credentialStatus(asAuthority(binding,credential.revision+1,version.createdAt,version.expiresAt,op.targets),policy,false,
+        this.clock.now().getTime()) === "active");
+    });
+  }
+  revoke(who: Attribution,input: CredentialBinding,expectedRevision: number,requestId: string) {
+    parse(internalId,requestId);
+    return this.transaction(who,input,"recover",async ({ tx,actor,key,credential,workspace }) => {
+      requireMatch(credential && credential.revision === expectedRevision && credential.revokedAt === null);
+      requireMatch((await tx.collection("connector_credentials").updateOne({ ...key,revision: expectedRevision,revokedAt: null },
+        { $inc: { revision: 1 },$set: { activeVersion: null,revokedAt: this.clock.now().getTime(),cleanup: "due" } })).modifiedCount);
+      await advanceWorkspaceRevision(tx,workspace,"dependencyRevision",workspace.dependencyRevision);
+      await this.audit(tx,actor,key.credentialId,"revoked",requestId);
+    });
+  }
+  async delegate(who: Attribution,input: CredentialBinding,grantInput: z.input<typeof CreateConnectorGrantInput>) {
+    const grant = parse(CreateConnectorGrantInput,grantInput);
+    return this.transaction(who,input,"manage",async ({ tx,state,actor,binding,credential,key,policy,targets,workspace }) => {
+      requireMatch(binding.ownerId === actor.principalId && grant.principalId !== actor.principalId &&
+        grant.authorisation.kind === "delegation" && !grant.authorisation.purposes.includes("background") &&
+        credential?.activeVersion && credential.revokedAt === null && grant.expectedCredentialVersion === credential.revision &&
+        grant.expectedRevision === workspace.dependencyRevision);
+      const now = this.clock.now().getTime();
+      const member = await state.one("iam_memberships",{ workspaceId: actor.workspaceId,userId: grant.principalId,status: "active" });
+      const user = await state.one("iam_accounts",{ id: grant.principalId,status: "active",mustChangePassword: false });
+      const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
+      requireMatch(user && member && version && grant.expiresAt > now &&
+        grant.expiresAt - now <= (policy.restrictions ?? defaultConnectorRestrictions).maxGrantLifetimeMs &&
+        grant.expiresAt <= Math.min(version.expiresAt ?? Infinity,version.createdAt+(policy.restrictions ?? defaultConnectorRestrictions).maxPersonalLifetimeMs));
+      const op = await this.operation(state,binding,version.operationId);
+      requireMatch(targets.some(t => sameConnectorTarget(t,grant.target)) && op.targets?.some(t => sameConnectorTarget(t,grant.target)));
+      const id = this.ids.next("credential-grant");
+      await state.insert("connector_credential_grants",{ ...key,id,schemaVersion: 1,workspaceId: actor.workspaceId,
+        connectorId: binding.connectorId,provider: binding.provider,ownerId: binding.ownerId,credentialVersion: credential.revision,
+        principalId: grant.principalId,target: grant.target,authorisation: grant.authorisation,expiresAt: grant.expiresAt,
+        createdAt: now,revision: 1,revokedAt: null });
+      await advanceWorkspaceRevision(tx,workspace,"dependencyRevision",workspace.dependencyRevision);
+      await this.audit(tx,actor,key.credentialId,"delegated",id);
+      return id;
+    });
+  }
+  revokeDelegation(who: Attribution,input: CredentialBinding,id: string) {
+    parse(internalId,id);
+    return this.transaction(who,input,"recover",async ({ tx,actor,key,workspace }) => {
+      requireMatch((await tx.collection("connector_credential_grants").updateOne({ ...key,workspaceId: actor.workspaceId,id,revokedAt: null },
+        { $inc: { revision: 1 },$set: { revokedAt: this.clock.now().getTime() } })).modifiedCount);
+      await advanceWorkspaceRevision(tx,workspace,"dependencyRevision",workspace.dependencyRevision);
+      await this.audit(tx,actor,key.credentialId,"delegation-revoked",id);
+    });
+  }
+  inspect(who: Attribution,input: CredentialBinding,id: string) {
+    return this.transaction(who,input,"recover",async ({ state,binding,credential }) => {
+      const op = await this.operation(state,binding,id);
+      requireMatch(credential);
+      const installed = await state.one("connector_credential_versions",{ credentialId: credential.credentialId,"ref.versionId": op.ref.versionId });
+      const relationship = op.ref.versionId === credential.activeVersion ? "active" : op.state === "activated" ? "historical" :
+        installed && (op.state === "orphan" || credential.revokedAt !== null || credential.revision !== op.command.expectedRevision) ? "confirmed-orphan" :
+        ["unknown","failed"].includes(op.state) ? "unknown" : "pending";
+      return { credentialId: credential.credentialId,revision: credential.revision,provider: binding.provider,relationship,
+        authentication: binding.authentication,active: credential.activeVersion !== null,revokedAt: credential.revokedAt,
+        cleanup: credential.cleanup,state: op.state,operationId: op.operationId,expiresAt: op.command.expiresAt,
+        originalActor: op.original.principalId,recoveryActor: op.recoveredBy?.principalId ?? null,failure: op.failure };
+    });
+  }
+  async cleanup(who: Attribution,input: CredentialBinding,expectedRevision: number,retirement: SecretRetirement) {
+    const actor = actorOf(who), binding = parse(credentialBinding,input);
+    const ref = await this.transaction(actor,binding,"recover",async ({ state,key,credential }) => {
+      requireMatch(credential && credential.revision === expectedRevision && credential.revokedAt !== null && !credential.activeVersion);
+      if (credential.cleanup === "scheduled") return null;
+      const pending = await state.tx.collection("connector_credential_operations").findOne({ ...key,state: { $in: ["admitted","unknown"] } });
+      requireMatch(!pending);
+      const first = await this.operation(state,binding,credential.initialOperation);
+      requireMatch(await state.one("connector_credential_versions",{ ...key,"ref.versionId": first.ref.versionId }));
+      return first.ref;
+    });
+    if (!ref) return;
+    await retirement.scheduleDeletion(ref);
+    await this.transaction(actor,binding,"recover",async ({ tx,key,credential }) => {
+      requireMatch(credential && credential.revokedAt !== null && credential.revision === expectedRevision);
+      if (credential.cleanup === "scheduled") return;
+      requireMatch((await tx.collection("connector_credentials").updateOne({ ...key,revision: expectedRevision,cleanup: "due" },
+        { $set: { cleanup: "scheduled" } })).modifiedCount);
+      await this.audit(tx,actor,key.credentialId,"cleanup-scheduled",credential.initialOperation);
+    });
+  }
+  /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */
+  active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext) {
+    const use = structuredClone(requested);
+    return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,policy,validUntil }) => {
+      if (!credential?.activeVersion || credential.revokedAt !== null || use.purpose === "background" ||
+        use.credentialVersion !== credential.revision) fail("not_found");
+      const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
+      if (!version) fail("not_found");
+      const op = await this.operation(state,binding,version.operationId);
+      requireMatch(op.state === "activated" && op.targets && fingerprint(op.ref) === fingerprint(version.ref));
+      const eligible = op.targets.filter(t => targets.some(r => sameConnectorTarget(t,r)));
+      const authority = asAuthority(binding,credential.revision,version.createdAt,version.expiresAt,eligible);
+      const matches = await state.tx.collection("connector_credential_grants").list({ ...key,workspaceId: actor.workspaceId,
+        principalId: actor.principalId,credentialVersion: credential.revision,revokedAt: null },65);
+      if (matches.length > 64) fail("not_found");
+      const delegated = matches.map(row => decode("connector_credential_grants",row));
+      const evidence = connectorAuthorityEvidence(authority,policy,actor.workspaceId,actor.principalId,use,delegated,this.clock.now().getTime());
+      if (!evidence) fail("not_found");
+      return { credential: authority,reference: version.ref,revision: credential.revision,use,grants: delegated,policy,
+        validUntil: Math.min(validUntil,evidence.deadline) };
+    },existing);
+  }
+}

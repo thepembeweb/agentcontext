@@ -12,7 +12,7 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   for (const [index,rows] of before.entries()) expect(rows.length,collections[index]).toBeGreaterThan(0);
   const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
   // Recreate the published 004 catalogue in this disposable database. All prior rows and indexes stay live.
-  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 5 } } });
+  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 5 } } } });
   await db.collection("exec_outbox").drop();
   await db.collection("exec_records").dropIndex("suspension_due");
   const previous = (await migrationStatus(db))!.applied;
@@ -23,7 +23,8 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   await applyMigrations(runtime,clock);
   await verifyFoundation(db);
   expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",
-    checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" })]);
+    checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
   expect(await db.collection("exec_outbox").countDocuments({})).toBe(0);
   expect(await history()).toEqual(before);
 }

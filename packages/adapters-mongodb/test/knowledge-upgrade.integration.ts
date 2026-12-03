@@ -7,7 +7,7 @@ import { OrganisationDto } from "@agentcontext/contracts";
 it("installs knowledge 004 over populated 001–003 without changing their checksums or records",async () => {
   const f = await testDatabase(false);
   try {
-    const old = indexes.filter(i => !i.collection.startsWith("knowledge_") && i.collection !== "exec_outbox");
+    const old = indexes.filter(i => !i.collection.startsWith("connector_credential") && !i.collection.startsWith("knowledge_") && i.collection !== "exec_outbox");
     for (const i of old) await f.db.collection(i.collection).createIndex(Object.fromEntries(i.keys.map(k => [k,1])),{ name: i.name,unique: i.unique });
     const applied = [
       { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp },
@@ -29,7 +29,8 @@ it("installs knowledge 004 over populated 001–003 without changing their check
     expect(await snapshot()).toEqual(before);
     expect((await migrationStatus(f.db))?.applied).toEqual([...applied,expect.objectContaining({
       version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" }),
-      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" })]);
+      expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
+      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

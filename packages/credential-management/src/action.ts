@@ -1,0 +1,56 @@
+import { z } from "zod";
+import { connectorAuthorityEvidence, type ConnectorGrant, type ConnectorUse, type CredentialAuthority,
+  type OrganisationConnectorPolicy } from "@agentcontext/domain";
+import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
+import type { Clock } from "@agentcontext/ports";
+import { internalId, reference, SecretFailure, type SecretMaterial, type SecretReader, type SecretReference } from "./storage";
+
+const actionIdentity = z.object({ organisationId: internalId, workspaceId: internalId, sessionId: internalId,
+  principalId: internalId, receipt: ToolAttemptReceiptDto, credentialRevision: z.number().int().positive().safe() }).strict();
+export type ActionIdentity = z.infer<typeof actionIdentity>;
+export interface VerifiedAction {
+  credential: CredentialAuthority;
+  reference: SecretReference;
+  revision: number;
+  use: ConnectorUse;
+  grants: readonly ConnectorGrant[];
+  policy: OrganisationConnectorPolicy;
+  validUntil: number;
+}
+/** Trusted composition re-derives the invocation, target, approval and owner entitlement from current durable records.
+ * issue consumes the Tool Gateway dispatch fence. A downstream connector must implement this before it can be enabled. */
+export interface ActionAuthority {
+  current(identity: ActionIdentity, phase: "resolve" | "issue"): Promise<VerifiedAction | null>;
+}
+export interface ActionProvider {
+  dispatch(identity: ActionIdentity, material: SecretMaterial): Promise<void>;
+}
+export class ActionBoundary {
+  constructor(private readonly authority: ActionAuthority, private readonly reader: SecretReader,
+    private readonly provider: ActionProvider, private readonly clock: Clock) {}
+  async execute(input: ActionIdentity): Promise<void> {
+    const parsed = actionIdentity.safeParse(input);
+    if (!parsed.success) throw new SecretFailure("invalid-request");
+    const identity = parsed.data;
+    const allowed = (row: VerifiedAction | null) => {
+      const now = this.clock.now().getTime();
+      if (!row || row.use.purpose === "background" || !row.credential.active ||
+        row.reference.organisationId !== identity.organisationId || row.credential.ownership.organisationId !== identity.organisationId ||
+        row.revision !== identity.credentialRevision || row.use.credentialVersion !== row.credential.version ||
+        !(now < row.validUntil) || !connectorAuthorityEvidence(row.credential,row.policy,identity.workspaceId,
+          identity.principalId,row.use,row.grants,now)) throw new SecretFailure("access-denied");
+      return row;
+    };
+    const before = structuredClone(allowed(await this.authority.current(identity,"resolve")));
+    const ref = reference.parse(before.reference);
+    const material = await this.reader.readExact(ref,before.credential.authentication);
+    const after = allowed(await this.authority.current(identity,"issue"));
+    if (after.reference.versionId !== ref.versionId || after.reference.credentialId !== ref.credentialId ||
+      after.credential.connectorId !== before.credential.connectorId || after.credential.authentication !== material.authentication ||
+      after.use.providerResourceId !== before.use.providerResourceId || after.use.capability !== before.use.capability ||
+      after.use.region !== before.use.region || after.use.purpose !== before.use.purpose ||
+      (material.authentication === "temporary-session" && this.clock.now().getTime() >= material.expiresAt)) throw new SecretFailure("access-denied");
+    try { await this.provider.dispatch(identity,material); }
+    catch { throw new SecretFailure("unknown-outcome"); }
+  }
+}

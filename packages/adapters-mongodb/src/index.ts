@@ -1,3 +1,4 @@
+export { MongoCredentialLifecycle, type CredentialPermission, type CredentialVerifier } from "./credential-lifecycle";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import { MongoInfrastructure, type MongoSettings, type Diagnostic } from "./connection";
 import { MongoConnectorMigrations } from "./connector-migration";

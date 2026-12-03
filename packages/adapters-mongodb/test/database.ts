@@ -7,7 +7,8 @@ import { actor,clock,destination,group,original,tenant,timestamp,workspace } fro
 
 const queueSuite = process.env.AGENTCONTEXT_MONGO_TEST === "m65-local-replica";
 const knowledgeSuite = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
-const target = queueSuite ? { prefix: "ac_m65_test_",replica: 27165,standalone: 27166 } :
+const secretSuite = process.env.AGENTCONTEXT_TEST_STACK === "m611a";
+const target = secretSuite ? { prefix: "ac_m611a_test_",replica: 27171,standalone: 27172 } : queueSuite ? { prefix: "ac_m65_test_",replica: 27165,standalone: 27166 } :
   knowledgeSuite ? { prefix: "ac_m63_test_",replica: 27361,standalone: 27362 } :
     { prefix: "ac_m61_test_",replica: 27161,standalone: 27162 };
 const { prefix } = target;

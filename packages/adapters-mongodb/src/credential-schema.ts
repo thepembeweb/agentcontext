@@ -1,0 +1,39 @@
+import { z } from "zod";
+import { ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
+import { credentialBinding, failureCodes, internalId, reference, storageCommand } from "@agentcontext/credential-management";
+
+const digest = reference.shape.versionId;
+const time = z.number().int().nonnegative().safe();
+const base = z.object({ schemaVersion: z.literal(1), organisationId: internalId, credentialId: digest }).strict();
+const actor = z.object({ principalId: internalId, sessionId: internalId, workspaceId: internalId }).strict();
+export const verifiedTargets = z.array(CreateConnectorGrantInput.shape.target).min(1).max(128);
+export const credentialSchemas = {
+  connector_credential_grants: ConnectorGrantDto.omit({ effectiveStatus: true,effectivePurposes: true }).extend({ schemaVersion: z.literal(1),credentialId: digest }),
+  connector_credentials: base.extend({
+    binding: credentialBinding, revision: time, activeVersion: digest.nullable(), initialOperation: internalId,
+    createdBy: internalId, createdAt: time, revokedAt: time.nullable(), cleanup: z.enum(["none","due","scheduled"])
+  }).refine(r => r.organisationId === r.binding.organisationId && (r.revokedAt === null || r.activeVersion === null)),
+  connector_credential_versions: base.extend({ operationId: internalId, ref: reference, expiresAt: time.nullable(),
+    createdAt: time, createdBy: internalId }).refine(r => r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId),
+  connector_credential_operations: base.extend({ command: storageCommand, operationId: internalId, proof: digest,
+    original: actor, recoveredBy: actor.nullable(), ref: reference, createdAt: time, attempts: time,
+    state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan"]),
+    failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
+    authorityRevision: time.nullable(), dependencyRevision: time.nullable()
+  }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
+};
+type Index = { collection: keyof typeof credentialSchemas; name: string; keys: string[]; unique: boolean };
+function index(collection: Index["collection"], name: string, keys: string[], unique = true): Index {
+  return { collection,name,keys: ["organisationId",...keys],unique };
+}
+export const credentialIndexes = [
+  index("connector_credential_grants","credential_grant",["credentialId","id"]),
+  index("connector_credential_grants","delegated_target",["workspaceId","credentialId","principalId","credentialVersion","revokedAt"],false),
+  index("connector_credentials","credential_identity",["credentialId"]),
+  index("connector_credentials","connector_owner",["binding.workspaceId","binding.connectorId","binding.originId"]),
+  index("connector_credentials","personal_owner",["binding.ownerId","credentialId"],false),
+  index("connector_credentials","cleanup_due",["cleanup","credentialId"],false),
+  index("connector_credential_versions","exact_version",["credentialId","ref.versionId"]),
+  index("connector_credential_operations","credential_operation",["credentialId","operationId"]),
+  index("connector_credential_operations","credential_recovery",["state","credentialId","operationId"],false)
+];
