@@ -1,7 +1,11 @@
 import { IamState, PersistenceError, type CredentialPermission } from "@agentcontext/adapters-mongodb";
 import { evaluateOrganisationPermission, evaluateScopedPermission } from "@agentcontext/application";
-import type { Permission } from "@agentcontext/domain";
+import type { Organisation, Permission, User } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
+
+export function canManageAwsSetup(user: User,organisation: Organisation) {
+  return evaluateOrganisationPermission(user,organisation,"organisation:connector:manage").allowed;
+}
 
 export function credentialPermission(clock: Clock): CredentialPermission {
   return { async fence(tx,actor,binding,intent) {
@@ -27,7 +31,7 @@ export function credentialPermission(clock: Clock): CredentialPermission {
     if (intent === "bind" && binding.workspaceId !== null) check("connector:update");
     if (intent !== "use") {
       if (binding.workspaceId === null) {
-        if (!evaluateOrganisationPermission(account.user,organisation,"organisation:connector:manage").allowed) throw new PersistenceError("not_found");
+        if (!canManageAwsSetup(account.user,organisation)) throw new PersistenceError("not_found");
       } else if (binding.ownerId !== actor.principalId) {
         if (binding.ownerId && intent === "manage") throw new PersistenceError("not_found");
         check("workspace:update");

@@ -1,0 +1,36 @@
+import { expect, test } from "@playwright/test";
+import { login, navigate } from "./management-journeys";
+import { waitForAppReady } from "./readiness";
+
+test("an organisation administrator resumes guided setup and acknowledges deployment without activation",async ({ page },info) => {
+  await page.goto("/");
+  await waitForAppReady(page,info.project.name);
+  await login(page,"olivia");
+  await navigate(page,"AWS connectors");
+  await page.getByRole("button",{ name: "Guided AWS setup",exact: true }).click();
+  await page.getByLabel("Connection name",{ exact: true }).fill("Guided checkout setup");
+  await page.getByLabel("AWS account ID",{ exact: true }).fill("012345678901");
+  await page.getByRole("checkbox",{ name: "af-south-1",exact: true }).check();
+  await page.getByRole("combobox",{ name: "CloudFormation stack region" }).selectOption("us-east-1");
+  await page.getByRole("button",{ name: "Create pending setup" }).click();
+  await expect(page.getByRole("heading",{ name: "Guided checkout setup" })).toBeVisible();
+  await page.getByRole("button",{ name: "Managed administration",exact: true }).click();
+  await page.getByRole("button",{ name: "Guided AWS setup",exact: true }).click();
+  await page.getByRole("button",{ name: "Guided checkout setup · 012345678901",exact: true }).click();
+  await page.getByRole("button",{ name: "Get deployment instructions" }).click();
+  await expect(page.getByRole("heading",{ name: "Deploy the IAM role" })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button",{ name: "Download reviewed template" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^AgentContext-[a-f0-9]{40}\.json$/u);
+  await expect(page.getByLabel("External ID",{ exact: true })).toHaveCount(0);
+  await page.getByRole("button",{ name: "Reveal External ID" }).click();
+  await expect(page.getByLabel("External ID",{ exact: true })).toHaveValue(/^[a-f0-9]{64}$/u);
+  await page.getByRole("button",{ name: "Hide External ID" }).click();
+  await expect(page.getByLabel("External ID",{ exact: true })).toHaveCount(0);
+  await page.getByRole("button",{ name: "Acknowledge deployment" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Awaiting AWS verification" })).toBeVisible();
+  await expect(page.getByRole("button",{ name: "Verify connection",exact: true })).toHaveCount(0);
+  await page.getByRole("button",{ name: "Disable setup",exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Disabled" })).toBeVisible();
+  await expect(page.getByRole("button",{ name: "Get deployment instructions" })).toHaveCount(0);
+});

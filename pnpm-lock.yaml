@@ -59,6 +59,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@agentcontext/credential-worker':
+        specifier: workspace:*
+        version: link:../credential-worker
       '@agentcontext/demo-runtime':
         specifier: workspace:*
         version: link:../../packages/demo-runtime

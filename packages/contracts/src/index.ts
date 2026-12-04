@@ -80,6 +80,8 @@ export * from "./connector-management";
 import { GroupChangeInput, ResourceLibraryDto, MigrationAssessmentInput, MigrationDecisionInput, MigrationPlanDto } from "./connector-management";
 import { ConnectorGovernanceDto, CreateConnectorGrantInput, ConnectorRevisionInput } from "./connector-governance";
 import { AwsSummaryDto, AwsManagementDto, AwsDiscoveryDto, AwsShareDto, AwsSettingsDto, AwsIndependentInput, AwsOperationInput, AwsShareInput } from "./aws-connector";
+import { AwsSetupArtifact, AwsSetupChange, AwsSetupCreate, AwsSetupListQuery, AwsSetupPage, AwsSetupParameters,
+  AwsSetupRevision, AwsSetupStatus } from "./aws-connector";
 
 export { AgentArchetype, AgentStatus };
 export const DemoPrincipalSchema = z.enum(DemoPrincipals);
@@ -888,6 +890,30 @@ const awsContract = c.router({
   saveAwsWorkspaceShare: {
     method: "PUT", path: "/api/v1/organisation/aws-connectors/:connectorId/share", pathParams: OrganisationAwsParams, body: AwsShareInput,
     responses: { 200: z.object({ data: AwsShareDto }).strict(), ...knowledgeErrors }, summary: "Create, update or revoke an exact AWS workspace share"
+  },
+  listManagedAwsSetups: {
+    method: "GET", path: "/api/v1/organisation/aws-setups", query: AwsSetupListQuery,
+    responses: { 200: z.object({ data: AwsSetupPage }).strict(), ...knowledgeErrors }, summary: "List organisation-managed AWS installations in setup"
+  },
+  createManagedAwsSetup: {
+    method: "POST", path: "/api/v1/organisation/aws-setups", body: AwsSetupCreate,
+    responses: { 201: z.object({ data: AwsSetupStatus }).strict(), ...knowledgeErrors }, summary: "Admit or recover a Managed AWS installation"
+  },
+  inspectManagedAwsSetup: {
+    method: "GET", path: "/api/v1/organisation/aws-setups/:connectorId", pathParams: OrganisationAwsParams,
+    responses: { 200: z.object({ data: AwsSetupStatus }).strict(), ...knowledgeErrors }, summary: "Inspect safe AWS installation progress"
+  },
+  changeManagedAwsSetup: {
+    method: "POST", path: "/api/v1/organisation/aws-setups/:connectorId/operations", pathParams: OrganisationAwsParams, body: AwsSetupChange,
+    responses: { 200: z.object({ data: AwsSetupStatus }).strict(), ...knowledgeErrors }, summary: "Resume, edit, acknowledge or disable an exact pending setup"
+  },
+  readManagedAwsTemplate: {
+    method: "POST", path: "/api/v1/organisation/aws-setups/:connectorId/template", pathParams: OrganisationAwsParams, body: AwsSetupRevision,
+    responses: { 200: z.object({ data: AwsSetupArtifact }).strict(), ...knowledgeErrors }, summary: "Obtain reviewed CloudFormation template and manual deployment instructions"
+  },
+  readManagedAwsParameters: {
+    method: "POST", path: "/api/v1/organisation/aws-setups/:connectorId/parameters", pathParams: OrganisationAwsParams, body: AwsSetupRevision,
+    responses: { 200: z.object({ data: AwsSetupParameters }).strict(), ...knowledgeErrors, 503: ApiError }, summary: "Disclose the exact protected CloudFormation parameter to a current organisation administrator"
   },
   discoverAwsConnectors: {
     method: "GET", path: "/api/v1/workspaces/:id/aws-connectors", pathParams: WorkspaceParams,
