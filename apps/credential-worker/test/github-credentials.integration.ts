@@ -1,4 +1,6 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID, verify as verifySignature } from "node:crypto";
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { expect, it, vi } from "vitest";
 import { IamState, MongoExecutionStore, MongoExecutionTools, MongoGraphState, PersistenceError, validateRecords } from "@agentcontext/adapters-mongodb";
 import { githubRepositoryCheckTool, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
@@ -21,6 +23,8 @@ function keyPair() {
 }
 const oldKey = keyPair(), newKey = keyPair();
 const publicKey = (key: string) => createPublicKey(key);
+const keyHash = (key: string) => createHash("sha256").update(publicKey(key).export({ type: "spki",format: "der" })).digest("hex");
+const receiptKey = (database: string) => createHash("sha256").update("github-runtime/"+database).digest("hex");
 const repo = (id: number) => ({ id,owner: { id: 40,login: "team" },name: "repo"+id,visibility: "private",
   private: true,default_branch: "main",archived: false });
 const installation = { id: 30,app_id: 20,account: { id: 40,login: "team" },target_id: 40,target_type: "Organization",
@@ -80,13 +84,12 @@ function githubFixture() {
 }
 
 async function workload(f: Fixture, send: GitHubFetch, personal = false, privateKey = oldKey, runtime = f.runtime) {
-  const keyHash = createHash("sha256").update(publicKey(privateKey).export({ type: "spki",format: "der" })).digest("hex");
   const env = { ...process.env,SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_PROVIDER_MODE: "local-test",
     CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test",
-    CREDENTIAL_RECEIPT_KEY: createHash("sha256").update("github-runtime/"+f.database).digest("hex") };
+    CREDENTIAL_RECEIPT_KEY: receiptKey(f.database) };
   const worker = await composeGitHubCredentialWorkload(runtime,clock,{ next: () => randomUUID() },env,{
     organisationId: f.database,workspaceId: personal ? f.actor.workspaceId : null,ownerId: personal ? f.actor.principalId : null,
-    configurationId: "approved",connection: personal ? pat : app,signingKeySha256: personal ? null : keyHash
+    configurationId: "approved",connection: personal ? pat : app,signingKeySha256: personal ? null : keyHash(privateKey)
   },async () => privateKey,send);
   const manage = await worker.authenticate({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
   return { ...worker,manage };
@@ -350,3 +353,29 @@ it("rejects altered receipt proof and bounds a cancellation-insensitive token re
     expect(provider.requests).toHaveLength(stoppedAt);
   } finally { await f.close(); }
 },40_000);
+
+it("rejects a warm token after another operating-system process revokes the durable credential",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const worker = await workload(f,provider.send), { manage } = worker;
+    const status = await pending(manage,false);
+    const { operationId,workspaceId } = await manage.enrollWorkspace({ ...version(status),workspaceId: f.actor.workspaceId,repositoryIds: [60] });
+    const candidate = { id: status.id,workspaceId,operationId };
+    await manage.verifyCandidate(candidate,apiDeadline);
+    await manage.activateCandidate(candidate);
+    const first = await admitted(f,status.id);
+    await expect(worker.execute(first.gateway,first.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+    const child = fork(new URL("./github-credential-revoke-child.ts",import.meta.url),[],{
+      execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"]
+    });
+    const exited = once(child,"exit");
+    child.send({ database: f.database,receiptKey: receiptKey(f.database),session: { sessionToken: f.sessionToken,csrfToken: f.csrfToken },
+      configuration: { organisationId: f.database,workspaceId: null,ownerId: null,configurationId: "approved",connection: app,signingKeySha256: keyHash(oldKey) },
+      candidate: { ...candidate,operationId: "revoke-in-child" } });
+    expect((await exited)[0]).toBe(0);
+    const before = provider.requests.length;
+    const rejected = await admitted(f,status.id);
+    await expect(worker.execute(rejected.gateway,rejected.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(before);
+  } finally { await f.close(); }
+},60_000);
