@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { applyMigrations, migrationStatus, validateRecords, verifyIndexes } from "@agentcontext/adapters-mongodb";
@@ -40,6 +43,13 @@ async function setup(f: Fixture, connection: typeof app | typeof pat, send: GitH
   },async () => signingKey,send);
 }
 const proof = (f: Fixture) => ({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
+async function interrupt(f: Fixture, request: object) {
+  const child = spawn(process.execPath,["--import","tsx",fileURLToPath(new URL("./github-onboarding-crash.ts",import.meta.url))],
+    { stdio: ["pipe","ignore","inherit"],windowsHide: true });
+  const closed = once(child,"close");
+  child.stdin.end(JSON.stringify({ ...request,database: f.database,proof: proof(f) }));
+  expect((await closed)[0]).toBe(73);
+}
 async function independent(f: Fixture) {
   await f.db.collection("workspace_modes").updateOne({ workspaceId: f.actor.workspaceId },{ $set: { mode: "independent" } });
 }
@@ -70,6 +80,7 @@ it("correlates one authenticated installation across restart, expiry, conflictin
     expect(send).not.toHaveBeenCalled();
     send.mockImplementationOnce(async () => returned({ ...installation,app_id: 99 }));
     await expect(api.acceptCallback(claim)).rejects.toMatchObject({ code: "installation-inaccessible" });
+    await interrupt(f,{ boundary: "callback",claim,signingKeySha256 });
     const restarted = await (await setup(f,app,send))(proof(f));
     const accepted = await restarted.acceptCallback(claim);
     await expect(api.acceptCallback(claim)).resolves.toEqual(accepted);
@@ -185,6 +196,22 @@ it("keeps organisation authority and callback initiation separate from workspace
     await expect(replacement.acceptCallback(newClaim)).resolves.toMatchObject({ installationId: app.installationId });
     expect(await f.db.collection("audit_events").countDocuments({ action: "github-setup:installation-bound" })).toBe(1);
   } finally { await f.close(); await other.close(); }
+},30_000);
+
+it("recovers an admitted PAT after process termination before its first provider write",async () => {
+  const f = await openFixture();
+  try {
+    await independent(f);
+    const api = await (await setup(f,pat,noDispatch))(proof(f));
+    const row = await api.create(createPat), key = version(row), material = token();
+    await interrupt(f,{ boundary: "admitted",version: key,material });
+    expect(await f.db.collection("connector_credential_operations").findOne({ "command.connectorId": row.id }))
+      .toMatchObject({ state: "admitted",targets: null });
+    expect(await f.db.collection("connector_credential_versions").countDocuments()).toBe(0);
+    await expect(api.reconcile(key)).resolves.toMatchObject({ progress: "awaiting_material" });
+    await expect(api.submit(key,token())).rejects.toMatchObject({ code: "conflict" });
+    await expect(api.submit(key,material)).resolves.toMatchObject({ progress: "selecting" });
+  } finally { await f.close(); }
 },30_000);
 
 it.each(["before-write","after-write","late-write"])("recovers exact personal material across %s with the selected provider",async boundary => {
