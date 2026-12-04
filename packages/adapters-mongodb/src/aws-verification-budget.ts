@@ -12,6 +12,7 @@ export class AwsVerificationBudget implements TransactionBudget {
   readonly expiresAt: number;
   private readonly timer: ReturnType<typeof setTimeout>;
   private readonly cancel = () => this.controller.abort(new DOMException("cancelled", "AbortError"));
+  private confirmationCommitDispatched = false;
 
   constructor(private readonly clock: Clock, durationMS: number, private readonly cancellation?: AbortSignal) {
     this.expiresAt = clock.now().getTime() + durationMS;
@@ -29,6 +30,14 @@ export class AwsVerificationBudget implements TransactionBudget {
 
   check() {
     if (this.remainingMS() <= 0) fail(this.signal.reason?.name === "AbortError" ? "conflict" : "timeout");
+  }
+
+  onCommitDispatch(operation: string) {
+    if (operation === "aws-verification-confirmation") this.confirmationCommitDispatched = true;
+  }
+
+  get confirmationMayHaveCommitted() {
+    return this.confirmationCommitDispatched;
   }
 
   async wait<T>(start: () => Promise<T>): Promise<T> {

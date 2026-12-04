@@ -62,10 +62,13 @@ export class MongoAwsSetup {
     this.principal = parse(AwsSetupPrincipal,config.trustedPrincipal);
   }
 
-  private async run<T>(actor: Attribution, work: (state: IamState) => Promise<T>,allowBlocked = false, budget?: TransactionBudget) {
+  private async run<T>(actor: Attribution, work: (state: IamState) => Promise<T>,allowBlocked = false,
+    budget?: TransactionBudget, operation = "aws-setup") {
     let sessionExpiry = Infinity;
-    const guard = budget && { signal: budget.signal,remainingMS: () => Math.min(budget.remainingMS(),sessionExpiry-this.clock.now().getTime()) };
-    const result = await this.runtime.transaction("aws-setup",async tx => {
+    const guard = budget && { signal: budget.signal,
+      remainingMS: () => Math.min(budget.remainingMS(),sessionExpiry-this.clock.now().getTime()),
+      onCommitDispatch: (operation: string) => budget.onCommitDispatch?.(operation) };
+    const result = await this.runtime.transaction(operation,async tx => {
       const deadline = await fenceAwsSetupAuthority(tx,actor,this.clock,this.config.canManage,allowBlocked);
       sessionExpiry = deadline;
       const value = await work(new IamState(tx,actor.organisationId));
@@ -275,10 +278,15 @@ export class MongoAwsSetup {
     return receipt;
   }
 
-  private observationProof(setup: Setup, attempt: AwsOnboardingAttempt, workloadRoleId: string, evidence: AwsOnboardingEvidence, acknowledgedAt: number) {
-    return this.pin("aws-setup-observation-v1",fingerprint([setup.organisationId,setup.id,setup.originId,setup.ref,setup.command,
-      setup.trustedPrincipal,workloadRoleId,setup.data.expectedRoleArn,setup.verificationKey,attempt.id,attempt.setupRevision,
-      attempt.startedAt,attempt.deadline,attempt.completedAt,acknowledgedAt,attempt.configurationRevision,attempt.accessRevision,attempt.authorityRevision,observationDigest(evidence)]));
+  private observationProof(setup: Setup, attempt: AwsOnboardingAttempt, workloadRoleId: string,
+    evidence: AwsOnboardingEvidence, acknowledgedAt: number, confirmationAdmittedAt?: number) {
+    const observation = [setup.organisationId,setup.id,setup.originId,setup.ref,setup.command,setup.trustedPrincipal,
+      workloadRoleId,setup.data.expectedRoleArn,setup.verificationKey,attempt.id,attempt.setupRevision,
+      attempt.startedAt,attempt.deadline,attempt.completedAt];
+    const revisions = [attempt.configurationRevision,attempt.accessRevision,attempt.authorityRevision,observationDigest(evidence)];
+    return confirmationAdmittedAt === undefined
+      ? this.pin("aws-setup-observation-v1",fingerprint([...observation,acknowledgedAt,...revisions]))
+      : this.pin("aws-setup-observation-v2",fingerprint([...observation,acknowledgedAt,confirmationAdmittedAt,...revisions]));
   }
 
   private async verificationState(state: IamState, setup: Setup) {
@@ -305,8 +313,9 @@ export class MongoAwsSetup {
         const op = await this.pendingCredential(state,setup);
         credentialCurrent = !op.setupVerification || attempt.state === "verified";
         const acknowledgedAt = op.setupVerification?.acknowledgedAt;
+        const confirmationAdmittedAt = op.setupVerification?.confirmationAdmittedAt;
         const proof = attempt.evidence && acknowledgedAt !== undefined
-          ? this.observationProof(setup,attempt,receipt.awsVerification.workloadRoleId,attempt.evidence,acknowledgedAt) : null;
+          ? this.observationProof(setup,attempt,receipt.awsVerification.workloadRoleId,attempt.evidence,acknowledgedAt,confirmationAdmittedAt) : null;
         eligibility = reconciledAwsEligibility(setup.data,attempt,op,proof);
       } catch (error) { if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error; }
     }
@@ -439,20 +448,34 @@ export class MongoAwsSetup {
       if (evidence.finding === "verified") {
         // The first transaction may have an unknown outcome. Its provisional record grants nothing on its own.
         const acknowledgedAt = this.clock.now().getTime();
-        await budget.wait(() => this.run(actor,async state => {
-          await check(state,"verified");
-          await this.lifecycle.confirmAwsEligibility(state,setup,attempt.id,acknowledgedAt,
-            this.observationProof(setup,committed,admission.verifier.workloadRoleId,evidence,acknowledgedAt));
-        },false,settlement));
+        budget.check();
+        const confirmationAdmittedAt = this.clock.now().getTime();
+        try {
+          await budget.wait(() => this.run(actor,async state => {
+            await check(state,"verified");
+            await this.lifecycle.confirmAwsEligibility(state,setup,attempt.id,acknowledgedAt,confirmationAdmittedAt,
+              this.observationProof(setup,committed,admission.verifier.workloadRoleId,evidence,acknowledgedAt,confirmationAdmittedAt));
+          },false,{ ...settlement,onCommitDispatch: operation => budget.onCommitDispatch(operation) },"aws-verification-confirmation"));
+        } catch (error) {
+          if (budget.confirmationMayHaveCommitted && (budget.signal.aborted ||
+              (error instanceof PersistenceError && error.code === "unknown_outcome"))) fail("unknown_outcome");
+          throw error;
+        }
       }
     } catch (error) {
       const finding = signal.aborted && signal.reason?.name === "AbortError" ? "cancelled" :
         error instanceof PersistenceError && error.code === "not_found" ? "authority_denied" :
         error instanceof PersistenceError && error.code === "timeout" ? "timeout" : "stale";
+      if (budget.confirmationMayHaveCommitted &&
+          (budget.signal.aborted || (error instanceof PersistenceError && error.code === "unknown_outcome"))) fail("unknown_outcome");
       await this.settleInterrupted(actor,id,attempt,finding);
       throw error;
     }
-    return budget.wait(() => this.inspect(actor,id,budget));
+    try { return await budget.wait(() => this.inspect(actor,id,budget)); }
+    catch (error) {
+      if (budget.confirmationMayHaveCommitted && budget.signal.aborted) fail("unknown_outcome");
+      throw error;
+    }
   }
 
   private async settleInterrupted(actor: Attribution,id: string,attempt: AwsOnboardingAttempt,finding: AwsFinding) {

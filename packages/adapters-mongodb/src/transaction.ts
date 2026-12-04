@@ -10,6 +10,7 @@ type Timing = typeof timing;
 export interface TransactionBudget {
   signal: AbortSignal;
   remainingMS(): number;
+  onCommitDispatch?(operation: string): void;
 }
 type Limits = { transactionMS: number; operationMS: number; retries: number };
 export type Diagnostic = { operation: string; durationMS: number; retries: number; attempts: number;
@@ -115,6 +116,7 @@ export async function runTransaction<T>(client: MongoClient, db: Db, limits: Lim
           const left = remaining();
           if (left <= 0) fail(uncertain ? "unknown_outcome" : "timeout");
           counts.commitAttempts++;
+          guard?.onCommitDispatch?.(operation);
           commit = guard ? session.commitTransaction({ timeoutMS: left }) : session.commitTransaction();
           try {
             await bounded(commit,left,"unknown_outcome");

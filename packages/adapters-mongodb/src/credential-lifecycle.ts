@@ -162,13 +162,15 @@ export class MongoCredentialLifecycle {
       accessRevision: setup.data.accessRevision } });
   }
 
-  async confirmAwsEligibility(state: IamState, setup: AwsSetup, attemptId: string, acknowledgedAt: number, observationProof: string) {
+  async confirmAwsEligibility(state: IamState, setup: AwsSetup, attemptId: string, acknowledgedAt: number,
+    confirmationAdmittedAt: number, observationProof: string) {
     const result = await state.tx.collection("connector_credential_operations").updateOne({
       organisationId: setup.organisationId,credentialId: setup.ref.credentialId,operationId: setup.command.operationId,
       state: "stored","ref.versionId": setup.ref.versionId,"setupVerification.attemptId": attemptId,
       "setupVerification.configurationRevision": setup.data.configurationRevision,"setupVerification.accessRevision": setup.data.accessRevision,
-      "setupVerification.acknowledgedAt": { $exists: false }
-    },{ $set: { "setupVerification.acknowledgedAt": acknowledgedAt,"setupVerification.observationProof": observationProof } });
+      "setupVerification.acknowledgedAt": { $exists: false },"setupVerification.confirmationAdmittedAt": { $exists: false }
+    },{ $set: { "setupVerification.acknowledgedAt": acknowledgedAt,
+      "setupVerification.confirmationAdmittedAt": confirmationAdmittedAt,"setupVerification.observationProof": observationProof } });
     requireMatch(result.matchedCount);
   }
 

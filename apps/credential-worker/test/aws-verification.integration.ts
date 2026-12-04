@@ -96,7 +96,7 @@ it("rolls back interrupted admission and evidence commit, and retries after exac
 },30_000);
 
 it("supersedes a worker abandoned after admission using a fresh authorised session and rejects late completion",async () => {
-  let entered!: () => void,release!: () => void,first = true;
+  let entered!: () => void,release!: () => void,first = true,newAttemptId: string | undefined;
   const held = new Promise<void>(r => { release = r; }), started = new Promise<void>(r => { entered = r; });
   const f = await install(async stage => {
     if (first && stage === "after-assumption") { first = false; entered(); await held; }
@@ -111,9 +111,12 @@ it("supersedes a worker abandoned after admission using a fresh authorised sessi
       expect(old.verification).toMatchObject({ state: "stale",activationEligible: false });
       const next = await f.other.setup.change(f.second,f.ack.id,{ ...f.command,operationId: "supersede",expectedRevision: old.setupRevision });
       expect(next.verification?.state).toBe("verified");
+      newAttemptId = next.verification?.id;
     } finally { release(); }
     await expect(initial).rejects.toThrow();
     expect(await f.db.collection("iam_receipts").countDocuments({ resourceId: f.ack.id,"awsVerification.attempt.state": "stale" })).toBe(1);
+    expect(newAttemptId).toBeTypeOf("string");
+    expect(await f.other.setup.resolveEligibility(f.second,f.ack.id)).toMatchObject({ attemptId: newAttemptId });
   } finally { release(); vi.restoreAllMocks(); await f.close(); }
 },30_000);
 
@@ -257,6 +260,172 @@ it("cannot publish an unacknowledged terminal transaction after cancellation",as
     expect(await f.db.collection("iam_receipts").countDocuments({ resourceId: f.ack.id,"awsVerification.attempt.state": "verified" })).toBe(1);
   } finally { release(); vi.restoreAllMocks(); await f.close(); }
 },30_000);
+
+it.each(["settlement-late","acknowledgement-lost"] as const)(
+  "recovers a dispatched confirmation after %s without the original coordinator",async mode => {
+    const f = await install();
+    let confirmationBody = false,intercepted = false,expire: (() => void) | undefined;
+    let enterCommit!: () => void,releaseCommit!: () => void,applyCommit!: () => void;
+    const commitEntered = new Promise<void>(resolve => { enterCommit = resolve; });
+    const held = new Promise<void>(resolve => { releaseCommit = resolve; });
+    const commitApplied = new Promise<void>(resolve => { applyCommit = resolve; });
+    try {
+      const realTimer = globalThis.setTimeout;
+      vi.spyOn(globalThis,"setTimeout").mockImplementation(new Proxy(realTimer,{
+        apply(target,receiver,args) {
+          if (args[1] === 60_000 && !expire) expire = args[0] as () => void;
+          return Reflect.apply(target,receiver,args);
+        }
+      }));
+      const confirm = f.service.lifecycle.confirmAwsEligibility.bind(f.service.lifecycle);
+      vi.spyOn(f.service.lifecycle,"confirmAwsEligibility").mockImplementationOnce(async (...args) => {
+        await confirm(...args);
+        confirmationBody = true;
+      });
+      const client = f.runtime.db.client, startSession = client.startSession.bind(client);
+      vi.spyOn(client,"startSession").mockImplementation(new Proxy(startSession,{
+        apply(target,receiver,args) {
+          const session = Reflect.apply(target,receiver,args), commit = session.commitTransaction.bind(session);
+          vi.spyOn(session,"commitTransaction").mockImplementation(new Proxy(commit,{
+            async apply(targetCommit,commitReceiver,commitArgs) {
+              if (confirmationBody && !intercepted) {
+                intercepted = true;
+                confirmationBody = false;
+                enterCommit();
+                if (mode === "settlement-late") await held;
+                const result = await Reflect.apply(targetCommit,commitReceiver,commitArgs);
+                applyCommit();
+                if (mode === "acknowledgement-lost") await held;
+                return result;
+              }
+              return Reflect.apply(targetCommit,commitReceiver,commitArgs);
+            }
+          }));
+          return session;
+        }
+      }));
+      let cleanupUnavailable = 0;
+      const transaction = f.runtime.transaction.bind(f.runtime);
+      vi.spyOn(f.runtime,"transaction").mockImplementation(new Proxy(transaction,{
+        apply(target,receiver,args) {
+          if (args[0] === "aws-verification-interrupted") {
+            cleanupUnavailable++;
+            return Promise.reject(new PersistenceError("unavailable"));
+          }
+          return Reflect.apply(target,receiver,args);
+        }
+      }));
+
+      const request = f.service.setup.change(f.actor,f.ack.id,f.command);
+      await Promise.race([commitEntered,request.then(() => { throw Error("Expected confirmation settlement to stall"); })]);
+      if (mode === "acknowledgement-lost") await commitApplied;
+      expect(expire).toBeTypeOf("function");
+      expire!();
+      await expect(request).rejects.toMatchObject({ code: "unknown_outcome" });
+      expect(cleanupUnavailable).toBe(0);
+
+      releaseCommit();
+      await commitApplied;
+      await new Promise(resolve => setImmediate(resolve));
+      await f.db.collection("iam_sessions").updateOne({ id: f.actor.sessionId },
+        { $set: { revokedAt: clock.now().toISOString() } });
+
+      const freshRuntime = await openChild(f.db.databaseName);
+      try {
+        const fresh = await awsSetupService(freshRuntime,undefined,undefined,undefined,{
+          workloadRoleId: workloadId,verify: async () => { throw Error("Recovery must not dispatch provider verification"); }
+        });
+        let unavailable = true;
+        const freshTransaction = freshRuntime.transaction.bind(freshRuntime);
+        vi.spyOn(freshRuntime,"transaction").mockImplementation(new Proxy(freshTransaction,{
+          apply(target,receiver,args) {
+            if (unavailable && args[0] === "aws-setup") {
+              unavailable = false;
+              return Promise.reject(new PersistenceError("unavailable"));
+            }
+            return Reflect.apply(target,receiver,args);
+          }
+        }));
+        await expect(fresh.setup.resolveEligibility(f.second,f.ack.id)).rejects.toMatchObject({ code: "unavailable" });
+        const resolved = await fresh.setup.resolveEligibility(f.second,f.ack.id);
+        expect(resolved).toMatchObject({ attemptId: expect.any(String),credentialVersion: expect.any(String) });
+        expect(await fresh.setup.resolveEligibility(f.second,f.ack.id)).toEqual(resolved);
+        expect(f.counts().observations).toBe(1);
+        const operation = await f.db.collection("connector_credential_operations").findOne({
+          organisationId: f.actor.organisationId,"command.connectorId": f.ack.id
+        });
+        expect(operation?.setupVerification).toMatchObject({
+          acknowledgedAt: expect.any(Number),confirmationAdmittedAt: expect.any(Number),observationProof: expect.any(String)
+        });
+        expect(operation!.setupVerification!.confirmationAdmittedAt)
+          .toBeGreaterThanOrEqual(operation!.setupVerification!.acknowledgedAt!);
+        expect(operation!.setupVerification!.confirmationAdmittedAt)
+          .toBeLessThan(Date.parse((await f.other.setup.inspect(f.second,f.ack.id)).verification!.deadline));
+      } finally { await freshRuntime.close(); }
+    } finally { releaseCommit(); vi.restoreAllMocks(); await f.close(); }
+  },30_000);
+
+it.each(["disable","configuration","access-revision","credential-revocation","authority-revision","superseding-attempt"] as const)(
+  "does not let a pending confirmation override %s",async race => {
+    const f = await install();
+    let release!: () => void,enter!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; }),entered = new Promise<void>(resolve => { enter = resolve; });
+    try {
+      const confirm = f.service.lifecycle.confirmAwsEligibility.bind(f.service.lifecycle);
+      vi.spyOn(f.service.lifecycle,"confirmAwsEligibility").mockImplementationOnce(async (...args) => {
+        enter();
+        await held;
+        return confirm(...args);
+      });
+      const request = f.service.setup.change(f.actor,f.ack.id,f.command);
+      await Promise.race([entered,request.then(() => { throw Error("Expected confirmation body to stall"); })]);
+      const originalReceipt = await f.db.collection("iam_receipts").findOne({ resourceId: f.ack.id });
+      const originalAttemptId = originalReceipt?.awsVerification?.attempt.id;
+      if (race === "disable" || race === "configuration") {
+        const current = await f.db.collection("aws_connector_setups").findOne({ organisationId: f.actor.organisationId,id: f.ack.id });
+        const expectedRevision = current!.data.setupRevision;
+        const operation = race === "disable"
+          ? f.other.setup.change(f.second,f.ack.id,{ operation: "disable",expectedRevision })
+          : f.other.setup.change(f.second,f.ack.id,{ operation: "configure",expectedRevision,
+            settings: { name: "changed",stackRegion: f.ack.stackRegion,enabledRegions: ["us-west-2"],logFunctions: [] } });
+        await expect(operation).rejects.toMatchObject({ code: "write_conflict" });
+      } else if (race === "access-revision") {
+        await f.db.collection("aws_connector_setups").updateOne({ organisationId: f.actor.organisationId,id: f.ack.id },
+          { $inc: { "data.accessRevision": 1 } });
+      } else if (race === "credential-revocation") {
+        await f.db.collection("connector_credentials").updateOne({ "binding.connectorId": f.ack.id },
+          { $inc: { revision: 1 },$set: { revokedAt: clock.now().getTime(),cleanup: "due" } });
+      } else if (race === "superseding-attempt") {
+        const current = await f.db.collection("aws_connector_setups").findOne({ organisationId: f.actor.organisationId,id: f.ack.id });
+        await expect(f.other.setup.change(f.second,f.ack.id,{ ...f.command,operationId: "supersede-confirmation",
+          expectedRevision: current!.data.setupRevision })).rejects.toMatchObject({ code: "write_conflict" });
+      }
+
+      release();
+      await Promise.allSettled([request]);
+      if (race === "disable" || race === "configuration") {
+        const current = await f.other.setup.inspect(f.second,f.ack.id);
+        if (race === "disable") await f.other.setup.change(f.second,f.ack.id,{ operation: "disable",expectedRevision: current.setupRevision });
+        else await f.other.setup.change(f.second,f.ack.id,{ operation: "configure",expectedRevision: current.setupRevision,
+          settings: { name: "changed",stackRegion: current.stackRegion,enabledRegions: ["us-west-2"],logFunctions: [] } });
+      } else if (race === "authority-revision") {
+        await f.db.collection("iam_organisations").updateOne({ id: f.actor.organisationId },{ $inc: { revision: 1 } });
+      } else if (race === "superseding-attempt") {
+        const current = await f.other.setup.inspect(f.second,f.ack.id);
+        const next = await f.other.setup.change(f.second,f.ack.id,{ ...f.command,operationId: "supersede-confirmation",
+          expectedRevision: current.setupRevision });
+        expect(next.verification?.state).toBe("verified");
+      }
+
+      const eligibility = await f.other.setup.resolveEligibility(f.second,f.ack.id);
+      if (race === "superseding-attempt") {
+        expect(eligibility?.attemptId).toBeTypeOf("string");
+        expect(eligibility?.attemptId).not.toBe(originalAttemptId);
+        expect(await f.db.collection("iam_receipts").countDocuments({ resourceId: f.ack.id })).toBe(2);
+      } else expect(eligibility).toBeNull();
+      expect(f.counts().observations).toBe(race === "superseding-attempt" ? 2 : 1);
+    } finally { release(); vi.restoreAllMocks(); await f.close(); }
+  },30_000);
 
 it.each(["missing","attempt","configuration","access","version","store","revoked","origin","principal","workload-role-id","authority",
   "extra-target","missing-target","duplicate","region","arn","logs","failed","stale","proof","customer","negative-control",

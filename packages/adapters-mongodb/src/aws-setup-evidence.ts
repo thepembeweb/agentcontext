@@ -60,9 +60,12 @@ export function reconciledAwsEligibility(setup: AwsSetupView, attempt: NonNullab
   if (completed < started || completed >= Date.parse(attempt.deadline) || attempt.evidence.regions.some(region =>
     Date.parse(region.observedAt) < started || Date.parse(region.observedAt) > completed)) fail("invalid_record");
   // An ambiguous terminal commit cannot grant access. Only the worker that received its timely acknowledgement can publish it.
-  if (recorded.acknowledgedAt === undefined || recorded.acknowledgedAt < completed ||
-      recorded.acknowledgedAt >= Date.parse(attempt.deadline) || !attempt.evidence.identity ||
-      recorded.acknowledgedAt >= Date.parse(attempt.evidence.identity.expiresAt)) return null;
+  const acknowledgedAt = recorded.acknowledgedAt;
+  const confirmationAdmittedAt = recorded.confirmationAdmittedAt ?? acknowledgedAt;
+  if (acknowledgedAt === undefined || confirmationAdmittedAt === undefined || acknowledgedAt < completed ||
+      acknowledgedAt >= Date.parse(attempt.deadline) || confirmationAdmittedAt < acknowledgedAt ||
+      confirmationAdmittedAt >= Date.parse(attempt.deadline) || !attempt.evidence.identity ||
+      confirmationAdmittedAt >= Date.parse(attempt.evidence.identity.expiresAt)) return null;
   // Session validity is evaluated at settlement. Historical observations never return a reusable STS session.
   const targets = verifiedSetupTargets(setup,attempt.id,attempt.evidence,completed);
   const keys = (rows: typeof recorded.targets) => rows.map(row => JSON.stringify([row.providerResourceId,row.region,row.capability])).sort();
