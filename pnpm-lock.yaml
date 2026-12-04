@@ -114,6 +114,9 @@ importers:
       '@agentcontext/application':
         specifier: workspace:*
         version: link:../../packages/application
+      '@agentcontext/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@agentcontext/credential-management':
         specifier: workspace:*
         version: link:../../packages/credential-management

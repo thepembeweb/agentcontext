@@ -14,6 +14,7 @@ import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 import { retrievalSchemas } from "./retrieval-schema";
 import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
+import { githubSetupSchemas } from "./github-setup-schema";
 import { awsSetupSchemas } from "./aws-setup-schema";
 
 export const id = z.string().min(1).max(200);
@@ -54,6 +55,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 export const schemas = {
   ...awsSetupSchemas,
   ...taskSchemas,
+  ...githubSetupSchemas,
   secret_material: materialRecord,
   secret_vault: vaultConfiguration,
   secret_vault_fence: vaultFenceRecord,

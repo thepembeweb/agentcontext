@@ -3,26 +3,12 @@ import { materialSchema, type SecretMaterial } from "@agentcontext/credential-ma
 import { z } from "zod";
 import { GitHubFailure } from "./transport";
 
-export const githubId = z.number().int().positive().safe();
+import { githubConnection as connection, githubId, type GitHubConnection } from "@agentcontext/contracts/github-setup";
+export { githubId, type GitHubConnection };
 const ownerLogin = z.string().regex(/^[a-z\d][a-z\d-]{0,99}$/iu);
 export const account = z.object({ id: githubId, login: ownerLogin });
-
-const appConnection = z.object({
-  authentication: z.literal("github-installation"),
-  appId: githubId,
-  clientId: z.string().regex(/^[A-Za-z0-9.]{1,100}$/u),
-  installationId: githubId,
-  accountId: githubId
-}).strict();
-const patConnection = z.object({
-  authentication: z.literal("github-fine-grained-token"),
-  userId: githubId,
-  accountId: githubId
-}).strict();
-const connection = z.discriminatedUnion("authentication", [appConnection, patConnection]);
-export type GitHubConnection = z.infer<typeof connection>;
-type AppConnection = z.infer<typeof appConnection>;
-type PatConnection = z.infer<typeof patConnection>;
+type AppConnection = Extract<GitHubConnection, { authentication: "github-installation" }>;
+type PatConnection = Extract<GitHubConnection, { authentication: "github-fine-grained-token" }>;
 
 export type GitHubMaterial = Extract<SecretMaterial, { authentication: GitHubConnection["authentication"] }>;
 type AuthenticatedConnection =

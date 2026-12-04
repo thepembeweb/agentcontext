@@ -8,7 +8,7 @@ export function canManageAwsSetup(user: User,organisation: Organisation) {
 }
 
 export function credentialPermission(clock: Clock): CredentialPermission {
-  return { async fence(tx,actor,binding,intent) {
+  return { canManageOrganisation: canManageAwsSetup, async fence(tx,actor,binding,intent) {
     const state = new IamState(tx,actor.organisationId), now = clock.now();
     const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
     const account = await state.account({ id: actor.principalId });

@@ -177,7 +177,7 @@ it("schema migration is atomic, repeatable and serialized between independent cl
   try {
     await Promise.all([applyMigrations(f.runtime,clock),applyMigrations(other,clock)]);
     await applyMigrations(other,clock);
-    expect((await migrationStatus(f.db))?.applied.map(m => m.version)).toEqual([1,2,3,4,5,6,7,8,9,10]);
+    expect((await migrationStatus(f.db))?.applied.map(m => m.version)).toEqual([1,2,3,4,5,6,7,8,9,10,11]);
     await verifyFoundation(f.db);
     await f.db.collection("schema_control").updateOne({},{ $set: { "applied.0.checksum": "changed" } });
     await expect(applyMigrations(f.runtime,clock)).rejects.toMatchObject({ code: "migration_failed" });

@@ -32,8 +32,8 @@ export function lifecycle(runtime: MongoInfrastructure,trustedClock = clock) {
   return new MongoCredentialLifecycle(runtime,trustedClock,{ next: () => randomUUID() },credentialPermission(trustedClock),
     createHash("sha256").update("disposable-test-"+runtime.db.databaseName).digest(),testProvider,fixtureAccess);
 }
-export async function seedCredentialActors(runtime: MongoInfrastructure) {
-  const { actor,second,binding } = identities(runtime.db.databaseName), now = clock.now().toISOString();
+export async function seedCredentialActors(runtime: MongoInfrastructure, organisationId = runtime.db.databaseName) {
+  const { actor,second,binding } = identities(organisationId), now = clock.now().toISOString();
   const sessionToken = randomBytes(32).toString("base64url"),csrfToken = randomBytes(32).toString("base64url");
   const digest = (token: string) => createHash("sha256").update(token).digest("base64url");
   await runtime.transaction("seed-credential-test",async tx => {

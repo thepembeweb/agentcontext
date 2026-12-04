@@ -1,13 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { fenceAwsSetupAuthority, IamState, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { fenceAwsSetupAuthority, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { workerDatabase } from "./worker-settings";
 import { composeStorage } from "./provider";
 import { credentialBinding, internalId, materialSchema, SecretFailure, storageCommand } from "@agentcontext/credential-management";
 import { canManageAwsSetup, credentialPermission } from "./permission";
 
-const proof = z.object({
-  sessionToken: z.string().regex(/^[\w-]{43}$/u), csrfToken: z.string().regex(/^[\w-]{43}$/u) }).strict();
+import { credentialActor, credentialSessionProof as proof } from "./session";
 const common = proof.extend({ binding: credentialBinding, workspaceId: internalId });
 const op = common.extend({ operationId: internalId });
 const input = z.discriminatedUnion("action",[
@@ -40,12 +39,9 @@ async function run() {
   const runtime = await MongoInfrastructure.open(workerDatabase(env));
   try {
     await verifyFoundation(runtime.db);
-    const digest = (s: string) => createHash("sha256").update(s).digest("base64url");
     const organisationId = "organisationId" in c ? c.organisationId : c.binding.organisationId;
-    const session = await runtime.transaction("credential-operator-session",tx => new IamState(tx,organisationId)
-      .session({ secretHash: digest(c.sessionToken),csrfSecretHash: digest(c.csrfToken) },clock.now()));
-    if (!session) throw new SecretFailure("access-denied");
-    const actor = { organisationId,workspaceId: "workspaceId" in c ? c.workspaceId : organisationId,principalId: session.userId,sessionId: session.id };
+    const actor = await credentialActor(runtime,clock,organisationId,"workspaceId" in c ? c.workspaceId : organisationId,
+      { sessionToken: c.sessionToken,csrfToken: c.csrfToken });
     const key = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
     const storage = await composeStorage(runtime,env,clock,key);
     const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider,storage.loadVault);

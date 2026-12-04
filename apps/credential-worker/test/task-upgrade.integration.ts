@@ -13,12 +13,12 @@ it("recovers migration 010 over populated 009 without changing the pending insta
   const admin = f.db.admin();
   try {
     // Restore the fixture to the exact 009 registry and collection inventory.
-    for (const name of new Set(taskIndexes.map(i => i.collection))) {
+    for (const name of new Set([...taskIndexes.map(i => i.collection), "github_connector_setups", "github_verified_coverage"])) {
       expect(await f.db.collection(name).countDocuments()).toBe(0);
       await f.db.collection(name).drop();
     }
     const registry = f.db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
-    await registry.updateOne({ _id: "registry" }, { $pull: { applied: { version: 10 } }, $inc: { revision: -1 } });
+    await registry.updateOne({ _id: "registry" }, { $pull: { applied: { version: { $gte: 10 } } }, $inc: { revision: -2 } });
     const baseline = (await migrationStatus(f.db))!.applied;
     expect(baseline).toHaveLength(9);
     expect(baseline.at(-1)).toMatchObject({ id: "009-aws-connector-setup", checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" });
@@ -45,7 +45,8 @@ it("recovers migration 010 over populated 009 without changing the pending insta
     await applyMigrations(f.runtime,clock);
     const upgraded = await migrationStatus(f.db);
     expect(upgraded?.applied).toEqual([...baseline,expect.objectContaining({ version: 10,
-      id: "010-durable-tasks-and-artifacts", checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" })]);
+      id: "010-durable-tasks-and-artifacts", checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" }),
+      expect.objectContaining({ version: 11, id: "011-github-onboarding", checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" })]);
     await applyMigrations(f.runtime,clock);
     await verifyFoundation(f.db);
     await validateRecords(f.db);
