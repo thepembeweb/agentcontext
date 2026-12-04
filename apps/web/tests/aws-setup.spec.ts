@@ -34,7 +34,7 @@ test("an organisation administrator resumes guided setup and acknowledges deploy
   await expect(page.getByRole("status").filter({ hasText: "Installation verified" })).toBeVisible();
   await expect(page.getByText("synthetic-checkout",{ exact: true }).first()).toBeVisible();
   await page.getByRole("button",{ name: "Edit setup",exact: true }).click();
-  await page.getByLabel("Optional logs access for exact Lambda function names").last().fill("missing-function");
+  await page.getByLabel("Optional logs access for exact Lambda function names").last().fill("synthetic-checkout, missing-function");
   await page.getByRole("button",{ name: "Save setup",exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Verification required" })).toBeVisible();
   await page.getByRole("button",{ name: "Get deployment instructions" }).click();

@@ -234,7 +234,8 @@ export class MongoAwsSetup {
       await this.audit(state,actor,next,command.operation,command.operation === "configure" ? data : undefined);
       return next;
     },command.operation === "disable");
-    return command.operation === "resume" ? this.prepare(actor,setup) : setup.verificationKey ? this.inspect(actor,id) : setup.data;
+    if (setup.verificationKey) return this.inspect(actor,id);
+    return command.operation === "resume" ? this.prepare(actor,setup) : setup.data;
   }
 
   private async eligible(state: IamState,id: string,expected: number) {

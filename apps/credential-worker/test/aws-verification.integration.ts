@@ -117,11 +117,11 @@ it("supersedes a worker abandoned after admission using a fresh authorised sessi
   } finally { release(); vi.restoreAllMocks(); await f.close(); }
 },30_000);
 
-it.each(["disable","configure","logout","policy","credential","wrong-version"] as const)(
+it.each(["disable","configure","logout","demote","policy","credential","wrong-version"] as const)(
   "rejects stale observations across a second client at %s and never issues a credential",async fault => {
     let intervene: () => Promise<void> = async () => {};
     const f = await install(async stage => {
-      if (stage === (fault === "disable" || fault === "logout" ? "after-assumption" : "before-commit")) await intervene();
+      if (stage === (fault === "disable" || fault === "logout" || fault === "demote" ? "after-assumption" : "before-commit")) await intervene();
     });
     try {
       const { ack } = f;
@@ -134,12 +134,13 @@ it.each(["disable","configure","logout","policy","credential","wrong-version"] a
           } else await f.other.setup.change(f.second,ack.id,{ operation: "configure",expectedRevision: latest.setupRevision,
             settings: { name: "changed",stackRegion: ack.stackRegion,enabledRegions: ["us-west-2"],logFunctions: [] } });
         } else if (fault === "logout") await f.db.collection("iam_sessions").updateOne({ id: f.actor.sessionId },{ $set: { revokedAt: clock.now().toISOString() } });
+        else if (fault === "demote") await f.db.collection("iam_accounts").updateOne({ id: f.actor.principalId },{ $set: { organisationRole: "organisation-member" } });
         else if (fault === "policy") await f.db.collection("iam_organisations").updateOne({ id: f.actor.organisationId },{ $inc: { revision: 1 } });
         else if (fault === "credential") await f.db.collection("connector_credentials").updateOne({ "binding.connectorId": ack.id },{ $inc: { revision: 1 } });
         else await f.db.collection("connector_credential_versions").updateOne({ organisationId: f.actor.organisationId },{ $set: { "ref.versionId": "0".repeat(64) } });
       };
       await expect(f.service.setup.change(f.actor,ack.id,f.command)).rejects.toBeInstanceOf(PersistenceError);
-      if (fault === "disable" || fault === "logout") expect(f.counts().dispatches).toBe(1);
+      if (fault === "disable" || fault === "logout" || fault === "demote") expect(f.counts().dispatches).toBe(1);
       expect(await f.db.collection("connector_credentials").countDocuments({ activeVersion: { $ne: null } })).toBe(0);
       expect(await f.db.collection("iam_receipts").countDocuments({ resourceId: ack.id,"awsVerification.attempt.state": "verified" })).toBe(0);
     } finally { await f.close(); }
