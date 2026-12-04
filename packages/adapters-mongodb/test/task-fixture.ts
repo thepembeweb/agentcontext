@@ -23,4 +23,3 @@ export function initial(taskId: string): TriggerState {
 }
 export const event = (id: string, resourceId: string): AuditEvent => ({ id,...tenant,resourceId,resourceType: "task",
   actorId: owner.ownerId,requestId: "request",outcome: "success",action: "task:create",metadata: {},timestamp });
-
