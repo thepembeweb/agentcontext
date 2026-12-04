@@ -13,7 +13,7 @@ async function review(r: KnowledgeRows,row: Row<"knowledge_reviews">): Promise<P
 
 export class MongoPublication implements PublicationDirectory, PublicationTransactions, RetrievalDirectory {
   readonly resumableIndexing = true;
-  constructor(private readonly request: KnowledgeRequest,private readonly failIndex?: () => boolean) {}
+  constructor(protected readonly request: KnowledgeRequest,private readonly failIndex?: () => boolean) {}
   listReviews(ws: string) { return this.request.read(ws,async r => {
     const reviews: PublicationReview[] = [];
     for (const row of await r.list("knowledge_reviews",{})) reviews.push(await review(r,row));

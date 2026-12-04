@@ -2,6 +2,7 @@ import { expect,it } from "vitest";
 import { MongoInfrastructure,IamState,IamPlatform } from "@agentcontext/adapters-mongodb";
 import { ToolPermissionPolicyDto } from "@agentcontext/contracts";
 import { testSettings } from "../../../packages/adapters-mongodb/test/database";
+import { verifyPopulatedCredentialUpgrade } from "../../../packages/adapters-mongodb/test/credential-upgrade-check";
 import { verifyPopulatedQueueUpgrade } from "../../../packages/adapters-mongodb/test/queue-upgrade-check";
 import { executionAuthority } from "../src/durable-execution";
 import { latch } from "./iam-fixture";
@@ -44,6 +45,10 @@ it.each(["denial","expiry","deadline","policy","authority","004 upgrade"])("sett
         action: "resource-grant:add",outcome: "success",timestamp: before.value.createdAt,metadata: {} },await state.revision());
       expect(result).toBe("created");
     });
+    expect(await s.f.db.collection("iam_grants").countDocuments({ id: "revoke-execution" })).toBe(1);
+    expect(await s.f.db.collection("exec_outbox").countDocuments(scope)).toBe(1);
+    expect((await record(s))!.recovery.dueMs).toBeGreaterThan(0);
+    await verifyPopulatedCredentialUpgrade(s.f.runtime);
     code = "AUTHORIZATION_REVOKED"; s.setTime((await record(s))!.recovery.dueMs);
   }
   expect(await pass(s)).toContain("suspension_terminal");

@@ -1,14 +1,21 @@
 import { AuditService, AuthenticationError, CsrfError, EvaluationService, ExtractionFailure, extractIngestion, type extractSnapshot, IngestionService, KnowledgeFreshnessService, KnowledgeService,
   PlatformConflictError, PlatformNotFoundError, PolicyAuthorisationService, PublicationService, RefineryService, ResourceGrantService, RetrievalService, SourceService,
   type RequestActor } from "@agentcontext/application";
-import { connectorValidity, sourceAuthentication, type ConnectorUse, type CredentialAuthority, type User } from "@agentcontext/domain";
+import { connectorValidity, sourceAuthentication, type ConnectorUse, type CredentialAuthority, type User,type RetrievalTier,type ChunkingProfile } from "@agentcontext/domain";
+import { ProductionRanker } from "@agentcontext/application";
+import { MongoRetrieval } from "@agentcontext/adapters-mongodb";
+import type { EmbeddingProvider,RerankingProvider,RetrievalDistribution } from "@agentcontext/ports";
 import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
   MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
 import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, knowledgeOperations, publicationOperations, refineryOperations, retrievalOperations,
   sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
 
-export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean; processSnapshot?: typeof extractSnapshot };
+export type ProductionRetrievalOptions = { embedding: EmbeddingProvider; voyage: RerankingProvider; distribution: RetrievalDistribution;
+  supportedEmbeddings?: readonly EmbeddingProvider[]; allowProfileMigration?: boolean;
+  defaultTier: RetrievalTier; chunking?: ChunkingProfile; retryUncertain?: boolean };
+export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
+  productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
 type Authenticator = (state: IamState,token: string,csrf?: string) => Promise<{ user: User; sessionId: string; deadline: number }>;
 const missing = (): never => { throw new PlatformNotFoundError("Knowledge resource unavailable"); };
 
@@ -41,7 +48,7 @@ type Admission = Awaited<ReturnType<typeof admit>>;
 function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions) {
   const { request,workspace,organisation } = a, { clock,actor,runtime } = request;
   const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? []);
-  const refineryRepo = new MongoRefinery(request), publications = new MongoPublication(request,options.failIndex);
+  const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
   const accounts: AccountRepository = {
@@ -82,9 +89,38 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const ingestion = new IngestionService({ reader: sourceRepo,transactions: sourceRepo,sources,clock,audit });
   const refinery = new RefineryService({ ...deps,knowledge: documents,reader: refineryRepo,transactions: refineryRepo,ingestion,workflow: step => step() });
   const knowledge = new KnowledgeService({ ...deps,reader: documents,transactions: documents,provenance: refinery });
-  const publication = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
-  const retrieval = new RetrievalService({ chunks: publications,publications,knowledge,refinery });
-  const freshness = new KnowledgeFreshnessService({ knowledge,publications,refinery: refineryRepo,sources,clock });
+  const config = options.productionRetrieval;
+  const store = config && new MongoRetrieval(request,config.embedding,config.distribution,async doc => {
+    const proof = await knowledge.citationReadProof({ ...actor,requestId: "retrieval-index" },workspace.id,doc.id);
+    if (proof.revision !== request.iamRevision) missing();
+    request.narrow(proof.validUntil);
+    await request.disclose();
+  },config.chunking,config.retryUncertain,undefined,config.allowProfileMigration ? async doc => {
+    const who = { ...actor,requestId: "retrieval-migration" };
+    const proof = await authorisation.requireForWrite({ ...who,workspaceId: workspace.id,action: "permission:manage" });
+    if (proof.revision !== request.iamRevision) missing();
+    request.narrow(proof.validUntil);
+    if (doc) {
+      const publish = await publication.indexingAccess(who,doc);
+      if (publish.revision !== request.iamRevision) missing();
+      request.narrow(publish.validUntil);
+    }
+    await request.disclose();
+  } : undefined,config.supportedEmbeddings);
+  const publications = store ?? new MongoPublication(request,options.failIndex);
+  const production = store && config && new ProductionRanker({ store,embedding: config.embedding,voyage: config.voyage,search: store.atlas,
+    resolve: async vector => {
+      const active = await store.serving();
+      const provider = [config.embedding,...(config.supportedEmbeddings ?? [])].find(p => p.configuration.version === active.embedding.version);
+      if (vector && !provider) throw new PlatformConflictError("Serving embedding profile is unavailable");
+      return { embedding: provider ?? config.embedding,version: active.embedding.version,search: active.atlas,chunking: active.chunking };
+    },
+    ids,narrow: deadline => request.narrow(deadline),defaultTier: config.defaultTier,organisationId: organisation.id,workspaceId: workspace.id,monotonic: () => performance.now(),
+    ...(config.chunking && { chunking: config.chunking.version }),remainingAuthorityMs: () => request.deadline-clock.now().getTime(),disclose: () => request.disclose() });
+  const publication: PublicationService = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
+  const retrieval = new RetrievalService({ chunks: publications,publications,knowledge,refinery,...(production && { production }) });
+  const freshness = new KnowledgeFreshnessService({ knowledge,publications,refinery: refineryRepo,sources,clock,
+    ...(store && { generationState: doc => store.freshness(doc) }) });
   const evaluation = new EvaluationService({ ...deps,reader: evaluations,transactions: evaluations,retrieval });
   const permissions = new ResourceGrantService({ ...deps,knowledge: documents,sources: sourceRepo,
     documentProvenance: (who,ws,doc) => knowledge.documentProvenanceValidity(who,ws,doc),
@@ -165,7 +201,25 @@ export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock:
     if (fingerprint(data) !== receipt.resultDigest) throw new PlatformConflictError("Committed resource has changed");
     return { status: 201,body: { data } };
   }
-  return { handlers,replay, async disclose() {
+  async function assistantRetrieval(token: string): Promise<Pick<RetrievalService,"search"|"getCitation">> {
+    const user = await open(token);
+    function check(who: RequestActor,workspaceId: string) {
+      if (who.principalId !== user.id || who.organisationId !== org || workspaceId !== ws) missing();
+    }
+    return { async search(who,workspaceId,input) {
+      check(who,workspaceId);
+      if (!input.documentScope) missing();
+      const results = await services!.retrieval.search(who,workspaceId,input);
+      await admission!.request.disclose();
+      return results;
+    },async getCitation(who,workspaceId,documentId,revisionId,chunkId) {
+      check(who,workspaceId);
+      const citation = await services!.retrieval.getCitation(who,workspaceId,documentId,revisionId,chunkId);
+      await admission!.request.disclose();
+      return citation;
+    } };
+  }
+  return { handlers,replay,assistantRetrieval, async disclose() {
     if (!admission) throw new AuthenticationError();
     try { await admission.request.disclose(); } catch (e) {
       if (e instanceof PersistenceError && e.code === "not_found") missing();

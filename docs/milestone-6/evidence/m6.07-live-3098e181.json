@@ -1,0 +1,136 @@
+{
+  "outcome": "failed_before_provider_dispatch",
+  "implementationSha": "3098e1815a9d07b72a0f2c2316b3b1f6d2afab5b",
+  "branch": "m6.7-production-retrieval",
+  "acceptedMain": "062ed22fa492009a761c552165413e5a33c8e945",
+  "cleanBefore": true,
+  "cleanAfter": true,
+  "command": "pnpm test:integration:retrieval:live",
+  "startedUtc": "2026-12-03T17:07:22.2868783Z",
+  "finishedUtc": "2026-12-03T17:09:32.9119675Z",
+  "exitCode": 1,
+  "node": "v22.19.0",
+  "pnpm": "10.26.0",
+  "vitest": {
+    "version": "3.2.4",
+    "durationMs": 120020.0635,
+    "wholeTestTimeoutMs": 120000,
+    "finalProviderEvidenceEmitted": false
+  },
+  "deployment": {
+    "project": "agent-context",
+    "cluster": "dev",
+    "hostname": "dev.kxa7pg.mongodb.net",
+    "tier": "M10",
+    "provider": "AWS",
+    "region": "AF_SOUTH_1",
+    "database": "ac_m67_live_45c6b7000916442b8f057601244bd35c",
+    "emptyBeforeProvisioning": true,
+    "atlasAllowanceUsd": 1,
+    "estimatedHourlyComputeUsd": 0.12,
+    "invoicedIncrementalUsd": null
+  },
+  "schema": {
+    "outcome": "applied",
+    "migrations": [
+      {
+        "version": 1,
+        "id": "001-workspace-migration-foundation",
+        "checksum": "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9"
+      },
+      {
+        "version": 2,
+        "id": "002-durable-iam",
+        "checksum": "604a03aaa63f59ced8200cc3e4b29c66198bcc8a15038c529501f88abfcc33aa"
+      },
+      {
+        "version": 3,
+        "id": "003-durable-execution-state",
+        "checksum": "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67"
+      },
+      {
+        "version": 4,
+        "id": "004-durable-knowledge-workspace",
+        "checksum": "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9"
+      },
+      {
+        "version": 5,
+        "id": "005-sqs-execution-workers",
+        "checksum": "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146"
+      },
+      {
+        "version": 6,
+        "id": "006-production-retrieval",
+        "checksum": "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf"
+      }
+    ],
+    "searchIndexes": [
+      {
+        "name": "ac_lexical_v1",
+        "status": "READY",
+        "queryable": true
+      },
+      {
+        "name": "ac_vector_1536_v1",
+        "status": "READY",
+        "queryable": true
+      }
+    ]
+  },
+  "fixture": {
+    "allowlist": "journal-v1",
+    "documentBytes": 42,
+    "documentSha256": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0",
+    "queryBytes": 7,
+    "querySha256": "81dd6b775afcccb6dbb8a25a58ea844271bbefaeea7cb1d91c1687d7450f850c",
+    "configuredTier": "balanced",
+    "embedding": "text-embedding-3-small",
+    "dimensions": 1536,
+    "reranker": "rerank-2.5-lite"
+  },
+  "accounting": {
+    "requestCeiling": 3,
+    "costCeilingMicroUsd": 20,
+    "plannedMaximumReservationMicroUsd": 3,
+    "documentEmbeddingRequests": 0,
+    "queryEmbeddingRequests": 0,
+    "rerankRequests": 0,
+    "totalRequests": 0,
+    "reservedMicroUsd": 0,
+    "estimatedProviderCostMicroUsd": 0,
+    "providerReportedUsage": null,
+    "unknownUsageReceipts": 0,
+    "basis": "The pinned implementation durably issues an operation before provider dispatch. No operation row existed at exit; the test emitted no provider-stage evidence."
+  },
+  "persistence": {
+    "retrieval_serving": 0,
+    "retrieval_profiles": 0,
+    "retrieval_generations": 0,
+    "retrieval_active": 0,
+    "retrieval_chunks": 0,
+    "retrieval_projections": 0,
+    "retrieval_operations": 0,
+    "knowledge_chunks": 2,
+    "knowledge_publications": 1,
+    "knowledge_documents": 2,
+    "knowledge_refineries": 1,
+    "knowledge_runs": 1,
+    "knowledge_dataset_versions": 2
+  },
+  "liveResults": {
+    "atlasTransactions": "verified by the applied registry and persisted fixture",
+    "lexicalIndex": "READY and queryable",
+    "vectorIndex": "READY and queryable",
+    "productionLexicalQuery": "unverified",
+    "productionVectorQuery": "unverified",
+    "hybridRanking": "unverified",
+    "voyageReranking": "unverified",
+    "productionHistoricalCitation": "unverified",
+    "finalProtectedDisclosure": "unverified"
+  },
+  "limitations": [
+    "Vitest recorded failure at the whole-test deadline. The full legacy fixture persisted its evaluation before any production generation or operation was recorded. The precise last in-flight call was not captured.",
+    "The synthetic database and indexes were retained. Cluster pause status is reported separately on PR #55.",
+    "A new approved database and a new exact-head approval are required for another live attempt."
+  ]
+}

@@ -1,0 +1,247 @@
+{
+  "outcome": "failed_at_voyage_rerank",
+  "implementationSha": "794f623343059cff8e29f48cbdb3dc94c923847a",
+  "database": "ac_m67_live_345c18634eed4ecd8c8dd0754c9e0252",
+  "command": "pnpm test:integration:retrieval:live",
+  "startedUtc": "2026-12-03T19:33:44.3718671Z",
+  "finishedUtc": "2026-12-03T19:34:58.5681342Z",
+  "exitCode": 1,
+  "cleanBefore": true,
+  "cleanAfter": true,
+  "node": "v22.19.0",
+  "pnpm": "10.26.0",
+  "approval": {
+    "invocations": 1,
+    "maxRequests": 3,
+    "maxMicroUsd": 20,
+    "atlasAllowanceUsd": 1,
+    "databaseStateBeforeRun": "One schema registry document and zero other documents; the runner rechecked this immediately before the smoke."
+  },
+  "atlas": {
+    "project": "agent-context",
+    "deployment": "dev",
+    "hostname": "dev.kxa7pg.mongodb.net",
+    "tier": "M10",
+    "provider": "AWS",
+    "region": "AF_SOUTH_1",
+    "estimatedActiveHourlyComputeUsd": 0.12,
+    "invoicedIncrementalUsd": null,
+    "migrations": [
+      {
+        "version": 1,
+        "id": "001-workspace-migration-foundation",
+        "checksum": "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9"
+      },
+      {
+        "version": 2,
+        "id": "002-durable-iam",
+        "checksum": "604a03aaa63f59ced8200cc3e4b29c66198bcc8a15038c529501f88abfcc33aa"
+      },
+      {
+        "version": 3,
+        "id": "003-durable-execution-state",
+        "checksum": "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67"
+      },
+      {
+        "version": 4,
+        "id": "004-durable-knowledge-workspace",
+        "checksum": "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9"
+      },
+      {
+        "version": 5,
+        "id": "005-sqs-execution-workers",
+        "checksum": "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146"
+      },
+      {
+        "version": 6,
+        "id": "006-production-retrieval",
+        "checksum": "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf"
+      }
+    ],
+    "searchIndexes": [
+      {
+        "name": "ac_lexical_v1",
+        "status": "READY",
+        "queryable": true
+      },
+      {
+        "name": "ac_vector_1536_v1",
+        "status": "READY",
+        "queryable": true
+      }
+    ]
+  },
+  "fixture": {
+    "corpus": "journal-v1",
+    "document": {
+      "bytes": 42,
+      "sha256": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0"
+    },
+    "query": {
+      "bytes": 7,
+      "sha256": "81dd6b775afcccb6dbb8a25a58ea844271bbefaeea7cb1d91c1687d7450f850c"
+    },
+    "publicationReady": true,
+    "requestedProfile": "balanced",
+    "strategy": "hybrid",
+    "fusion": "rrf-v1",
+    "rerank": true,
+    "topK": 1,
+    "embedding": "text-embedding-3-small",
+    "dimensions": 1536,
+    "reranker": "rerank-2.5-lite"
+  },
+  "providerPhase": {
+    "startedUtc": "2026-12-03T19:34:34.311Z",
+    "finishedUtc": "2026-12-03T19:34:57.994Z",
+    "stagesDispatched": [
+      "document-embedding",
+      "query-embedding",
+      "rerank"
+    ],
+    "totalRequests": 3,
+    "documentEmbeddingRequests": 1,
+    "queryEmbeddingRequests": 1,
+    "rerankRequests": 1,
+    "failedOperationId": "retrieval-operation-9e0e96cc-3643-47eb-a418-ca43e4add682",
+    "error": "Voyage response unavailable or invalid",
+    "sourceFrames": [
+      "live.retrieval.acceptance.ts:74:26",
+      "knowledge-conformance.ts:10:61",
+      "live.retrieval.acceptance.ts:88:71"
+    ],
+    "httpStatus": null
+  },
+  "accounting": {
+    "openAIReportedInputTokens": 9,
+    "voyageReportedProcessedTokens": null,
+    "unknownUsageReceipts": 1,
+    "reservedMicroUsd": 3,
+    "knownLedgerEstimateMicroUsd": 2,
+    "unknownOperationReservedMicroUsd": 1,
+    "totalIncurredMicroUsd": null,
+    "basis": "The ledger rounds each known operation up to a whole micro-USD. The Voyage receipt retained its reservation and has unknown usage and cost."
+  },
+  "durableEvidence": {
+    "counts": {
+      "retrieval_serving": 1,
+      "retrieval_profiles": 3,
+      "retrieval_generations": 1,
+      "retrieval_active": 1,
+      "retrieval_chunks": 1,
+      "retrieval_projections": 1,
+      "retrieval_operations": 3,
+      "retrieval_migrations": 0,
+      "knowledge_chunks": 2,
+      "knowledge_publications": 1,
+      "knowledge_documents": 1,
+      "knowledge_refineries": 0,
+      "knowledge_runs": 0
+    },
+    "receipts": [
+      {
+        "id": "ef6dd891b696ef3c9a247b5de8f0a9c1bf4fb5192dfda1e07d5eb3b3a4d85795",
+        "generationId": "d43aa1c7a2a78043243b07162173acc85d8ba9ef0aaf8c38a6896266be0ec367",
+        "principalId": "user-fixture",
+        "kind": "document-embedding",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "text-embedding-3-small",
+        "billingUnit": "input-token",
+        "pricing": "openai-embedding-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": 8,
+        "estimatedMicroUsd": 1,
+        "state": "settled"
+      },
+      {
+        "id": "retrieval-operation-ae17bf73-3621-4f5c-8e41-cdefe213978e",
+        "generationId": null,
+        "principalId": "user-fixture",
+        "kind": "query-embedding",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "text-embedding-3-small",
+        "billingUnit": "input-token",
+        "pricing": "openai-embedding-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": 1,
+        "estimatedMicroUsd": 1,
+        "state": "settled"
+      },
+      {
+        "id": "retrieval-operation-9e0e96cc-3643-47eb-a418-ca43e4add682",
+        "generationId": null,
+        "principalId": "user-fixture",
+        "kind": "rerank",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "rerank-2.5-lite",
+        "billingUnit": "processed-token",
+        "pricing": "voyage-rerank-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": null,
+        "estimatedMicroUsd": null,
+        "state": "unknown"
+      }
+    ],
+    "serving": {
+      "embedding": "openai-small-1536-v1",
+      "chunking": "markdown-v1",
+      "activationId": "d43aa1c7a2a78043243b07162173acc85d8ba9ef0aaf8c38a6896266be0ec367"
+    },
+    "activeGeneration": {
+      "id": "d43aa1c7a2a78043243b07162173acc85d8ba9ef0aaf8c38a6896266be0ec367",
+      "chunking": "markdown-v1",
+      "embedding": "openai-small-1536-v1",
+      "status": "active",
+      "failure": null
+    },
+    "activePointer": {
+      "id": "document-33fa2963-b237-4656-8866-3711542959ec",
+      "generationId": "d43aa1c7a2a78043243b07162173acc85d8ba9ef0aaf8c38a6896266be0ec367"
+    },
+    "canonicalChunk": {
+      "id": "afaf93de3c128bfb8e491ca1e268ba781c8f38afeda02fdbc7fca317f785de7a",
+      "value": {
+        "documentId": "document-33fa2963-b237-4656-8866-3711542959ec",
+        "revisionId": "revision-ac967955-e0ab-4e55-8b5b-1665d22a90a2",
+        "publicationId": "publication-10d078ae-9b64-4f36-bf49-1e98f986a61c",
+        "contentHash": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0"
+      }
+    },
+    "searchProjection": {
+      "generationId": "d43aa1c7a2a78043243b07162173acc85d8ba9ef0aaf8c38a6896266be0ec367",
+      "chunkId": "afaf93de3c128bfb8e491ca1e268ba781c8f38afeda02fdbc7fca317f785de7a",
+      "contentHash": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0",
+      "embeddingProfile": "openai-small-1536-v1"
+    }
+  },
+  "verification": {
+    "openAIDocumentEmbedding": "settled",
+    "openAIQueryEmbedding": "settled",
+    "atlasLexicalAndVector": "Both production calls returned before fusion and Voyage dispatch on the pinned hybrid code path. Individual hit lists and scores were not emitted.",
+    "hybridFusion": "Reciprocal rank fusion supplied one approved canonical candidate to the rerank wrapper. Final ranking was not returned.",
+    "ranking": null,
+    "reranking": "failed at the Voyage adapter",
+    "legacyFixtureCitation": "resolved during setup",
+    "productionCurrentAndHistoricalCitationAssertions": "not reached",
+    "finalCitationVerified": false,
+    "protectedResultDisclosed": false
+  },
+  "cleanup": {
+    "databaseRetained": true,
+    "indexesRetained": true,
+    "atlasAtEvidenceRead": {
+      "observedUtc": "2026-12-03 19:36:10 UTC",
+      "cluster": "dev",
+      "paused": false,
+      "state": "IDLE"
+    },
+    "operatorHandlesPause": true
+  },
+  "limits": [
+    "No provider HTTP status or response body was captured. The cause within the Voyage boundary and its actual charge are unknown.",
+    "The failed search returned no ranking or protected citation. No retry was made."
+  ]
+}

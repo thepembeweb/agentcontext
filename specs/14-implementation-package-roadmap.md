@@ -62,13 +62,13 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M6.2 Durable IAM](../docs/milestone-6/m6.02-durable-iam.md) | M6.1 | Accounts, credentials, sessions, memberships, policies and bootstrap migration | Owner safeguards and restart durability, independent review pending |
 | [M6.3 Durable Knowledge Workspace](../docs/milestone-6/m6.03-durable-knowledge-workspace.md) | M6.1,M6.2 | Revisions, snapshots, provenance, publications and evaluations | Immutable history and permission continuity |
 | [M6.4 Durable execution state](../docs/milestone-6/m6.04-durable-execution-state.md) | M6.1,M6.2 | Checkpoints, ledger, leases, approvals and recovery | Restart and stale-worker tests |
-| [M6.5 SQS and execution workers](../docs/milestone-6/m6.05-sqs-execution-workers.md) | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Duplicate delivery and crash recovery |
+| [M6.5 SQS and execution workers](../docs/milestone-6/m6.05-sqs-execution-workers.md) | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Independent acceptance completed and migration 005 published. [PR #54](https://github.com/thepembeweb/agentcontext/pull/54) |
 | [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
-| M6.7 Production retrieval | M6.3 | Embeddings, Atlas Search/Vector Search, hybrid and index activation | Permission filtering and replacement failure continuity |
+| M6.7 Production retrieval | M6.3 | Migration 006, versioned embeddings, Atlas Search/Vector Search, RRF, Voyage and atomic corpus activation | Accepted in PR #55 with published migration 006. [Implementation and verification](../docs/milestone-6/m6.07-production-retrieval.md) |
 | M6.8 Live AWS connector | M6.2, accepted M6.11A | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
 | M6.9 Live GitHub connector | M6.2, accepted M6.11A | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
 | M6.10 Live Atlassian connectors | M6.2, accepted M6.11A | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
-| M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Scoped resolution, trusted action identity and physical isolation |
+| M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Migration 007. Deadline and managed coverage re-reviewed. Controlled AWS workload isolation awaits operator approval. |
 | M6.11B Triggers, Durable Tasks and Artifacts | M6.11A, M6.2, M6.4, M6.5 | EventBridge, durable tasks and occurrences, background consent, scheduled execution identity and transactional dispatch | S3 artifacts, durable notifications, retention and cleanup |
 | M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A and M6.11B | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 

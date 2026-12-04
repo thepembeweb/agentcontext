@@ -1,6 +1,7 @@
 import { credentialIndexes } from "./credential-schema";
 import type { Db, IndexDescriptionInfo } from "mongodb";
 import { knowledgeIndexes } from "./knowledge-schema";
+import { retrievalIndexes } from "./retrieval-schema";
 import type { TransactionContext } from "./transaction";
 import { z } from "zod";
 import type { Clock } from "@agentcontext/ports";
@@ -60,8 +61,10 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
   checksum: fingerprint({ version: 4, codecVersion: 2, indexes: knowledgeIndexes }) },
 { version: 5, id: "005-sqs-execution-workers", indexes: queueIndexes,
   checksum: fingerprint({ version: 5, codecVersion: 2, indexes: queueIndexes }) },
-{ version: 6, id: "006-secret-management-foundation", indexes: credentialIndexes,
-  checksum: fingerprint({ version: 6, codecVersion: 2, indexes: credentialIndexes }) }];
+{ version: 6, id: "006-production-retrieval", indexes: retrievalIndexes,
+  checksum: fingerprint({ version: 6, codecVersion: 2, indexes: retrievalIndexes }) },
+{ version: 7, id: "007-secret-management-foundation", indexes: credentialIndexes,
+  checksum: fingerprint({ version: 7, codecVersion: 2, indexes: credentialIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -105,8 +108,7 @@ const control = z.object({ _id: z.literal("registry"), schemaVersion: z.literal(
   applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: z.string().datetime() }).strict()),
   outcome: z.enum(["pending","applied","failed"]) }).strict();
 function registry(db: Db) { return db.collection<z.infer<typeof control>>("schema_control"); }
-const reviewedCredentialChecksum = "b33bb2f7244495d318c85ab1393323143a98b040ce36102d8c99f6bb302b9a54";
-async function readRegistry(db: Db | TransactionContext,allowReviewed = false) {
+async function readRegistry(db: Db | TransactionContext) {
   const doc = await db.collection<z.infer<typeof control>>("schema_control").findOne({ _id: "registry" });
   if (!doc) return null;
   if (doc.schemaVersion !== 1) fail("unsupported_schema");
@@ -114,7 +116,7 @@ async function readRegistry(db: Db | TransactionContext,allowReviewed = false) {
   state.applied.forEach((entry,i) => {
     const known = migrations[i];
     if (!known) fail("unsupported_schema");
-    if (known.version !== entry.version || known.id !== entry.id || (known.checksum !== entry.checksum && !(allowReviewed && entry.version === 6 && entry.checksum === reviewedCredentialChecksum))) fail("migration_failed");
+    if (known.version !== entry.version || known.id !== entry.id || known.checksum !== entry.checksum) fail("migration_failed");
   });
   return state;
 }
@@ -131,17 +133,6 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
     try {
       await registry(db).updateOne({ _id: "registry" },{ $setOnInsert: { schemaVersion: 1, revision: 1, applied: [], outcome: "pending" } },{ upsert: true });
     } catch (e) { if (classify(e).code !== "duplicate") throw e; }
-    // Only the explicit migration command may advance the exact unpublished reviewed 006.
-    const reviewed = await readRegistry(db,true);
-    if (reviewed?.applied[5]?.checksum === reviewedCredentialChecksum) {
-      await validateRecords(db);
-      for (const spec of await pendingIndexes(db,credentialIndexes)) {
-        await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),{ name: spec.name,unique: spec.unique });
-      }
-      await verifyIndexes(db);
-      await registry(db).updateOne({ _id: "registry",revision: reviewed.revision,"applied.5.checksum": reviewedCredentialChecksum },
-        { $set: { "applied.5.checksum": migrations[5]!.checksum },$inc: { revision: 1 } });
-    }
     let validated = false;
     for (const migration of migrations) {
       const before = await readRegistry(db);

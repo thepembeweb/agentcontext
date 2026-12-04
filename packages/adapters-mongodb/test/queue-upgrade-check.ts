@@ -1,6 +1,8 @@
 import { expect } from "vitest";
 import type { MongoInfrastructure } from "../src/connection";
 import { applyMigrations,migrationStatus,verifyFoundation } from "../src/migrations";
+import { credentialIndexes } from "../src/credential-schema";
+import { retrievalIndexes } from "../src/retrieval-schema";
 import { testSettings } from "./database";
 import { clock } from "./fixtures";
 import { verifyPopulatedCredentialUpgrade } from "./credential-upgrade-check";
@@ -15,6 +17,10 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
   // Recreate the published 004 catalogue in this disposable database. All prior rows and indexes stay live.
   await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 5 } } } });
+  for (const name of new Set([...retrievalIndexes,...credentialIndexes].map(index => index.collection))) {
+    expect(await db.collection(name).countDocuments({}),name).toBe(0);
+    await db.collection(name).drop();
+  }
   await db.collection("exec_outbox").drop();
   await db.collection("exec_records").dropIndex("suspension_due");
   const previous = (await migrationStatus(db))!.applied;
@@ -25,8 +31,8 @@ export async function verifyPopulatedQueueUpgrade(runtime: MongoInfrastructure,c
   await applyMigrations(runtime,clock);
   await verifyFoundation(db);
   expect((await migrationStatus(db))!.applied).toEqual([...previous,expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",
-    checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
-      expect.objectContaining({ version: 6,id: "006-secret-management-foundation",checksum: "2d78861bb9ec7c2f7ef2f078e2db767a8eee90071ab69f979115c57f7adb93f0" })]);
+    checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),expect.objectContaining({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
+      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
   expect(await db.collection("exec_outbox").countDocuments({})).toBe(0);
   expect(await history()).toEqual(before);
 }

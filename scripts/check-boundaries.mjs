@@ -14,6 +14,7 @@ const allowedDependencies = {
   "@agentcontext/adapters-mongodb": ["@agentcontext/credential-management", "@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
     "@agentcontext/adapters-mongodb",
+    "@agentcontext/adapters-openai",
     "@agentcontext/adapters-sqs",
     "@agentcontext/adapters-mock",
     "@agentcontext/agent-framework",
@@ -67,7 +68,7 @@ const allowedDependencies = {
   ]
 };
 const allowedDevDependencies = {
-  "@agentcontext/api": ["@agentcontext/mock-handlers", "@agentcontext/adapters-openai"],
+  "@agentcontext/api": ["@agentcontext/mock-handlers"],
   "@agentcontext/adapters-openai": ["@agentcontext/demo-runtime"],
   "@agentcontext/adapters-mongodb": ["@agentcontext/adapters-mock"],
   "@agentcontext/application": ["@agentcontext/adapters-mock"]

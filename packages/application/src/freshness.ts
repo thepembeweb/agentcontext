@@ -60,6 +60,7 @@ export class KnowledgeFreshnessService {
   constructor(private readonly deps: {
     knowledge: KnowledgeService;
     publications: PublicationDirectory;
+    generationState?: (doc: KnowledgeDocument) => Promise<NonNullable<KnowledgeDocumentFreshness["retrievalGenerations"]>>;
     refinery: RefineryDirectory;
     sources: Pick<SourceService, "getSource" | "listSnapshotsWithValidity">;
     clock: Clock;
@@ -104,6 +105,7 @@ export class KnowledgeFreshnessService {
       if (source.accessCheck) sourceChecks.push(source.accessCheck);
       overview.push({
         documentId: document.id,
+        ...(this.deps.generationState && { retrievalGenerations: await this.deps.generationState(document) }),
         title: document.title,
         status: document.status,
         publishedRevisionId: document.publishedRevisionId,

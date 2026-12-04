@@ -69,6 +69,7 @@ export interface PublicationCommit extends PublicationTransition {
 
 export interface PublicationTransactions {
   readonly resumableIndexing?: boolean;
+  readonly productionIndexing?: boolean;
   commitReview(commit: PublicationCommit, clock: Clock): Promise<PlatformWriteResult>;
   indexPublication(publication: Publication, document: KnowledgeDocument, proof: AuthorisationWriteProof,
     clock: Clock): Promise<PlatformWriteResult>;
@@ -249,6 +250,7 @@ export interface AccessRevision {
 }
 
 export * from "./aws-connector";
+export * from "./production-retrieval";
 
 export interface Clock {
   now(): Date;

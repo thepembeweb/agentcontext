@@ -85595,6 +85595,14 @@
                   },
                   "rerank": {
                     "type": "boolean"
+                  },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "balanced",
+                      "deep"
+                    ]
                   }
                 },
                 "required": [
@@ -85784,6 +85792,120 @@
                     "diagnostics": {
                       "type": "object",
                       "properties": {
+                        "production": {
+                          "type": "object",
+                          "properties": {
+                            "timing": {
+                              "type": "object",
+                              "properties": {
+                                "lexicalMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "embeddingMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "vectorMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "fusionMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "rerankMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "revalidationMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "lexicalMs",
+                                "embeddingMs",
+                                "vectorMs",
+                                "fusionMs",
+                                "rerankMs",
+                                "revalidationMs"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "profile": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "embedding": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "chunking": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "fusion": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "nullable": true
+                            },
+                            "reranker": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "nullable": true
+                            },
+                            "corpusDigest": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "elapsedMs": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "reservedMicroUsd": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "estimatedMicroUsd": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "nullable": true
+                            },
+                            "requests": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "profile",
+                            "embedding",
+                            "chunking",
+                            "fusion",
+                            "reranker",
+                            "corpusDigest",
+                            "elapsedMs",
+                            "reservedMicroUsd",
+                            "estimatedMicroUsd",
+                            "requests"
+                          ],
+                          "additionalProperties": false
+                        },
                         "authorizedDocumentCount": {
                           "type": "integer",
                           "minimum": 0
@@ -86710,6 +86832,53 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "retrievalGenerations": {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "nullable": true
+                              },
+                              "pending": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "failed": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "servingProfile": {
+                                "type": "object",
+                                "properties": {
+                                  "embedding": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "chunking": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  }
+                                },
+                                "required": [
+                                  "embedding",
+                                  "chunking"
+                                ],
+                                "additionalProperties": false,
+                                "nullable": true
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "pending",
+                              "failed"
+                            ],
+                            "additionalProperties": false
+                          },
                           "documentId": {
                             "type": "string",
                             "minLength": 1,
@@ -89601,6 +89770,155 @@
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": 100
+                              },
+                              "production": {
+                                "type": "object",
+                                "properties": {
+                                  "timing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "lexicalMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "embeddingMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "vectorMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "fusionMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "rerankMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "revalidationMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "lexicalMs",
+                                      "embeddingMs",
+                                      "vectorMs",
+                                      "fusionMs",
+                                      "rerankMs",
+                                      "revalidationMs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "profile": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "embedding": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "chunking": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "fusion": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "reranker": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "corpusDigest": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "elapsedMs": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reservedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "estimatedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "nullable": true
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "profile",
+                                  "embedding",
+                                  "chunking",
+                                  "fusion",
+                                  "reranker",
+                                  "corpusDigest",
+                                  "elapsedMs",
+                                  "reservedMicroUsd",
+                                  "estimatedMicroUsd",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "corpus": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "publicationId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "generationId": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "documentId",
+                                    "revisionId",
+                                    "publicationId",
+                                    "generationId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 128
                               }
                             },
                             "required": [
@@ -89676,6 +89994,156 @@
                                   "type": "string",
                                   "maxLength": 1000,
                                   "nullable": true
+                                },
+                                "retrieved": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "documentId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "revisionId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "chunkId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "rank": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "documentId",
+                                      "revisionId",
+                                      "chunkId",
+                                      "rank"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 100
+                                },
+                                "production": {
+                                  "type": "object",
+                                  "properties": {
+                                    "timing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "lexicalMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "embeddingMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "vectorMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "fusionMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "rerankMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "revalidationMs": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "lexicalMs",
+                                        "embeddingMs",
+                                        "vectorMs",
+                                        "fusionMs",
+                                        "rerankMs",
+                                        "revalidationMs"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "profile": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "embedding": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunking": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "fusion": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "nullable": true
+                                    },
+                                    "reranker": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "nullable": true
+                                    },
+                                    "corpusDigest": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    },
+                                    "elapsedMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "reservedMicroUsd": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "estimatedMicroUsd": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "nullable": true
+                                    },
+                                    "requests": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "profile",
+                                    "embedding",
+                                    "chunking",
+                                    "fusion",
+                                    "reranker",
+                                    "corpusDigest",
+                                    "elapsedMs",
+                                    "reservedMicroUsd",
+                                    "estimatedMicroUsd",
+                                    "requests"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -90160,6 +90628,17 @@
                       "hybrid"
                     ]
                   },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "balanced",
+                      "deep"
+                    ]
+                  },
+                  "rerank": {
+                    "type": "boolean"
+                  },
                   "topK": {
                     "default": 10,
                     "type": "integer",
@@ -90222,6 +90701,155 @@
                               "type": "integer",
                               "minimum": 1,
                               "maximum": 100
+                            },
+                            "production": {
+                              "type": "object",
+                              "properties": {
+                                "timing": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lexicalMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "embeddingMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "vectorMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "fusionMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "rerankMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "revalidationMs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "lexicalMs",
+                                    "embeddingMs",
+                                    "vectorMs",
+                                    "fusionMs",
+                                    "rerankMs",
+                                    "revalidationMs"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "profile": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "embedding": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "chunking": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "fusion": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "nullable": true
+                                },
+                                "reranker": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "nullable": true
+                                },
+                                "corpusDigest": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "elapsedMs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "reservedMicroUsd": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "estimatedMicroUsd": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "nullable": true
+                                },
+                                "requests": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "profile",
+                                "embedding",
+                                "chunking",
+                                "fusion",
+                                "reranker",
+                                "corpusDigest",
+                                "elapsedMs",
+                                "reservedMicroUsd",
+                                "estimatedMicroUsd",
+                                "requests"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "corpus": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "documentId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "revisionId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "publicationId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "generationId": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "documentId",
+                                  "revisionId",
+                                  "publicationId",
+                                  "generationId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 128
                             }
                           },
                           "required": [
@@ -90297,6 +90925,156 @@
                                 "type": "string",
                                 "maxLength": 1000,
                                 "nullable": true
+                              },
+                              "retrieved": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "documentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "revisionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "chunkId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "rank": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "documentId",
+                                    "revisionId",
+                                    "chunkId",
+                                    "rank"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 100
+                              },
+                              "production": {
+                                "type": "object",
+                                "properties": {
+                                  "timing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "lexicalMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "embeddingMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "vectorMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "fusionMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "rerankMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "revalidationMs": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "lexicalMs",
+                                      "embeddingMs",
+                                      "vectorMs",
+                                      "fusionMs",
+                                      "rerankMs",
+                                      "revalidationMs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "profile": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "embedding": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "chunking": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "fusion": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "reranker": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "nullable": true
+                                  },
+                                  "corpusDigest": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "elapsedMs": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reservedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "estimatedMicroUsd": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "nullable": true
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "profile",
+                                  "embedding",
+                                  "chunking",
+                                  "fusion",
+                                  "reranker",
+                                  "corpusDigest",
+                                  "elapsedMs",
+                                  "reservedMicroUsd",
+                                  "estimatedMicroUsd",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
@@ -94483,7 +95261,7 @@
     },
     "/api/v1/workspaces/{id}/documents/{documentId}/publications/{publicationId}/retry-indexing": {
       "post": {
-        "summary": "Retry deterministic publication indexing",
+        "summary": "Resume publication indexing or install the selected retrieval generation",
         "tags": [],
         "parameters": [
           {

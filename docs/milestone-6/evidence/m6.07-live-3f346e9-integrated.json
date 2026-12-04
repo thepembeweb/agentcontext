@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "outcome": "passed",
+  "implementationSha": "3f346e911f841a8a6eca2eaebcf85990ba7e315e",
+  "acceptedMain": "062ed22fa492009a761c552165413e5a33c8e945",
+  "command": "pnpm test:integration:retrieval:live",
+  "startedUtc": "2026-12-03T21:55:45.3043967Z",
+  "finishedUtc": "2026-12-03T21:57:04.7786432Z",
+  "exitCode": 0,
+  "cleanBefore": true,
+  "cleanAfter": true,
+  "node": "v22.19.0",
+  "pnpm": "10.26.0",
+  "approval": {
+    "invocations": 1,
+    "providerRequests": 3,
+    "providerCeilingMicroUsd": 20,
+    "atlasAllowanceUsd": 1
+  },
+  "atlas": {
+    "project": "agent-context",
+    "cluster": "dev",
+    "hostname": "dev.kxa7pg.mongodb.net",
+    "tier": "M10",
+    "cloud": "AWS",
+    "region": "AF_SOUTH_1",
+    "database": "ac_m67_live_e923fa91d4874ea78bbd3f9d7473e071",
+    "collectionsBeforeProvisioning": 0,
+    "estimatedHourlyComputeUsd": 0.12,
+    "invoicedIncrementalUsd": null,
+    "registry": {
+      "applied": [
+        {
+          "id": "001-workspace-migration-foundation",
+          "version": 1,
+          "checksum": "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",
+          "appliedAt": "2026-12-03T21:54:11.655Z"
+        },
+        {
+          "id": "002-durable-iam",
+          "version": 2,
+          "checksum": "604a03aaa63f59ced8200cc3e4b29c66198bcc8a15038c529501f88abfcc33aa",
+          "appliedAt": "2026-12-03T21:54:13.015Z"
+        },
+        {
+          "id": "003-durable-execution-state",
+          "version": 3,
+          "checksum": "7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67",
+          "appliedAt": "2026-12-03T21:54:14.696Z"
+        },
+        {
+          "id": "004-durable-knowledge-workspace",
+          "version": 4,
+          "checksum": "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9",
+          "appliedAt": "2026-12-03T21:54:16.917Z"
+        },
+        {
+          "id": "005-sqs-execution-workers",
+          "version": 5,
+          "checksum": "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146",
+          "appliedAt": "2026-12-03T21:54:17.493Z"
+        },
+        {
+          "id": "006-production-retrieval",
+          "version": 6,
+          "checksum": "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf",
+          "appliedAt": "2026-12-03T21:54:18.333Z"
+        }
+      ],
+      "outcome": "applied"
+    },
+    "indexes": [
+      {
+        "name": "ac_lexical_v1",
+        "status": "READY",
+        "queryable": true
+      },
+      {
+        "name": "ac_vector_1536_v1",
+        "status": "READY",
+        "queryable": true
+      }
+    ]
+  },
+  "corpus": {
+    "id": "journal-v1",
+    "document": {
+      "bytes": 42,
+      "sha256": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0"
+    },
+    "query": {
+      "bytes": 7,
+      "sha256": "81dd6b775afcccb6dbb8a25a58ea844271bbefaeea7cb1d91c1687d7450f850c"
+    },
+    "publicationReady": true
+  },
+  "retrieval": {
+    "strategy": "hybrid",
+    "fusion": "rrf-v1",
+    "topK": 1,
+    "embeddingModel": "text-embedding-3-small",
+    "dimensions": 1536,
+    "rerankerModel": "rerank-2.5-lite",
+    "rerankEndpoint": "https://ai.mongodb.com/v1/rerank",
+    "ranking": {
+      "profile": "balanced-v1-c2dbae0670849756",
+      "lexical": 0.6374773383140564,
+      "vector": 0.737733781337738,
+      "fusion": 0.03278688524590164,
+      "rerank": 0.7575216293334961
+    }
+  },
+  "providerPhase": {
+    "startedUtc": "2026-12-03T21:56:36.34Z",
+    "finishedUtc": "2026-12-03T21:57:04.154Z",
+    "stagesDispatched": [
+      "document-embedding",
+      "query-embedding",
+      "rerank"
+    ],
+    "requestsByStage": {
+      "document-embedding": 1,
+      "query-embedding": 1,
+      "rerank": 1
+    },
+    "totalRequests": 3
+  },
+  "accounting": {
+    "openAIReportedInputTokens": {
+      "document": 8,
+      "query": 1
+    },
+    "voyageReportedProcessedTokens": 6,
+    "unknownUsageReceipts": 0,
+    "reservedMicroUsd": 3,
+    "roundedLedgerEstimateMicroUsd": 3,
+    "estimateAtPublishedRatesBeforeRoundingMicroUsd": 0.3,
+    "actualInvoicedProviderCostMicroUsd": null,
+    "receipts": [
+      {
+        "id": "b054c37ac1c966cd17a24c818d10b70a1d7b5d9ce0e69c7e4d103d7b2334188d",
+        "generationId": "1626f3482f35b7627e1a43b70b8dcb3c2113db183d535491f6181c4ca89415ea",
+        "principalId": "user-fixture",
+        "kind": "document-embedding",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "text-embedding-3-small",
+        "billingUnit": "input-token",
+        "pricing": "openai-embedding-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": 8,
+        "estimatedMicroUsd": 1,
+        "state": "settled"
+      },
+      {
+        "id": "retrieval-operation-d322a8bd-5e97-4d00-9ac8-74888cb8376f",
+        "generationId": null,
+        "principalId": "user-fixture",
+        "kind": "query-embedding",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "text-embedding-3-small",
+        "billingUnit": "input-token",
+        "pricing": "openai-embedding-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": 1,
+        "estimatedMicroUsd": 1,
+        "state": "settled"
+      },
+      {
+        "id": "retrieval-operation-8c4106dc-0ec6-4036-8a46-895af54af809",
+        "generationId": null,
+        "principalId": "user-fixture",
+        "kind": "rerank",
+        "originalId": null,
+        "recoveredBy": null,
+        "model": "rerank-2.5-lite",
+        "billingUnit": "processed-token",
+        "pricing": "voyage-rerank-usd-2026-12-03-v1",
+        "reservedMicroUsd": 1,
+        "tokens": 6,
+        "estimatedMicroUsd": 1,
+        "state": "settled"
+      }
+    ]
+  },
+  "persistence": {
+    "counts": {
+      "retrieval_serving": 1,
+      "retrieval_profiles": 3,
+      "retrieval_generations": 1,
+      "retrieval_active": 1,
+      "retrieval_chunks": 1,
+      "retrieval_projections": 1,
+      "retrieval_operations": 3,
+      "retrieval_migrations": 0,
+      "knowledge_chunks": 2,
+      "knowledge_publications": 1,
+      "knowledge_documents": 1,
+      "knowledge_refineries": 0,
+      "knowledge_runs": 0
+    },
+    "serving": {
+      "embedding": "openai-small-1536-v1",
+      "chunking": "markdown-v1",
+      "activationId": "1626f3482f35b7627e1a43b70b8dcb3c2113db183d535491f6181c4ca89415ea"
+    },
+    "activeGeneration": {
+      "id": "1626f3482f35b7627e1a43b70b8dcb3c2113db183d535491f6181c4ca89415ea",
+      "chunking": "markdown-v1",
+      "embedding": "openai-small-1536-v1",
+      "status": "active",
+      "failure": null
+    },
+    "activePointer": {
+      "id": "document-5284c58a-9587-454f-b9f7-5bec97a63733",
+      "generationId": "1626f3482f35b7627e1a43b70b8dcb3c2113db183d535491f6181c4ca89415ea"
+    },
+    "canonicalChunk": {
+      "id": "2642c3af5a18dcf0e11133c26e710c6ce0effda1f605183b4b4d6b3af0f9f994",
+      "value": {
+        "documentId": "document-5284c58a-9587-454f-b9f7-5bec97a63733",
+        "revisionId": "revision-8bb57f4e-e929-4a58-a966-f7553356b6fa",
+        "publicationId": "publication-35d8a2c1-861a-456d-b914-9236c6858678",
+        "contentHash": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0"
+      }
+    },
+    "searchProjection": {
+      "generationId": "1626f3482f35b7627e1a43b70b8dcb3c2113db183d535491f6181c4ca89415ea",
+      "chunkId": "2642c3af5a18dcf0e11133c26e710c6ce0effda1f605183b4b4d6b3af0f9f994",
+      "contentHash": "ad2a9c23643b1be385501d09c2bb5b7878ca72cf3d38007d3b1e0da3ee5a65a0",
+      "embeddingProfile": "openai-small-1536-v1",
+      "operationId": "b054c37ac1c966cd17a24c818d10b70a1d7b5d9ce0e69c7e4d103d7b2334188d",
+      "dimensionCount": 1536
+    }
+  },
+  "assertions": {
+    "productionCitationResolvedAndEqualToSearchHit": true,
+    "originalHistoricalCitationResolvedAndEqualToFixture": true,
+    "protectedRankingAndCitationDisclosedToAuthorisedSession": true,
+    "searchReturnedExpectedRevision": true,
+    "finiteLexicalVectorFusionAndRerankScores": true
+  },
+  "ci": {
+    "workflow": 47198712747,
+    "mongodbJob": 144583997691,
+    "offlineJob": 144583997304,
+    "conclusion": "success"
+  },
+  "cleanup": {
+    "databaseRetained": true,
+    "indexDefinitionsRetained": true,
+    "lastAtlasObservation": {
+      "paused": false,
+      "state": "IDLE",
+      "at": "2026-12-03 23:08:26 UTC"
+    },
+    "pauseConfirmed": false,
+    "management": "The read-only Atlas connector rejected the pause request. The local CLI had no authenticated session. The operator was notified."
+  },
+  "limitations": [
+    "The fixture has one approved document and query.",
+    "Ledger estimates come from provider-reported tokens and pinned tariffs. Invoice amounts are unverified.",
+    "Independent final acceptance is pending."
+  ]
+}

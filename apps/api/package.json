@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@agentcontext/adapters-mock": "workspace:*",
+    "@agentcontext/adapters-openai": "workspace:*",
     "@agentcontext/adapters-mongodb": "workspace:*",
     "@agentcontext/adapters-sqs": "workspace:*",
     "@agentcontext/application": "workspace:*",
@@ -33,7 +34,6 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@agentcontext/adapters-openai": "workspace:*",
     "@agentcontext/mock-handlers": "workspace:*",
     "msw": "2.11.3",
     "@types/node": "22.18.11",

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { fail } from "./errors";
 import { executionSchemas } from "./execution-schema";
 import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
+import { retrievalSchemas } from "./retrieval-schema";
 import { outboxSchema } from "./outbox-schema";
 
 export const id = z.string().min(1).max(200);
@@ -49,6 +50,7 @@ export const schemas = {
   ...credentialSchemas,
   ...executionSchemas,
   ...knowledgeSchemas,
+  ...retrievalSchemas,
   exec_outbox: outboxSchema,
   iam_organisations: OrganisationDto.extend({ schemaVersion: version, singleton: z.literal("organisation"), revision, fence: revision }),
   iam_accounts: UserDto.extend({ schemaVersion: version }).refine(u => u.email === u.email.trim().toLowerCase()),
