@@ -8,7 +8,7 @@ import type { Attribution } from "./schema";
 import type { TransactionContext } from "./transaction";
 
 export async function fenceGitHubSetup(tx: TransactionContext, actor: Attribution, setup: GitHubSetup,
-  permission: CredentialPermission, clock: Clock, terminal = false) {
+  permission: CredentialPermission, clock: Clock, terminal = false, enrolled = false) {
   const state = new IamState(tx, actor.organisationId), binding = githubSetupBinding(setup);
   if (actor.organisationId !== binding.organisationId) fail("not_found");
   const organisation = await state.orgRow();
@@ -31,9 +31,11 @@ export async function fenceGitHubSetup(tx: TransactionContext, actor: Attributio
     authority.workspace = { authorityRevision: workspace.authorityRevision, dependencyRevision: workspace.dependencyRevision };
     if (!terminal) {
       if (workspace.mode !== "independent") fail("not_found");
-      const restrictions = organisation.connectorPolicy.restrictions ?? defaultConnectorRestrictions;
-      deadline = Math.min(deadline, setup.command.expiresAt ?? 0,
-        Date.parse(setup.data.createdAt) + restrictions.maxPersonalLifetimeMs);
+      if (!enrolled) {
+        const restrictions = organisation.connectorPolicy.restrictions ?? defaultConnectorRestrictions;
+        deadline = Math.min(deadline, setup.command.expiresAt ?? 0,
+          Date.parse(setup.data.createdAt) + restrictions.maxPersonalLifetimeMs);
+      }
     }
   }
   if (!(clock.now().getTime() < deadline)) fail("not_found");

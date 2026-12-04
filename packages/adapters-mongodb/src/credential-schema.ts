@@ -18,8 +18,10 @@ export const credentialSchemas = {
     original: actor, recoveredBy: actor.nullable(), ref: reference, createdAt: time, attempts: time,
     state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan","retired-orphan"]),
     failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
-    verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]) }).strict().optional(),
-    authorityRevision: time.nullable(), dependencyRevision: time.nullable()
+    verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]),
+      workspaceAuthorityRevision: time.optional(),
+      github: z.object({ configurationPin: digest, namespacePin: digest, enrollment: digest }).strict().optional() }).strict().optional(),
+    authorityRevision: time.nullable(), dependencyRevision: time.nullable(), githubRetiredAt: time.optional()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
 };
 type Index = { collection: keyof typeof credentialSchemas; name: string; keys: string[]; unique: boolean };

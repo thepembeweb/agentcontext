@@ -36,7 +36,7 @@ export const githubSetupSchemas = {
       data.accountId === connection.accountId && command.connectorId === row.id && command.expectedRevision === 0 &&
       (command.expiresAt === null) === managed && ref.organisationId === row.ref.organisationId &&
       ref.versionId === row.ref.versionId && ref.credentialId === row.ref.credentialId &&
-      data.progress !== "reverification_required" && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
+      !["enrolled","activated","reverification_required"].includes(data.progress) && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
       (data.installationId === null || (managed && data.installationId === connection.installationId)) &&
       (!correlation || (managed && correlation.revision <= data.setupRevision &&
         (correlation.consumedAt !== null) === (data.installationId !== null))) &&

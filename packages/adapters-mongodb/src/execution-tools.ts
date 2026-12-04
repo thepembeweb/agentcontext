@@ -1,4 +1,4 @@
-import type { ActionAuthority } from "@agentcontext/credential-management";
+import type { ActionAuthority, ActionIdentity } from "@agentcontext/credential-management";
 import type { VersionedReference } from "@agentcontext/domain";
 import type { MongoCredentialLifecycle } from "./credential-lifecycle";
 import { IamState } from "./iam-state";
@@ -6,6 +6,7 @@ import { ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, 
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
+import { githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
 import { canonicalJson, isJiraCreate, sameWriteOperation, sha256, type ConsumedWriteOperation, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ToolAttemptOutcome,
   type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord } from "@agentcontext/domain/execution";
@@ -177,8 +178,19 @@ export class MongoExecutionTools implements DurableToolEffects {
   /** Composition inside the action workload. Every lookup uses the persisted invocation and current M6.4 fence. */
   credentialAction(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
     args: ModelJsonObject): ActionAuthority {
+    return this.actionAuthority(credentials,toolDefinition,capability,args);
+  }
+  githubCredentialAction(credentials: MongoCredentialLifecycle, connectorId: string, repositoryId: number, configurationPin: string) {
+    const args = parse(githubRepositoryCheckArguments,{ repositoryId });
+    return this.actionAuthority(credentials,githubRepositoryCheckTool,"read",args,
+      { connectorId, repositoryId: args.repositoryId, configurationPin });
+  }
+  private actionAuthority(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
+    args: ModelJsonObject, github?: { connectorId: string; repositoryId: number; configurationPin: string }) {
     const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args);
-    return { current: async (identity,phase) => {
+    let issuedProof: string | undefined;
+    let resolvedAuthority: string | undefined;
+    return { current: async (identity: ActionIdentity,phase: "resolve" | "issue" | "continue") => {
       const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
         identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
@@ -191,6 +203,8 @@ export class MongoExecutionTools implements DurableToolEffects {
           r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
           r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
         const connectorId = r.connectorId, resource = r.resource;
+        if (github && (u.row.value.trigger || r.effect !== "read-only" || connectorId !== github.connectorId ||
+          resource.id !== String(github.repositoryId) || resource.region !== undefined)) fail("not_found");
         const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
         if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
           (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
@@ -205,6 +219,9 @@ export class MongoExecutionTools implements DurableToolEffects {
           if (!credential) fail("not_found");
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
             capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
+          if (github ? selected.github?.configurationPin !== github.configurationPin : !!selected.github) fail("not_found");
+          const authorityPin = github ? fingerprint([selected.reference,selected.github]) : undefined;
+          if (github && phase !== "resolve" && resolvedAuthority !== authorityPin) fail("conflict");
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
           const identity = [credential.credentialId,selected.revision,selected.reference.versionId];
           const pin = fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
@@ -212,21 +229,30 @@ export class MongoExecutionTools implements DurableToolEffects {
           if (proof) {
             if (!await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
             if (!await this.recordIssue(u,r,receipt,approval?.id ?? null,proof)) fail("conflict");
-          } else {
+          } else if (phase === "resolve") {
             const pending = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,issuedAt: null,outcome: null });
             if (!pending) fail("conflict");
             const pinned = await u.tx.collection("exec_invocations").updateOne({ ...invocationKey,
               $or: [{ credentialPin: { $exists: false } },{ credentialPin: pin }] },{ $set: { credentialPin: pin } });
             if (!pinned.matchedCount) fail("conflict");
             await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
+          } else {
+            if (!github || !issuedProof || !await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
+            const admitted = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,
+              issuedAt: { $ne: null },outcome: null,issueDigest: fingerprint(issuedProof),issueBinding: issueBinding(r,receipt,approval?.id ?? null) });
+            if (!admitted) fail("conflict");
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
-          return { ...selected,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+          return { ...selected,authorityPin,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
             approval ? Date.parse(approval.expiresAt) : Infinity) };
         });
       });
-      if (proof) this.#issued.set(receipt.attemptId,proof);
+      if (phase === "resolve") resolvedAuthority = result.authorityPin;
+      if (proof) {
+        issuedProof = proof;
+        this.#issued.set(receipt.attemptId,proof);
+      }
       return result;
     } };
   }

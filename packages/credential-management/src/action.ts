@@ -5,7 +5,7 @@ import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import type { Clock } from "@agentcontext/ports";
 import { internalId, reference, SecretFailure, type SecretMaterial, type SecretReader, type SecretReference } from "./storage";
 
-const actionIdentity = z.object({ organisationId: internalId, workspaceId: internalId, sessionId: internalId,
+export const actionIdentity = z.object({ organisationId: internalId, workspaceId: internalId, sessionId: internalId,
   principalId: internalId, receipt: ToolAttemptReceiptDto, credentialRevision: z.number().int().positive().safe() }).strict();
 export type ActionIdentity = z.infer<typeof actionIdentity>;
 export interface VerifiedAction {

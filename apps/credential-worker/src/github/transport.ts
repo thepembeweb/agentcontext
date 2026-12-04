@@ -8,7 +8,7 @@ const timeoutMs = 5_000;
 type FailureCode = "invalid-configuration" | "invalid-credential" | "insufficient-permissions" |
   "installation-inaccessible" | "installation-suspended" | "repository-inaccessible" |
   "rate-limited" | "unavailable" | "malformed-response" | "response-limit" |
-  "cancelled" | "timeout" | "authority-denied";
+  "cancelled" | "timeout" | "authority-denied" | "unknown-issuance" | "busy";
 
 export class GitHubFailure extends Error {
   constructor(readonly code: FailureCode, readonly retryAt: number | null = null) {
@@ -31,6 +31,7 @@ interface RequestOptions {
   missing: "installation-inaccessible" | "repository-inaccessible" | "invalid-credential";
   query?: Record<string, string>;
   body?: object;
+  unknownIssuance?: boolean;
   credentialDeadline?: number;
 }
 
@@ -61,7 +62,7 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
   }
 }
 
-function interruptible<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+export function interruptible<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     if (signal.aborted) abort();
@@ -138,8 +139,9 @@ export class GitHubTransport {
         }
 
         let response: Response;
+        let definitive = false;
         try {
-          response = await interruptible(this.send(new URL(url), {
+          const dispatched = this.send(new URL(url), {
             method: request.body ? "POST" : "GET", redirect: "error", signal,
             headers: {
               "accept": "application/vnd.github+json",
@@ -148,8 +150,13 @@ export class GitHubTransport {
               ...(request.body && { "content-type": "application/json" })
             },
             ...(request.body && { body: JSON.stringify(request.body) })
+          });
+          response = await interruptible(dispatched.then(value => {
+            if (signal.aborted) void value.body?.cancel().catch(() => {});
+            return value;
           }), signal);
         } catch {
+          if (request.unknownIssuance) throw new GitHubFailure("unknown-issuance");
           if (!request.body && attempt === 0 && !signal.aborted) continue;
           throw new GitHubFailure("unavailable");
         }
@@ -159,6 +166,7 @@ export class GitHubTransport {
             throw new GitHubFailure("malformed-response");
           }
           if (!response.ok) {
+            definitive = response.status < 500;
             if (!request.body && attempt === 0 && [502, 503, 504].includes(response.status) &&
               !response.headers.has("retry-after")) continue;
             throw await providerFailure(response, request.missing, this.clock.now().getTime(), signal);
@@ -167,12 +175,16 @@ export class GitHubTransport {
           if (!parsed.success) throw new GitHubFailure("malformed-response");
           signal.throwIfAborted();
           return { data: parsed.data, hasNext: /<[^>]+>;\s*rel="next"/u.test(response.headers.get("link") ?? "") };
+        } catch (error) {
+          if (request.unknownIssuance && !definitive) throw new GitHubFailure("unknown-issuance");
+          throw error;
         } finally {
           if (response.body && !response.body.locked) void response.body.cancel().catch(() => {});
         }
       }
       throw new GitHubFailure("unavailable");
     } catch (error) {
+      if (error instanceof GitHubFailure && error.code === "unknown-issuance") throw error;
       if (signal.aborted) throw interruption(authority);
       if (error instanceof GitHubFailure) throw error;
       throw new GitHubFailure("unavailable");

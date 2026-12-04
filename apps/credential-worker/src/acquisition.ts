@@ -41,6 +41,7 @@ export class CredentialAcquisition {
       if (!row || !target || (source.value.type === "git" ? "github" : source.value.type) !== row.binding.provider) throw new PersistenceError("not_found");
       const selected = await this.credentials.active(actor,row.binding,{ providerResourceId: target.providerResourceId,region: null,
         capability: "read",purpose: "derived-read",credentialVersion: p.credentialRevision },tx);
+      if (selected.github) throw new PersistenceError("not_found");
       return { ...selected,sourceId: source.id,validUntil: Math.min(job.stageAuthorityUntil ?? Infinity,selected.validUntil,read.validUntil ?? Infinity,write.validUntil ?? Infinity) };
     });
     const before = await current();
