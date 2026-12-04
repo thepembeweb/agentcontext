@@ -70,7 +70,7 @@ it("recovers a committed task, rolls back before commit and fences duplicate con
   try {
     await f.db.collection("iam_organisations").insertOne(organisationFixture());
     const before = await migrationStatus(f.db);
-    expect(before?.applied.at(-1)).toMatchObject({ version: 10,id: "010-durable-tasks-and-artifacts",checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" });
+    expect(before?.applied[9]).toMatchObject({ version: 10,id: "010-durable-tasks-and-artifacts",checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" });
     await applyMigrations(f.runtime,clock);
     expect(await migrationStatus(f.db)).toEqual(before);
     await verifyIndexes(f.db);

@@ -62,6 +62,12 @@ const awsSetupIndexes = [
   index("aws_connector_setups","aws_setup_operation",["organisationId","operationId"]),
   index("aws_connector_setups","aws_setup_account_profile",["organisationId","uniquenessKey"])
 ];
+const githubSetupIndexes = [
+  index("github_connector_setups","github_setup_identity",["organisationId","id"]),
+  index("github_connector_setups","github_setup_operation",["organisationId","operationId"]),
+  index("github_connector_setups","github_setup_reservation",["reservation"]),
+  index("github_verified_coverage","github_coverage_revision",["organisationId","id","accessRevision"])
+];
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
   checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
@@ -81,7 +87,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 9, id: "009-aws-connector-setup", indexes: awsSetupIndexes,
   checksum: fingerprint({ version: 9,codecVersion: 1,indexes: awsSetupIndexes }) },
 { version: 10, id: "010-durable-tasks-and-artifacts", indexes: taskIndexes,
-  checksum: fingerprint({ version: 10,codecVersion: 1,indexes: taskIndexes }) }];
+  checksum: fingerprint({ version: 10,codecVersion: 1,indexes: taskIndexes }) },
+{ version: 11, id: "011-github-onboarding", indexes: githubSetupIndexes,
+  checksum: fingerprint({ version: 11,codecVersion: 1,indexes: githubSetupIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
