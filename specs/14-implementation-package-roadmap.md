@@ -1,6 +1,6 @@
 # Focused implementation package roadmap (M3â€“M7)
 
-Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. 59 packages (14/10/15/12/8). IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. Implementation status and acceptance evidence are maintained in package documentation and PRs.
+Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. Package count evolves through explicit approved splits and amendments. IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. Implementation status and acceptance evidence are maintained in package documentation and PRs.
 
 ## M3 â€” Agent Framework
 
@@ -65,12 +65,13 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M6.5 SQS and execution workers](../docs/milestone-6/m6.05-sqs-execution-workers.md) | M6.4 | Outbox, queue delivery, retry, DLQ and fencing | Independent acceptance completed and migration 005 published. [PR #54](https://github.com/thepembeweb/agentcontext/pull/54) |
 | [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
 | M6.7 Production retrieval | M6.3 | Migration 006, versioned embeddings, Atlas Search/Vector Search, RRF, Voyage and atomic corpus activation | Accepted in PR #55 with published migration 006. [Implementation and verification](../docs/milestone-6/m6.07-production-retrieval.md) |
-| M6.8 Live AWS connector | M6.2, accepted M6.11A | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
-| M6.9 Live GitHub connector | M6.2, accepted M6.11A | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
-| M6.10 Live Atlassian connectors | M6.2, accepted M6.11A | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
-| M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Migration 007. Deadline and managed coverage re-reviewed. Controlled AWS workload isolation awaits operator approval. |
+| M6.8 Live AWS connector | M6.2, accepted M6.11A.1 | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
+| M6.9 Live GitHub connector | M6.2, accepted M6.11A.1 | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
+| M6.10 Live Atlassian connectors | M6.2, accepted M6.11A.1 | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
+| M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Migration 007; shared implementation accepted; AWS-specific live acceptance deferred, not passed. |
+| M6.11A.1 MongoDB Secret Provider | Accepted M6.11A | Encrypted MongoDB vault default; configurable AWS alternative; provider-bound references | Selected-provider conformance, key lifecycle, recovery and isolation gate |
 | M6.11B Triggers, Durable Tasks and Artifacts | M6.11A, M6.2, M6.4, M6.5 | EventBridge, durable tasks and occurrences, background consent, scheduled execution identity and transactional dispatch | S3 artifacts, durable notifications, retention and cleanup |
-| M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A and M6.11B | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
+| M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A, M6.11A.1 and M6.11B | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 
 ### Durable connector mode migration conformance
 
@@ -92,7 +93,7 @@ M6.12 must exercise those guarantees across process crashes, concurrent confirma
 | M7.8 Production acceptance | M7.1â€“M7.7 | Load/failure injection, runbooks and release decision | Explicit release approval; no production certification assumed |
 
 ## Sequencing and subassignments
-M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. Accepted M6.11A precedes M6.8â€“10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
+M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. Accepted M6.11A.1 precedes M6.8–10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
 
 ## Package assignment protocol
 Each assignment identifies baseline SHA, target branch, predecessor acceptance, relevant specs/ADRs, exact scope and exclusions, contracts, implementation, security invariants, focused tests, acceptance criteria and completion evidence. Read persistent engineering instructions. No speculative scaffolding. Keep contracts canonical; shared application rules, browser-safe mock, actual simulated graph, no live credentials before M6. Run affected tests and full milestone gates; document exact commands/results and limitations. Independent review of pinned commit before integration. Stop at package boundary. Use milestone integration branch and short-lived package branches or reviewed sequential commits; parallelise only stable non-conflicting contracts. Do not merge without approval.
@@ -116,3 +117,11 @@ M5.11 depends additionally on M5.12â€“M5.15. M6.11B includes durable task/r
 ## M5.10 integration handoff
 
 M5.11 can discover version 1 manifests through the organisation-owner demo API and link to existing product observations. Native Scout evidence requires the simulated Fastify composition. The release evidence and supported modes are documented in the [M5.10 handoff](../docs/milestone-5/m5.10-scenario-lab.md).
+
+## Approved secret-provider strategy amendment (2026-12-04)
+
+M6.11A shared implementation and migration 007 are accepted for integration on reviewed head `95c4f6e73787fe484de955ecc7d58d99b4dc8e47` (all three combined hosted jobs passed, run 47249650224). M6.11A-003 real AWS service/IAM and physical workload evidence is **deferred, not passed**. The AWS adapter, policies and acceptance runner remain intact. No live connector dispatch is enabled by this decision.
+
+M6.11A.1 adds an encrypted MongoDB secret-material provider as the default for new deployments, with AWS Secrets Manager explicitly selectable. Reuse the shared lifecycle, governance and exact-version ports. MongoDB may persist authenticated ciphertext and wrapped data keys, never plaintext credential material or unwrapped master keys. Master keys are provisioned outside MongoDB and unavailable to orchestration. Existing AWS references remain AWS-bound. No silent fallback or instant provider migration. Configuration is deployment-level in V1; per-organisation overrides and automated provider migration are deferred. See [M6.11A.1 specification](16-mongodb-secret-provider.md) once published.
+
+Acceptance is separated into shared implementation, selected-provider service compatibility, and actual deployment isolation. M6.8–M6.10 implementation starts after M6.11A.1 acceptance; live external actions require the selected provider's applicable live compatibility and actual physical isolation evidence, including inability of orchestration to obtain secrets or decryption keys. MongoDB clients need not test AWS Secrets Manager; AWS connector STS/customer IAM remains required when using AWS resources. M6.12 exercises the selected provider end to end; M7.2 validates production deployment isolation and hardening. Dedicated distributed acceptance infrastructure is optional and justified by risk, not a prerequisite to merging the foundation. A trusted coordinator with bounded local journal may support service compatibility testing, but does not prove physical deployment isolation.
