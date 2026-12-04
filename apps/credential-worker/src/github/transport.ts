@@ -1,3 +1,4 @@
+import { interruptible } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import type { z } from "zod";
 
@@ -59,15 +60,6 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
   } finally {
     void reader.cancel().catch(() => {});
   }
-}
-
-function interruptible<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-    void pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
 }
 
 function interruption(authority: VerificationAuthority) {

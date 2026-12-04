@@ -1,4 +1,4 @@
-import { awsVerificationSession } from "@agentcontext/credential-management";
+import { awsVerificationSession, interruptible } from "@agentcontext/credential-management";
 import { AwsCustomerIdentity, AwsSetupPrincipal, type AwsFinding, type AwsOnboardingEvidence, type AwsSetupView } from "@agentcontext/contracts";
 import { awsLambdaId, awsRoleArn } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
@@ -8,7 +8,7 @@ type Scope = AwsOnboardingEvidence["regions"][number];
 export interface SessionKeys { accessKeyId: string; secretAccessKey: string; sessionToken: string; expiration: Date }
 export interface Caller { account?: string | undefined; arn?: string | undefined; userId?: string | undefined }
 export interface VerificationTransport {
-  workload(): Promise<SessionKeys>;
+  workload(signal: AbortSignal): Promise<SessionKeys>;
   caller(keys: SessionKeys, region: Region, signal: AbortSignal): Promise<Caller>;
   assume(keys: SessionKeys, input: { role: string; session: string; externalId?: string; policy: string },
     region: Region, signal: AbortSignal): Promise<{ keys: SessionKeys; arn: string; userId: string }>;
@@ -38,7 +38,7 @@ export function classifyAwsFailure(error: unknown): AwsFinding {
     default: return "indeterminate";
   }
 }
-function interruption(signal: AbortSignal): AwsFinding {
+export function interruption(signal: AbortSignal): AwsFinding {
   return signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "timeout" : "cancelled";
 }
 const isRoleId = (id: string) => AwsCustomerIdentity.shape.roleId.safeParse(id).success;
@@ -136,12 +136,17 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
   if (!AwsSetupPrincipal.safeParse(principal).success || !isRoleId(workloadRoleId)) reject("workload_identity");
   return { workloadRoleId,async verify(setup: AwsSetupView, externalId: string, attemptId: string, current: () => Promise<void>, signal: AbortSignal) {
     const evidence: AwsOnboardingEvidence = { finding: "indeterminate", identity: null, regions: [] };
+    const wait = async <T>(start: () => Promise<T>) => {
+      if (signal.aborted) reject(interruption(signal));
+      try { return await interruptible(start(),signal); }
+      finally { if (signal.aborted) reject(interruption(signal)); }
+    };
     const dispatch: Dispatch = async (keys,read,request) => {
       for (let attempt = 0; ; attempt++) {
-        await current();
+        await wait(current);
         if (signal.aborted) reject(interruption(signal));
         if (!(clock.now().getTime() < keys.expiration.getTime())) reject("expired");
-        try { return await request(); }
+        try { return await wait(request); }
         catch (error) {
           const finding = signal.aborted ? interruption(signal) : classifyAwsFailure(error);
           if (!read || attempt || !["temporary_failure","throttled"].includes(finding)) reject(finding);
@@ -151,8 +156,8 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
     try {
       if (setup.mode !== "live" || setup.status !== "pending_setup" || setup.progress !== "awaiting_verification" ||
           setup.expectedRoleArn !== awsRoleArn(setup.accountId,setup.expectedRoleName) || !/^[a-f0-9]{64}$/u.test(externalId)) reject("role_mismatch");
-      await current();
-      const source = await transport.workload().catch(() => reject("workload_identity"));
+      await wait(current);
+      const source = await wait(() => transport.workload(signal).catch(() => reject("workload_identity")));
       const region = setup.enabledRegions[0] ?? reject("invalid_response");
       const caller = await dispatch(source,true,() => transport.caller(source,region,signal));
       try {
@@ -189,7 +194,10 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
       if (!(error instanceof VerificationFailure)) throw error;
       evidence.finding = error.finding;
     }
-    await current();
+    if (!signal.aborted) {
+      try { await wait(current); }
+      catch (error) { if (!signal.aborted) throw error; }
+    }
     if (signal.aborted) evidence.finding = interruption(signal);
     return evidence;
   } };

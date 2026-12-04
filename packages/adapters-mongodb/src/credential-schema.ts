@@ -21,6 +21,7 @@ export const credentialSchemas = {
     verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]) }).strict().optional(),
     // Organisation-scoped eligibility; the workspace activation path requires its own verifiedProjection.
     setupVerification: z.object({ attemptId: internalId, configurationRevision: time, accessRevision: time,
+      observationProof: digest.optional(), acknowledgedAt: time.optional(),
       targets: z.array(CreateConnectorGrantInput.shape.target.extend({ region: AwsSetupCreate.shape.stackRegion })).min(1).max(128)
     }).strict().optional(),
     authorityRevision: time.nullable(), dependencyRevision: time.nullable()

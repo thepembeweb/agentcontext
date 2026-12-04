@@ -1,11 +1,12 @@
 import { createHash, createHmac } from "node:crypto";
-import { AwsVerificationEvidence, type AwsOnboardingEvidence, type AwsOnboardingAttempt, AwsSetupChange, AwsSetupCreate, AwsSetupListQuery, AwsSetupParameters, AwsSetupPrincipal, AwsSetupStatus } from "@agentcontext/contracts";
-import { SecretFailure, versionReference, type SecretInspector, type SecretReader, type SecretWriter, type StorageProvider } from "@agentcontext/credential-management";
+import { AwsVerificationEvidence, type AwsOnboardingEvidence, type AwsOnboardingAttempt, type AwsFinding, AwsSetupChange, AwsSetupCreate, AwsSetupListQuery, AwsSetupParameters, AwsSetupPrincipal, AwsSetupStatus } from "@agentcontext/contracts";
+import { resubmissionProof, SecretFailure, versionReference, type SecretInspector, type SecretReader, type SecretWriter, type StorageProvider } from "@agentcontext/credential-management";
 import { awsRoleArn, awsSetupConsoleUrl, awsSetupIdentity, awsSetupName, awsSetupPageSize, awsSetupRolePath, awsSetupScopeChanged, awsSetupTemplateVersion,
   normalizeAwsSetupSettings, permitsCredential, renderAwsSetupTemplate, type Organisation, type User } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
-import { verifiedSetupTargets } from "./aws-setup-evidence";
+import { AwsVerificationBudget, verificationWindowMS } from "./aws-verification-budget";
+import { observationDigest, reconciledAwsEligibility, verifiedSetupTargets } from "./aws-setup-evidence";
 import { awsSetupBinding } from "./aws-setup-schema";
 import type { MongoInfrastructure } from "./connection";
 import type { MongoCredentialLifecycle } from "./credential-lifecycle";
@@ -13,7 +14,7 @@ import { fail, PersistenceError } from "./errors";
 import { IamState } from "./iam-state";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
-import type { TransactionContext } from "./transaction";
+import type { TransactionBudget,TransactionContext } from "./transaction";
 
 type Setup = Row<"aws_connector_setups">;
 type Status = z.infer<typeof AwsSetupStatus>;
@@ -61,12 +62,15 @@ export class MongoAwsSetup {
     this.principal = parse(AwsSetupPrincipal,config.trustedPrincipal);
   }
 
-  private async run<T>(actor: Attribution, work: (state: IamState) => Promise<T>,allowBlocked = false) {
+  private async run<T>(actor: Attribution, work: (state: IamState) => Promise<T>,allowBlocked = false, budget?: TransactionBudget) {
+    let sessionExpiry = Infinity;
+    const guard = budget && { signal: budget.signal,remainingMS: () => Math.min(budget.remainingMS(),sessionExpiry-this.clock.now().getTime()) };
     const result = await this.runtime.transaction("aws-setup",async tx => {
       const deadline = await fenceAwsSetupAuthority(tx,actor,this.clock,this.config.canManage,allowBlocked);
+      sessionExpiry = deadline;
       const value = await work(new IamState(tx,actor.organisationId));
       return { deadline,value };
-    });
+    },"snapshot",guard);
     if (!(this.clock.now().getTime() < result.deadline)) fail("not_found");
     return result.value;
   }
@@ -153,7 +157,7 @@ export class MongoAwsSetup {
       try {
         const inspector = this.storage.inspector();
         try {
-          const externalId = this.pin("aws-external-id-v1",JSON.stringify([setup.nonce,setup.ref.versionId]));
+          const externalId = this.externalId(setup);
           const status = await this.lifecycle.prepareAwsSetup(actor,setup,externalId,writer,inspector,
             tx => fenceAwsSetupAuthority(tx,actor,this.clock,this.config.canManage));
           stored = status === "stored";
@@ -178,13 +182,13 @@ export class MongoAwsSetup {
     return parse(AwsSetupStatus,{ ...data,...changes,setupRevision: data.setupRevision+1,updatedAt: this.clock.now().toISOString() });
   }
 
-  inspect(who: Attribution,id: string) {
+  inspect(who: Attribution,id: string, budget?: TransactionBudget) {
     const actor = actorOf(who);
     return this.run(actor,async state => {
       const row = await this.fetch(state,id);
       await this.audit(state,actor,row,"reopened");
       return this.view(state,row);
-    },true);
+    },true,budget);
   }
 
   list(who: Attribution, raw: z.input<typeof AwsSetupListQuery>) {
@@ -198,9 +202,13 @@ export class MongoAwsSetup {
     },true);
   }
 
-  async change(who: Attribution,id: string,raw: z.input<typeof AwsSetupChange>): Promise<Status> {
+  async change(who: Attribution,id: string,raw: z.input<typeof AwsSetupChange>, cancellation?: AbortSignal): Promise<Status> {
     const actor = actorOf(who), command = parse(AwsSetupChange,raw);
-    if (command.operation === "verify") return this.verify(actor,id,command.expectedRevision,command.operationId);
+    if (command.operation === "verify") {
+      const budget = new AwsVerificationBudget(this.clock,verificationWindowMS,cancellation);
+      try { return await this.verify(actor,id,command.expectedRevision,command.operationId,budget); }
+      finally { budget.close(); }
+    }
     const setup = await this.run(actor,async state => {
       const current = await this.fetch(state,id,command.expectedRevision), data = current.data;
       if (data.status !== "pending_setup") fail("not_found");
@@ -238,11 +246,22 @@ export class MongoAwsSetup {
     return command.operation === "resume" ? this.prepare(actor,setup) : setup.data;
   }
 
+  private externalId(setup: Setup) {
+    return this.pin("aws-external-id-v1",JSON.stringify([setup.nonce,setup.ref.versionId]));
+  }
+
+  private async pendingCredential(state: IamState, setup: Setup) {
+    const operation = await this.lifecycle.pendingAwsOperation(state,setup);
+    if (setup.keyConfirmation !== this.pin("aws-setup-key-v1",setup.id) ||
+        resubmissionProof(this.key,setup.ref,{ authentication: "managed-role",externalId: this.externalId(setup) }) !== operation.proof) fail("not_found");
+    return operation;
+  }
+
   private async eligible(state: IamState,id: string,expected: number) {
     const setup = await this.fetch(state,id,expected);
     if (!ready(setup.data) || setup.trustedPrincipal !== this.principal ||
         setup.data.expectedRoleName !== awsSetupIdentity(fingerprint([setup.organisationId,setup.id,setup.data.accountId,setup.data.accessProfile]))) fail("not_found");
-    await this.lifecycle.pendingAwsOperation(state,setup);
+    await this.pendingCredential(state,setup);
     return setup;
   }
 
@@ -250,33 +269,65 @@ export class MongoAwsSetup {
     if (!setup.verificationKey) return null;
     const receipt = await state.one("iam_receipts",setup.verificationKey);
     if (!receipt?.awsVerification || receipt.resourceId !== setup.id || receipt.awsVerification.originId !== setup.originId ||
-        fingerprint(receipt.awsVerification.ref) !== fingerprint(setup.ref)) fail("invalid_record");
+        fingerprint(receipt.awsVerification.ref) !== fingerprint(setup.ref) ||
+        receipt.fingerprint !== fingerprint(["managed-aws-verification",setup.id,receipt.awsVerification.attempt.setupRevision]) ||
+        receipt.timestamp !== receipt.awsVerification.attempt.startedAt || receipt.awsVerification.attempt.setupRevision >= setup.data.setupRevision) fail("invalid_record");
     return receipt;
   }
 
-  private async view(state: IamState, setup: Setup): Promise<Status> {
+  private observationProof(setup: Setup, attempt: AwsOnboardingAttempt, workloadRoleId: string, evidence: AwsOnboardingEvidence, acknowledgedAt: number) {
+    return this.pin("aws-setup-observation-v1",fingerprint([setup.organisationId,setup.id,setup.originId,setup.ref,setup.command,
+      setup.trustedPrincipal,workloadRoleId,setup.data.expectedRoleArn,setup.verificationKey,attempt.id,attempt.setupRevision,
+      attempt.startedAt,attempt.deadline,attempt.completedAt,acknowledgedAt,attempt.configurationRevision,attempt.accessRevision,attempt.authorityRevision,observationDigest(evidence)]));
+  }
+
+  private async verificationState(state: IamState, setup: Setup) {
     const receipt = await this.receipt(state,setup);
-    if (!receipt?.awsVerification) return setup.data;
+    if (!receipt?.awsVerification) return null;
     const { attempt } = receipt.awsVerification;
-    const current = setup.data.progress === "awaiting_verification" && setup.trustedPrincipal === this.principal &&
+    const org = await state.organisation();
+    const current = !!org && permitsCredential(org.connectorPolicy,"aws","managed-role",false) &&
+      setup.data.status === "pending_setup" && setup.data.progress === "awaiting_verification" &&
+      setup.issuedConfigurationRevision === attempt.configurationRevision && setup.trustedPrincipal === this.principal &&
+      receipt.awsVerification.trustedPrincipal === this.principal &&
+      setup.data.expectedRoleName === awsSetupIdentity(fingerprint([setup.organisationId,setup.id,setup.data.accountId,setup.data.accessProfile])) &&
+      setup.data.expectedRoleArn === awsRoleArn(setup.data.accountId,setup.data.expectedRoleName) &&
       receipt.awsVerification.workloadRoleId === this.config.verifier?.workloadRoleId &&
       receipt.awsVerification.expectedRoleArn === setup.data.expectedRoleArn &&
       fingerprint(receipt.awsVerification.enabledRegions) === fingerprint(setup.data.enabledRegions) &&
       fingerprint(receipt.awsVerification.logFunctions) === fingerprint(setup.data.logFunctions) &&
       attempt.authorityRevision === await state.revision() && attempt.configurationRevision === setup.data.configurationRevision &&
       attempt.accessRevision === setup.data.accessRevision && attempt.credentialVersion === setup.ref.versionId;
-    let credentialCurrent = false, activationEligible = false;
+    let credentialCurrent = false;
+    let eligibility: ReturnType<typeof reconciledAwsEligibility> = null;
     if (current) {
       try {
-        const op = await this.lifecycle.pendingAwsOperation(state,setup);
-        credentialCurrent = true;
-        activationEligible = attempt.state === "verified" && op.setupVerification?.attemptId === attempt.id;
+        const op = await this.pendingCredential(state,setup);
+        credentialCurrent = !op.setupVerification || attempt.state === "verified";
+        const acknowledgedAt = op.setupVerification?.acknowledgedAt;
+        const proof = attempt.evidence && acknowledgedAt !== undefined
+          ? this.observationProof(setup,attempt,receipt.awsVerification.workloadRoleId,attempt.evidence,acknowledgedAt) : null;
+        eligibility = reconciledAwsEligibility(setup.data,attempt,op,proof);
       } catch (error) { if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error; }
     }
     const expired = attempt.state === "running" && Date.parse(attempt.deadline) <= this.clock.now().getTime();
-    const stale = !current || !credentialCurrent || expired || attempt.state === "stale" || (attempt.state === "verified" && !activationEligible);
-    return { ...setup.data,verification: { ...attempt,...(stale && { state: "stale" as const,evidence: null }),
-      requiresReverification: stale,activationEligible } };
+    const stale = !current || !credentialCurrent || expired || attempt.state === "stale" || (attempt.state === "verified" && !eligibility);
+    return { eligibility,verification: { ...attempt,...(stale && { state: "stale" as const,evidence: null }),
+      requiresReverification: stale,activationEligible: eligibility !== null } };
+  }
+
+  private async view(state: IamState, setup: Setup): Promise<Status> {
+    const result = await this.verificationState(state,setup);
+    return result ? { ...setup.data,verification: result.verification } : setup.data;
+  }
+
+  /** Current organisation-scoped observations only. Consumers must separately authorise the action they intend to take. */
+  resolveEligibility(who: Attribution, id: string) {
+    const actor = actorOf(who);
+    return this.run(actor,async state => {
+      const row = await this.fetch(state,id);
+      return (await this.verificationState(state,row))?.eligibility ?? null;
+    });
   }
 
   private async clearEligibility(state: IamState,setup: Setup) {
@@ -302,11 +353,11 @@ export class MongoAwsSetup {
     if (attempt?.state === "running") await this.finishAttempt(state,setup,actor,{ ...attempt,state: "stale",completedAt: this.clock.now().toISOString() });
   }
 
-  private async verify(actor: Attribution,id: string,expected: number,operationId: string) {
+  private async verify(actor: Attribution,id: string,expected: number,operationId: string,budget: AwsVerificationBudget) {
     const verifier = this.config.verifier;
     const key = { principalId: actor.principalId,sessionId: actor.sessionId,operationId };
     const digest = fingerprint(["managed-aws-verification",id,expected]), attemptId = this.ids.next("aws-verification");
-    const admission = await this.run(actor,async state => {
+    const admission = await budget.wait(() => this.run(actor,async state => {
       const setup = await this.fetch(state,id);
       const existing = await state.one("iam_receipts",key);
       if (existing) {
@@ -324,7 +375,7 @@ export class MongoAwsSetup {
       await this.interrupt(state,setup,actor);
       const attempt: AwsOnboardingAttempt = { id: attemptId,setupRevision: expected,configurationRevision: setup.data.configurationRevision,
         accessRevision: setup.data.accessRevision,authorityRevision,credentialVersion: setup.ref.versionId,startedAt: now.toISOString(),
-        deadline: new Date(now.getTime()+60_000).toISOString(),completedAt: null,state: "running",evidence: null };
+        deadline: new Date(budget.expiresAt).toISOString(),completedAt: null,state: "running",evidence: null };
       const next = { ...setup,verificationKey: key,data: this.advance(setup.data,{}) };
       await state.insert("iam_receipts",{ schemaVersion: 1,organisationId: setup.organisationId,...key,operation: "managed-aws-verification",
         fingerprint: digest,resourceId: id,timestamp: attempt.startedAt,awsVerification: { attempt,originId: setup.originId,ref: setup.ref,
@@ -336,62 +387,88 @@ export class MongoAwsSetup {
         actorId: actor.principalId,action: "aws-verification:admitted",resourceType: "aws-setup",resourceId: id,requestId: attempt.id,
         outcome: "success",timestamp: attempt.startedAt,metadata: { setupRevision: expected,configurationRevision: attempt.configurationRevision } });
       return { setup: next,attempt,verifier };
-    });
-    if (!admission) return this.inspect(actor,id);
+    },false,budget));
+    if (!admission) return budget.wait(() => this.inspect(actor,id,budget));
     const { setup,attempt } = admission;
-    const signal = AbortSignal.timeout(60_000);
-    const check = async (state: IamState) => {
+    const { signal } = budget;
+    const check = async (state: IamState, expectedState: "running" | "verified" = "running") => {
       const current = await this.fetch(state,id,setup.data.setupRevision);
       if (signal.aborted || this.clock.now().getTime() >= Date.parse(attempt.deadline)) fail("timeout");
+      const stored = (await this.receipt(state,current))?.awsVerification;
       if (current.data.progress !== "awaiting_verification" || current.trustedPrincipal !== this.principal ||
           current.issuedConfigurationRevision !== attempt.configurationRevision || current.data.configurationRevision !== attempt.configurationRevision ||
           current.data.accessRevision !== attempt.accessRevision || current.originId !== setup.originId ||
           current.data.expectedRoleArn !== setup.data.expectedRoleArn || awsSetupScopeChanged(current.data,setup.data) ||
           fingerprint(current.ref) !== fingerprint(setup.ref) || fingerprint(current.verificationKey) !== fingerprint(key) ||
-          await state.revision() !== attempt.authorityRevision || (await this.receipt(state,current))?.awsVerification?.attempt.state !== "running") fail("conflict");
-      return this.lifecycle.pendingAwsOperation(state,current);
+          await state.revision() !== attempt.authorityRevision || stored?.attempt.state !== expectedState || stored.attempt.id !== attempt.id ||
+          stored.trustedPrincipal !== this.principal || stored.workloadRoleId !== verifier?.workloadRoleId) fail("conflict");
+      return this.pendingCredential(state,current);
     };
-    const current = () => this.run(actor,check);
+    const current = () => budget.wait(() => this.run(actor,check,false,budget));
     try {
       await current();
       let evidence: AwsOnboardingEvidence;
       try {
-        const reader = await this.storage.reader();
-        try {
-          evidence = parse(AwsVerificationEvidence,await this.lifecycle.verifyPendingAwsMaterial(setup,reader,current,externalId =>
-            admission.verifier.verify(structuredClone(setup.data),externalId,attempt.id,async () => { await current(); },signal),signal));
-        } finally { reader.close(); }
+        evidence = await budget.wait(async () => {
+          const reader = await this.storage.reader();
+          try {
+            const observed = await budget.wait(() => this.lifecycle.verifyPendingAwsMaterial(setup,reader,current,externalId =>
+              admission.verifier.verify(structuredClone(setup.data),externalId,attempt.id,async () => { await current(); },signal),signal));
+            return parse(AwsVerificationEvidence,observed);
+          } finally { reader.close(); }
+        });
       } catch (error) {
         if (error instanceof PersistenceError) throw error;
         evidence = { finding: error instanceof SecretFailure ? "protected_storage" : "indeterminate",identity: null,regions: [] };
       }
-      await this.run(actor,async state => {
+      const validUntil = evidence.finding === "verified" && evidence.identity ? Date.parse(evidence.identity.expiresAt) : Infinity;
+      const settlement = { signal,remainingMS: () => Math.min(budget.remainingMS(),validUntil-this.clock.now().getTime()) };
+      const committed = await budget.wait(() => this.run(actor,async state => {
         await check(state);
         const targets = verifiedSetupTargets(setup.data,attempt.id,evidence,this.clock.now().getTime());
         const success = evidence.finding === "verified";
-        if (success) await this.lifecycle.recordAwsEligibility(state,setup,attempt.id,targets);
         const failed = ["external_id","identity_mismatch","role_mismatch","access_denied","workload_identity"].includes(evidence.finding);
-        await this.finishAttempt(state,setup,actor,{ ...attempt,state: success ? "verified" : failed ? "failed" : "indeterminate",
-          evidence,completedAt: this.clock.now().toISOString() });
+        const terminal: AwsOnboardingAttempt = { ...attempt,state: success ? "verified" : failed ? "failed" : "indeterminate",
+          evidence,completedAt: this.clock.now().toISOString() };
+        if (success) await this.lifecycle.recordAwsEligibility(state,setup,attempt.id,targets);
+        await this.finishAttempt(state,setup,actor,terminal);
         if (this.clock.now().getTime() >= Date.parse(attempt.deadline) || signal.aborted ||
             (success && this.clock.now().getTime() >= Date.parse(evidence.identity!.expiresAt))) fail("timeout");
-      });
+        return terminal;
+      },false,settlement));
+      if (evidence.finding === "verified") {
+        // The first transaction may have an unknown outcome. Its provisional record grants nothing on its own.
+        const acknowledgedAt = this.clock.now().getTime();
+        await budget.wait(() => this.run(actor,async state => {
+          await check(state,"verified");
+          await this.lifecycle.confirmAwsEligibility(state,setup,attempt.id,acknowledgedAt,
+            this.observationProof(setup,committed,admission.verifier.workloadRoleId,evidence,acknowledgedAt));
+        },false,settlement));
+      }
     } catch (error) {
-      // Settlement can remove authority only. It never commits provider evidence or discloses a result.
-      await this.runtime.transaction("aws-verification-interrupted",async tx => {
-        const state = new IamState(tx,actor.organisationId);
-        const row = await this.fetch(state,id);
-        const active = (await this.receipt(state,row))?.awsVerification?.attempt;
-        if (active?.id === attempt.id && active.state === "running") {
-          const finding = error instanceof PersistenceError && error.code === "not_found" ? "authority_denied" :
-            error instanceof PersistenceError && error.code === "timeout" ? "timeout" : "stale";
-          await this.finishAttempt(state,row,actor,{ ...attempt,state: "stale",completedAt: this.clock.now().toISOString(),
-            evidence: { finding,identity: null,regions: [] } });
-        }
-      });
+      const finding = signal.aborted && signal.reason?.name === "AbortError" ? "cancelled" :
+        error instanceof PersistenceError && error.code === "not_found" ? "authority_denied" :
+        error instanceof PersistenceError && error.code === "timeout" ? "timeout" : "stale";
+      await this.settleInterrupted(actor,id,attempt,finding);
       throw error;
     }
-    return this.inspect(actor,id);
+    return budget.wait(() => this.inspect(actor,id,budget));
+  }
+
+  private async settleInterrupted(actor: Attribution,id: string,attempt: AwsOnboardingAttempt,finding: AwsFinding) {
+    const cleanup = new AwsVerificationBudget(this.clock,1_000);
+    try {
+      await cleanup.wait(() => this.runtime.transaction("aws-verification-interrupted",async tx => {
+        const state = new IamState(tx,actor.organisationId), row = await this.fetch(state,id);
+        const active = (await this.receipt(state,row))?.awsVerification?.attempt;
+        if (active?.id !== attempt.id) return;
+        if (active.state === "verified") await this.clearEligibility(state,row);
+        else if (active.state === "running") await this.finishAttempt(state,row,actor,{
+          ...attempt,state: "stale",completedAt: this.clock.now().toISOString(),evidence: { finding,identity: null,regions: [] }
+        });
+      },"snapshot",cleanup));
+    } catch { /* An unavailable store leaves the expired attempt reclaimable by a fresh authorised request. */ }
+    finally { cleanup.close(); }
   }
 
   private artifact(setup: Setup) {

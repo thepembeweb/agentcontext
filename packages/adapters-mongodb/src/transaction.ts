@@ -1,3 +1,4 @@
+import { interruptible } from "@agentcontext/credential-management";
 import type { ClientSession, Db, Document, Filter, IndexSpecification, MongoClient, OptionalUnlessRequiredId, ReadConcernLevel, UpdateFilter, WithoutId } from "mongodb";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
@@ -5,6 +6,11 @@ import { classify, fail, PersistenceError, type Failure } from "./errors";
 
 const timing = { now: () => performance.now(), sleep: (ms: number) => delay(ms) };
 type Timing = typeof timing;
+/** Optional narrower authority lifetime supplied by a protected caller. It also governs retries and commit dispatch. */
+export interface TransactionBudget {
+  signal: AbortSignal;
+  remainingMS(): number;
+}
 type Limits = { transactionMS: number; operationMS: number; retries: number };
 export type Diagnostic = { operation: string; durationMS: number; retries: number; attempts: number;
   bodyCalls: number; commitAttempts: number; result: Failure | "ready" | "committed" };
@@ -65,9 +71,9 @@ export type TransactionContext = ReturnType<typeof attempt>["context"];
 
 export async function runTransaction<T>(client: MongoClient, db: Db, limits: Limits, operation: string,
   body: (tx: TransactionContext) => Promise<T>, readConcern: ReadConcernLevel,
-  observe: (event: Diagnostic) => void, time: Timing = timing, trackCleanup: (work: Promise<void>) => void = () => {}): Promise<T> {
+  observe: (event: Diagnostic) => void, time: Timing = timing, trackCleanup: (work: Promise<void>) => void = () => {}, guard?: TransactionBudget): Promise<T> {
   const started = time.now(), deadline = started + limits.transactionMS;
-  const remaining = () => Math.floor(deadline - time.now());
+  const remaining = () => Math.floor(Math.min(deadline - time.now(), guard?.remainingMS() ?? Infinity));
   function budget() {
     const ms = remaining();
     if (ms <= 0) fail("timeout");
@@ -82,6 +88,7 @@ export async function runTransaction<T>(client: MongoClient, db: Db, limits: Lim
       const ms = budget();
       const session = client.startSession();
       const active = attempt(db,session,remaining,limits.operationMS);
+      guard?.signal.addEventListener("abort", active.retire, { once: true });
       let commit: Promise<void> | undefined;
       let uncertain = false;
       let confirmed = false;
@@ -95,14 +102,14 @@ export async function runTransaction<T>(client: MongoClient, db: Db, limits: Lim
           counts.bodyCalls++;
           return body(active.context);
         });
-        const result = await bounded(work,bodyMS,"timeout");
+        const result = await bounded(guard ? interruptible(work,guard.signal) : work,bodyMS,"timeout");
         if (active.pending()) fail("invalid_input");
         active.retire();
         for (;;) {
           const left = remaining();
           if (left <= 0) fail(uncertain ? "unknown_outcome" : "timeout");
           counts.commitAttempts++;
-          commit = session.commitTransaction();
+          commit = guard ? session.commitTransaction({ timeoutMS: left }) : session.commitTransaction();
           try {
             await bounded(commit,left,"unknown_outcome");
             confirmed = true;
@@ -128,6 +135,7 @@ export async function runTransaction<T>(client: MongoClient, db: Db, limits: Lim
         budget();
         if (counts.retries >= limits.retries) throw failure;
       } finally {
+        guard?.signal.removeEventListener("abort", active.retire);
         const command = commit ?? active.pending();
         active.retire();
         // A pending driver call exclusively owns this session until it settles. A detached

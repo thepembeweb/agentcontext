@@ -4,6 +4,11 @@ import { CloudWatchClient } from "@aws-sdk/client-cloudwatch";
 import { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
 import { STSClient } from "@aws-sdk/client-sts";
 import { resolve } from "node:path";
+import { open, type FileHandle } from "node:fs/promises";
+vi.mock("node:fs/promises",async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs,open: vi.fn(fs.open) };
+});
 import { verificationSdk } from "../src/aws-verification-sdk";
 import { fixedClock } from "./verification-fixture";
 
@@ -26,11 +31,36 @@ it("discards SDK configuration and log content before returning from the transpo
   expect(metrics.mock.calls[0]?.[0].input).toMatchObject({ Namespace: "AWS/Lambda",MetricName: "Invocations",Period: 60,
     Dimensions: [{ Name: "FunctionName",Value: name }] });
 });
+it("closes a file handle that arrives after workload acquisition timed out",async () => {
+  let release!: (file: FileHandle) => void;
+  vi.mocked(open).mockImplementationOnce(() => new Promise<FileHandle>(resolve => { release = resolve; }));
+  const controller = new AbortController(), close = vi.fn(async () => {}), stat = vi.fn();
+  const request = sdk.workload(controller.signal);
+  controller.abort(new DOMException("private-source","TimeoutError"));
+  await expect(request).rejects.toMatchObject({ finding: "timeout",message: "timeout" });
+  release({ close,stat } as unknown as FileHandle);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(close).toHaveBeenCalledOnce();
+  expect(stat).not.toHaveBeenCalled();
+});
+it("destroys a stalled SDK client on abort and observes its late rejection",async () => {
+  let reject!: (reason: Error) => void;
+  const held = new Promise<never>((_,rejectPromise) => { reject = rejectPromise; });
+  const destroy = vi.spyOn(STSClient.prototype,"destroy");
+  vi.spyOn(STSClient.prototype,"send").mockImplementationOnce(() => held);
+  const controller = new AbortController();
+  const request = sdk.caller(keys,region,controller.signal);
+  controller.abort(new DOMException("cancelled","AbortError"));
+  await expect(request).rejects.toMatchObject({ finding: "cancelled" });
+  expect(destroy).toHaveBeenCalledTimes(1);
+  reject(new Error("late synthetic failure"));
+  await new Promise(resolve => setImmediate(resolve));
+});
 it("requests only the minimum STS duration and fails closed on malformed responses and missing credentials",async () => {
   const sts = vi.spyOn(STSClient.prototype,"send").mockImplementationOnce(async () => ({ Credentials: {} }));
   const role = "arn:aws:iam::123456789012:role/agentcontext/fixture";
   await expect(sdk.assume(keys,{ role,session: "test",externalId: "exact-fixture",policy: "fixed-policy" },region,signal)).rejects.toThrow("invalid_response");
   expect(sts.mock.calls[0]?.[0].input).toEqual({ RoleArn: role,RoleSessionName: "test",ExternalId: "exact-fixture",Policy: "fixed-policy",DurationSeconds: 900 });
-  await expect(sdk.workload()).rejects.toThrow();
+  await expect(sdk.workload(signal)).rejects.toThrow();
   expect(sts).toHaveBeenCalledTimes(1);
 });

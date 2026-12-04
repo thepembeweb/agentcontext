@@ -77,6 +77,47 @@ describe("protected AWS verification",() => {
     expect((await cancelled.verify(undefined,AbortSignal.abort(new DOMException("deadline","TimeoutError")))).finding).toBe("timeout");
     expect(cancelled.inputs).toHaveLength(0);
   });
+  it.each(["workload","authority","assume","negative-control","inventory","configuration","retry"] as const)(
+    "stops waiting for %s and ignores late success or rejection",async stage => {
+      const f = fixture(), controller = new AbortController();
+      let entered!: () => void, release!: () => void;
+      const reached = new Promise<void>(resolve => { entered = resolve; });
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const wait = async () => { entered(); await held; };
+      const guard = vi.fn(stage === "authority" ? wait : async () => {});
+      const assume = f.transport.assume, list = f.transport.list;
+      if (stage === "workload") f.transport.workload = async () => { await wait(); return f.source; };
+      if (stage === "assume" || stage === "negative-control") f.transport.assume = async (...args) => {
+        if (stage === "assume" || args[1].externalId === undefined) await wait();
+        return assume(...args);
+      };
+      if (stage === "inventory") f.transport.list = async (...args) => { await wait(); return list(...args); };
+      if (stage === "configuration") f.transport.configuration = async () => { await wait(); throw Error("private-late-error"); };
+      if (stage === "retry") f.transport.metric = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error(),{ name: "ThrottlingException" }))
+        .mockImplementationOnce(async () => { await wait(); return 0; });
+      const dispatch = (["caller","assume","list","configuration","metric","logs"] as const).map(method => vi.spyOn(f.transport,method));
+      const result = f.verify(guard,controller.signal);
+      await reached;
+      const cancelled = stage === "negative-control" || stage === "configuration";
+      controller.abort(new DOMException("private-reason",cancelled ? "AbortError" : "TimeoutError"));
+      const evidence = await result;
+      expect(evidence.finding).toBe(cancelled ? "cancelled" : "timeout");
+      expect(JSON.stringify(evidence)).not.toContain("private-");
+      const counts = dispatch.map(spy => spy.mock.calls.length);
+      release();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(dispatch.map(spy => spy.mock.calls.length)).toEqual(counts);
+      if (stage === "retry") expect(f.transport.metric).toHaveBeenCalledTimes(2);
+    });
+
+  it("checks temporary credential expiry before issuing the next request",async () => {
+    const f = fixture(), logs = vi.spyOn(f.transport,"logs");
+    f.transport.metric = async () => { f.customer.expiration = fixedClock.now(); return 0; };
+    expect((await f.verify()).finding).toBe("expired");
+    expect(logs).not.toHaveBeenCalled();
+  });
+
   it.each([["ResourceNotFoundException","resource_absent"],["OptInRequired","region_not_enabled"],["RegionDisabled","region_unavailable"],
     ["ExpiredToken","expired"],["AccessDeniedException","access_denied"],["ServiceException","temporary_failure"],["Unrecognized","indeterminate"]])(
     "normalizes %s", (name,finding) => expect(classifyAwsFailure(Object.assign(new Error("sensitive"),{ name }))).toBe(finding));
