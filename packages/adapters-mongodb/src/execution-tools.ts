@@ -206,7 +206,8 @@ export class MongoExecutionTools implements DurableToolEffects {
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
             capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
-          const pin = fingerprint([credential.credentialId,selected.revision,selected.reference.versionId]);
+          const identity = [credential.credentialId,selected.revision,selected.reference.versionId];
+          const pin = fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
           const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
           if (proof) {
             if (!await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");

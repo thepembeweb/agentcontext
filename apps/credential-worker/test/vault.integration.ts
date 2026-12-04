@@ -1,0 +1,141 @@
+import { execFileSync,fork } from "node:child_process";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { chmod,copyFile,mkdtemp,rmdir,unlink,writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect,it } from "vitest";
+import { applyMigrations,verifyFoundation,MongoCredentialLifecycle } from "@agentcontext/adapters-mongodb";
+import { keyring,loadKeyring,mongoAdministration,mongoInspection,mongoKeyMaintenance,mongoResolution,mongoRetirement,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
+import { mongoReference,SecretFailure,versionReference } from "@agentcontext/credential-management";
+import { secretResolution as awsReader } from "@agentcontext/adapters-secrets-manager";
+import { storageConformance } from "../../../packages/adapters-secrets-manager/test/conformance";
+import { testDatabase } from "../../../packages/adapters-mongodb/test/database";
+import { aws,clock,openFixture,target,value } from "./fixture";
+import { composeStorage } from "../src/provider";
+import { credentialPermission } from "../src/permission";
+
+it("admits only the selected provider, rejects wrong keys/categories and recovers duplicate writes",async () => {
+  const f = await openFixture();
+  try {
+    const config = await composeStorage(f.runtime,{ SECRET_DEPLOYMENT_ID: "test" },clock);
+    expect(config.provider).toBe("mongodb");
+    await expect(config.writer()).rejects.toThrow("invalid-configuration");
+    expect(await f.db.collection("secret_material").countDocuments()).toBe(0);
+    const keys = keyring("v1",new Map([["v1",randomBytes(32)]])),db = f.db;
+    const writer = mongoAdministration(db,"test",keys,clock),reader = mongoResolution(db,"test",keys),inspector = config.inspector();
+    const first = await storageConformance(f.database,writer,reader,inspector,"mongodb");
+    const ref = mongoReference.parse(versionReference(f.binding,"exact","mongodb")), material = value();
+    const cmd = structuredClone(ref),copy = structuredClone(material);
+    const submitted = writer.store(cmd,copy,true);
+    Object.assign(cmd,{ store: "secrets-manager",organisationId: "changed",versionId: first.versionId });
+    Object.assign(copy,{ privateKey: "changed",authentication: "managed-role" });
+    await submitted;
+    const read = reader.readExact(ref,material.authentication);
+    await expect(read.then(v => JSON.stringify(v)===JSON.stringify(material))).resolves.toBe(true);
+    await writer.store(ref,material,true);
+    await expect(writer.store(ref,value(),true)).rejects.toThrow("conflict");
+    await expect(reader.readExact(ref,"workspace-role")).rejects.toThrow("unsupported-state");
+    const legacy = versionReference(f.binding,"exact","aws-secrets-manager");
+    await expect(reader.readExact(legacy,material.authentication)).rejects.toThrow("invalid-request");
+    const awsPort = awsReader(aws);
+    try { await expect(awsPort.readExact(ref,material.authentication)).rejects.toThrow("invalid-request"); }
+    finally { awsPort.close(); }
+    const raw = await db.collection("secret_material").findOne(ref);
+    expect(raw && !JSON.stringify(raw).includes(material.privateKey)).toBe(true);
+    await db.collection("secret_material").updateOne(ref,{ $set: { "payload.tag": randomBytes(16).toString("base64url") } });
+    await expect(reader.readExact(ref,material.authentication)).rejects.toThrow("unsupported-state");
+    expect(await inspector.inspect(ref)).toBe("present");
+  } finally { await f.close(); }
+});
+
+it("upgrades populated 007 twice, preserving legacy references and every pre-existing document",async () => {
+  const f = await openFixture(), awsStore = await composeStorage(f.runtime,{ SECRET_MANAGEMENT_PROVIDER: "aws-secrets-manager",
+    CREDENTIAL_PROVIDER_MODE: "local-test",CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test" },clock);
+  const writer = await awsStore.writer(), inspector = awsStore.inspector(),reader = await awsStore.reader(),retire = awsStore.retirement();
+  const service = new MongoCredentialLifecycle(f.runtime,clock,{ next: () => randomBytes(16).toString("hex") },
+    credentialPermission(clock),randomBytes(32),"aws-secrets-manager");
+  try {
+    await service.submit(f.actor,f.binding,{ operationId: "legacy",connectorId: f.binding.connectorId,expiresAt: null,expectedRevision: 0 },value(),writer,inspector);
+    await service.verify(f.actor,f.binding,"legacy",reader,{ verify: async challenge => ({ challenge,scope: "installation",targets: [target] }) });
+    await service.activate(f.actor,f.binding,"legacy");
+    await f.db.collection("secret_material_metadata").drop();
+    await f.db.collection("secret_material").drop();
+    const registry = f.db.collection<{ _id: string; applied: {version: number}[] }>("schema_control");
+    await registry.deleteOne({ _id: "credential-storage" });
+    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 8 } } });
+    const tables = (await f.db.listCollections().toArray()).map(c => c.name).filter(n => n !== "schema_control" && !n.startsWith("system."));
+    const snapshot = () => Promise.all(tables.map(n => f.db.collection(n).find({}).sort({ _id: 1 }).toArray()));
+    const before = await snapshot();
+    await applyMigrations(f.runtime,clock);
+    const first = await registry.findOne({ _id: "registry" });
+    await applyMigrations(f.runtime,clock);
+    expect(await registry.findOne({ _id: "registry" })).toEqual(first);
+    expect(await snapshot()).toEqual(before);
+    await expect(verifyProviderCompatibility(f.db,"mongodb")).rejects.toThrow("provider-mismatch");
+    await verifyProviderCompatibility(f.db,"aws-secrets-manager");
+    await service.revoke(f.actor,f.binding,1,"finish"); await service.cleanup(f.actor,f.binding,2,retire);
+  } finally { writer.close(); inspector.close(); reader.close(); retire.close(); await f.close(); }
+},30000);
+
+it("resumes interrupted and concurrent KEK rewrap and restores a real database archive with separately restored keys",async () => {
+  const f = await openFixture(), restored = await testDatabase(false), directory = await mkdtemp(join(tmpdir(),"ac-keys-"));
+  const backupDir = await mkdtemp(join(tmpdir(),"ac-restored-keys-"));
+  const ids = ["fixture-v1","fixture-v2"];
+  try {
+    for (const id of ids) await writeFile(join(directory,id),randomBytes(32),{ flag: "wx",mode: 0o400 });
+    const old = await loadKeyring({ directory,active: ids[0],retained: [] });
+    const next = await loadKeyring({ directory,active: ids[1],retained: [ids[0]] });
+    const writer = mongoAdministration(f.db,"test",old,clock),reader = mongoResolution(f.db,"test",old);
+    const service = new MongoCredentialLifecycle(f.runtime,clock,{ next: () => randomBytes(16).toString("hex") },credentialPermission(clock),randomBytes(32),"mongodb");
+    const first = mongoReference.parse(versionReference(f.binding,"first","mongodb")), second = mongoReference.parse(versionReference(f.binding,"second","mongodb"));
+    const canary = value();
+    await service.submit(f.actor,f.binding,{ operationId: "first",expectedRevision: 0,connectorId: f.binding.connectorId,expiresAt: null },canary,writer,mongoInspection(f.db,"test"));
+    await service.verify(f.actor,f.binding,"first",reader,{ verify: async challenge => ({ challenge,scope: "installation",targets: [target] }) });
+    await expect(service.cleanup(f.actor,f.binding,0,mongoRetirement(f.db,"test"))).rejects.toThrow();
+    await service.activate(f.actor,f.binding,"first");
+    await expect(service.cleanup(f.actor,f.binding,1,mongoRetirement(f.db,"test"))).rejects.toThrow();
+    await writer.store(second,value(),false);
+    await expect(verifyProviderCompatibility(f.db,"aws-secrets-manager")).rejects.toThrow("provider-mismatch");
+    const rotate = mongoKeyMaintenance(f.db,"test",next);
+    expect(await rotate.dependencies("fixture-v1")).toBe(2);
+    const original = await f.db.collection("secret_material").findOne(first);
+    const child = fork(new URL("./rewrap-child.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"],
+      env: { ...process.env,SECRET_KEY_DIRECTORY: directory,SECRET_ACTIVE_KEY_ID: ids[1],SECRET_RETAINED_KEY_IDS: ids[0] } });
+    const closed = once(child,"exit");
+    try { expect(await Promise.race([once(child,"message").then(([m]) => m),closed.then(() => "early-exit")])).toBe("updated"); }
+    finally { child.kill(); await closed; }
+    expect(await rotate.rewrap({ ref: first,from: "fixture-v1",to: "fixture-v2",revision: 1 })).toBe("already-rewrapped");
+    expect((await f.db.collection("secret_material").findOne(first))?.payload).toEqual(original?.payload);
+    const command = { ref: structuredClone(second),from: "fixture-v1",to: "fixture-v2",revision: 1 };
+    const race = Promise.allSettled([rotate.rewrap(command),rotate.rewrap(command)]);
+    Object.assign(command,{ revision: 9,from: "altered",to: "altered" }); command.ref.versionId = first.versionId;
+    const results = await race;
+    expect(results.some(r => r.status === "fulfilled")).toBe(true);
+    expect(results.every(r => r.status === "fulfilled" || r.reason instanceof SecretFailure && r.reason.code==="conflict")).toBe(true);
+    expect(await rotate.dependencies("fixture-v1")).toBe(0);
+    expect(await rotate.dependencies("fixture-v2")).toBe(2);
+    await mongoAdministration(f.db,"test",next,clock).store(mongoReference.parse(versionReference(f.binding,"third","mongodb")),value(),false);
+    expect(await rotate.dependencies("fixture-v2")).toBe(3);
+    const container = execFileSync("docker",["compose","-p","agentcontext-m611a","-f","compose.secrets.yml","ps","-q","mongodb"],
+      { cwd: new URL("../../../",import.meta.url),encoding: "utf8",windowsHide: true }).trim();
+    const dump = execFileSync("docker",["exec",container,"mongodump","--quiet","--port","27171","--db",f.database,"--archive"],{ windowsHide: true });
+    expect(dump.includes(Buffer.from(canary.privateKey))).toBe(false);
+    execFileSync("docker",["exec","-i",container,"mongorestore","--quiet","--port","27171","--archive","--nsFrom",f.database+".*","--nsTo",restored.database+".*"],{ input: dump,windowsHide: true });
+    await verifyFoundation(restored.db);
+    const restoredService = new MongoCredentialLifecycle(restored.runtime,clock,{ next: () => "unused" },credentialPermission(clock),undefined,"mongodb");
+    const authority = await restoredService.active(f.actor,f.binding,{ ...target,purpose: "interactive",credentialVersion: 1 });
+    expect(authority.reference).toEqual(first);
+    await expect(loadKeyring({ directory: backupDir,active: ids[1],retained: [] })).rejects.toThrow("invalid-configuration");
+    await copyFile(join(directory,"fixture-v2"),join(backupDir,"fixture-v2"));
+    const restoredKeys = await loadKeyring({ directory: backupDir,active: ids[1],retained: [] });
+    const result = await mongoResolution(restored.db,"test",restoredKeys).readExact(authority.reference,f.binding.authentication);
+    expect(JSON.stringify(result)===JSON.stringify(canary)).toBe(true);
+  } finally {
+    await f.close(); await restored.close();
+    for (const file of [...ids.map(id => join(directory,id)),join(backupDir,"fixture-v2")]) {
+      await chmod(file,0o600).catch(() => {}); await unlink(file).catch(() => {});
+    }
+    await rmdir(directory); await rmdir(backupDir);
+  }
+},60000);

@@ -1,15 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { expect,it } from "vitest";
-import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { ActionBoundary, type CredentialBinding } from "@agentcontext/credential-management";
 import { IamState } from "@agentcontext/adapters-mongodb";
 import { CredentialAcquisition } from "../src/acquisition";
-import { aws,clock,openFixture,target,value } from "./fixture";
+import { fixturePorts,clock,openFixture,target,value } from "./fixture";
 
 it("durable independent personal credentials require exact delegation and an eligible owner at final issue",async () => {
   const f = await openFixture(), { actor,second,service } = f;
-  const writer = secretAdministration(aws), inspector = secretInspection(aws),retirement = secretRetirement(aws);
-  const reader = secretResolution(aws);
+  const { writer,inspector,cleanup: retirement } = await fixturePorts(f.runtime);
+  const { reader } = await fixturePorts(f.runtime);
   const binding: CredentialBinding = { ...f.binding,workspaceId: actor.workspaceId,ownerId: actor.principalId,authentication: "github-fine-grained-token" };
   const expiresAt = clock.now().getTime()+3600000;
   const cmd = { operationId: "personal",expectedRevision: 0,connectorId: binding.connectorId,expiresAt };
@@ -51,7 +50,7 @@ it("durable independent personal credentials require exact delegation and an eli
 
 it("durable acquisition checks the admitted source stage and fences a binding change during an exact read",async () => {
   const f = await openFixture(), { actor,second,binding,service } = f;
-  const writer = secretAdministration(aws), inspector = secretInspection(aws), reader = secretResolution(aws), retirement = secretRetirement(aws);
+  const { writer,inspector,reader,cleanup: retirement } = await fixturePorts(f.runtime);
   const canary = value(), now = clock.now().toISOString();
   try {
     await f.db.collection("iam_workspaces").updateOne({ id: actor.workspaceId },{ $set: { type: "knowledge" } });
@@ -106,7 +105,7 @@ it("durable acquisition checks the admitted source stage and fences a binding ch
 
 it("durable recovery classifies orphaned material after rollback and a revocation races pending storage",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
-  const writer = secretAdministration(aws), inspector = secretInspection(aws),retirement = secretRetirement(aws);
+  const { writer,inspector,cleanup: retirement } = await fixturePorts(f.runtime);
   const command = { operationId: "initial",expectedRevision: 0,connectorId: binding.connectorId,expiresAt: null };
   try {
     await expect(service.submit(actor,binding,command,value(),{ async store(...args) {

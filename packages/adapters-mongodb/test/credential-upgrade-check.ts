@@ -14,8 +14,11 @@ export async function verifyPopulatedCredentialUpgrade(runtime: MongoInfrastruct
     expect(await db.collection(name).countDocuments()).toBe(0);
     await db.collection(name).drop();
   }
+  await db.collection("secret_material_metadata").drop();
+  expect(await db.collection("secret_material").countDocuments()).toBe(0);
+  await db.collection("secret_material").drop();
   const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
-  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 7 } } });
+  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 7 } } } });
   await checkCredentialUpgrade(runtime);
 }
 
@@ -25,7 +28,7 @@ export async function checkCredentialUpgrade(runtime: MongoInfrastructure) {
   const tables = new Set<string>(credentialIndexes.map(i => i.collection));
   expect(await db.listCollections({ name: /^connector_credential/u }).hasNext()).toBe(false);
   const accepted = (await db.listCollections().toArray()).map(c => c.name).filter(n => n !== "schema_control" && !tables.has(n));
-  const snapshot = () => Promise.all(accepted.map(async n => fingerprint(await db.collection(n).find({}).sort({ _id: 1 }).toArray())));
+  const snapshot = () => Promise.all(accepted.map(async n => fingerprint(await db.collection<{ _id: string }>(n).find(n === "system.views" ? { _id: { $ne: db.databaseName+".secret_material_metadata" } } : {}).sort({ _id: 1 }).toArray())));
   const history = await snapshot();
   const before = (await migrationStatus(db))!.applied;
   expect(before).toHaveLength(6);
@@ -33,7 +36,8 @@ export async function checkCredentialUpgrade(runtime: MongoInfrastructure) {
   await expect(verifyFoundation(db)).rejects.toMatchObject({ code: "migration_failed" });
   await applyMigrations(runtime,clock);
   const upgraded = await migrationStatus(db);
-  expect(upgraded?.applied).toEqual([...before,expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
+  expect(upgraded?.applied).toEqual([...before,expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
+      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "b60b39c72ab62c3f5b84a6801c645cbc6f6b164b873cd06a6a412660d56cf721" })]);
   await applyMigrations(runtime,clock);
   expect(await migrationStatus(db)).toEqual(upgraded);
   await verifyFoundation(db);

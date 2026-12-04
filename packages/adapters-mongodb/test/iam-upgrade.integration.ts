@@ -8,7 +8,7 @@ import { actor,clock,review,tenant,timestamp } from "./fixtures";
 it("upgrades the published 001 registry with populated review, activation, receipt, audit and immutable history",async () => {
   const f = await testDatabase(false);
   try {
-    const foundation = indexes.filter(i => !i.collection.startsWith("iam_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") && !i.collection.startsWith("knowledge_") && !i.collection.startsWith("exec_"));
+    const foundation = indexes.filter(i => i.collection !== "secret_material" && !i.collection.startsWith("iam_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") && !i.collection.startsWith("knowledge_") && !i.collection.startsWith("exec_"));
     for (const spec of foundation) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const first = { version: 1,id: "001-workspace-migration-foundation",checksum: "341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9",appliedAt: timestamp };
@@ -30,7 +30,8 @@ it("upgrades the published 001 registry with populated review, activation, recei
       expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" }),
       expect.objectContaining({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
-      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
+      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
+      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "b60b39c72ab62c3f5b84a6801c645cbc6f6b164b873cd06a6a412660d56cf721" })]);
     expect(await snapshot()).toEqual(before);
     await verifyIndexes(f.db);
     await validateRecords(f.db);
@@ -40,7 +41,7 @@ it("upgrades the published 001 registry with populated review, activation, recei
 it("adds execution, knowledge, queue and retrieval migrations to a populated published 002 registry and preserves both checksums",async () => {
   const f = await testDatabase(false);
   try {
-    const previous = indexes.filter(i => !i.collection.startsWith("exec_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") && !i.collection.startsWith("knowledge_"));
+    const previous = indexes.filter(i => i.collection !== "secret_material" && !i.collection.startsWith("exec_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") && !i.collection.startsWith("knowledge_"));
     for (const spec of previous) await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),
       { name: spec.name,unique: spec.unique });
     const applied = [
@@ -60,7 +61,8 @@ it("adds execution, knowledge, queue and retrieval migrations to a populated pub
       expect.objectContaining({ version: 4,id: "004-durable-knowledge-workspace" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers" }),
       expect.objectContaining({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
-      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
+      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
+      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "b60b39c72ab62c3f5b84a6801c645cbc6f6b164b873cd06a6a412660d56cf721" })]);
     expect(await f.db.collection("iam_grants").find({}).toArray()).toEqual(grants);
     await verifyIndexes(f.db);
     await validateRecords(f.db);

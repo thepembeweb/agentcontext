@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { expect,it } from "vitest";
 import { currentExecutionPolicy,MongoExecutionPolicies,MongoExecutionApprovals,MongoExecutionStore,MongoExecutionTools,MongoGraphState } from "@agentcontext/adapters-mongodb";
-import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { ActionBoundary } from "@agentcontext/credential-management";
 import { canonicalJson,defaultConnectorRestrictions,jiraCreate,sha256,type ToolPermissionPolicy,type ApprovalBinding } from "@agentcontext/domain";
 import { toolOperationKey } from "@agentcontext/domain/execution";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
-import { aws,clock as epoch,openFixture,target,value } from "./fixture";
+import { fixturePorts,clock as epoch,openFixture,target,value } from "./fixture";
 
 const deadlines = ["lease","elapsed","policy","authority","history","approval","credential","session","delegation","owner-lifetime"] as const;
 const cases = deadlines.flatMap(constraint => [-1,0,1].map(offset => ({ constraint,offset })));
@@ -30,7 +29,7 @@ it.each(cases)("durable $constraint issue at expiry offset $offset",async ({ con
   if (approvalCase) await f.db.collection("connector_activations").updateOne({ id: binding.connectorId },{
     $set: { "resources.0.member.provider": "jira","resources.0.member.kind": "project","resources.0.capabilities": [capability] } });
   if (constraint === "session") await f.db.collection("iam_sessions").updateOne({ id: actor.sessionId },{ $set: { expiresAt: new Date(earliest).toISOString() } });
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   try {
     const synthetic = value().privateKey;
     const canary = personal ? { authentication: "github-fine-grained-token",token: synthetic } : approvalCase ? { authentication: "atlassian-integration",apiToken: synthetic } : { authentication: "github-installation",privateKey: synthetic };

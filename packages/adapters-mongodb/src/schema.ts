@@ -1,3 +1,4 @@
+import { materialRecord } from "./secret-format";
 import { credentialSchemas } from "./credential-schema";
 import { createHash } from "node:crypto";
 import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, OrganisationDto, ResourceGrantDto,
@@ -47,6 +48,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  secret_material: materialRecord,
   ...credentialSchemas,
   ...executionSchemas,
   ...knowledgeSchemas,

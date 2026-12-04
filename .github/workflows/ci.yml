@@ -106,5 +106,7 @@ jobs:
       - run: docker compose -p agentcontext-m611a -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:secrets:mongodb
       - run: pnpm test:secrets:integration
+      - run: pnpm test:secrets:provider
+      - run: pnpm test:secrets:isolation
       - if: always()
         run: docker compose -p agentcontext-m611a -f compose.secrets.yml down

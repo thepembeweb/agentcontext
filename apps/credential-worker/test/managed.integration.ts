@@ -3,9 +3,8 @@ import { once } from "node:events";
 import { ActionBoundary,SecretFailure } from "@agentcontext/credential-management";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import { expect,it } from "vitest";
-import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
 import { PersistenceError,type Attribution } from "@agentcontext/adapters-mongodb";
-import { aws,clock,openFixture,target,value } from "./fixture";
+import { fixturePorts,clock,openFixture,target,value } from "./fixture";
 
 async function separate(database: string,workspaceId: string,command: string,id: string,revision: number) {
   const child = fork(new URL("./managed-child.ts",import.meta.url),[database,workspaceId,command,id,String(revision)],{
@@ -40,7 +39,8 @@ async function share(f: Awaited<ReturnType<typeof openFixture>>,workspaceId: str
 it("serves disjoint managed shares with one verified installation version and preserves both during rotation",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
   let reads = 0,providerEntries = 0;
-  const writer = secretAdministration(aws),reader = secretResolution(aws,e => { if (e.operation === "GetSecretValue") reads++; }),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const { writer,reader: baseReader,inspector,cleanup } = await fixturePorts(f.runtime);
+  const reader = { async readExact(...args: Parameters<typeof baseReader.readExact>) { const result = await baseReader.readExact(...args); reads++; return result; },close: baseReader.close };
   const other = { ...target,providerResourceId: "second-repository" };
   const use = (who: Attribution,id: string,revision: number) => service.active(who,binding,{
     ...target,providerResourceId: id,purpose: "interactive",credentialVersion: revision });
@@ -119,7 +119,7 @@ it("serves disjoint managed shares with one verified installation version and pr
 
 it.each(["rotation","revocation","share"] as const)("fences a managed read crossing %s in another durable transaction",async change => {
   const f = await openFixture(),{ actor,binding,service } = f;
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   const bTarget = { ...target,providerResourceId: "b" },use = { ...target,purpose: "interactive" as const,credentialVersion: 1 };
   try {
     const b = await share(f,"workspace-b","b");
@@ -159,7 +159,7 @@ it.each(["rotation","revocation","share"] as const)("fences a managed read cross
 
 it("keeps active coverage across failed storage, stale verification and competing cross-workspace activation",async () => {
   const f = await openFixture(),{ actor,binding,service } = f;
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   const all = [target,{ ...target,providerResourceId: "b" }];
   try {
     const b = await share(f,"workspace-b","b");

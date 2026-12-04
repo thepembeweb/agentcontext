@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
-import { credentialBinding, failureCodes, internalId, reference, storageCommand } from "@agentcontext/credential-management";
+import { credentialBinding, digest, failureCodes, internalId, reference, storageCommand } from "@agentcontext/credential-management";
 
-const digest = reference.shape.versionId;
 const time = z.number().int().nonnegative().safe();
 const base = z.object({ schemaVersion: z.literal(1), organisationId: internalId, credentialId: digest }).strict();
 const actor = z.object({ principalId: internalId, sessionId: internalId, workspaceId: internalId }).strict();

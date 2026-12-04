@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./secrets": { "node": "./src/secret-provider.ts" },
     ".": {
       "node": "./src/index.ts"
     }
@@ -12,8 +13,9 @@
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run test/offline.test.ts test/execution-memory.test.ts",
+    "test": "vitest run test/offline.test.ts test/execution-memory.test.ts test/secret-envelope.test.ts",
     "test:execution:mongodb": "vitest run --config vitest.mongodb.config.ts test/execution.integration.ts test/execution-tools.integration.ts",
+    "test:isolation": "tsx test/secret-isolation.ts",
     "test:mongodb": "vitest run --config vitest.mongodb.config.ts",
     "operator": "tsx src/operator.ts"
   },

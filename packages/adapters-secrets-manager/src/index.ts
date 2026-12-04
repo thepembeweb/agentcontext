@@ -1,7 +1,7 @@
 import { CreateSecretCommand, DeleteSecretCommand, DescribeSecretCommand, GetSecretValueCommand, ListSecretVersionIdsCommand,
   PutSecretValueCommand, SecretsManagerClient, UpdateSecretVersionStageCommand } from "@aws-sdk/client-secrets-manager";
 import { z } from "zod";
-import { reference, SecretFailure, validateMaterial, type FailureCode, type SecretInspector, type SecretMaterial,
+import { awsReference, SecretFailure, validateMaterial, type FailureCode, type SecretInspector, type SecretMaterial,
   type SecretReader, type SecretReference, type SecretRetirement, type SecretWriter } from "@agentcontext/credential-management";
 
 const config = z.object({
@@ -83,7 +83,7 @@ function scoped(configured: Settings, observe?: Observer,pilot?: PilotTransport)
     }
   },{ step: "initialize",name: "safeOperationCount" });
   function target(input: SecretReference) {
-    const parsed = reference.safeParse(input);
+    const parsed = awsReference.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
     const ref = parsed.data;
     // Encode namespace segments, preventing path injection and sensitive display names in CloudTrail.

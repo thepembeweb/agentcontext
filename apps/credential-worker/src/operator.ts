@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { IamState, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
-import { secretAdministration, secretInspection, secretResolution, secretRetirement } from "@agentcontext/adapters-secrets-manager";
+import { composeStorage } from "./provider";
 import { credentialBinding, internalId, materialSchema, SecretFailure, storageCommand } from "@agentcontext/credential-management";
 import { credentialPermission } from "./permission";
 
@@ -10,7 +10,7 @@ const common = z.object({ binding: credentialBinding, workspaceId: internalId,
 const op = common.extend({ operationId: internalId });
 const input = z.discriminatedUnion("action",[
   common.extend({ action: z.literal("submit"),command: storageCommand,material: materialSchema }),
-  common.extend({ action: z.literal("metrics") }),op.extend({ action: z.literal("inspect") }),op.extend({ action: z.literal("reconcile") }),
+  common.extend({ action: z.literal("provider-status") }),common.extend({ action: z.literal("metrics") }),op.extend({ action: z.literal("inspect") }),op.extend({ action: z.literal("reconcile") }),
   op.extend({ action: z.literal("verify-synthetic") }),op.extend({ action: z.literal("activate") }),
   op.extend({ action: z.literal("revoke"),expectedRevision: z.number().int().nonnegative() }),
   op.extend({ action: z.literal("retire-orphan"),expectedRevision: z.number().int().positive() }),
@@ -36,9 +36,6 @@ async function run() {
     !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
   if (local && (!/^ac_m611a_test_[a-z0-9_]+$/u.test(env.MONGODB_DATABASE) ||
     env.MONGODB_URI !== "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true")) throw new SecretFailure("invalid-configuration");
-  const config = { account: env.CREDENTIAL_AWS_ACCOUNT ?? "",region: z.enum(["eu-west-1","us-east-1","us-west-2"]).parse(env.CREDENTIAL_REGION),
-    environment: env.CREDENTIAL_NAMESPACE ?? "",mode: local ? "local-test" as const : "live" as const,
-    ...(env.CREDENTIAL_KMS_KEY && { kmsKeyArn: env.CREDENTIAL_KMS_KEY }) };
   const runtime = await MongoInfrastructure.open({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: local ? "test" : "production" });
   try {
     await verifyFoundation(runtime.db);
@@ -47,24 +44,27 @@ async function run() {
       .session({ secretHash: digest(c.sessionToken),csrfSecretHash: digest(c.csrfToken) },clock.now()));
     if (!session) throw new SecretFailure("access-denied");
     const actor = { organisationId: c.binding.organisationId,workspaceId: c.workspaceId,principalId: session.userId,sessionId: session.id };
-    const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex"));
+    const key = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
+    const storage = await composeStorage(runtime,env,clock,key);
+    const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider);
     switch (c.action) {
+      case "provider-status": await service.metrics(actor,c.binding); return await storage.status();
       case "metrics": return await service.metrics(actor,c.binding);
       case "inspect": return await service.inspect(actor,c.binding,c.operationId);
       case "revoke": await service.revoke(actor,c.binding,c.expectedRevision,c.operationId); break;
       case "activate": await service.activate(actor,c.binding,c.operationId); break;
       case "reconcile": {
-        const inspector = secretInspection(config);
+        const inspector = storage.inspector();
         try { return await service.reconcile(actor,c.binding,c.operationId,inspector); } finally { inspector.close(); }
       }
       case "submit": {
-        const writer = secretAdministration(config), inspector = secretInspection(config);
+        const writer = await storage.writer(), inspector = storage.inspector();
         try { return await service.submit(actor,c.binding,c.command,c.material,writer,inspector); }
         finally { writer.close(); inspector.close(); }
       }
       case "verify-synthetic": {
         if (!local) throw new SecretFailure("access-denied");
-        const reader = secretResolution(config);
+        const reader = await storage.reader();
         try {
           await service.verify(actor,c.binding,c.operationId,reader,{ async verify(challenge,value) {
             if (value.authentication !== "github-installation" || !value.privateKey.startsWith("synthetic-")) throw new SecretFailure("unsupported-state");
@@ -75,7 +75,7 @@ async function run() {
       }
       case "retire-orphan":
       case "cleanup": {
-        const retirement = secretRetirement(config);
+        const retirement = storage.retirement();
         try {
           if (c.action === "retire-orphan") await service.retireOrphan(actor,c.binding,c.operationId,c.expectedRevision,retirement);
           else await service.cleanup(actor,c.binding,c.expectedRevision,retirement);

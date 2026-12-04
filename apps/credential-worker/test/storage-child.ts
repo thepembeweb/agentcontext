@@ -1,10 +1,9 @@
-import { secretAdministration,secretInspection } from "@agentcontext/adapters-secrets-manager";
-import { aws,crashMaterial,identities,lifecycle,openChild } from "./fixture";
+import { fixturePorts,crashMaterial,identities,lifecycle,openChild } from "./fixture";
 
 const [database,cut] = process.argv.slice(2);
 if (!database || process.env.AGENTCONTEXT_TEST_STACK !== "m611a") throw Error("Expected disposable test database");
 const runtime = await openChild(database), { actor,binding } = identities(database);
-const writer = secretAdministration(aws), inspector = secretInspection(aws);
+const { writer,inspector } = await fixturePorts(runtime);
 async function barrier(stage: string) {
   if (stage !== cut) return;
   process.send?.(stage);

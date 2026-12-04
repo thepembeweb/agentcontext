@@ -12,7 +12,7 @@ it("accepts write-only stdin, authenticates both operator tokens and keeps stdou
     const child = spawn(process.execPath,["--import","tsx",fileURLToPath(new URL("../src/operator.ts",import.meta.url))],{
       stdio: ["pipe","pipe","pipe"],windowsHide: true,env: { ...process.env,MONGODB_DATABASE: f.database,
         MONGODB_URI: "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true",CREDENTIAL_PROVIDER_MODE: "local-test",
-        CREDENTIAL_NAMESPACE: "test",CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",
+        CREDENTIAL_NAMESPACE: "test",SECRET_MANAGEMENT_PROVIDER: process.env.AGENTCONTEXT_SECRET_TEST_PROVIDER ?? "aws-secrets-manager",CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",
         CREDENTIAL_RECEIPT_KEY: createHash("sha256").update("disposable-test-"+f.database).digest("hex") } });
     let output = "";
     child.stdout.on("data",b => { output += b.toString(); });

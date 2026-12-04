@@ -4,15 +4,16 @@ import { expect,it } from "vitest";
 import { validateRecords,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
 import { secretAdministration,secretInspection,secretResolution,secretRetirement,type SecretDiagnostic } from "@agentcontext/adapters-secrets-manager";
 import { SecretFailure, versionReference } from "@agentcontext/credential-management";
-import { aws,clock,crashMaterial,openFixture,target,value } from "./fixture";
+import { fixturePorts,testProvider,aws,clock,crashMaterial,openFixture,target,value } from "./fixture";
 
 const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,scope: "installation" as const,targets: [target] }) };
 it("durable lifecycle preserves continuity, journals uncertain writes, fences competing rotation and excludes material",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
   const diagnostics: SecretDiagnostic[] = [];
   const observe = (event: SecretDiagnostic) => { diagnostics.push(event); };
-  const writer = secretAdministration(aws,observe), inspector = secretInspection(aws,observe),
-    reader = secretResolution(aws,observe), retirement = secretRetirement(aws,observe);
+  const { writer,inspector,reader,cleanup: retirement } = testProvider === "mongodb" ? await fixturePorts(f.runtime) : {
+    writer: secretAdministration(aws,observe),inspector: secretInspection(aws,observe),
+    reader: secretResolution(aws,observe),cleanup: secretRetirement(aws,observe) };
   const initial = value(), replacement = value();
   const command = (operationId: string,expectedRevision: number) => ({ operationId,expectedRevision,expiresAt: null,connectorId: binding.connectorId });
   const active = (credentialVersion: number) => service.active(actor,binding,{ ...target,credentialVersion,purpose: "interactive" });
@@ -32,7 +33,7 @@ it("durable lifecycle preserves continuity, journals uncertain writes, fences co
     expect(writes).toBe(1);
     await expect(service.activate(actor,binding,"create")).rejects.toThrow();
     await service.verify(actor,binding,"create",reader,verifier); await service.activate(actor,binding,"create");
-    expect((await active(1)).reference).toEqual(versionReference(binding,"create"));
+    expect((await active(1)).reference).toEqual(versionReference(binding,"create",testProvider));
     await service.submit(actor,binding,command("rotate",1),replacement,counted,inspector);
     await service.submit(actor,binding,command("stale",1),value(),counted,inspector);
     await service.verify(actor,binding,"rotate",reader,verifier); await service.verify(actor,binding,"stale",reader,verifier);
@@ -63,14 +64,17 @@ it("durable lifecycle preserves continuity, journals uncertain writes, fences co
     expect(JSON.stringify(diagnostics).includes("synthetic-canary-")).toBe(false);
     const providerCalls: Record<string,number> = {};
     for (const event of diagnostics) providerCalls[event.operation] = (providerCalls[event.operation] ?? 0)+1;
-    expect(providerCalls.CreateSecret).toBe(1);
-    expect(providerCalls.PutSecretValue).toBe(2);
-    expect(providerCalls.DeleteSecret).toBe(1);
+    if (testProvider === "mongodb") expect(await f.db.collection("secret_material").countDocuments({ removed: true })).toBe(3);
+    else {
+      expect(providerCalls.CreateSecret).toBe(1);
+      expect(providerCalls.PutSecretValue).toBe(2);
+      expect(providerCalls.DeleteSecret).toBe(1);
+    }
     console.log("Credential evidence",JSON.stringify({ ...counts,providerCalls }));
   } finally { writer.close(); inspector.close(); reader.close(); retirement.close(); await f.close(); }
 },30000);
 it.each(["before-storage","after-storage","before-install","after-commit"])("durable independent-process recovery at %s preserves attribution after session revocation",async cut => {
-  const f = await openFixture(), inspector = secretInspection(aws),retirement = secretRetirement(aws);
+  const f = await openFixture(), { inspector,cleanup: retirement,writer } = await fixturePorts(f.runtime);
   const child = fork(new URL("./storage-child.ts",import.meta.url),[f.database,cut],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
   const exit = once(child,"exit");
   try {
@@ -82,14 +86,11 @@ it.each(["before-storage","after-storage","before-install","after-commit"])("dur
     const state = await f.service.reconcile(f.second,f.binding,"crash",inspector);
     if (cut === "before-storage") {
       expect(state).toBe("unknown");
-      const writer = secretAdministration(aws);
-      try {
-        await f.service.submit(f.second,f.binding,{ operationId: "crash",connectorId: f.binding.connectorId,expectedRevision: 0,expiresAt: null },
-          crashMaterial(f.database),writer,inspector);
-      } finally { writer.close(); }
+      await f.service.submit(f.second,f.binding,{ operationId: "crash",connectorId: f.binding.connectorId,expectedRevision: 0,expiresAt: null },
+        crashMaterial(f.database),writer,inspector);
     } else expect(state).toBe("stored");
     expect(await f.service.inspect(f.second,f.binding,"crash")).toMatchObject({ active: false,originalActor: "manager",recoveryActor: cut === "after-commit" ? "manager" : "replacement" });
     await expect(f.service.activate(f.second,f.binding,"crash")).rejects.toThrow();
     await f.service.revoke(f.second,f.binding,0,"revoke-pending"); await f.service.cleanup(f.second,f.binding,1,retirement);
-  } finally { if (child.exitCode === null && child.signalCode === null) child.kill(); inspector.close(); retirement.close(); await f.close(); }
+  } finally { if (child.exitCode === null && child.signalCode === null) child.kill(); writer.close(); inspector.close(); retirement.close(); await f.close(); }
 },30000);

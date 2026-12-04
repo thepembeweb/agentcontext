@@ -4,10 +4,10 @@ import { seed,testDatabase } from "./database";
 import { clock,timestamp } from "./fixtures";
 import { OrganisationDto } from "@agentcontext/contracts";
 
-it("installs knowledge 004 over populated 001–003 without changing their checksums or records",async () => {
+it("installs knowledge 004 over populated 001â€“003 without changing their checksums or records",async () => {
   const f = await testDatabase(false);
   try {
-    const old = indexes.filter(i => !i.collection.startsWith("knowledge_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") &&
+    const old = indexes.filter(i => i.collection !== "secret_material" && !i.collection.startsWith("knowledge_") && !i.collection.startsWith("connector_credential") && !i.collection.startsWith("retrieval_") &&
       i.collection !== "exec_outbox" && i.name !== "suspension_due");
     for (const i of old) await f.db.collection(i.collection).createIndex(Object.fromEntries(i.keys.map(k => [k,1])),{ name: i.name,unique: i.unique });
     const applied = [
@@ -32,7 +32,8 @@ it("installs knowledge 004 over populated 001–003 without changing their check
       version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" }),
       expect.objectContaining({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" }),
       expect.objectContaining({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
-      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
+      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
+      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "b60b39c72ab62c3f5b84a6801c645cbc6f6b164b873cd06a6a412660d56cf721" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

@@ -1,9 +1,20 @@
 import { createHash,randomBytes,randomUUID } from "node:crypto";
 import { IamState,MongoCredentialLifecycle,MongoInfrastructure,type Attribution } from "@agentcontext/adapters-mongodb";
 import { type CredentialBinding } from "@agentcontext/credential-management";
+import { composeStorage } from "../src/provider";
+import { configuredProvider } from "@agentcontext/credential-management";
 import { credentialPermission } from "../src/permission";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
 
+export const testProvider = configuredProvider(process.env.AGENTCONTEXT_SECRET_TEST_PROVIDER ?? "aws-secrets-manager");
+export function fixtureStorage(runtime: MongoInfrastructure) {
+  return composeStorage(runtime,{ ...process.env,SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_PROVIDER_MODE: "local-test",
+    CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test" },clock);
+}
+export async function fixturePorts(runtime: MongoInfrastructure) {
+  const storage = await fixtureStorage(runtime);
+  return { writer: await storage.writer(),reader: await storage.reader(),inspector: storage.inspector(),cleanup: storage.retirement() };
+}
 export const aws = { mode: "local-test",environment: "test",account: "123456789012",region: "us-east-1" } as const;
 export const target = { providerResourceId: "sample",capability: "read",region: null } as const;
 export const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
@@ -17,7 +28,7 @@ export function identities(database: string) {
 }
 export function lifecycle(runtime: MongoInfrastructure,trustedClock = clock) {
   return new MongoCredentialLifecycle(runtime,trustedClock,{ next: () => randomUUID() },credentialPermission(trustedClock),
-    createHash("sha256").update("disposable-test-"+runtime.db.databaseName).digest());
+    createHash("sha256").update("disposable-test-"+runtime.db.databaseName).digest(),testProvider);
 }
 export async function openFixture(trustedClock = clock) {
   if (process.env.AGENTCONTEXT_TEST_STACK !== "m611a") throw Error("Expected isolated M6.11A test stack");
