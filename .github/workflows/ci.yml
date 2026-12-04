@@ -27,15 +27,19 @@ jobs:
           node-version: 22.19.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
+      # Keep both workspace lint gates and bound concurrent TypeScript processes on the hosted runner.
+      - name: Lint workspace
+        run: |
+          pnpm exec turbo run lint --concurrency=2
+          pnpm exec eslint . --max-warnings=0
+      - run: pnpm typecheck --concurrency=2
+      - run: pnpm test --concurrency=2
       - run: pnpm test:contract
       - run: pnpm test:aws:verify
       - run: pnpm test:aws:verify:live plan
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
-      - run: pnpm build
+      - run: pnpm build --concurrency=2
       - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated
