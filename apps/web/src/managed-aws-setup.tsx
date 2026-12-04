@@ -44,7 +44,8 @@ export default function ManagedAwsSetup({ client, simulated }: { client: Client;
   const receipt = useRef<{ fingerprint: string; id: string } | null>(null);
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ["managed-aws-setups",after],queryFn: () => client.listManagedAwsSetups(after),retry: false });
-  const details = useQuery({ queryKey: ["managed-aws-setup",selected],queryFn: () => client.inspectManagedAwsSetup(selected),enabled: !!selected,retry: false });
+  const details = useQuery({ queryKey: ["managed-aws-setup",selected],queryFn: () => client.inspectManagedAwsSetup(selected),enabled: !!selected,retry: false,
+    refetchInterval: query => query.state.data?.verification?.state === "running" ? 2000 : false });
   async function refresh(setup: AwsSetupView) {
     queryClient.setQueryData(["managed-aws-setup",setup.id],setup);
     setSelected(setup.id);
@@ -100,8 +101,11 @@ function SetupDetails({ setup,client,refresh }: { setup: AwsSetupView; client: C
       window.removeEventListener("pagehide",clear);
     };
   },[protectedValue]);
+  const verifyKey = useRef<string | null>(null);
   const expectedRevision = setup.setupRevision;
-  const change = useMutation({ mutationFn: (command: AwsSetupMutation) => client.changeManagedAwsSetup(setup.id,command),onSuccess: refresh });
+  const attempt = setup.verification;
+  const change = useMutation({ mutationFn: (command: AwsSetupMutation) => client.changeManagedAwsSetup(setup.id,command),onSuccess: refresh,
+    onError: async () => { try { await refresh(await client.inspectManagedAwsSetup(setup.id)); } catch { /* The normal error surface handles lost authority. */ } } });
   async function prepareTemplate() {
     setError(undefined);
     try { setArtifact(await client.readManagedAwsTemplate(setup.id,expectedRevision)); }
@@ -132,11 +136,28 @@ function SetupDetails({ setup,client,refresh }: { setup: AwsSetupView; client: C
   const ready = setup.progress === "template_ready" || setup.progress === "awaiting_verification";
   return <section className="card stack">
     <h3>{setup.name}</h3>
-    <p role="status">{progressLabels[setup.progress]}</p>
+    <p role="status">{change.isPending && change.variables?.operation === "verify" ? "Verification in progress" :
+      setup.status === "disabled" || !attempt ? progressLabels[setup.progress] :
+      attempt.requiresReverification ? "Configuration or authority changed. Verification required." :
+      attempt.state === "verified" ? "Installation verified. Eligible for governed activation." :
+      attempt.state === "running" ? "Verification in progress" :
+      "Verification " + attempt.state + " · " + (attempt.evidence?.finding ?? "unavailable").replaceAll("_"," ")}</p>
+    {attempt && setup.status !== "disabled" && <p>Live tool dispatch is unavailable. Workspace access requires a separate share.</p>}
+    {attempt?.evidence?.identity && <p>Observed account {attempt.evidence.identity.accountId} · role ID <code>{attempt.evidence.identity.roleId}</code></p>}
+    {attempt?.evidence?.regions.map(region => <section key={region.region}><h4>{region.region}</h4>
+      <p>Discovery {region.discovery} · {region.resources.length} Lambda functions</p>
+      <ul>{region.probes.map(probe => <li key={probe.capability}>{probe.capability} · {probe.finding.replaceAll("_"," ")}</li>)}</ul>
+      <ul>{region.resources.map(resource => <li key={resource.providerResourceId}><code>{resource.name}</code> · {resource.capabilities.join(", ")}</li>)}</ul>
+    </section>)}
     <dl><dt>Expected IAM role</dt><dd><code>{setup.expectedRoleArn}</code></dd>
       <dt>Stack</dt><dd>{setup.stackName} · {setup.stackRegion}</dd><dt>Monitored regions</dt><dd>{setup.enabledRegions.join(", ")}</dd></dl>
     <ErrorMessage error={error || change.error}/>
     {setup.status === "pending_setup" && <div className="actions">
+      {setup.progress === "awaiting_verification" && <p>Verification checks the expected role with the stored, missing and incorrect External ID, then reads the selected regional capabilities.</p>}
+      {setup.progress === "awaiting_verification" && <button disabled={change.isPending || attempt?.state === "running"} onClick={() => {
+        verifyKey.current ??= crypto.randomUUID();
+        change.mutate({ operation: "verify",expectedRevision,operationId: verifyKey.current });
+      }}>{attempt ? "Retry verification" : "Verify installation"}</button>}
       {!ready && <button onClick={() => change.mutate({ operation: "resume",expectedRevision })} disabled={change.isPending}>Resume setup</button>}
       {ready && <button onClick={() => void prepareTemplate()}>Get deployment instructions</button>}
       <button className="secondary" onClick={() => { request.current?.abort(); setReading(false); setProtectedValue(undefined); setEditing(value => !value); }}>Edit setup</button>
