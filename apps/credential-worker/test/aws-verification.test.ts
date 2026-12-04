@@ -73,7 +73,8 @@ describe("protected AWS verification",() => {
     await expect(f.verify(guard)).rejects.toThrow("revoked");
     expect(f.transport.metric).toHaveBeenCalledTimes(1);
     const cancelled = fixture();
-    expect((await cancelled.verify(undefined,AbortSignal.abort())).finding).toBe("timeout");
+    expect((await cancelled.verify(undefined,AbortSignal.abort())).finding).toBe("cancelled");
+    expect((await cancelled.verify(undefined,AbortSignal.abort(new DOMException("deadline","TimeoutError")))).finding).toBe("timeout");
     expect(cancelled.inputs).toHaveLength(0);
   });
   it.each([["ResourceNotFoundException","resource_absent"],["OptInRequired","region_not_enabled"],["RegionDisabled","region_unavailable"],

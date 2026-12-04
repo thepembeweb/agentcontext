@@ -38,6 +38,9 @@ export function classifyAwsFailure(error: unknown): AwsFinding {
     default: return "indeterminate";
   }
 }
+function interruption(signal: AbortSignal): AwsFinding {
+  return signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "timeout" : "cancelled";
+}
 const isRoleId = (id: string) => AwsCustomerIdentity.shape.roleId.safeParse(id).success;
 function observedRole(caller: Caller, account: string, name: string, session?: string) {
   if (caller.account !== account) reject("identity_mismatch");
@@ -136,11 +139,11 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
     const dispatch: Dispatch = async (keys,read,request) => {
       for (let attempt = 0; ; attempt++) {
         await current();
-        if (signal.aborted) reject("timeout");
+        if (signal.aborted) reject(interruption(signal));
         if (!(clock.now().getTime() < keys.expiration.getTime())) reject("expired");
         try { return await request(); }
         catch (error) {
-          const finding = signal.aborted ? "timeout" : classifyAwsFailure(error);
+          const finding = signal.aborted ? interruption(signal) : classifyAwsFailure(error);
           if (!read || attempt || !["temporary_failure","throttled"].includes(finding)) reject(finding);
         }
       }
@@ -152,8 +155,12 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
       const source = await transport.workload().catch(() => reject("workload_identity"));
       const region = setup.enabledRegions[0] ?? reject("invalid_response");
       const caller = await dispatch(source,true,() => transport.caller(source,region,signal));
-      const sourceId = observedRole(caller,principal.split(":")[4]!,principal.split("/").at(-1)!);
-      if (sourceId !== workloadRoleId) reject("workload_identity");
+      try {
+        if (observedRole(caller,principal.split(":")[4]!,principal.split("/").at(-1)!) !== workloadRoleId) reject("workload_identity");
+      } catch (error) {
+        if (error instanceof VerificationFailure) reject("workload_identity");
+        throw error;
+      }
       const session = awsVerificationSession(attemptId);
       const input = { role: setup.expectedRoleArn, session, policy: sessionPolicy(setup) };
       const issuedAt = clock.now().getTime();
@@ -183,7 +190,7 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
       evidence.finding = error.finding;
     }
     await current();
-    if (signal.aborted) evidence.finding = "timeout";
+    if (signal.aborted) evidence.finding = interruption(signal);
     return evidence;
   } };
 }
