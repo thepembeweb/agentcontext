@@ -718,6 +718,35 @@ for (const mode of ["mock", "simulated"] as const) {
         body: JSON.stringify({ operation: "disable", expectedRevision: 3 }) })).toMatchObject({ data: { status: "disabled" } });
     });
 
+    it("exercises guided AWS setup and protected disclosure through both shared transports",async () => {
+      const org = session(await send("login",{ body: JSON.stringify({ email: "olivia@example.test",password: demoPassword }) }));
+      const member = session(await send("login",{ body: JSON.stringify({ email: "alex@example.test",password: demoPassword }) }));
+      const command = { accountId: "012345678901",partition: "aws",accessProfile: "lambda-cloudwatch-readonly-v1",
+        enabledRegions: ["af-south-1","us-east-1"],stackRegion: "eu-west-1",operationId: "guided-transport-coverage" };
+      await check("listManagedAwsSetups",403,member);
+      await check("createManagedAwsSetup",400,{ ...org,body: JSON.stringify({ ...command,externalId: "caller-selected" }) });
+      const created = apiContract.createManagedAwsSetup.responses[201].parse(await check("createManagedAwsSetup",201,
+        { ...org,body: JSON.stringify(command) })).data;
+      expect(created).toMatchObject({ mode: "simulated",status: "pending_setup",progress: "template_ready" });
+      const connectorId = created.id, expectedRevision = created.setupRevision;
+      const route = { ...org,connectorId,body: JSON.stringify({ expectedRevision }) };
+      const list = await check("listManagedAwsSetups",200,org);
+      const status = await check("inspectManagedAwsSetup",200,{ ...org,connectorId });
+      expect(list).toMatchObject({ data: { items: [{ id: connectorId }] } });
+      expect(status).toMatchObject({ data: created });
+      await check("readManagedAwsParameters",409,route);
+      const { data: template } = apiContract.readManagedAwsTemplate.responses[200].parse(await check("readManagedAwsTemplate",200,route));
+      await check("readManagedAwsParameters",403,{ ...route,...member });
+      const { data: parameters } = apiContract.readManagedAwsParameters.responses[200].parse(await check("readManagedAwsParameters",200,route));
+      expect(parameters.digest).toBe(template.digest);
+      expect(JSON.stringify([created,list,status,template])).not.toContain(parameters.externalId);
+      const { data: acknowledged } = apiContract.changeManagedAwsSetup.responses[200].parse(await check("changeManagedAwsSetup",200,
+        { ...route,body: JSON.stringify({ operation: "acknowledge",expectedRevision }) }));
+      expect(acknowledged).toMatchObject({ status: "pending_setup",progress: "awaiting_verification" });
+      await check("readManagedAwsParameters",409,route);
+      await check("operateManagedAwsConnector",404,{ ...route,body: JSON.stringify({ operation: "verify",expectedRevision: 1 }) });
+    });
+
     async function configureWebhookScout() {
       const login = async (name: string) => session(await checkResponse("login", 200, { body: JSON.stringify({ email: name + "@example.test", password: demoPassword }) }));
       await check("simulateTriggerWebhook", 401, { body: "{}" });
@@ -1072,6 +1101,8 @@ for (const mode of ["mock", "simulated"] as const) {
         "createIndependentAwsConnector",
         "inspectIndependentAwsConnector",
         "operateIndependentAwsConnector",
+        "listManagedAwsSetups", "createManagedAwsSetup", "inspectManagedAwsSetup", "changeManagedAwsSetup",
+        "readManagedAwsTemplate", "readManagedAwsParameters",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
         "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
