@@ -2,7 +2,7 @@ import { artifactLimits, type Artifact, type ArtifactScope } from "@agentcontext
 import type { ArtifactOutcome, ArtifactRepository, ArtifactRow } from "@agentcontext/ports";
 import { appendAudit } from "./records";
 import { decode, fingerprint } from "./schema";
-import { captureTaskOwner, sameOwner } from "./task-triggers";
+import { captureTaskOwner, fenceTaskCapacity, sameOwner } from "./task-triggers";
 import type { TransactionContext } from "./transaction";
 import type { MongoInfrastructure } from "./connection";
 import { fail } from "./errors";
@@ -50,6 +50,7 @@ export class MongoArtifacts implements ArtifactRepository {
       if (!input.current()) fail("not_found");
       if ((prior?.revision ?? 0) !== expected)
         return { outcome: "stale" as const, row: previous && { artifact: previous.value, versions: previous.versions } };
+      await fenceTaskCapacity(tx,this.scope.organisationId);
       if (prior && (prior.status === "archived" || prior.kind !== artifact.kind || prior.title !== artifact.title ||
           prior.createdAt !== artifact.createdAt)) return { outcome: "conflict" as const };
       const versions = previous?.versions ?? [];

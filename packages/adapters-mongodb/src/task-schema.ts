@@ -5,6 +5,7 @@ import { AgentTaskConfigurationDto, ConnectorGrantTargetDto, NotificationConvers
 import { CompositionSnapshotDto } from "@agentcontext/contracts/agent-composition";
 import { artifactLimits, taskLimits, taskMetrics, triggerLimits, validStoredTrigger, type TriggerState } from "@agentcontext/domain";
 import { z } from "zod";
+import { fingerprint } from "./fingerprint";
 
 const id = TriggerIdDto, time = z.string().datetime(), positive = TriggerDto.shape.revision;
 const digest = ArtifactVersionDto.shape.digest;
@@ -31,15 +32,19 @@ export const triggerAggregate = z.object({
   scheduleHistory: z.object({ knownFrom: time, phases: z.array(z.object({ version: positive, firstDue: time, closedAt: time.nullable() })
     .strict()).max(triggerLimits.occurrences) }).strict().optional(), task: taskState.optional()
 }).strict();
+export function confirmationIdentity(id: string, creationKey?: string) {
+  return fingerprint(creationKey === undefined ? ["trigger",id] : ["task-confirmation",creationKey]);
+}
 export const taskSchemas = {
-  task_triggers: scoped.extend({ id, revision: positive, confirmation: id, value: triggerAggregate }).refine(r => {
+  task_triggers: scoped.extend({ id, revision: positive, confirmation: digest, value: triggerAggregate }).refine(r => {
     const t = r.value.definition;
     return t.organisationId === r.organisationId && t.workspaceId === r.workspaceId && t.ownerId === r.ownerId &&
       t.principalId === r.ownerId && t.generation === r.generation && t.id === r.id && t.revision === r.revision &&
-      r.confirmation === (r.value.task?.creationKey ?? t.id) &&
+      r.confirmation === confirmationIdentity(t.id,r.value.task?.creationKey) &&
       validStoredTrigger(r.value as TriggerState);
   }),
-  task_schedules: tenant.extend({ id, desired: DesiredScheduleDto, observedRevision: positive.nullable(), nextCheckAt: time,
+  task_schedules: tenant.extend({ id, incarnation: digest, desired: DesiredScheduleDto, observedRevision: positive.nullable(), nextCheckAt: time,
+    claimEpoch: z.number().int().nonnegative().safe(), invalidations: z.number().int().nonnegative().safe(), claimUntil: time.nullable(),
     failures: z.number().int().min(0).max(20) }).refine(r => r.id === r.desired.id &&
       r.organisationId === r.desired.organisationId && r.workspaceId === r.desired.workspaceId),
   task_deliveries: scoped.extend({ id, revision: positive, delivery: NotificationDeliveryDto, readAt: time.nullable() })
@@ -55,11 +60,15 @@ export const taskSchemas = {
     r.value.id === r.id && r.value.organisationId === r.organisationId && r.value.workspaceId === r.workspaceId &&
     r.value.generation === r.generation && r.value.ownerId === r.ownerId && r.versions.length === r.value.latestVersion &&
     r.versions.every((v,i) => v.artifactId === r.id && v.version === i+1 && v.parentVersion === (i || null) &&
+      v.createdBy === r.ownerId && v.provenance.principalId === r.ownerId && fingerprint(v.source) === fingerprint(v.provenance.source) &&
+      r.id === "artifact-" + fingerprint([{ organisationId: r.organisationId,workspaceId: r.workspaceId,ownerId: r.ownerId,generation: r.generation },v.source]) &&
+      v.fingerprint === fingerprint([r.id,v.digest,v.provenance]) &&
       v.storageRef === r.id + "/" + v.version && v.schema === r.value.kind && v.schema === v.source.kind)),
   task_artifact_receipts: scoped.extend({ id: digest, fingerprint: digest, artifactId: id, version: positive }),
   task_uploads: scoped.extend({ id: digest, ref: ArtifactVersionDto.pick({ artifactId: true, version: true, size: true, digest: true })
     .extend({ storageRef: z.string().max(180) }), epoch: positive, phase: z.enum(["uploading","ready","referenced","collecting","cleaned"]),
-    checkAt: time.nullable() })
+    checkAt: time.nullable() }).refine(r => (r.phase === "referenced") === (r.checkAt === null) &&
+      r.ref.storageRef === r.ref.artifactId + "/" + r.ref.version && r.id === fingerprint(r.ref))
 };
 const owner = ["organisationId","workspaceId","ownerId","generation"];
 function index(collection: keyof typeof taskSchemas, name: string, keys: string[], unique = true) {
@@ -70,6 +79,7 @@ export const taskIndexes = [
   index("task_triggers","owner_confirmation",[...owner,"confirmation"]),
   index("task_schedules","desired_schedule",["organisationId","workspaceId","id"]),
   index("task_schedules","due_schedule",["nextCheckAt","id"],false),
+  index("task_triggers","terminal_task_history",[...owner,"value.definition.status","id","value.definition.updatedAt"],false),
   index("task_deliveries","recipient_notification",[...owner,"id"]),
   index("task_conversations","private_conversation",[...owner,"id"]),
   index("task_messages","notification_message",[...owner,"id"]),

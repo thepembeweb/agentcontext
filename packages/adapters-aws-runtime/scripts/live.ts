@@ -31,6 +31,13 @@ async function s3(mode: string) {
     const text = JSON.stringify({ report: "controlled fixture",run,version });
     return { text,ref: { artifactId,version,size: Buffer.byteLength(text),digest: hash(text),storageRef: artifactId + "/" + version } };
   });
+  async function cleanVersions() {
+    for (const { ref } of objects) {
+      const version = await storage.currentObjectVersion(ref);
+      if (version) await storage.removeObjectVersion(ref,version);
+      if (await storage.currentObjectVersion(ref)) throw Error("Incomplete cleanup");
+    }
+  }
   try {
     if (mode === "s3") {
       for (const { ref,text } of objects) {
@@ -45,13 +52,7 @@ async function s3(mode: string) {
       }
     }
   } finally {
-    try {
-      for (const { ref } of objects) {
-        const version = await storage.currentObjectVersion(ref);
-        if (version) await storage.removeObjectVersion(ref,version);
-        if (await storage.currentObjectVersion(ref)) throw Error("Incomplete cleanup");
-      }
-    } finally { storage.close(); }
+    try { await cleanVersions(); } finally { storage.close(); }
   }
 }
 async function scheduler(mode: string) {

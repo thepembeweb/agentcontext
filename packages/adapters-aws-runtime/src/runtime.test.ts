@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { GetBucketVersioningCommand, GetPublicAccessBlockCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { CreateScheduleCommand, DeleteScheduleCommand, GetScheduleCommand, SchedulerClient,
+import { CreateScheduleCommand, DeleteScheduleCommand, GetScheduleCommand, ListSchedulesCommand, SchedulerClient,
   UpdateScheduleCommand, type CreateScheduleCommandInput } from "@aws-sdk/client-scheduler";
 import { EventBridgeSchedules, S3ArtifactStorage, type DesiredSchedule } from "./index";
 
@@ -55,6 +55,33 @@ describe("provider boundaries", () => {
     scheduler.close();
   });
 
+  it("reports orphaned and stale schedules from bounded inventory without mutating the target", async () => {
+    const client = new SchedulerClient({});
+    let observed: CreateScheduleCommandInput | undefined;
+    vi.spyOn(client,"send").mockImplementation(async command => {
+      if (command instanceof ListSchedulesCommand) {
+        expect(command.input).toMatchObject({ GroupName: config.group,MaxResults: 1,NextToken: "prior-page" });
+        return { Schedules: [{ Name: observed!.Name }],NextToken: "next-page" };
+      }
+      if (command instanceof CreateScheduleCommand) { observed = command.input; return {}; }
+      if (!(command instanceof GetScheduleCommand)) throw Error("Unexpected mutation");
+      if (!observed) throw Object.assign(Error(),{ name: "ResourceNotFoundException" });
+      return observed;
+    });
+    const scheduler = new EventBridgeSchedules(config,client);
+    try {
+      const { name } = await scheduler.reconcile(task);
+      expect(await scheduler.inspectInventory(async () => null,"prior-page",1)).toEqual({
+        findings: [{ name,reason: "orphan" }],next: "next-page" });
+      expect(await scheduler.inspectInventory(async () => ({ ...task,revision: 2 }),"prior-page",1)).toMatchObject({
+        findings: [{ name,reason: "stale" }] });
+      expect(await scheduler.inspectInventory(async () => task,"prior-page",1)).toMatchObject({ findings: [] });
+      observed!.Description = "different owner";
+      expect(await scheduler.inspectInventory(async () => task,"prior-page",1)).toMatchObject({
+        findings: [{ name,reason: "unrecognized" }] });
+    } finally { scheduler.close(); }
+  });
+
   it("recovers a successful immutable upload after a lost reply and checks every byte on read", async () => {
     const client = new S3Client({});
     let stored = Buffer.from(bytes), writes = 0;
@@ -68,7 +95,7 @@ describe("provider boundaries", () => {
         writes++;
         throw Error("uncertain");
       }
-      return { Body: Readable.from([stored]), ContentType: "application/json", ContentLength: stored.length, ServerSideEncryption: "AES256" };
+      return { Body: Readable.from([stored]), VersionId: "version-1", ContentType: "application/json", ContentLength: stored.length, ServerSideEncryption: "AES256" };
     });
     const storage = await S3ArtifactStorage.open({ deployment: config.deployment, region: config.region, scope, bucket: "private-bucket", accountId: account },client);
     const publish = await storage.prepare(identity,bytes.toString());
@@ -80,6 +107,28 @@ describe("provider boundaries", () => {
     expect((await storage.prepare({ ...identity, storageRef: "../x" },bytes.toString()))(() => true)).toBe("integrity");
     expect(writes).toBe(1);
     storage.close();
+  });
+
+  it("fails closed when bucket versioning changes or the provider denies a write", async () => {
+    const client = new S3Client({});
+    let denied = false, reads = 0;
+    vi.spyOn(client,"send").mockImplementation(async command => {
+      if (command instanceof GetPublicAccessBlockCommand) return access;
+      if (command instanceof GetBucketVersioningCommand) return { Status: "Enabled" };
+      if (command instanceof PutObjectCommand) {
+        if (denied) throw Object.assign(Error(),{ name: "AccessDenied" });
+        return { VersionId: "null" };
+      }
+      reads++;
+      return {};
+    });
+    const storage = await S3ArtifactStorage.open({ deployment: config.deployment,region: config.region,scope,bucket: "private-bucket",accountId: account },client);
+    try {
+      expect((await storage.prepare(identity,bytes.toString()))(() => true)).toBe("unavailable");
+      denied = true;
+      expect((await storage.prepare(identity,bytes.toString()))(() => true)).toBe("unavailable");
+      expect(reads).toBe(0);
+    } finally { storage.close(); }
   });
 
   it("refuses a bucket with incomplete public-access protection", async () => {

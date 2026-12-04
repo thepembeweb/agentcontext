@@ -1,11 +1,11 @@
-import { taskLimits, type AuditEvent, type ConversationNotificationMessage,
+import { taskLimits, taskMonitoringLimits, type AuditEvent, type ConversationNotificationMessage,
   type NotificationConversation } from "@agentcontext/domain";
 import type { NotificationProgress, TaskNotificationRepository } from "@agentcontext/ports";
 import type { TransactionContext } from "./transaction";
 import { appendAudit } from "./records";
 import { decode, fingerprint, type Row } from "./schema";
 import { fail } from "./errors";
-import { captureTaskOwner, type TaskOwner } from "./task-triggers";
+import { captureTaskOwner, fenceTaskCapacity, type TaskOwner } from "./task-triggers";
 
 const terminal = (status: NotificationProgress["delivery"]["status"]) => ["delivered","blocked","failed"].includes(status);
 
@@ -74,8 +74,10 @@ export class MongoTaskNotifications implements TaskNotificationRepository {
           value.ownerId,value.origin.agentProfileId,value.origin.generation)) || this.conversation(value.id) ||
         this.conversations.size >= taskLimits.perOwner) return false;
     // Contend on the same owner/org fence as creation to serialize empty origin and quota checks.
-    if (!(await this.tx.collection("iam_organisations").updateOne({ id: value.organisationId, singleton: "organisation",
-      fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } })).modifiedCount) fail("not_found");
+    await fenceTaskCapacity(this.tx,value.organisationId);
+    const active = { organisationId: value.organisationId,deleted: false };
+    if (await this.tx.collection("task_conversations").count(active,taskMonitoringLimits.conversations) >= taskMonitoringLimits.conversations ||
+        await this.tx.collection("task_conversations").count({ ...active,ownerId: value.ownerId },taskLimits.perOwner) >= taskLimits.perOwner) return false;
     await this.tx.collection("task_conversations").insertOne(decode("task_conversations",{
       ...this.owner,id: value.id,schemaVersion: 1,deleted: false,value }));
     await appendAudit(this.tx,event);
@@ -137,6 +139,10 @@ export class MongoTaskNotifications implements TaskNotificationRepository {
     const row = decode("task_deliveries",{ ...this.owner,id,schemaVersion: 1,revision,delivery,readAt });
     if (!prior) await this.tx.collection("task_deliveries").insertOne(row);
     else if (!(await this.tx.collection("task_deliveries").replaceOne({ ...this.owner,id,revision: expected },row)).matchedCount) fail("conflict");
+    if (message && !message.published && (delivery.status === "failed" || delivery.status === "blocked")) {
+      await this.tx.collection("task_messages").deleteOne({ ...this.owner,id,published: false });
+      this.inserted.delete(id);
+    }
     await appendAudit(this.tx,event);
     if (!current()) fail("not_found");
     this.progress.set(id,value);

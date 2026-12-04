@@ -7,4 +7,6 @@ it("retains immutable task and occurrence history with the matched intent and te
   await taskRepositoryConformance(operation => operation(repo));
   const notifications = new InMemoryTaskNotifications(async (_event,apply) => apply());
   await notificationConformance(operation => operation(notifications));
+  const failure = new InMemoryTaskNotifications(async (_event,apply) => apply());
+  await notificationConformance(operation => operation(failure),"blocked");
 });

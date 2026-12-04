@@ -64,10 +64,13 @@ export class S3ArtifactStorage implements ArtifactStorage {
     try { if (!safeContent(JSON.parse(canonical), artifactLimits.contentBytes)) return () => "integrity"; }
     catch { return () => "integrity"; }
     try {
-      await this.client.send(new PutObjectCommand({ ...this.object(ref), Body: bytes, ContentLength: ref.size,
+      const put = await this.client.send(new PutObjectCommand({ ...this.object(ref), Body: bytes, ContentLength: ref.size,
         ContentType: "application/json", ServerSideEncryption: "AES256", IfNoneMatch: "*",
         ChecksumSHA256: Buffer.from(ref.digest, "hex").toString("base64") }), { abortSignal: AbortSignal.timeout(10000) });
-    } catch {
+      if (!put.VersionId || put.VersionId === "null") return () => "unavailable";
+    } catch (error) {
+      if (error instanceof Error && ["AccessDenied","InvalidAccessKeyId","SignatureDoesNotMatch"].includes(error.name))
+        return () => "unavailable";
       // Includes 412 on replay and a lost acknowledgement after a successful PUT.
       const stored = await this.read(ref);
       if (stored.status !== "available") return () => stored.status;
@@ -83,7 +86,7 @@ export class S3ArtifactStorage implements ArtifactStorage {
       if (!(result.Body instanceof Readable)) return { status: "unavailable" };
       const body = result.Body;
       try {
-        if (result.ContentType !== "application/json" || result.ContentLength !== ref.size ||
+        if (!result.VersionId || result.VersionId === "null" || result.ContentType !== "application/json" || result.ContentLength !== ref.size ||
             result.ServerSideEncryption !== "AES256") return { status: "integrity" };
         const parts: Buffer[] = [];
         let length = 0;
@@ -93,9 +96,11 @@ export class S3ArtifactStorage implements ArtifactStorage {
         }
         const bytes = Buffer.concat(parts);
         if (length !== ref.size || digest(bytes) !== ref.digest) return { status: "integrity" };
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        if (!safeContent(JSON.parse(text), artifactLimits.contentBytes)) return { status: "integrity" };
-        return { status: "available", text, current: () => true };
+        try {
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          if (!safeContent(JSON.parse(text), artifactLimits.contentBytes)) return { status: "integrity" };
+          return { status: "available", text, current: () => true };
+        } catch { return { status: "integrity" }; }
       } finally { body.destroy(); }
     } catch { return { status: "unavailable" }; }
   }

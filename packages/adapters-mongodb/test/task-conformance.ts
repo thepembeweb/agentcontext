@@ -11,6 +11,13 @@ export async function taskRepositoryConformance(unit: <T>(op: (repo: TriggerRepo
   row.task!.versions[0]!.configuration.notificationPolicy = { kind: "first_match",destination };
   row.task!.versions[0]!.configuration.stopRule = { kind: "after_match" };
   expect(await unit(repo => repo.commit(row,0,event("create-parity",id),() => true))).toBe(true);
+  const duplicate = initial("another-task");
+  duplicate.task!.creationKey = row.task!.creationKey;
+  expect(await unit(repo => repo.commit(duplicate,0,event("duplicate-confirmation","another-task"),() => true))).toBe(false);
+  const standalone = structuredClone(row);
+  delete standalone.task;
+  standalone.definition.id = row.task!.creationKey;
+  expect(await unit(repo => repo.commit(standalone,0,event("standalone",standalone.definition.id),() => true))).toBe(true);
   const occurrenceId = "occ-1", runId = "run-1", executionId = "execution-1", taskVersion = taskVersionId(id,1);
   await unit(async repo => {
     const next = repo.task(id)!;
@@ -44,11 +51,12 @@ export async function taskRepositoryConformance(unit: <T>(op: (repo: TriggerRepo
   });
 }
 
-export async function notificationConformance(unit: <T>(op: (repo: TaskNotificationRepository) => Promise<T>) => Promise<T>) {
+export async function notificationConformance(unit: <T>(op: (repo: TaskNotificationRepository) => Promise<T>) => Promise<T>,
+  terminal: "delivered" | "blocked" = "delivered") {
   const live = () => true;
   const id = "notification-1", conversationId = "chat";
   const audit = (action: "notification:conversation_create" | "notification:attempt" | "notification:deliver" | "notification:read" |
-    "notification:conversation_delete",resource: string) => ({ ...event(action.replace(":","-"),resource),resourceType: "task-notification",action } as const);
+    "notification:conversation_delete" | "notification:deny",resource: string) => ({ ...event(action.replace(":","-"),resource),resourceType: "task-notification",action } as const);
   const progress: NotificationProgress = { revision: 1,delivery: { id: "delivery-1",notificationId: id,status: "delivering",
     attempts: 1,lastAttemptAt: timestamp,nextAttemptAt: null,reason: null,reference: null,
     history: [{ at: timestamp,status: "delivering",reason: null }] },readAt: null,retryAfterElapsed: null };
@@ -60,6 +68,19 @@ export async function notificationConformance(unit: <T>(op: (repo: TaskNotificat
     expect(await repo.insertMessage(message,live)).toBe(message.id);
     expect(repo.messages(conversationId)).toEqual([]);
   });
+  if (terminal === "blocked") {
+    await unit(async repo => {
+      const next = repo.get(id)!;
+      next.revision++; next.delivery.status = "blocked"; next.delivery.reason = "DESTINATION_UNAVAILABLE";
+      expect(await repo.commit(next,1,audit("notification:deny",id),live)).toBe(true);
+    });
+    await unit(async repo => {
+      expect(repo.get(id)?.delivery.status).toBe("blocked");
+      expect(repo.stagedMessage(conversationId,id)).toBeNull();
+      expect(repo.messages(conversationId)).toEqual([]);
+    });
+    return;
+  }
   await unit(async repo => {
     expect(await repo.insertMessage(message,live)).toBe(message.id);
     expect(repo.stagedMessage(conversationId,id)).toEqual(message);

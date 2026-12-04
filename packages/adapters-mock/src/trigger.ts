@@ -1,4 +1,4 @@
-import { taskTriggerId, validTriggerTransition, triggerLimits, type AuditEvent } from "@agentcontext/domain";
+import { hasTaskConfirmation, taskTriggerId, validTriggerTransition, triggerLimits, type AuditEvent } from "@agentcontext/domain";
 import type { TriggerRepository, TriggerState } from "@agentcontext/ports";
 export class InMemoryTriggers implements TriggerRepository {
   private readonly rows = new Map<string, TriggerState>();
@@ -18,7 +18,8 @@ export class InMemoryTriggers implements TriggerRepository {
     return this.audited(event, () => {
       const id = row.definition.id;
       const previous = this.rows.get(id);
-      if (!current() || (!previous && this.rows.size >= triggerLimits.definitions) || !validTriggerTransition(previous, row, expected)) return false;
+      if (!current() || (!previous && (this.rows.size >= triggerLimits.definitions || hasTaskConfirmation(this.rows.values(),row))) ||
+          !validTriggerTransition(previous, row, expected)) return false;
       this.rows.set(id, row);
       return true;
     });

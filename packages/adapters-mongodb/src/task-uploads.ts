@@ -3,7 +3,8 @@ import type { ArtifactStorage, Clock, ContentIdentity, PublishArtifactContent } 
 import type { MongoInfrastructure } from "./connection";
 import { decode, fingerprint } from "./schema";
 import { fail } from "./errors";
-import { captureTaskOwner } from "./task-triggers";
+import { captureTaskOwner, fenceTaskCapacity } from "./task-triggers";
+import { appendAudit } from "./records";
 
 interface VersionedStorage extends ArtifactStorage {
   currentObjectVersion(ref: ContentIdentity): Promise<string | null>;
@@ -39,15 +40,19 @@ export class MongoArtifactUploads implements ArtifactStorage {
       const epoch = prior && prior.phase !== "cleaned" ? prior.epoch : (prior?.epoch ?? 0) + 1;
       const phase = prior?.phase === "ready" ? "ready" : "uploading";
       const next = decode("task_uploads",{ ...key,schemaVersion: 1,ref,phase,epoch,checkAt: this.nextCheck() });
-      if (!prior) {
-        if (await collection.count({ ...this.scope,phase: { $in: ["uploading","ready","collecting"] } },artifactLimits.keys) >= artifactLimits.keys)
-          fail("conflict");
-        await collection.insertOne(next);
+      if (!prior || prior.phase === "cleaned") {
+        await fenceTaskCapacity(tx,this.scope.organisationId);
+        const staged = { ...this.scope,phase: { $in: ["uploading","ready","collecting"] } };
+        if (await collection.count(staged,artifactLimits.keys) >= artifactLimits.keys ||
+            await collection.sum({ ...this.scope,phase: { $ne: "cleaned" } },"ref.size") + ref.size > artifactLimits.totalBytes)
+          return "full" as const;
       }
+      if (!prior) await collection.insertOne(next);
       else if (!(await collection.replaceOne({ ...key,epoch: prior.epoch },next)).matchedCount) fail("conflict");
       return epoch;
     });
     // The provider operation is outside MongoDB retries. The S3 callback has no database effects.
+    if (epoch === "full") return () => "full";
     if (epoch === null) {
       const stored = await this.store.read(ref);
       if (stored.status !== "available") return () => stored.status;
@@ -77,11 +82,13 @@ export class MongoArtifactUploads implements ArtifactStorage {
       const key = { ...this.scope,id: row.id };
       const claim = await this.runtime.transaction("artifact-cleanup-claim",async tx => {
         // Publication serializes on this same row, including when metadata did not exist at scan time.
+        const result = await tx.collection("task_uploads").updateOne({ ...key,phase: row.phase,epoch: row.epoch,checkAt: row.checkAt },
+          { $set: { phase: "collecting",checkAt: this.nextCheck() },$inc: { epoch: 1 } });
+        if (!result.modifiedCount) return false;
         const referenced = await tx.collection("task_artifacts").findOne({ ...this.scope,id: ref.artifactId,
           versions: { $elemMatch: { version: ref.version,digest: ref.digest } } });
         if (referenced) fail("invalid_record");
-        return (await tx.collection("task_uploads").updateOne({ ...key,phase: row.phase,epoch: row.epoch,checkAt: row.checkAt },
-          { $set: { phase: "collecting",checkAt: this.nextCheck() },$inc: { epoch: 1 } })).modifiedCount;
+        return true;
       });
       if (!claim) { summary.deferred++; continue; }
       const held = { ...key,phase: "collecting",epoch: row.epoch+1 };
@@ -91,8 +98,16 @@ export class MongoArtifactUploads implements ArtifactStorage {
         summary.deferred++; continue;
       }
       if (version) await this.store.removeObjectVersion(ref,version);
-      const settled = await this.runtime.transaction("artifact-cleanup-settle",tx => tx.collection("task_uploads").updateOne(held,
-        { $set: { phase: "cleaned",checkAt: this.nextCheck() } }));
+      const settled = await this.runtime.transaction("artifact-cleanup-settle",async tx => {
+        const result = await tx.collection("task_uploads").updateOne(held,{ $set: { phase: "cleaned",checkAt: this.nextCheck() } });
+        if (result.modifiedCount && version) {
+          const receipt = fingerprint(["artifact-cleanup",key,held.epoch]);
+          await appendAudit(tx,{ id: receipt,organisationId: key.organisationId,workspaceId: key.workspaceId,actorId: null,
+            action: "artifact:cleanup",resourceType: "artifact",resourceId: ref.artifactId,outcome: "success",requestId: receipt,
+            timestamp: this.clock.now().toISOString(),metadata: { revisionId: String(ref.version) } });
+        }
+        return result;
+      });
       if (settled.modifiedCount && version) summary.removed++;
     }
     return summary;

@@ -1,8 +1,9 @@
-import { type AuditEvent, type TriggerState, taskLimits, taskTriggerId, triggerLimits, validTriggerTransition } from "@agentcontext/domain";
+import { type AuditEvent, type TriggerState, hasTaskConfirmation, taskLimits, taskTriggerId, triggerLimits, validTriggerTransition } from "@agentcontext/domain";
+import { confirmationIdentity } from "./task-schema";
 import type { TriggerRepository } from "@agentcontext/ports";
 import { fail } from "./errors";
 import { appendAudit } from "./records";
-import { decode, type Row, type Scope } from "./schema";
+import { decode, fingerprint, type Row, type Scope } from "./schema";
 import type { TransactionContext } from "./transaction";
 import { ArtifactDto } from "@agentcontext/contracts";
 
@@ -14,6 +15,12 @@ export function captureTaskOwner(owner: TaskOwner) {
 export function sameOwner(scope: TaskOwner, value: TaskOwner) {
   return scope.organisationId === value.organisationId && scope.workspaceId === value.workspaceId &&
     scope.generation === value.generation && scope.ownerId === value.ownerId;
+}
+/** Workspace-scoped admissions can share organisation-wide quotas. Serialize their absent-row checks. */
+export async function fenceTaskCapacity(tx: TransactionContext, organisationId: string) {
+  const result = await tx.collection("iam_organisations").updateOne({ id: organisationId,singleton: "organisation",schemaVersion: 1,
+    fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } });
+  if (!result.modifiedCount) fail("not_found");
 }
 
 /** Short-lived repository view inside the same fenced transaction as the caller. */
@@ -44,15 +51,14 @@ export class MongoTriggers implements TriggerRepository {
         event.organisationId !== d.organisationId || event.workspaceId !== d.workspaceId || event.actorId !== d.ownerId ||
         event.resourceId !== (next.task?.id ?? d.id)) return false;
     const doc = decode("task_triggers",{ ...this.scope, schemaVersion: 1, id: d.id, revision: d.revision,
-      value: next, confirmation: next.task?.creationKey ?? d.id });
+      value: next, confirmation: confirmationIdentity(d.id,next.task?.creationKey) });
     const value = doc.value as TriggerState, previous = this.rows.get(doc.id);
     if (!validTriggerTransition(previous,value,expected)) return false;
     if (!previous) {
+      if (hasTaskConfirmation(this.rows.values(),value)) return false;
       // Serialize absent receipts and organisation-wide quota admission with other workspace writers.
       const org = { organisationId: this.scope.organisationId };
-      const fence = await this.tx.collection("iam_organisations").updateOne({ id: org.organisationId, singleton: "organisation",
-        schemaVersion: 1, fence: { $lt: Number.MAX_SAFE_INTEGER } }, { $inc: { fence: 1 } });
-      if (!fence.modifiedCount) fail("not_found");
+      await fenceTaskCapacity(this.tx,org.organisationId);
       if (await this.tx.collection("task_triggers").count(org,triggerLimits.definitions) >= triggerLimits.definitions) return false;
       if (value.task) {
         const tasks = { ...org, "value.task": { $exists: true } };
@@ -85,7 +91,10 @@ export class MongoTriggers implements TriggerRepository {
     // A draft interval has no activation anchor, so there is nothing to provision yet.
     const desired = { ...key, generation, version, revision, schedule, firstDue,
       state: schedule.kind === "interval" && !firstDue ? "absent" : state };
-    const next = decode("task_schedules",{ ...key, schemaVersion: 1, desired, observedRevision: null, failures: 0, nextCheckAt: updatedAt });
+    const held = previous?.claimUntil && previous.claimUntil > updatedAt ? previous.claimUntil : null;
+    const next = decode("task_schedules",{ ...key,schemaVersion: 1,incarnation: previous?.incarnation ?? fingerprint([key,generation,revision]),
+      desired,observedRevision: null,failures: 0,
+      claimEpoch: previous?.claimEpoch ?? 0,invalidations: previous?.invalidations ?? 0,claimUntil: held,nextCheckAt: held ?? updatedAt });
     if (!previous) await this.tx.collection("task_schedules").insertOne(next);
     else if (!(await this.tx.collection("task_schedules").replaceOne({ ...key, "desired.revision": previous.desired.revision },next)).modifiedCount)
       fail("conflict");
@@ -102,6 +111,14 @@ export async function reconcileTaskSchedules(runtime: import("./connection").Mon
   let settled = 0;
   for (const raw of rows) {
     const row = decode("task_schedules",raw);
+    const key = { organisationId: row.organisationId,workspaceId: row.workspaceId,id: row.id };
+    const claimUntil = new Date(clock.now().getTime()+60000).toISOString(), epoch = row.claimEpoch+1;
+    const held = await runtime.transaction("schedule-claim",tx => tx.collection("task_schedules").updateOne({
+      ...key,incarnation: row.incarnation,"desired.revision": row.desired.revision,nextCheckAt: row.nextCheckAt,
+      claimEpoch: row.claimEpoch,invalidations: row.invalidations,
+      $or: [{ claimUntil: null },{ claimUntil: { $lte: clock.now().toISOString() } }]
+    },{ $set: { claimEpoch: epoch,claimUntil,nextCheckAt: claimUntil } }));
+    if (!held.modifiedCount) continue;
     let applied = false;
     try {
       const result = await provider.reconcile(structuredClone(row.desired));
@@ -109,10 +126,47 @@ export async function reconcileTaskSchedules(runtime: import("./connection").Mon
     } catch { /* An uncertain provider call stays due for reconciliation. */ }
     const failures = applied ? 0 : Math.min(20,row.failures + 1);
     const due = clock.now().getTime() + (applied ? 300000 : Math.min(300000, 1000 * 2 ** failures));
-    const changed = await runtime.transaction("schedule-observed",tx => tx.collection("task_schedules").updateOne({
-      organisationId: row.organisationId,workspaceId: row.workspaceId,id: row.id,"desired.revision": row.desired.revision,
-      nextCheckAt: row.nextCheckAt },{ $set: { observedRevision: applied ? row.desired.revision : null, failures, nextCheckAt: new Date(due).toISOString() } }));
-    if (changed.modifiedCount && applied) settled++;
+    const changed = await runtime.transaction("schedule-observed",async tx => {
+      const collection = tx.collection("task_schedules");
+      const acknowledged = await collection.updateOne({ ...key,incarnation: row.incarnation,"desired.revision": row.desired.revision,
+        claimEpoch: epoch,invalidations: row.invalidations,claimUntil: { $gt: clock.now().toISOString() } },{ $set: { claimUntil: null,
+          observedRevision: applied ? row.desired.revision : null,failures,nextCheckAt: new Date(due).toISOString() } });
+      if (acknowledged.modifiedCount) {
+        if (row.observedRevision !== row.desired.revision || !applied) {
+          const receipt = fingerprint(["schedule-observation",row.incarnation,row.desired.revision,epoch]);
+          await appendAudit(tx,{ id: receipt,organisationId: key.organisationId,workspaceId: key.workspaceId,actorId: null,
+            action: "trigger:schedule_reconcile",resourceType: "trigger",resourceId: row.id,outcome: applied ? "success" : "failure",
+            requestId: receipt,timestamp: clock.now().toISOString(),metadata: { revisionId: String(row.desired.revision) } });
+        }
+        return true;
+      }
+      // A lifecycle change can supersede an in-flight provider effect. Release our claim and repair immediately.
+      // If another epoch has already run, invalidate its observation without releasing its lease.
+      const current = await collection.findOne(key);
+      if (current) {
+        const latest = decode("task_schedules",current);
+        const own = latest.incarnation === row.incarnation && latest.claimEpoch === epoch;
+        await collection.updateOne({ ...key,incarnation: latest.incarnation,claimEpoch: latest.claimEpoch },{ $inc: { invalidations: 1 },$set: { observedRevision: null,
+          nextCheckAt: own || !latest.claimUntil ? clock.now().toISOString() : latest.claimUntil,...(own && { claimUntil: null }) } });
+      } else if (row.desired.state !== "absent") {
+        // Terminal retention may have run after a replacement worker confirmed deletion.
+        // Recover the deletion intent if the old provider call returns after that point.
+        const source = await tx.collection("task_triggers").findOne(key);
+        if (source) {
+          const task = decode("task_triggers",source).value;
+          const d = task.definition;
+          if (d.status === "cancelled" || d.status === "completed") {
+            const desired = { ...key,revision: d.revision,version: d.version,generation: d.generation,state: "absent",
+              firstDue: null,schedule: task.versions[d.version-1]!.input.schedule };
+            await collection.insertOne(decode("task_schedules",{ ...key,schemaVersion: 1,desired,observedRevision: null,
+              incarnation: fingerprint(["restored",row.incarnation,epoch]),claimEpoch: 0,claimUntil: null,invalidations: 0,
+              failures: 0,nextCheckAt: clock.now().toISOString() }));
+          }
+        }
+      }
+      return false;
+    });
+    if (changed && applied) settled++;
   }
   return settled;
 }

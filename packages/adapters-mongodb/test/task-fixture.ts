@@ -1,7 +1,13 @@
 import { taskTriggerId, type AuditEvent, type TriggerState } from "@agentcontext/domain";
 import { actor, tenant, timestamp } from "./fixtures";
 import { executionFixture, executionLimits } from "./execution-conformance";
+import { decode } from "../src/schema";
 export const owner = { ...tenant, ownerId: actor.principalId, generation: 1 };
+export function organisationFixture() {
+  return decode("iam_organisations",{ id: owner.organisationId,name: "Fixture",slug: "fixture",status: "active",
+    connectorPolicy: { allowIndependentConnectors: true },publicationPolicy: { requireIndependentReview: false },
+    createdAt: timestamp,updatedAt: timestamp,schemaVersion: 1,revision: 1,fence: 1,singleton: "organisation" });
+}
 export function initial(taskId: string): TriggerState {
   const id = taskTriggerId(taskId), pin = executionFixture().compositionSnapshot;
   const input = { agentProfileId: pin.agentProfileId, agentProfileVersionId: pin.agentProfileVersionId, selectionRevision: 0,

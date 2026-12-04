@@ -27,6 +27,17 @@ export interface TriggerState {
   task?: TaskState;
 }
 /** Repository invariants shared by process-local and transactional persistence. */
+export function hasTaskConfirmation(rows: Iterable<TriggerState>, candidate: TriggerState): boolean {
+  if (!candidate.task) return false;
+  const owner = candidate.definition;
+  for (const row of rows) {
+    const d = row.definition;
+    if (row.task?.creationKey === candidate.task.creationKey && d.organisationId === owner.organisationId &&
+        d.workspaceId === owner.workspaceId && d.ownerId === owner.ownerId && d.generation === owner.generation) return true;
+  }
+  return false;
+}
+
 export function validTriggerTransition(previous: TriggerState | undefined, row: TriggerState, expected: number): boolean {
   return (previous?.definition.revision ?? 0) === expected && row.definition.revision === expected + 1 &&
     validStoredTrigger(row,previous);

@@ -109,8 +109,11 @@ export const verifyIndexes = (db: Db) => safe(async () => {
 });
 
 /** Additive M6.11B test DDL over published 008, pending integration numbering. */
+export const taskMigrationCandidate = Object.freeze({ version: 11,id: "011-durable-tasks-and-artifacts",
+  checksum: fingerprint({ version: 11,codecVersion: 1,indexes: taskIndexes }) });
 export async function prepareTaskIntegrationSchema(runtime: MongoInfrastructure) {
   await verifyFoundation(runtime.db);
+  await validateRecords(runtime.db);
   for (const spec of await pendingIndexes(runtime.db, taskIndexes)) {
     await runtime.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(key => [key, 1])),
       { name: spec.name, unique: spec.unique });
