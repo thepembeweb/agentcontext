@@ -17,6 +17,10 @@ export async function verifyPopulatedCredentialUpgrade(runtime: MongoInfrastruct
   await db.collection("secret_material_metadata").drop();
   expect(await db.collection("secret_material").countDocuments()).toBe(0);
   await db.collection("secret_material").drop();
+  for (const name of ["secret_vault","secret_vault_fence"]) {
+    expect(await db.collection(name).countDocuments()).toBe(0);
+    await db.collection(name).drop();
+  }
   const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
   await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 7 } } } });
   await checkCredentialUpgrade(runtime);
@@ -37,7 +41,7 @@ export async function checkCredentialUpgrade(runtime: MongoInfrastructure) {
   await applyMigrations(runtime,clock);
   const upgraded = await migrationStatus(db);
   expect(upgraded?.applied).toEqual([...before,expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
-      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "b60b39c72ab62c3f5b84a6801c645cbc6f6b164b873cd06a6a412660d56cf721" })]);
+      expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d" })]);
   await applyMigrations(runtime,clock);
   expect(await migrationStatus(db)).toEqual(upgraded);
   await verifyFoundation(db);

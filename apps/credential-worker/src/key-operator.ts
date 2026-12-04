@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import { isAbsolute,join } from "node:path";
 import { MongoInfrastructure,verifyFoundation } from "@agentcontext/adapters-mongodb";
-import { loadKeyring,mongoKeyMaintenance,secretRoles,validDeployment,validKeyId,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
+import { configureVault,confirmDeployment,keyUsage,loadKeyring,mongoKeyMaintenance,secretRoles,validDeployment,validKeyId,vaultAccess,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
 import { configuredProvider,SecretFailure } from "@agentcontext/credential-management";
 import { workerDatabase } from "./worker-settings";
 import { mountSettings } from "./provider";
@@ -22,15 +22,26 @@ async function run() {
     finally { key.fill(0); await file.close(); }
     return { generatedKeyId: id };
   }
-  if (command !== "dependencies" && command !== "rewrap") throw new SecretFailure("invalid-request");
+  if (!["initialize","register","activate-key","retire-key","status","usage","dependencies","rewrap"].includes(command ?? "")) throw new SecretFailure("invalid-request");
   const deployment = env.SECRET_DEPLOYMENT_ID;
   if (!validDeployment(deployment) || !deployment || configuredProvider(env.SECRET_MANAGEMENT_PROVIDER) !== "mongodb") throw new SecretFailure("invalid-configuration");
   const runtime = await MongoInfrastructure.open(workerDatabase(env));
   try {
     await verifyFoundation(runtime.db);
-    await verifyProviderCompatibility(runtime.db,"mongodb");
+    if (command === "initialize") await verifyProviderCompatibility(runtime.db,"mongodb");
+    else await confirmDeployment(runtime.db,deployment);
     const keys = await loadKeyring(mountSettings(env));
-    const maintenance = mongoKeyMaintenance(runtime.db,deployment,keys);
+    const clock = { now: () => new Date() };
+    if (command === "initialize" || command === "register" || command === "activate-key" || command === "retire-key") {
+      return await configureVault(runtime,deployment,keys,clock,command,id);
+    }
+    if (command === "usage") return await keyUsage(runtime.db,deployment,keys,clock,id,env.SECRET_ESTIMATED_WRAP_ATTEMPTS);
+    await vaultAccess(deployment,keys).confirm(runtime.db,true);
+    if (command === "status") {
+      if (keys.active !== id) throw new SecretFailure("invalid-configuration");
+      return { configuration: "ready",deployment,activeKeyId: id };
+    }
+    const maintenance = mongoKeyMaintenance(runtime,deployment,keys);
     if (command === "dependencies") return { keyId: id,dependentVersions: await maintenance.dependencies(id) };
     const processed = await maintenance.rewrapBatch(id);
     return { processed,remaining: await maintenance.dependencies(id),activeKeyId: keys.active };

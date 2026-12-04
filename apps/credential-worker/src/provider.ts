@@ -1,5 +1,5 @@
 import type { MongoInfrastructure } from "@agentcontext/adapters-mongodb";
-import { loadKeyring,mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,validDeployment,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
+import { confirmDeployment,loadKeyring,mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,validDeployment,vaultAccess,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
 import * as aws from "@agentcontext/adapters-secrets-manager";
 import { configuredProvider,SecretFailure } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
@@ -17,7 +17,7 @@ export async function composeStorage(runtime: MongoInfrastructure,env: NodeJS.Pr
     await verifyProviderCompatibility(runtime.db,provider);
     // Construction validates the namespace and endpoint. It sends no provider request.
     aws.secretInspection(settings).close();
-    return { provider,writer: async () => aws.secretAdministration(settings),reader: async () => aws.secretResolution(settings),
+    return { provider,loadVault: undefined,writer: async () => aws.secretAdministration(settings),reader: async () => aws.secretResolution(settings),
       inspector: () => aws.secretInspection(settings),retirement: () => aws.secretRetirement(settings),
       status: async () => ({ provider,configuration: "ready",availability: "unprobed",liveServiceAcceptance: "deferred",
         deployedIsolation: "unverified",upstreamVerification: "connector-specific" }) };
@@ -30,11 +30,18 @@ export async function composeStorage(runtime: MongoInfrastructure,env: NodeJS.Pr
   const keys = () => loadKeyring(mounts,independentReceiptKey);
   const db = runtime.db;
   const close = () => { /* The composing workload owns its MongoDB client. */ };
-  return { provider,writer: async () => ({ ...mongoAdministration(db,deployment,await keys(),clock),close }),
-    reader: async () => ({ ...mongoResolution(db,deployment,await keys()),close }),
+  await confirmDeployment(db,deployment);
+  const confirmed = async (write: boolean) => {
+    const ring = await keys(), access = vaultAccess(deployment,ring);
+    await access.confirm(db,write);
+    return { ring,access };
+  };
+  return { provider,loadVault: async () => (await confirmed(true)).access,
+    writer: async () => ({ ...mongoAdministration(runtime,deployment,(await confirmed(true)).ring,clock),close }),
+    reader: async () => ({ ...mongoResolution(db,deployment,(await confirmed(false)).ring),close }),
     inspector: () => ({ ...mongoInspection(db,deployment),close }),retirement: () => ({ ...mongoRetirement(db,deployment),close }),
     status: async () => {
-      const ring = await keys();
+      const { ring } = await confirmed(true);
       await db.collection("secret_material").findOne({ deployment },{ projection: { _id: 1 },timeoutMS: 5000 });
       return { provider,configuration: "ready",availability: "reachable",activeKeyId: ring.active,supportedKeyIds: [ring.active,...mounts.retained],
         format: 1,deployedIsolation: "unverified",upstreamVerification: "connector-specific" };

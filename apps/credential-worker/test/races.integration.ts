@@ -6,7 +6,7 @@ import { expect,it } from "vitest";
 import { awsLambdaId } from "@agentcontext/domain";
 import { ActionBoundary } from "@agentcontext/credential-management";
 import { MongoCredentialLifecycle,MongoInfrastructure,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
-import { fixturePorts,testProvider,clock,lifecycle,openFixture,target,value } from "./fixture";
+import { fixtureAccess,fixturePorts,testProvider,clock,lifecycle,openFixture,target,value } from "./fixture";
 import { testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { credentialPermission } from "../src/permission";
 
@@ -14,7 +14,7 @@ it("durable candidates expire exclusively and a verifier cannot issue new work a
   const f = await openFixture(), { actor,binding } = f;
   let time = clock.now().getTime(), upstream = 0;
   const current = { now: () => new Date(time) };
-  const service = new MongoCredentialLifecycle(f.runtime,current,{ next: () => randomUUID() },credentialPermission(current),new Uint8Array(32),testProvider);
+  const service = new MongoCredentialLifecycle(f.runtime,current,{ next: () => randomUUID() },credentialPermission(current),new Uint8Array(32),testProvider,fixtureAccess);
   const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   try {
     const expiresAt = time+3000,command = { connectorId: binding.connectorId,operationId: "first",expectedRevision: 0,expiresAt };

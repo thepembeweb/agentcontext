@@ -2,19 +2,22 @@ import { execFileSync,spawn } from "node:child_process";
 import { randomBytes,randomUUID } from "node:crypto";
 import { mkdtemp,writeFile,chmod,chown,unlink,rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { MongoClient } from "mongodb";
 import { versionReference,SecretFailure } from "@agentcontext/credential-management";
-import { mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,mongoKeyMaintenance,loadKeyring } from "../src/secret-provider";
+import { configureVault,mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,mongoKeyMaintenance,loadKeyring } from "../src/secret-provider";
+import { MongoInfrastructure } from "../src/connection";
 import { secretRoles } from "../src/secret-roles";
-import { metadataPipeline,materialView } from "../src/secret-format";
+import { applyMigrations } from "../src/migrations";
 
 const image = "mongo:8.0.16", namespace = "ac-vault-"+randomUUID(),dbName = "synthetic";
 const directory = await mkdtemp(join(tmpdir(),namespace)),password = randomBytes(32).toString("hex");
 const keyFile = join(directory,"fixture-v1");
 const clients: MongoClient[] = [];
+const runtimes: MongoInfrastructure[] = [];
 const actionUid = process.getuid?.() || 10001;
 const orchestrationUid = actionUid === 10002 ? 10003 : 10002;
 const docker = (...args: string[]) => execFileSync("docker",args,{ encoding: "utf8",env: { ...process.env,MONGO_INITDB_ROOT_PASSWORD: password },stdio: ["ignore","pipe","pipe"],windowsHide: true }).trim();
@@ -49,12 +52,13 @@ try {
   stage = "server";
   docker("run","-d","--rm","--network",namespace,"--name",namespace,"-p","127.0.0.1::27017",
     "--tmpfs","/data/db","--tmpfs","/data/configdb",
-    "-e","MONGO_INITDB_ROOT_USERNAME=fixture","-e","MONGO_INITDB_ROOT_PASSWORD",image);
+    "-e","MONGO_INITDB_ROOT_USERNAME=fixture","-e","MONGO_INITDB_ROOT_PASSWORD","--entrypoint","bash",image,"-ec",
+    "umask 077; openssl rand -base64 512 >/tmp/rs-key; chown mongodb:mongodb /tmp/rs-key; exec docker-entrypoint.sh mongod --bind_ip_all --replSet isolation --keyFile /tmp/rs-key");
   server = true;
   const port = docker("port",namespace,"27017/tcp").match(/^127\.0\.0\.1:(\d+)$/u)?.[1];
   assert.ok(port);
   const connect = (user: string,pwd: string,authDb: string) => {
-    const client = new MongoClient("mongodb://127.0.0.1:"+port,{ auth: { username: user,password: pwd },authSource: authDb,
+    const client = new MongoClient("mongodb://127.0.0.1:"+port,{ directConnection: true,auth: { username: user,password: pwd },authSource: authDb,
       serverSelectionTimeoutMS: 1000 });
     clients.push(client); return client.db(dbName);
   };
@@ -73,21 +77,42 @@ try {
       await wait(500);
     }
   }
+  stage = "replica-election";
+  await admin.admin().command({ replSetInitiate: { _id: "isolation",members: [{ _id: 0,host: namespace+":27017" }] } });
+  for (let i=0; !(await admin.command({ hello: 1 })).isWritablePrimary; i++) {
+    if (i >= 60) throw Error("Replica election deadline");
+    await wait(500);
+  }
   stage = "schema";
-  await admin.createCollection("secret_material");
-  stage = "schema";
-  await admin.collection("secret_material").createIndex({ kekId: 1,organisationId: 1,credentialId: 1,versionId: 1 },{ name: "key_dependencies" });
-  await admin.createCollection(materialView,{ viewOn: "secret_material",pipeline: metadataPipeline });
+  const adminUri = "mongodb://fixture:"+password+"@127.0.0.1:"+port+"/?directConnection=true&authSource=admin";
+  const migration = await MongoInfrastructure.open({ uri: adminUri,database: dbName,environment: "test" });
+  try { await applyMigrations(migration,{ now: () => new Date(0) }); } finally { await migration.close(); }
   await admin.collection("workspace_modes").insertOne({ synthetic: true });
   stage = "role-provisioning";
   const passwords = new Map<string,string>();
   for (const [role,privileges] of Object.entries(secretRoles(dbName))) {
     const pwd = randomBytes(32).toString("hex");
+    if (role === "recovery") {
+      // The storage role is supplemented with the ordinary shared lifecycle and IAM permissions.
+      for (const collection of ["iam_sessions","iam_accounts","iam_credentials","iam_workspaces","iam_memberships","iam_grants",
+        "connector_credentials","connector_activations"]) privileges.push({ resource: { db: dbName,collection },actions: ["find"] });
+      for (const collection of ["iam_organisations","workspace_modes","connector_credential_operations"]) {
+        privileges.push({ resource: { db: dbName,collection },actions: ["find","update"] });
+      }
+      privileges.push({ resource: { db: dbName,collection: "connector_credential_versions" },actions: ["find","insert"] },
+        { resource: { db: dbName,collection: "audit_events" },actions: ["insert"] });
+    }
     await admin.command({ createRole: role,privileges,roles: [] });
     await admin.command({ createUser: role,pwd,roles: [role] });
     passwords.set(role,pwd);
   }
   const scoped = (role: string) => connect(role,passwords.get(role)!,dbName);
+  const scopedRuntime = async (role: string) => {
+    const runtime = await MongoInfrastructure.open({ uri: "mongodb://"+role+":"+passwords.get(role)+"@127.0.0.1:"+port+
+      "/?directConnection=true&authSource="+dbName,database: dbName,environment: "test" });
+    runtimes.push(runtime);
+    return runtime;
+  };
   stage = "key-mount";
   const keys = await loadKeyring({ directory,active: "fixture-v1",retained: [] });
   const binding = { organisationId: "fixture",provider: "github",authentication: "github-installation",
@@ -95,7 +120,15 @@ try {
   const ref = versionReference(binding,"operation","mongodb");
   const canary = { authentication: binding.authentication,privateKey: randomBytes(32).toString("hex") };
   stage = "scoped-write";
-  await mongoAdministration(scoped("administration"),"isolation",keys,{ now: () => new Date(0) }).store(ref,canary,true);
+  const clock = { now: () => new Date(0) };
+  await configureVault(await scopedRuntime("keyMaintenance"),"isolation",keys,clock,"initialize",keys.active);
+  await mongoAdministration(await scopedRuntime("administration"),"isolation",keys,clock).store(ref,canary,true);
+  for (const role of ["orchestration","administration","action","recovery","rewrap"]) {
+    await assert.rejects(scoped(role).collection("secret_vault").updateOne({},{ $inc: { revision: 1 } }),{ code: 13 });
+  }
+  for (const role of ["orchestration","recovery"]) {
+    await assert.rejects(scoped(role).collection("secret_vault").findOne({}),{ code: 13 });
+  }
   stage = "scoped-read";
   const reader = mongoResolution(scoped("action"),"isolation",keys);
   assert.equal(JSON.stringify(await reader.readExact(ref,binding.authentication))===JSON.stringify(canary),true);
@@ -112,16 +145,29 @@ try {
   stage = "recovery-container";
   await probe("recovery",passwords.get("recovery")!,ref);
   stage = "cleanup";
-  assert.equal(await mongoKeyMaintenance(scoped("rewrap"),"isolation",keys).dependencies("fixture-v1"),1);
+  assert.equal(await mongoKeyMaintenance(await scopedRuntime("rewrap"),"isolation",keys).dependencies("fixture-v1"),1);
   await mongoRetirement(scoped("cleanup"),"isolation").scheduleDeletion(ref);
   assert.equal(await admin.collection("secret_material").countDocuments({ ...ref,removed: true,wrapped: { $exists: false } }),1);
-  console.log("Authenticated MongoDB: scoped write/read passed, foreign version absent, recovery view only, action mutation denied. Separate non-root containers: trusted mount readable, orchestration mount absent and collection read denied (13).");
+  stage = "scoped-reconciliation";
+  const child = fileURLToPath(new URL("../../../apps/credential-worker/test/scoped-recovery-child.ts",import.meta.url));
+  const runChild = (action: string,uri: string) => {
+    const env = { ...process.env,MONGODB_URI: uri };
+    delete (env as NodeJS.ProcessEnv).SECRET_KEY_DIRECTORY;
+    delete (env as NodeJS.ProcessEnv).CREDENTIAL_RECEIPT_KEY;
+    if (action === "seed") (env as NodeJS.ProcessEnv).SECRET_KEY_DIRECTORY = directory;
+    assert.equal(execFileSync(process.execPath,["--import","tsx",child,action],{ encoding: "utf8",env,windowsHide: true,
+      stdio: ["ignore","pipe","pipe"] }).trim(),"scope-pass");
+  };
+  runChild("seed",adminUri);
+  runChild("recover","mongodb://recovery:"+passwords.get("recovery")+"@127.0.0.1:"+port+"/?directConnection=true&authSource="+dbName);
+  console.log("Authenticated replica set: scoped write/read, keyless IAM-authorised reconciliation, action mutation denial and maintenance-only configuration changes passed. Separate non-root containers: trusted mount readable, orchestration mount absent and collection read denied (13).");
 } catch (error) {
   // Shell/driver errors can include inputs. Report only a whitelisted stage or numeric failure.
   console.error("Isolation failure",stage,error instanceof Error ? error.name : "unknown",error instanceof Error && "code" in error && typeof error.code === "number" ? error.code : "");
   process.exitCode = 1;
 }
 finally {
+  await Promise.all(runtimes.map(r => r.close()));
   await Promise.all(clients.map(c => c.close()));
   try { if (server) docker("rm","-f",namespace); }
   finally {

@@ -7,6 +7,7 @@ import { keyId } from "./secret-format";
 
 export interface Keyring {
   readonly active: string;
+  readonly ids: readonly string[];
   lookup(id: string): KeyObject;
 }
 export function keyring(active: string, entries: ReadonlyMap<string,Buffer>, receiptKey?: Uint8Array): Keyring {
@@ -20,7 +21,7 @@ export function keyring(active: string, entries: ReadonlyMap<string,Buffer>, rec
     if ([...keys.values()].some(existing => key.equals(existing))) throw new SecretFailure("invalid-configuration");
     keys.set(id,key);
   }
-  return Object.freeze({ active,lookup(id: string) {
+  return Object.freeze({ active,ids: Object.freeze([...keys.keys()]),lookup(id: string) {
     const key = keys.get(id);
     if (!key) throw new SecretFailure("invalid-configuration");
     return key;

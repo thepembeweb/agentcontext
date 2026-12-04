@@ -44,7 +44,7 @@ async function run() {
     const actor = { organisationId: c.binding.organisationId,workspaceId: c.workspaceId,principalId: session.userId,sessionId: session.id };
     const key = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
     const storage = await composeStorage(runtime,env,clock,key);
-    const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider);
+    const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider,storage.loadVault);
     switch (c.action) {
       case "provider-status": await service.authorizeAdministration(actor,c.binding); return await storage.status();
       case "metrics": return await service.metrics(actor,c.binding);

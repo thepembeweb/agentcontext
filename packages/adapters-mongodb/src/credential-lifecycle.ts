@@ -13,6 +13,7 @@ import { IamState } from "./iam-state";
 import { actorOf, advanceWorkspaceRevision, appendAudit, tenantOf } from "./records";
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
 import type { TransactionContext } from "./transaction";
+import type { VaultAccess } from "./secret-vault";
 
 type Credential = Row<"connector_credentials">;
 type Operation = Row<"connector_credential_operations">;
@@ -44,9 +45,15 @@ function asAuthority(binding: CredentialBinding, version: number, issuedAt: numb
 export class MongoCredentialLifecycle {
   private readonly receiptKey: Uint8Array | undefined;
   constructor(private readonly runtime: MongoInfrastructure, private readonly clock: Clock, private readonly ids: IdGenerator,
-    private readonly permission: CredentialPermission, receiptKey?: Uint8Array, private readonly storageProvider: StorageProvider = "mongodb") {
+    private readonly permission: CredentialPermission, receiptKey?: Uint8Array, private readonly storageProvider: StorageProvider = "mongodb",
+    private readonly loadVault?: () => Promise<VaultAccess>) {
     if (receiptKey && receiptKey.byteLength !== 32) fail("invalid_input");
     this.receiptKey = receiptKey && Uint8Array.from(receiptKey);
+  }
+  private async materialAuthority() {
+    if (this.storageProvider !== "mongodb") return undefined;
+    if (!this.loadVault) throw new SecretFailure("invalid-configuration");
+    return this.loadVault();
   }
   private async transaction<T>(who: Attribution, input: CredentialBinding, intent: Intent, work: (ctx: {
     tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding; key: { organisationId: string; credentialId: string };
@@ -109,7 +116,9 @@ export class MongoCredentialLifecycle {
       (material.authentication === "temporary-session" && command.expiresAt !== material.expiresAt)) fail("invalid_input");
     if (!this.receiptKey) fail("invalid_input");
     const proof = resubmissionProof(this.receiptKey,ref,material);
+    const vault = await this.materialAuthority();
     const admitted = await this.transaction(actor,binding,"manage",async ({ state,tx,key,credential }) => {
+      await vault?.fence(tx);
       // The first admitted write pins storage for all concurrently composed workloads.
       const settings = tx.collection<{ _id: string; store: string }>("schema_control");
       const pin = await settings.findOne({ _id: "credential-storage" });
@@ -222,9 +231,12 @@ export class MongoCredentialLifecycle {
       assertLive(this.clock.now().getTime(),until);
     });
   }
-  activate(who: Attribution,input: CredentialBinding,operationId: string) {
-    return this.transaction(who,input,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,projection }) => {
+  async activate(who: Attribution,input: CredentialBinding,operationId: string) {
+    const actorSnapshot = actorOf(who), bindingSnapshot = parse(credentialBinding,input);
+    const vault = await this.materialAuthority();
+    return this.transaction(actorSnapshot,bindingSnapshot,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,projection }) => {
       const op = await this.operation(state,binding,operationId);
+      await vault?.fence(tx,{ ref: op.ref,authentication: binding.authentication });
       requireMatch(credential?.revokedAt === null);
       if (op.state === "activated" && credential.activeVersion === op.ref.versionId) {
         requireMatch((binding.workspaceId !== null || op.verifiedProjection?.scope === "installation") &&

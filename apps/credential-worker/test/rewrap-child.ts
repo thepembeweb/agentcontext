@@ -9,7 +9,7 @@ const runtime = await openChild(database);
 try {
   const ref = mongoReference.parse(versionReference(identities(database).binding,"first","mongodb"));
   const keys = await loadKeyring(mountSettings(process.env));
-  await mongoKeyMaintenance(runtime.db,"test",keys).rewrap({ ref,from: "fixture-v1",to: "fixture-v2",revision: 1 });
+  await mongoKeyMaintenance(runtime,"test",keys).rewrap({ ref,from: "fixture-v1",to: "fixture-v2",revision: 1 });
   process.send?.("updated");
   await new Promise<never>(() => {});
 } finally { await runtime.close(); }

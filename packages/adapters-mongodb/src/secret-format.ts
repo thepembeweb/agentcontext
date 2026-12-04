@@ -4,7 +4,7 @@ import { authenticationCategories } from "@agentcontext/domain";
 
 export const keyId = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u);
 export const deploymentId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u);
-function binary(min: number, max = min) {
+export function binary(min: number, max = min) {
   return z.string().min(Math.ceil(min * 4 / 3)).max(Math.ceil(max * 4 / 3)).refine(value => {
     if (value.length > Math.ceil(max * 4 / 3) || !/^[A-Za-z0-9_-]+$/u.test(value)) return false;
     const bytes = Buffer.from(value,"base64url");
