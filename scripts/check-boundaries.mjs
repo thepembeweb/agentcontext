@@ -7,12 +7,14 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
+  "@agentcontext/adapters-aws-runtime": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/credential-worker": ["@agentcontext/adapters-mongodb", "@agentcontext/adapters-secrets-manager", "@agentcontext/application", "@agentcontext/credential-management", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/credential-management": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/adapters-secrets-manager": ["@agentcontext/credential-management"],
   "@agentcontext/adapters-sqs": ["@agentcontext/contracts", "@agentcontext/ports"],
   "@agentcontext/adapters-mongodb": ["@agentcontext/credential-management", "@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/api": [
+    "@agentcontext/adapters-aws-runtime",
     "@agentcontext/adapters-mongodb",
     "@agentcontext/adapters-openai",
     "@agentcontext/adapters-sqs",
@@ -197,7 +199,7 @@ for (const { directory, manifest } of workspacePackages.values()) {
         nodeBuiltins.has(moduleName) ||
         /^(?:openai|mongodb|@agentcontext\/adapters-(?:openai|mongodb))(?:\/|$)/u.test(moduleName) ||
         moduleName.startsWith("@aws-sdk/") || moduleName.startsWith("@agentcontext/credential-management") ||
-        moduleName.startsWith("@agentcontext/adapters-secrets-manager") || moduleName === "fastify" ||
+        moduleName.startsWith("@agentcontext/adapters-secrets-manager") || moduleName === "@agentcontext/adapters-aws-runtime" || moduleName === "fastify" ||
         moduleName.startsWith("@langchain/"))
       ) {
         errors.push(

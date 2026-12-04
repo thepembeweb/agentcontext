@@ -7,7 +7,7 @@ export type PublishArtifactContent = (publishMetadata: () => boolean) => Artifac
 export type ArtifactContentRead = { status: "available"; text: string; current(): boolean } | { status: "unavailable" | "integrity" };
 export interface ArtifactStorage {
   prepare(ref: ContentIdentity, canonical: string): Promise<PublishArtifactContent>;
-  read(ref: ContentIdentity): Promise<ArtifactContentRead>;
+  read(ref: ContentIdentity, cancellation?: AbortSignal): Promise<ArtifactContentRead>;
 }
 export interface ArtifactRow { artifact: Artifact; versions: StoredArtifactVersion[] }
 export interface ArtifactRepository {

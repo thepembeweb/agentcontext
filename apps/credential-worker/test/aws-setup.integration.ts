@@ -322,10 +322,11 @@ it("applies 009 to populated 008, preserves the catalogue on interruption and re
       ["006-production-retrieval","6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf"],
       ["007-secret-management-foundation","c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6"],
       ["008-mongodb-secret-provider","9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d"],
-      ["009-aws-connector-setup","6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450"]
+      ["009-aws-connector-setup","6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450"],
+      ["010-durable-tasks-and-artifacts","1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee"]
     ];
     expect(before.applied.map(({ id,checksum }) => [id,checksum])).toEqual(published);
-    expect(before.applied.map(({ version }) => version)).toEqual([1,2,3,4,5,6,7,8,9]);
+    expect(before.applied.map(({ version }) => version)).toEqual([1,2,3,4,5,6,7,8,9,10]);
     await f.db.collection("aws_connector_setups").drop();
     const accepted = before.applied.slice(0,8);
     await registry.updateOne({ _id: "registry" },{ $set: { applied: accepted,revision: before.revision-1 } });
