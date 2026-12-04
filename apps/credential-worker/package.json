@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { "./github-onboarding": "./src/github/onboarding.ts", "./aws-setup": "./src/aws-setup.ts" },
+  "exports": { "./github-onboarding": { "node": "./src/github/onboarding.ts" }, "./aws-setup": "./src/aws-setup.ts" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
