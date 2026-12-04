@@ -282,6 +282,14 @@ describe("GitHub request boundary", () => {
     }
   });
 
+  it("rejects control characters in repository refs before disclosure", async () => {
+    const { adapter } = fixture(Response.json({ id: 50, login: "member" }),
+      page([{ ...repo(60), default_branch: "main" + String.fromCharCode(31) }]));
+    await expect(adapter.discoverRepositories(personal, pat(), 1, authority())).rejects.toMatchObject({
+      code: "malformed-response"
+    });
+  });
+
   it("bounds pagination even when the upstream links to more results", async () => {
     const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([], apparentNext));
     await expect(adapter.discoverRepositories(personal, pat(), 20, authority())).rejects.toMatchObject({ code: "response-limit" });

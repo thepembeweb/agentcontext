@@ -33,7 +33,8 @@ const repository = z.object({
   owner: account,
   name: z.string().regex(/^[a-z\d_.-]{1,100}$/iu).refine(name => name !== "." && name !== ".."),
   visibility: z.enum(["public", "private", "internal"]),
-  default_branch: z.string().min(1).max(1024).regex(/^[^\x00-\x1f\x7f]+$/u),
+  default_branch: z.string().min(1).max(1024).refine(ref =>
+    [...ref].every(character => character >= " " && character.charCodeAt(0) !== 127)),
   archived: z.boolean()
 }).transform(repo => ({
   id: repo.id,
