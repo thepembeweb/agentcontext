@@ -25,7 +25,7 @@ export const githubSetupStatus = githubSetupVersion.extend({
   ownership: connectorOwnership, createdBy: id, configurationRevision: revision,
   authentication: z.enum(["github-installation","github-fine-grained-token"]), accountId: githubId,
   installationId: githubId.nullable(), selected: githubRepositoryIds,
-  progress: z.enum(["awaiting_material","awaiting_callback","selecting","verified_inactive","disabled"]),
+  progress: z.enum(["awaiting_material","awaiting_callback","selecting","verified_inactive","reverification_required","disabled"]),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime()
 });
 export type GitHubSetupStatus = z.infer<typeof githubSetupStatus>;

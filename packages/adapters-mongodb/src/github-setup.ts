@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { githubCallback, githubSelection, githubSetupCreate, githubSetupVersion, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { internalId, resubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
 import type { ConnectorTarget } from "@agentcontext/domain";
@@ -7,13 +8,29 @@ import type { MongoInfrastructure } from "./connection";
 import type { CredentialPermission } from "./credential-lifecycle";
 import { fail, PersistenceError } from "./errors";
 import { fenceGitHubSetup } from "./github-setup-authority";
-import { githubSetupBinding, type GitHubSetup } from "./github-setup-schema";
+import { githubSetupBinding, type GitHubSetup, type GitHubAuthorityBinding } from "./github-setup-schema";
 import { IamState } from "./iam-state";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, parse, type Attribution } from "./schema";
 
 type Version = z.infer<typeof githubSetupVersion>;
 type Callback = z.infer<typeof githubCallback>;
+type Observation = { operation: "bind-installation"; claim: Callback } |
+  { operation: "discover-repositories"; page: number } | { operation: "verify-repositories" };
+interface VerificationContext {
+  actor: Attribution;
+  row: GitHubSetup;
+  intent: Observation;
+  authority: GitHubAuthorityBinding;
+  proof: string;
+}
+function sameProof(a: string, b: string) {
+  // Both operands are fixed-size digests validated at their respective boundaries.
+  return timingSafeEqual(Buffer.from(a,"hex"), Buffer.from(b,"hex"));
+}
+function admissionDigest(row: GitHubSetup, proof: string) {
+  return fingerprint([githubSetupBinding(row), row.ref, row.command, row.data.createdBy, row.creatorSessionId, proof]);
+}
 export interface GitHubEnrollment {
   organisationId: string; configurationId: string; configurationPin: string;
   connection: GitHubConnection; workspaceId: string | null; ownerId: string | null;
@@ -67,7 +84,7 @@ export class MongoGitHubSetup {
         progress: "awaiting_material", createdAt: now, updatedAt: now } });
     const admit = () => this.runtime.transaction("github-create", async tx => {
       const state = new IamState(tx, organisationId);
-      const deadline = await this.authorize(state, actor, row, false);
+      const { deadline } = await this.authorize(state, actor, row, false);
       const old = await state.one("github_connector_setups", { operationId: input.operationId });
       if (old) {
         if (old.commandHash !== commandHash) fail("conflict");
@@ -86,16 +103,16 @@ export class MongoGitHubSetup {
     }
   }
 
-  private async run<T>(who: Attribution, id: string, work: (state: IamState, actor: Attribution, row: GitHubSetup) => Promise<T>,
+  private async run<T>(who: Attribution, id: string, work: (state: IamState, actor: Attribution, row: GitHubSetup, authority: GitHubAuthorityBinding) => Promise<T>,
     terminal: boolean | "status" = false) {
     const actor = actorOf(who), key = parse(internalId,id);
     const result = await this.runtime.transaction("github-onboarding", async tx => {
       const state = new IamState(tx, actor.organisationId), row = await state.one("github_connector_setups", { id: key });
       if (!row) fail("not_found");
       const recovery = terminal === "status" ? row.data.progress === "disabled" : terminal;
-      const deadline = await this.authorize(state, actor, row, recovery);
+      const { deadline, authority } = await this.authorize(state, actor, row, recovery);
       if (!recovery && row.data.progress === "disabled") fail("not_found");
-      const value = await work(state, actor, row);
+      const value = await work(state, actor, row, authority);
       if (!(this.clock.now().getTime() < deadline)) fail("not_found");
       return { value, deadline };
     });
@@ -108,9 +125,10 @@ export class MongoGitHubSetup {
   }
 
   private async change(state: IamState, actor: Attribution, row: GitHubSetup, action: string,
-    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation">> = {}) {
+    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation">> = {},
+    updatedAt = this.clock.now().toISOString()) {
     const next = decode("github_connector_setups", { ...row, ...fields, data: { ...row.data, ...changes,
-      setupRevision: row.data.setupRevision+1, updatedAt: this.clock.now().toISOString() } });
+      setupRevision: row.data.setupRevision+1, updatedAt } });
     const result = await state.tx.collection("github_connector_setups").replaceOne({ organisationId: row.organisationId,
       id: row.id, "data.setupRevision": row.data.setupRevision }, next);
     if (!result.matchedCount) fail("conflict");
@@ -118,8 +136,18 @@ export class MongoGitHubSetup {
     return next.data;
   }
 
+  private async currentStatus(state: IamState, row: GitHubSetup, authority: GitHubAuthorityBinding) {
+    if (row.data.progress === "verified_inactive") {
+      try { await this.eligible(state,row,authority); }
+      catch (error) {
+        if (!(error instanceof PersistenceError) || !["conflict","not_found","invalid_record"].includes(error.code)) throw error;
+        return { ...row.data, progress: "reverification_required" as const };
+      }
+    }
+    return row.data;
+  }
   status(actor: Attribution, id: string) {
-    return this.run(actor, id, async (_state,_actor,row) => row.data, "status");
+    return this.run(actor,id,(state,_actor,row,authority) => this.currentStatus(state,row,authority),"status");
   }
 
   /** All pending provider reads require the exact inactive canonical credential and installed version. */
@@ -127,27 +155,27 @@ export class MongoGitHubSetup {
     const key = { credentialId: row.ref.credentialId }, binding = githubSetupBinding(row);
     const credential = await state.one("connector_credentials", key);
     const op = await state.one("connector_credential_operations", { ...key, operationId: row.command.operationId });
-    const version = await state.one("connector_credential_versions", { ...key, operationId: row.command.operationId });
+    const version = await state.one("connector_credential_versions", { ...key, "ref.versionId": row.ref.versionId });
     if (fingerprint(versionReference(binding,row.command.operationId,this.provider)) !== fingerprint(row.ref) ||
       !credential || credential.activeVersion !== null || credential.revokedAt !== null || credential.revision !== 0 ||
       fingerprint(credential.binding) !== fingerprint(binding) || credential.initialOperation !== row.command.operationId ||
-      op?.state !== "stored" || fingerprint(op.ref) !== fingerprint(row.ref) || fingerprint(op.command) !== fingerprint(row.command) ||
-      !version || fingerprint(version.ref) !== fingerprint(row.ref) || version.expiresAt !== row.command.expiresAt) fail("not_found");
+      credential.cleanup !== "none" || credential.createdBy !== row.data.createdBy ||
+      op?.state !== "stored" || op.failure !== null || op.verifiedAt !== null || op.targets !== null ||
+      op.verifiedProjection || op.authorityRevision !== null || op.dependencyRevision !== null ||
+      op.original.principalId !== row.data.createdBy || op.original.sessionId !== row.creatorSessionId ||
+      op.original.workspaceId !== (binding.workspaceId ?? row.organisationId) || fingerprint(op.ref) !== fingerprint(row.ref) || fingerprint(op.command) !== fingerprint(row.command) ||
+      !version || version.operationId !== op.operationId || version.createdAt !== op.createdAt ||
+      version.createdBy !== row.data.createdBy || fingerprint(version.ref) !== fingerprint(row.ref) || version.expiresAt !== row.command.expiresAt) fail("not_found");
+    return op;
   }
 
-  load(actor: Attribution, expected: Version, intent: "material"|"callback"|"repositories"|"retire") {
+  load(actor: Attribution, expected: Version, intent: "material"|"retire") {
     const key = parse(githubSetupVersion, expected);
     return this.run(actor, key.id, async (state,_actor,row) => {
       this.exact(row,key);
       if (intent === "retire") {
         if (row.data.progress !== "disabled" || row.configurationPin !== this.enrollment.configurationPin) fail("not_found");
-      } else if (intent === "material") {
-        if (row.data.progress !== "awaiting_material") fail("conflict");
-      } else {
-        if (intent === "callback" ? row.data.progress !== "awaiting_callback" :
-          !["selecting","verified_inactive"].includes(row.data.progress)) fail("conflict");
-        await this.stored(state,row);
-      }
+      } else if (row.data.progress !== "awaiting_material") fail("conflict");
       return row;
     }, intent === "retire");
   }
@@ -168,9 +196,8 @@ export class MongoGitHubSetup {
   confirmSubmission(actor: Attribution, observed: GitHubSetup, receiptKey: Uint8Array, material: SecretMaterial) {
     return this.run(actor,observed.id,async (state,_actor,row) => {
       this.exact(row,observed.data);
-      await this.stored(state,row);
-      const op = await state.one("connector_credential_operations",{ credentialId: row.ref.credentialId,operationId: row.command.operationId });
-      if (op?.proof !== resubmissionProof(receiptKey,row.ref,material)) fail("conflict");
+      const op = await this.stored(state,row);
+      if (!sameProof(op.proof,resubmissionProof(receiptKey,row.ref,material))) fail("conflict");
       return row.data;
     });
   }
@@ -201,19 +228,60 @@ export class MongoGitHubSetup {
     });
   }
 
-  callback(actor: Attribution, input: Callback, commit: boolean) {
-    return this.run(actor, input.id, async (state,who,row) => {
-      const c = row.callback;
-      if (!c || c.hash !== fingerprint(input.state) || c.sessionId !== who.sessionId || c.principalId !== who.principalId ||
-        this.clock.now().getTime() >= c.expiresAt || row.connection.authentication !== "github-installation" ||
-        row.connection.installationId !== input.installationId) fail("not_found");
+  private correlation(row: GitHubSetup, who: Attribution, input: Callback) {
+    const c = row.callback;
+    if (!c || c.hash !== fingerprint(input.state) || c.sessionId !== who.sessionId || c.principalId !== who.principalId ||
+      this.clock.now().getTime() >= c.expiresAt || row.connection.authentication !== "github-installation" ||
+      row.connection.installationId !== input.installationId) fail("not_found");
+    if (c.consumedAt === null && (c.revision !== row.data.setupRevision || row.data.progress !== "awaiting_callback")) fail("conflict");
+    return c;
+  }
+
+  callbackStatus(actor: Attribution, input: Callback) {
+    return this.run(actor, input.id, async (state,who,row,authority) => {
+      this.correlation(row,who,input);
+      if (row.data.progress === "verified_inactive") return this.currentStatus(state,row,authority);
       await this.stored(state,row);
-      if (c.consumedAt !== null) return row.data;
-      if (c.revision !== row.data.setupRevision || row.data.progress !== "awaiting_callback") fail("conflict");
-      if (!commit) return row.data;
-      if (this.clock.now().getTime() >= c.expiresAt) fail("not_found");
-      return this.change(state,who,row,"installation-bound",{ progress: "selecting",installationId: input.installationId },
-        { callback: { ...c,consumedAt: this.clock.now().toISOString() } });
+      return row.data;
+    });
+  }
+
+  admit(actor: Attribution, expected: Version, intent: Observation): Promise<VerificationContext> {
+    return this.run(actor,expected.id,async (state,who,row,authority) => {
+      this.exact(row,expected);
+      if (intent.operation === "bind-installation") {
+        if (this.correlation(row,who,intent.claim).consumedAt !== null) fail("conflict");
+      } else if (intent.operation === "verify-repositories") {
+        if (row.data.progress !== "selecting" || !row.data.selected.length) fail("conflict");
+      } else if (!["selecting","verified_inactive"].includes(row.data.progress)) fail("conflict");
+      const { proof } = await this.stored(state,row);
+      return { actor: who, row, intent, authority, proof };
+    });
+  }
+
+  checkMaterial(context: VerificationContext, receiptKey: Uint8Array, material: SecretMaterial) {
+    if (!sameProof(context.proof,resubmissionProof(receiptKey,context.row.ref,material))) fail("conflict");
+  }
+
+  private current<T>(context: VerificationContext, work: (state: IamState, row: GitHubSetup) => Promise<T>) {
+    return this.run(context.actor,context.row.id,async (state,who,row,authority) => {
+      if (fingerprint(row) !== fingerprint(context.row) || fingerprint(authority) !== fingerprint(context.authority)) fail("conflict");
+      if (context.intent.operation === "bind-installation") this.correlation(row,who,context.intent.claim);
+      const op = await this.stored(state,row);
+      if (!sameProof(op.proof,context.proof)) fail("conflict");
+      return work(state,row);
+    });
+  }
+  assertCurrent(context: VerificationContext) {
+    return this.current(context,async () => {});
+  }
+  consumeCallback(context: VerificationContext) {
+    return this.current(context,async (state,row) => {
+      if (context.intent.operation !== "bind-installation") fail("conflict");
+      const correlation = this.correlation(row,context.actor,context.intent.claim);
+      return this.change(state,context.actor,row,"installation-bound",
+        { progress: "selecting",installationId: context.intent.claim.installationId },
+        { callback: { ...correlation,consumedAt: this.clock.now().toISOString() } });
     });
   }
 
@@ -228,38 +296,43 @@ export class MongoGitHubSetup {
     });
   }
 
-  recordDiscovery(actor: Attribution, expected: Version) {
-    return this.run(actor,expected.id,async (state,who,row) => {
-      this.exact(row,expected);
-      await this.stored(state,row);
-      await this.audit(state,who,row,"discovered");
+  recordDiscovery(context: VerificationContext) {
+    return this.current(context,async (state,row) => {
+      if (context.intent.operation !== "discover-repositories") fail("conflict");
+      await this.audit(state,context.actor,row,"discovered");
     });
+  }
+
+  private async eligible(state: IamState, row: GitHubSetup, authority: GitHubAuthorityBinding) {
+    if (row.data.progress !== "verified_inactive") fail("not_found");
+    const op = await this.stored(state,row);
+    const evidence = await state.one("github_verified_coverage",{ id: row.id,accessRevision: row.data.accessRevision });
+    if (!evidence || evidence.credentialVersion !== row.ref.versionId || evidence.configurationId !== row.configurationId ||
+      evidence.configurationPin !== row.configurationPin || evidence.configurationRevision !== row.data.configurationRevision ||
+      evidence.setupRevision+1 !== row.data.setupRevision || evidence.verifiedAt !== row.data.updatedAt ||
+      fingerprint(evidence.connection) !== fingerprint(row.connection) ||
+      fingerprint([...evidence.selected].sort((a,b) => a-b)) !== fingerprint([...row.data.selected].sort((a,b) => a-b)) ||
+      evidence.admissionDigest !== admissionDigest(row,op.proof) || fingerprint(evidence.authority) !== fingerprint(authority)) fail("conflict");
+    return { accessRevision: evidence.accessRevision, verifiedAt: evidence.verifiedAt, targets: evidence.targets };
   }
 
   coverage(actor: Attribution, expected: Version) {
-    return this.run(actor,expected.id,async (state,_actor,row) => {
+    return this.run(actor,expected.id,async (state,_actor,row,authority) => {
       this.exact(row,expected);
-      if (row.data.progress !== "verified_inactive") fail("not_found");
-      await this.stored(state,row);
-      const evidence = await state.one("github_verified_coverage",{ id: row.id,accessRevision: row.data.accessRevision });
-      if (!evidence || evidence.credentialVersion !== row.ref.versionId || evidence.configurationId !== row.configurationId ||
-        evidence.configurationPin !== row.configurationPin || evidence.configurationRevision !== row.data.configurationRevision ||
-        evidence.setupRevision+1 !== row.data.setupRevision || fingerprint(evidence.connection) !== fingerprint(row.connection) ||
-        fingerprint(evidence.selected) !== fingerprint(row.data.selected)) fail("invalid_record");
-      return { accessRevision: evidence.accessRevision, verifiedAt: evidence.verifiedAt, targets: evidence.targets };
+      return this.eligible(state,row,authority);
     });
   }
 
-  recordVerification(actor: Attribution, expected: Version, targets: ConnectorTarget[]) {
-    return this.run(actor,expected.id,async (state,who,row) => {
-      this.exact(row,expected);
-      if (row.data.progress !== "selecting") fail("conflict");
-      await this.stored(state,row);
+  recordVerification(context: VerificationContext, targets: ConnectorTarget[]) {
+    return this.current(context,async (state,row) => {
+      if (context.intent.operation !== "verify-repositories" || row.data.progress !== "selecting") fail("conflict");
+      const verifiedAt = this.clock.now().toISOString();
       await state.insert("github_verified_coverage", { schemaVersion: 1, organisationId: row.organisationId,
         id: row.id, configurationId: row.configurationId, configurationPin: row.configurationPin, connection: row.connection,
         configurationRevision: row.data.configurationRevision, accessRevision: row.data.accessRevision, setupRevision: row.data.setupRevision,
-        credentialVersion: row.ref.versionId, selected: row.data.selected, targets, verifiedAt: this.clock.now().toISOString() });
-      return this.change(state,who,row,"verified",{ progress: "verified_inactive" });
+        authority: context.authority, admissionDigest: admissionDigest(row,context.proof),
+        credentialVersion: row.ref.versionId, selected: row.data.selected, targets, verifiedAt });
+      return this.change(state,context.actor,row,"verified",{ progress: "verified_inactive" },{},verifiedAt);
     });
   }
 

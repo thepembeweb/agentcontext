@@ -38,6 +38,16 @@ jobs:
       - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated
+      - name: Retain failed browser evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-evidence
+          path: |
+            apps/web/test-results/**/error-context.md
+            apps/web/test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 3
 
   mongodb:
     runs-on: ubuntu-24.04
@@ -93,6 +103,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - run: git rev-parse HEAD
       - uses: pnpm/action-setup@v4
         with:

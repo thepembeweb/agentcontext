@@ -9,7 +9,7 @@ import { z } from "zod";
 import { credentialPermission } from "../permission";
 import { composeStorage } from "../provider";
 import { validateConnection, type GitHubMaterial } from "./authentication";
-import { GitHubVerification } from "./verification";
+import { GitHubVerification, type GitHubVerificationAccess } from "./verification";
 import type { GitHubFetch } from "./transport";
 
 const trust = z.object({ organisationId: internalId, configurationId: internalId, connection: githubConnection,
@@ -54,16 +54,24 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
     return valid;
   }
 
-  async function verifyWith<T>(who: Attribution, key: Version, intent: "repositories"|"callback",
-    work: (row: Awaited<ReturnType<typeof repo.load>>, material: GitHubMaterial, assertCurrent: () => Promise<void>) => Promise<T>) {
-    const row = await repo.load(who,key,intent);
-    const assertCurrent = async () => { await repo.load(who,key,intent); };
+  type Context = Awaited<ReturnType<typeof repo.admit>>;
+  async function verifyWith<T>(who: Attribution, key: Version, intent: Context["intent"],
+    work: (context: Context, material: GitHubMaterial, access: GitHubVerificationAccess) => Promise<T>) {
+    const context = await repo.admit(who,key,intent);
+    const { row } = context;
+    const scope = intent.operation === "bind-installation" ? { operation: intent.operation } :
+      intent.operation === "verify-repositories" ? { operation: intent.operation, repositoryIds: row.data.selected } : intent;
+    const requestDigest = fingerprint({ ...scope, connection: row.connection });
     const reader = await storage.reader();
     try {
-      await assertCurrent();
+      await repo.assertCurrent(context);
       const material = checked(row.connection,await reader.readExact(row.ref,row.connection.authentication));
-      await assertCurrent();
-      return await work(row,material,assertCurrent);
+      repo.checkMaterial(context,receipt,material);
+      await repo.assertCurrent(context);
+      return await work(context,material,{ assertCurrent: async request => {
+        if (fingerprint(request) !== requestDigest) throw new SecretFailure("conflict");
+        await repo.assertCurrent(context);
+      } });
     } finally { reader.close(); }
   }
 
@@ -108,28 +116,27 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
     },
     async acceptCallback(actor: Attribution, raw: z.input<typeof githubCallback>) {
       const who = { ...actor }, input = inputOf(githubCallback,raw);
-      const status = await repo.callback(who,input,false);
+      const status = await repo.callbackStatus(who,input);
       if (status.installationId !== null) return status;
-      await verifyWith(who,keyOf(status),"callback",async (row,material) => {
-        await verifier.confirmInstallation(row.connection,material,{ assertCurrent: async () => {
-          const current = await repo.callback(who,input,false);
-          if (current.setupRevision !== status.setupRevision) throw new SecretFailure("conflict");
-        } });
+      return verifyWith(who,keyOf(status),{ operation: "bind-installation", claim: input },async (context,material,access) => {
+        await verifier.confirmInstallation(context.row.connection,material,access);
+        return repo.consumeCallback(context);
       });
-      return repo.callback(who,input,true);
     },
     async discover(actor: Attribution, version: Version, requestedPage: number) {
       const who = { ...actor }, key = inputOf(githubSetupVersion,version), page = inputOf(githubPage,requestedPage);
-      const result = await verifyWith(who,key,"repositories",(row,material,assertCurrent) =>
-        verifier.discoverRepositories(row.connection,material,page,{ assertCurrent }));
-      await repo.recordDiscovery(who,key);
-      return result;
+      return verifyWith(who,key,{ operation: "discover-repositories", page },async (context,material,access) => {
+        const result = await verifier.discoverRepositories(context.row.connection,material,page,access);
+        await repo.recordDiscovery(context);
+        return result;
+      });
     },
     async verify(actor: Attribution, version: Version) {
       const who = { ...actor }, key = inputOf(githubSetupVersion,version);
-      const targets = await verifyWith(who,key,"repositories",(row,material,assertCurrent) =>
-        verifier.verifyRepositories(row.connection,material,row.data.selected,{ assertCurrent }));
-      return repo.recordVerification(who,key,targets);
+      return verifyWith(who,key,{ operation: "verify-repositories" },async (context,material,access) => {
+        const targets = await verifier.verifyRepositories(context.row.connection,material,context.row.data.selected,access);
+        return repo.recordVerification(context,targets);
+      });
     },
     abandon(actor: Attribution, version: Version) { return repo.abandon({ ...actor },inputOf(githubSetupVersion,version)); },
     async retire(actor: Attribution, version: Version) {

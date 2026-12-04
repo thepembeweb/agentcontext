@@ -131,7 +131,7 @@ export class MongoCredentialLifecycle {
   }
   private githubAdmission(actor: Attribution, raw: GitHubSetup, disabled = false): PendingSetupAdmission {
     const setup = parse(githubSetupSchemas.github_connector_setups, raw);
-    return { setup, fence: tx => fenceGitHubSetup(tx, actor, setup, this.permission, this.clock, disabled),
+    return { setup, fence: async tx => (await fenceGitHubSetup(tx, actor, setup, this.permission, this.clock, disabled)).deadline,
       ...(disabled && { disabledRecovery: true }) };
   }
   prepareGitHubSetup(who: Attribution, raw: GitHubSetup, material: SecretMaterial, writer: SecretWriter, inspector: SecretInspector) {

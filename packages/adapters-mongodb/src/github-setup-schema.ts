@@ -5,6 +5,11 @@ import { verifiedTargets } from "./credential-schema";
 
 const base = z.object({ schemaVersion: z.literal(1), organisationId: internalId, id: internalId }).strict();
 const revision = githubSetupStatus.shape.setupRevision;
+const authorityBinding = z.object({
+  organisationRevision: revision,
+  workspace: z.object({ authorityRevision: revision, dependencyRevision: revision }).strict().nullable()
+}).strict();
+export type GitHubAuthorityBinding = z.infer<typeof authorityBinding>;
 const timestamp = z.string().datetime();
 const callback = z.object({ hash: digest, principalId: internalId, sessionId: internalId,
   revision, expiresAt: z.number().int().positive().safe(), consumedAt: timestamp.nullable() }).strict();
@@ -31,7 +36,7 @@ export const githubSetupSchemas = {
       data.accountId === connection.accountId && command.connectorId === row.id && command.expectedRevision === 0 &&
       (command.expiresAt === null) === managed && ref.organisationId === row.ref.organisationId &&
       ref.versionId === row.ref.versionId && ref.credentialId === row.ref.credentialId &&
-      data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
+      data.progress !== "reverification_required" && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
       (data.installationId === null || (managed && data.installationId === connection.installationId)) &&
       (!correlation || (managed && correlation.revision <= data.setupRevision &&
         (correlation.consumedAt !== null) === (data.installationId !== null))) &&
@@ -41,7 +46,11 @@ export const githubSetupSchemas = {
   }),
   github_verified_coverage: base.extend({ configurationId: internalId, configurationPin: digest, connection: githubConnection,
     configurationRevision: revision, accessRevision: revision, setupRevision: revision, credentialVersion: digest,
-    selected: githubRepositoryIds, targets: verifiedTargets, verifiedAt: timestamp
-  }).refine(row => row.selected.length === row.targets.length && row.targets.every((target,index) =>
-    target.providerResourceId === String(row.selected[index]) && target.region === null && target.capability === "read"))
+    authority: authorityBinding, admissionDigest: digest, selected: githubRepositoryIds, targets: verifiedTargets, verifiedAt: timestamp
+  }).refine(row => {
+    const remaining = new Set(row.selected.map(String));
+    return (row.authority.workspace === null) === (row.connection.authentication === "github-installation") &&
+      row.targets.every(target => target.region === null && target.capability === "read" && remaining.delete(target.providerResourceId)) &&
+      remaining.size === 0;
+  })
 };
