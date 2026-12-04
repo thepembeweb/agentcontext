@@ -1,6 +1,5 @@
-import { secretAdministration,secretInspection } from "@agentcontext/adapters-secrets-manager";
 import { PersistenceError } from "@agentcontext/adapters-mongodb";
-import { aws,identities,lifecycle,openChild,value } from "./fixture";
+import { fixtureStorage,identities,lifecycle,openChild,value } from "./fixture";
 
 const [database,workspaceId,command,operation,revision] = process.argv.slice(2);
 if (!database || !workspaceId || !operation || !revision) throw Error("Missing test operation");
@@ -10,11 +9,11 @@ try {
   if (command === "activate") await service.activate(actor,binding,operation);
   else if (command === "revoke") await service.revoke(actor,binding,Number(revision),operation);
   else if (command === "recover") {
-    const inspector = secretInspection(aws);
+    const inspector = (await fixtureStorage(runtime)).inspector();
     try { if (await service.reconcile(actor,binding,operation,inspector) !== "stored") throw Error("Unexpected recovery"); }
     finally { inspector.close(); }
   } else if (command === "interrupt-storage") {
-    const writer = secretAdministration(aws),inspector = secretInspection(aws);
+    const storage = await fixtureStorage(runtime),writer = await storage.writer(),inspector = storage.inspector();
     try {
       await service.submit(actor,binding,{ connectorId: binding.connectorId,expectedRevision: Number(revision),operationId: operation,expiresAt: null },
         value(),{ async store(...args) {

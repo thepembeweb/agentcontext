@@ -6,8 +6,7 @@ import { expect,it } from "vitest";
 import { awsLambdaId } from "@agentcontext/domain";
 import { ActionBoundary } from "@agentcontext/credential-management";
 import { MongoCredentialLifecycle,MongoInfrastructure,type CredentialVerifier } from "@agentcontext/adapters-mongodb";
-import { secretAdministration,secretInspection,secretResolution,secretRetirement } from "@agentcontext/adapters-secrets-manager";
-import { aws,clock,lifecycle,openFixture,target,value } from "./fixture";
+import { fixtureAccess,fixturePorts,testProvider,clock,lifecycle,openFixture,target,value } from "./fixture";
 import { testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { credentialPermission } from "../src/permission";
 
@@ -15,8 +14,8 @@ it("durable candidates expire exclusively and a verifier cannot issue new work a
   const f = await openFixture(), { actor,binding } = f;
   let time = clock.now().getTime(), upstream = 0;
   const current = { now: () => new Date(time) };
-  const service = new MongoCredentialLifecycle(f.runtime,current,{ next: () => randomUUID() },credentialPermission(current),new Uint8Array(32));
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const service = new MongoCredentialLifecycle(f.runtime,current,{ next: () => randomUUID() },credentialPermission(current),new Uint8Array(32),testProvider,fixtureAccess);
+  const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   try {
     const expiresAt = time+3000,command = { connectorId: binding.connectorId,operationId: "first",expectedRevision: 0,expiresAt };
     await service.submit(actor,binding,command,value(),writer,inspector);
@@ -43,7 +42,8 @@ it("durable candidates expire exclusively and a verifier cannot issue new work a
 it("durable unknown MongoDB installation acknowledgement recovers through an independent process without rewriting the version",async () => {
   const f = await openFixture(), { actor,binding } = f;
   const config = { ...testSettings(f.database),appName: "m611a-uncertain-install",retries: 0 };
-  const origin = await MongoInfrastructure.open(config), writer = secretAdministration(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const origin = await MongoInfrastructure.open(config);
+  const { writer,inspector,cleanup } = await fixturePorts(f.runtime);
   const input = value(), command = { operationId: "unknown-commit",connectorId: binding.connectorId,expectedRevision: 0,expiresAt: null };
   const admin = f.db.admin();
   try {
@@ -74,7 +74,7 @@ it("durable unknown MongoDB installation acknowledgement recovers through an ind
 it("durable competing rotations on independent clients commit one replacement and preserve revocation",async () => {
   const f = await openFixture(), { actor,binding,service } = f;
   const fresh = await MongoInfrastructure.open(testSettings(f.database)), other = lifecycle(fresh);
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws),cleanup = secretRetirement(aws);
+  const { writer,reader,inspector,cleanup } = await fixturePorts(f.runtime);
   const verifier: CredentialVerifier = { verify: async challenge => ({ challenge,scope: "installation" as const,targets: [target] }) };
   try {
     for (const [id,rev] of [["original",0],["replacement-a",1],["replacement-b",1]] as const) {
@@ -99,7 +99,7 @@ it.each(["candidate","manager-session"] as const)("suppresses candidate verifier
   const start = clock.now().getTime(),limit = start+125;
   let now = start;
   const f = await openFixture({ now: () => new Date(now) }),{ service,actor,binding } = f;
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws);
+  const { writer,reader,inspector } = await fixturePorts(f.runtime);
   try {
     if (source === "manager-session") await f.db.collection("iam_sessions").updateOne({ id: actor.sessionId },{ $set: { expiresAt: new Date(limit).toISOString() } });
     await service.submit(actor,binding,{ connectorId: binding.connectorId,operationId: "candidate",expectedRevision: 0,
@@ -128,7 +128,7 @@ it("suppresses dispatch at an exact temporary AWS session deadline using control
   const trustedClock = { now: () => new Date(now) };
   const f = await openFixture(trustedClock),{ actor,service } = f;
   const binding = { ...f.binding,workspaceId: actor.workspaceId,ownerId: actor.principalId,provider: "aws" as const,authentication: "temporary-session" as const };
-  const writer = secretAdministration(aws),reader = secretResolution(aws),inspector = secretInspection(aws);
+  const { writer,reader,inspector } = await fixturePorts(f.runtime);
   try {
     const resource = { providerResourceId: awsLambdaId("123456789012","us-east-1","sample"),capability: "lambda:inventory",region: "us-east-1" };
     await f.db.collection("workspace_modes").updateOne({ workspaceId: actor.workspaceId },{ $set: { mode: "independent" } });

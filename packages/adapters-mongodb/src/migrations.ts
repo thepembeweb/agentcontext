@@ -1,3 +1,4 @@
+import { materialView,metadataPipeline } from "./secret-format";
 import { credentialIndexes } from "./credential-schema";
 import type { Db, IndexDescriptionInfo } from "mongodb";
 import { knowledgeIndexes } from "./knowledge-schema";
@@ -51,6 +52,10 @@ const iamIndexes = [
   index("iam_receipts","iam_operation",["organisationId","principalId","sessionId","operationId"])
 ];
 const queueIndexes = [...outboxIndexes,suspensionIndex];
+const materialIndexes = [
+  index("secret_material","exact_secret_identity",["organisationId","credentialId","versionId"]),
+  index("secret_material","key_dependencies",["kekId","organisationId","credentialId","versionId"],false)
+];
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
   checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
@@ -64,7 +69,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 6, id: "006-production-retrieval", indexes: retrievalIndexes,
   checksum: fingerprint({ version: 6, codecVersion: 2, indexes: retrievalIndexes }) },
 { version: 7, id: "007-secret-management-foundation", indexes: credentialIndexes,
-  checksum: fingerprint({ version: 7, codecVersion: 2, indexes: credentialIndexes }) }];
+  checksum: fingerprint({ version: 7, codecVersion: 2, indexes: credentialIndexes }) },
+{ version: 8, id: "008-mongodb-secret-provider", indexes: materialIndexes,
+  checksum: fingerprint({ version: 8,codecVersion: 2,collections: ["secret_vault","secret_vault_fence"],indexes: materialIndexes,view: materialView,pipeline: metadataPipeline }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -84,6 +91,17 @@ async function pendingIndexes(db: Db, required: readonly Index[] = indexes) {
     });
   }));
   return groups.flat();
+}
+async function verifyMetadataView(db: Db,create = false) {
+  const describe = () => db.listCollections({ name: materialView }).next();
+  let view = await describe();
+  if (!view && create) {
+    try { await db.createCollection(materialView,{ viewOn: "secret_material",pipeline: metadataPipeline }); }
+    catch (error) { if (!(error instanceof Error && "code" in error && error.code === 48)) throw error; }
+    view = await describe();
+  }
+  if (view?.type !== "view" || !("options" in view) || view.options?.viewOn !== "secret_material" ||
+    fingerprint(view.options.pipeline) !== fingerprint(metadataPipeline) || view.options.collation) fail("incompatible_index");
 }
 export const verifyIndexes = (db: Db) => safe(async () => {
   if ((await pendingIndexes(db)).length) fail("incompatible_index");
@@ -125,6 +143,10 @@ export async function verifyFoundation(db: Db) {
   const status = await migrationStatus(db);
   if (!status || status.applied.length !== migrations.length || status.outcome !== "applied") fail("migration_failed");
   await verifyIndexes(db);
+  await verifyMetadataView(db);
+  for (const name of ["secret_vault","secret_vault_fence"]) {
+    if ((await db.listCollections({ name }).next())?.type !== "collection") fail("incompatible_index");
+  }
 }
 
 export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock) {
@@ -146,6 +168,13 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
         if (migration.indexes.includes(suspensionIndex) && (await pendingIndexes(db,[suspensionIndex])).length) {
           await db.collection(suspensionIndex.collection).createIndex(Object.fromEntries(suspensionIndex.keys.map(k => [k,1])),
             { name: suspensionIndex.name,unique: suspensionIndex.unique });
+        }
+        if (migration.version === 8) {
+          await verifyMetadataView(db,true);
+          for (const name of ["secret_vault","secret_vault_fence"]) {
+            try { await db.createCollection(name); }
+            catch (error) { if (!(error instanceof Error && "code" in error && error.code === 48)) throw error; }
+          }
         }
         const missing = await pendingIndexes(db,migration.indexes);
         await runtime.transaction("schema-migration",async tx => {

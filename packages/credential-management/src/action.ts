@@ -68,7 +68,7 @@ export class ActionBoundary {
     const ref = reference.parse(before.reference);
     const material = await this.reader.readExact(ref,before.credential.authentication);
     const after = allowed(await this.authority.current(identity,"issue"));
-    if (after.reference.versionId !== ref.versionId || after.reference.credentialId !== ref.credentialId ||
+    if (after.reference.store !== ref.store || after.reference.versionId !== ref.versionId || after.reference.credentialId !== ref.credentialId ||
       after.credential.connectorId !== before.credential.connectorId || after.credential.authentication !== material.authentication ||
       after.use.providerResourceId !== before.use.providerResourceId || after.use.capability !== before.use.capability ||
       after.use.region !== before.use.region || after.use.purpose !== before.use.purpose ||
