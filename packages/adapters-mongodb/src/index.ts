@@ -9,6 +9,11 @@ export { MongoSuspensionRecovery, type SuspensionClaim } from "./suspension-reco
 export { MongoInfrastructure, settings } from "./connection";
 export { PersistenceError } from "./errors";
 export { MongoExecutionOutbox } from "./outbox";
+export { MongoArtifacts } from "./task-artifacts";
+export { MongoArtifactUploads } from "./task-uploads";
+export { retireTaskSchedules } from "./task-retention";
+export { MongoTaskNotifications } from "./task-notifications";
+export { MongoTriggers, reconcileTaskSchedules, type TaskOwner } from "./task-triggers";
 export { applyMigrations, migrationStatus, verifyFoundation, verifyIndexes, validateRecords } from "./migrations";
 export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";

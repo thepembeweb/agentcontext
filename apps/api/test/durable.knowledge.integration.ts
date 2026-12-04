@@ -63,7 +63,8 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     expect(applied[6]).toMatchObject({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" });
     expect(applied[7]).toMatchObject({ version: 8,id: "008-mongodb-secret-provider",checksum: "9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d" });
     expect(applied[8]).toMatchObject({ version: 9,id: "009-aws-connector-setup",checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" });
-    expect(applied.at(-1)).toMatchObject({ version: 10,id: "010-github-onboarding",checksum: "1d8da494193fd910d1a2710b9610b6433c014b7b39d5a38a2f7b8a2b739a5a35" });
+    expect(applied[9]).toMatchObject({ version: 10,id: "010-durable-tasks-and-artifacts",checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" });
+    expect(applied.at(-1)).toMatchObject({ version: 11,id: "011-github-onboarding",checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" });
     const child = fork(new URL("./knowledge-process.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
     const exit = once(child,"exit");
     try {

@@ -258,18 +258,18 @@ it.each(["before-write","after-write","late-write"])("recovers exact personal ma
   } finally { release.resolve(); vi.restoreAllMocks(); await f.close(); }
 },30_000);
 
-it("upgrades an accepted registry through 010 and detects a malformed GitHub record",async () => {
+it("upgrades an accepted registry through 011 and detects a malformed GitHub record",async () => {
   const f = await openFixture();
   try {
     const registry = f.db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
     const initial = (await migrationStatus(f.db))!;
-    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 10 } } });
+    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 11 } } });
     await f.db.collection("github_connector_setups").drop();
     await f.db.collection("github_verified_coverage").drop();
     await applyMigrations(f.runtime,clock);
     const after = (await migrationStatus(f.db))!;
-    expect(after.applied.slice(0,9)).toEqual(initial.applied.slice(0,9));
-    expect(after.applied.at(-1)).toMatchObject({ version: 10,checksum: "1d8da494193fd910d1a2710b9610b6433c014b7b39d5a38a2f7b8a2b739a5a35" });
+    expect(after.applied.slice(0,10)).toEqual(initial.applied.slice(0,10));
+    expect(after.applied.at(-1)).toMatchObject({ version: 11,checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" });
     await applyMigrations(f.runtime,clock);
     expect(await migrationStatus(f.db)).toEqual(after);
     await verifyIndexes(f.db);

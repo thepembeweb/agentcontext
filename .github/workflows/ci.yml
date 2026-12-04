@@ -33,6 +33,7 @@ jobs:
       - run: pnpm test:contract
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
+      - run: pnpm test:integration:tasks:live plan
       - run: pnpm build
       - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock

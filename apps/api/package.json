@@ -9,6 +9,7 @@
     "iam": "tsx src/iam-operator.ts",
     "queue": "tsx src/queue-process.ts",
     "queue:api": "tsx src/queue-api.ts",
+    "task-runtime": "tsx src/task-operator.ts",
     "test:queue:integration": "vitest run --config vitest.queue.config.ts",
     "test:iam:mongodb": "vitest run --config vitest.iam.config.ts",
     "test:execution:mongodb": "vitest run --config vitest.execution.config.ts",
@@ -20,6 +21,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agentcontext/adapters-aws-runtime": "workspace:*",
     "@agentcontext/adapters-mock": "workspace:*",
     "@agentcontext/adapters-openai": "workspace:*",
     "@agentcontext/adapters-mongodb": "workspace:*",

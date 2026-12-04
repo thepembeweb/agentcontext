@@ -38,6 +38,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@agentcontext/adapters-aws-runtime':
+        specifier: workspace:*
+        version: link:../../packages/adapters-aws-runtime
       '@agentcontext/adapters-mock':
         specifier: workspace:*
         version: link:../../packages/adapters-mock
@@ -191,6 +194,40 @@ importers:
       vite:
         specifier: 7.1.7
         version: 7.1.7(@types/node@22.18.11)(tsx@4.20.6)
+
+  packages/adapters-aws-runtime:
+    dependencies:
+      '@agentcontext/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agentcontext/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@agentcontext/ports':
+        specifier: workspace:*
+        version: link:../ports
+      '@aws-sdk/client-s3':
+        specifier: 3.1184.0
+        version: 3.1184.0
+      '@aws-sdk/client-scheduler':
+        specifier: 3.1184.0
+        version: 3.1184.0
+      '@aws-sdk/client-sqs':
+        specifier: 3.1184.0
+        version: 3.1184.0
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: 22.18.11
+        version: 22.18.11
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
 
   packages/adapters-mock:
     dependencies:
@@ -547,6 +584,18 @@ packages:
       openapi3-ts: ^2.0.0 || ^3.0.0
       zod: ^3.20.0
 
+  '@aws-sdk/checksums@3.1002.7':
+    resolution: {integrity: sha512-J2L1/AdkQOyAEt440r+U4vdh3UcyDk+ybwGd0hWLTNCbS+t2TykGcp3/tNK2H8zHjIzsrsF2B/5YiGCt5tl5yA==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-s3@3.1184.0':
+    resolution: {integrity: sha512-pRLgde7S+erh1XIol1JrUVzSvIWufALwnEU/eWdOQ/l1Rx+rlYVkHQMsEpFHbSld3r2I7PDuiCF7bXkvVUY9mg==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-scheduler@3.1184.0':
+    resolution: {integrity: sha512-SDySijHqhy3c6Od1dnjtKksnNoCbnjnRmRCTOxNm2JRfzZWt64ZFx6+//fBfhEwvCEKd0imGprOyJg6DQfEOCA==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/client-secrets-manager@3.1184.0':
     resolution: {integrity: sha512-p1RDPrPmtzvxedOGTrme4dtpDUUKu4dCzxFJQMr/1Zx50jJqtnnobireBheh1VBg1XZ1y7ZX1kXFva7ASVA8KA==}
     engines: {node: '>=20.0.0'}
@@ -589,6 +638,10 @@ packages:
 
   '@aws-sdk/credential-provider-web-identity@3.972.92':
     resolution: {integrity: sha512-AKaUwpy1wPN3B/byFWuvL6v+Qk8Gm840InZJw/bA1A+ciCL3zkzBUyEgxdeghJPEe79VKLs6BvbME74MQa3YKg==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/middleware-sdk-s3@3.972.92':
+    resolution: {integrity: sha512-HNN7mJUSPXxXpbyPwp3wx0dtIJSbUF3iHuoHVNHObMCN2/txIpg9JsJ/V2vroPGXSSqNImEaZkDfGJFqffSX6g==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/middleware-sdk-sqs@3.972.51':
@@ -2802,6 +2855,39 @@ snapshots:
       ts-deepmerge: 6.2.1
       zod: 3.25.76
 
+  '@aws-sdk/checksums@3.1002.7':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-s3@3.1184.0':
+    dependencies:
+      '@aws-sdk/checksums': 3.1002.7
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/middleware-sdk-s3': 3.972.92
+      '@aws-sdk/signature-v4-multi-region': 3.996.52
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-scheduler@3.1184.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
   '@aws-sdk/client-secrets-manager@3.1184.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
@@ -2915,6 +3001,15 @@ snapshots:
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/nested-clients': 3.998.5
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/middleware-sdk-s3@3.972.92':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/signature-v4-multi-region': 3.996.52
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.41.1
       '@smithy/types': 4.20.0

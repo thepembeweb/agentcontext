@@ -1,28 +1,5 @@
-import type { AgentTaskConfiguration, AuditEvent, TaskRunReservation, TriggerDefinition, TriggerOccurrence, TriggerSchedulePhase, TriggerVersion } from "@agentcontext/domain";
-import type { NotificationIntent, TaskConditionState, TaskEvaluation } from "@agentcontext/domain";
-export interface TaskState {
-  id: string;
-  creationKey: string;
-  activatedOnCreate: boolean;
-  draft: boolean;
-  unfulfilled: boolean;
-  versions: { configuration: AgentTaskConfiguration; createdAt: string }[];
-  runs: TaskRunReservation[];
-  settled: string[];
-  cancelling: string[];
-  monitoring?: {
-    states: Record<string, TaskConditionState>;
-    evaluations: Record<string, TaskEvaluation>;
-    intents: NotificationIntent[];
-  };
-}
-export interface TriggerState {
-  definition: TriggerDefinition;
-  versions: TriggerVersion[];
-  occurrences: TriggerOccurrence[];
-  scheduleHistory?: { phases: TriggerSchedulePhase[]; knownFrom: string };
-  task?: TaskState;
-}
+import type { AuditEvent, TriggerDefinition, TriggerState } from "@agentcontext/domain";
+export type { TaskState, TriggerState } from "@agentcontext/domain";
 export interface TriggerRepository {
   all(): TriggerDefinition[];
   get(id: string): TriggerState | null;
