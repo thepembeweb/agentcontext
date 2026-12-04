@@ -31,6 +31,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm test:contract
+      - run: pnpm test:aws:verify
+      - run: pnpm test:aws:verify:live plan
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
       - run: pnpm build
@@ -108,6 +110,7 @@ jobs:
       - run: pnpm test:secrets:integration
       - run: pnpm test:secrets:provider
       - run: pnpm test:aws:setup:providers
+      - run: pnpm test:aws:verify:providers
       - run: pnpm test:secrets:isolation
       - if: always()
         run: docker compose -p agentcontext-m611a -f compose.secrets.yml down

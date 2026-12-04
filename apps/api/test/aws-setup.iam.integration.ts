@@ -73,6 +73,10 @@ it("enforces live setup transport validation, administrator authority and no-sto
     const other = credentials(changed);
     expect((await app.inject({ method: "GET",url: base,headers: other })).statusCode).toBe(404);
     expect((await app.inject({ method: "POST",url: `${url}/parameters`,headers: other,payload: body })).statusCode).toBe(404);
+    const verification = { operation: "verify",operationId: "authorised-test",expectedRevision: setup.setupRevision };
+    expect((await app.inject({ method: "POST",url: `${url}/operations`,headers: other,payload: verification })).statusCode).toBe(404);
+    for (const key of ["roleArn","externalId","enabledRegions"]) expect((await app.inject({ method: "POST",url: `${url}/operations`,
+      headers,payload: { ...verification,[key]: "untrusted" } })).statusCode).toBe(400);
     expect(await f.db.collection("connector_activations").countDocuments()).toBe(0);
     expect(await f.db.collection("connector_shares").countDocuments()).toBe(0);
     console.log(JSON.stringify({ offlineTemplateDigest: digest,templateVersion: setup.templateVersion }));
