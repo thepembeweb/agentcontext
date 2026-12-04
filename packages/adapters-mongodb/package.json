@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run test/offline.test.ts test/execution-memory.test.ts test/secret-envelope.test.ts",
+    "test": "vitest run test/offline.test.ts test/execution-memory.test.ts test/secret-envelope.test.ts test/task-memory.test.ts",
     "test:execution:mongodb": "vitest run --config vitest.mongodb.config.ts test/execution.integration.ts test/execution-tools.integration.ts",
     "test:isolation": "tsx test/secret-isolation.ts",
     "test:mongodb": "vitest run --config vitest.mongodb.config.ts",

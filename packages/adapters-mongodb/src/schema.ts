@@ -1,7 +1,8 @@
 import { materialRecord } from "./secret-format";
 import { vaultConfiguration,vaultFenceRecord } from "./vault-format";
 import { credentialSchemas } from "./credential-schema";
-import { createHash } from "node:crypto";
+import { fingerprint } from "./fingerprint";
+export { fingerprint } from "./fingerprint";
 import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, OrganisationDto, ResourceGrantDto,
   ResourceLibraryDto, SessionDto, UserDto, WorkspaceDto, WorkspaceMembershipDto } from "@agentcontext/contracts";
 import { AgentProfileDto, AgentProfileVersionDto } from "@agentcontext/contracts/agent-composition";
@@ -12,6 +13,7 @@ import { executionSchemas } from "./execution-schema";
 import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 import { retrievalSchemas } from "./retrieval-schema";
 import { outboxSchema } from "./outbox-schema";
+import { taskSchemas } from "./task-schema";
 import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 
 export const id = z.string().min(1).max(200);
@@ -51,6 +53,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 
 export const schemas = {
   ...awsSetupSchemas,
+  ...taskSchemas,
   secret_material: materialRecord,
   secret_vault: vaultConfiguration,
   secret_vault_fence: vaultFenceRecord,
@@ -109,13 +112,4 @@ export function decode<K extends CollectionName>(name: K, doc: unknown): Row<K> 
   const value = parse(schemas[name],record);
   if (fingerprint(value) !== fingerprint(record) || !validKnowledgeRecord(name,record)) fail("invalid_record");
   return value;
-}
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value !== null && typeof value === "object") return Object.fromEntries(
-    Object.entries(value).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([k,v]) => [k,canonical(v)]));
-  return value;
-}
-export function fingerprint(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }

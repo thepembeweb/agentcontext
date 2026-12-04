@@ -52,6 +52,12 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
           return run(o => c.find(filter,{ ...o,signal: controller.signal,...(indexName && { hint: indexName }) }).sort(sort).limit(limit).toArray());
         },
         count: (filter: Filter<T>, limit: number,indexName?: string) => run(o => c.countDocuments(filter,{ ...o,limit,...(indexName && { hint: indexName }) })),
+        sum: (filter: Filter<T>, field: string) => run(async o => {
+          const totals = await c.aggregate<{ total: number }>([
+            { $match: filter }, { $group: { _id: null, total: { $sum: "$" + field } } }
+          ], { ...o,signal: controller.signal }).toArray();
+          return totals[0]?.total ?? 0;
+        }),
         insertOne: (value: OptionalUnlessRequiredId<T>) => run(o => c.insertOne(value,o)),
         replaceOne: (filter: Filter<T>, value: WithoutId<T>) => run(o => c.replaceOne(filter,value,o)),
         updateOne: (filter: Filter<T>, update: UpdateFilter<T>) => run(o => c.updateOne(filter,update,o)),

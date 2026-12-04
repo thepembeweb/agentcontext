@@ -172,8 +172,14 @@ for (const switchTo of ["workspace", "identity", "reset"] as const) {
           })
         ).status()
       ).toBe(204);
-      await inspect(page);
-      await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+      const signedOut = page.getByRole("heading", { name: "Welcome back" });
+      // A background read may already have detected the new generation and removed the citation.
+      await expect(async () => {
+        if (!await signedOut.isVisible()) {
+          await page.getByRole("button", { name: "Inspect citation" }).first().click({ timeout: 1000 });
+        }
+        await expect(signedOut).toBeVisible({ timeout: 1000 });
+      }).toPass({ timeout: 10000 });
     }
     expect(await page.evaluate(() => window.protectedReads.state("old").aborted)).toBe(true);
     await release(page, "old", "success");
