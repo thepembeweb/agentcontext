@@ -172,7 +172,7 @@ describe("terminal schedule ownership", () => {
       const provider = new EventBridgeSchedules(config,client);
       try {
         await provider.reconcile(task);
-        const { schedule, firstDue, ...identity } = task;
+        const { schedule: _schedule, firstDue: _firstDue, ...identity } = task;
         await expect(provider.reconcile({ ...identity, state: "absent" })).rejects.toThrow("Schedule reconciliation failed");
         expect(deletes).toBe(0);
       } finally { provider.close(); }
@@ -247,7 +247,8 @@ describe("end-to-end artifact read deadline", () => {
   it.each(["oversized","short","length header","digest","stream error","content type","encryption","version","UTF-8","JSON"] as const)(
     "disposes the stream and sanitizes %s failures", async mode => {
       const body = new PassThrough(), metadata = { ...headers };
-      let data: Buffer = bytes, ref = { ...identity };
+      let data: Buffer = bytes;
+      const ref = { ...identity };
       if (mode === "oversized") data = Buffer.concat([bytes,bytes]);
       if (mode === "short") data = bytes.subarray(1);
       if (mode === "length header") metadata.ContentLength++;
