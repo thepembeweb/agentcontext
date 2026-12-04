@@ -32,11 +32,12 @@ const repository = z.object({
   id: githubId,
   owner: account,
   name: z.string().regex(/^[a-z\d_.-]{1,100}$/iu).refine(name => name !== "." && name !== ".."),
+  private: z.boolean().optional(),
   visibility: z.enum(["public", "private", "internal"]),
   default_branch: z.string().min(1).max(1024).refine(ref =>
     [...ref].every(character => character >= " " && character.charCodeAt(0) !== 127)),
   archived: z.boolean()
-}).transform(repo => ({
+}).refine(repo => repo.visibility !== "private" || repo.private !== false).transform(repo => ({
   id: repo.id,
   owner: repo.owner.login,
   ownerId: repo.owner.id,
@@ -180,6 +181,7 @@ export class GitHubVerification {
     const requireSame = async () => {
       const { data } = await this.transport.request(repository, { ...request, path }, authority);
       if (data.id !== repo.id || data.ownerId !== repo.ownerId) throw new GitHubFailure("repository-inaccessible");
+      if (data.visibility !== "private") throw new GitHubFailure("insufficient-permissions");
     };
     await requireSame();
     await this.transport.request(branches, { ...request, path: path + "/branches", query: { per_page: "1" } }, authority);
@@ -207,6 +209,8 @@ export class GitHubVerification {
     }
     if (needed.size || (session.kind === "installation" && page !== null)) throw new GitHubFailure("repository-inaccessible");
     if (session.kind === "pat") {
+      // Public branch reads can succeed with a pending or unselected PAT.
+      if (approved.some(repo => repo.visibility !== "private")) throw new GitHubFailure("insufficient-permissions");
       for (const repo of approved) await this.verifyPatRepository(repo, session, authority);
     }
     await requireCurrent(authority);

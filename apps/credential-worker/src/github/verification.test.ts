@@ -166,6 +166,68 @@ describe("GitHub fine-grained PAT verification", () => {
     expect(route(send, 4)).toBe("/repos/checkout/new-name/branches");
   });
 
+  it.each(["pending approval", "outside the token selection", "public read without explicit Contents"])(
+    "keeps public metadata discoverable and withholds coverage (%s)", async () => {
+      // All three provider-side states have the same observable public responses.
+      const listing = { ...repo(60), visibility: "public", private: false };
+      const identity = () => Response.json({ id: 50, login: "member" });
+      const discovery = fixture(identity(), page([listing]));
+      const metadata = await discovery.adapter.discoverRepositories(personal, pat(), 1, authority());
+      expect(metadata.repositories[0]).toMatchObject({ id: 60, visibility: "public" });
+
+      const { adapter, send } = fixture(identity(), page([listing]), Response.json(listing), page([]), Response.json(listing));
+      await expect(adapter.verifyRepositories(personal, pat(), [60], authority())).rejects.toMatchObject({ code: "insufficient-permissions" });
+      expect(send).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it("requires Contents access even after authenticated private metadata access", async () => {
+    const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([repo(60)]),
+      Response.json(repo(60)), new Response(null, { status: 403 }));
+    await expect(adapter.verifyRepositories(personal, pat(), [60], authority())).rejects.toMatchObject({ code: "insufficient-permissions" });
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ["public before probe", { ...repo(60), visibility: "public" }, repo(60), "insufficient-permissions", 3],
+    ["public after probe", repo(60), { ...repo(60), visibility: "public" }, "insufficient-permissions", 5],
+    ["transfer after probe", repo(60), repo(60, 99), "repository-inaccessible", 5],
+    ["missing visibility", repo(60), { ...repo(60), visibility: undefined }, "malformed-response", 5],
+    ["inconsistent private flag", repo(60), { ...repo(60), private: false }, "malformed-response", 5]
+  ] as const)("denies ambiguous or changing private repository evidence (%s)", async (_, before, after, code, count) => {
+    const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([repo(60)]),
+      Response.json(before), page([]), Response.json(after));
+    await expect(adapter.verifyRepositories(personal, pat(), [60], authority())).rejects.toMatchObject({ code });
+    expect(send).toHaveBeenCalledTimes(count);
+  });
+
+  it("withholds the whole selection if it includes an internal repository", async () => {
+    const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }),
+      page([repo(60), { ...repo(61), visibility: "internal" }]));
+    await expect(adapter.verifyRepositories(personal, pat(), [60, 61], authority())).rejects.toMatchObject({ code: "insufficient-permissions" });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("withholds verified targets after revocation at final disclosure", async () => {
+    const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([repo(60)]),
+      Response.json(repo(60)), page([]), Response.json(repo(60)));
+    const access = { assertCurrent: async () => { if (send.mock.calls.length === 5) throw new Error("revoked"); } };
+    await expect(adapter.verifyRepositories(personal, pat(), [60], access)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(send).toHaveBeenCalledTimes(5);
+  });
+
+  it("enforces the overall deadline across successful requests", async () => {
+    const budget = new AbortController();
+    const original = AbortSignal.timeout;
+    const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 30_000 ? budget.signal : original(ms));
+    const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([repo(60)]));
+    const access = { assertCurrent: async () => { if (send.mock.calls.length === 2) budget.abort(); } };
+    try {
+      await expect(adapter.verifyRepositories(personal, pat(), [60], access)).rejects.toMatchObject({ code: "timeout" });
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally { timer.mockRestore(); }
+  });
+
   it("denies a repository whose name now resolves to a different ID", async () => {
     const { adapter, send } = fixture(Response.json({ id: 50, login: "member" }), page([repo(60)]), Response.json(repo(90)));
     await expect(adapter.verifyRepositories(personal, pat(), [60], authority())).rejects.toMatchObject({ code: "repository-inaccessible" });
