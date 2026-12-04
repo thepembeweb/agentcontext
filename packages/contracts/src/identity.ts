@@ -121,7 +121,7 @@ const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metada
   previousPublicationPolicy: PublicationPolicyDto, publicationPolicy: PublicationPolicyDto, reviewPolicy: PublicationPolicyDto,
   reviewerId: auditId, authorId: auditId, revisionId: auditId, selfApproval: z.boolean(), connectorShareStatus: z.enum(["active","revoked"]),
   connectorShareRevision: auditRevision, connectorShareResourceCount: auditCount, connectorAccessRevision: auditRevision,
-  setupRevision: auditRevision, configurationRevision: auditRevision,
+  setupRevision: auditRevision, configurationRevision: auditRevision, discoveredResourceCount: auditCount,
   previousRegions: z.string().max(100), previousStackRegion: z.string().max(20), previousLogFunctions: z.string().max(519),
   previousOrganisationRole: z.enum(OrganisationRoles), organisationRole: z.enum(OrganisationRoles), previousStatus: z.enum(UserStatuses), status: z.enum(UserStatuses),
   skillId: auditId, skillVersion: auditRevision, selectionRevision: auditRevision,

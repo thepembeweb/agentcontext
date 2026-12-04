@@ -122,6 +122,38 @@ export class MongoCredentialLifecycle {
     return this.submitMaterial(actor, awsSetupBinding(admitted), admitted.command, { authentication: "managed-role", externalId },
       writer, inspector, { setup: admitted, fence });
   }
+  async pendingAwsOperation(state: IamState, setup: AwsSetup) {
+    const binding = awsSetupBinding(setup), ref = versionReference(binding,setup.command.operationId,this.storageProvider);
+    const key = { credentialId: ref.credentialId };
+    const credential = await state.one("connector_credentials",key);
+    const op = await this.operation(state,binding,setup.command.operationId);
+    const version = await state.one("connector_credential_versions",{ ...key,operationId: op.operationId });
+    if (setup.data.status !== "pending_setup" || fingerprint(ref) !== fingerprint(setup.ref) ||
+        credential?.revokedAt !== null || credential.activeVersion !== null || credential.revision !== 0 ||
+        credential.initialOperation !== setup.command.operationId || fingerprint(credential.binding) !== fingerprint(binding) ||
+        op.state !== "stored" || fingerprint(op.command) !== fingerprint(setup.command) ||
+        !version || fingerprint(version.ref) !== fingerprint(ref) || version.expiresAt !== null) fail("not_found");
+    return op;
+  }
+
+  async verifyPendingAwsMaterial<T>(setup: AwsSetup, reader: SecretReader, current: () => Promise<Operation>,
+    observe: (externalId: string) => Promise<T>, signal: AbortSignal) {
+    const op = await current();
+    const material = await reader.readExact(op.ref,"managed-role",signal);
+    await current();
+    if (material.authentication !== "managed-role" || !this.receiptKey ||
+        resubmissionProof(this.receiptKey,setup.ref,material) !== op.proof) fail("not_found");
+    return observe(material.externalId);
+  }
+
+  async recordAwsEligibility(state: IamState, setup: AwsSetup, attemptId: string, targets: NonNullable<Operation["setupVerification"]>["targets"]) {
+    const op = await this.pendingAwsOperation(state,setup);
+    const vault = await this.materialAuthority();
+    await vault?.fence(state.tx,{ ref: op.ref,authentication: "managed-role" });
+    await this.update(state.tx,op,{ setupVerification: { attemptId,targets,configurationRevision: setup.data.configurationRevision,
+      accessRevision: setup.data.accessRevision } });
+  }
+
   private storageTransaction<T>(actor: Attribution,binding: CredentialBinding,intent: "manage" | "recover",
     work: (ctx: StorageContext) => Promise<T>,pending?: PendingSetupAdmission) {
     if (!pending) return this.transaction(actor,binding,intent,work);

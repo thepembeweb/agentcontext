@@ -1,6 +1,7 @@
 import type { Connector, ConnectorWorkspaceShare } from "./knowledge-resources";
 
 export const awsRegions = ["eu-west-1", "us-east-1", "us-west-2"] as const;
+export const awsSetupRegions = ["af-south-1", ...awsRegions] as const;
 export const awsReadCapabilities = ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics", "cloudwatch:logs"] as const;
 export const awsAccessProfile = "lambda-cloudwatch-readonly-v1" as const;
 export const awsStates = ["pending_setup", "verifying", "connected", "insufficient_permissions", "disconnected", "disabled"] as const;
@@ -82,7 +83,7 @@ export interface AwsDiscovery {
 export function awsRoleArn(accountId: string, connectorId: string) {
   return `arn:aws:iam::${accountId}:role/agentcontext/${connectorId}`;
 }
-export function awsLambdaId(accountId: string, region: AwsRegion, name: string) {
+export function awsLambdaId(accountId: string, region: typeof awsSetupRegions[number], name: string) {
   return `arn:aws:lambda:${region}:${accountId}:function:${name}`;
 }
 export function awsScopeIncluded(row: AwsResourceScope, inventory: readonly AwsResourceScope[]) {

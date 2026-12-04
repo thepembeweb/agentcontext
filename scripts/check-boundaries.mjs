@@ -7,7 +7,7 @@ import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
 const allowedDependencies = {
-  "@agentcontext/credential-worker": ["@agentcontext/adapters-mongodb", "@agentcontext/adapters-secrets-manager", "@agentcontext/application", "@agentcontext/credential-management", "@agentcontext/domain", "@agentcontext/ports"],
+  "@agentcontext/credential-worker": ["@agentcontext/contracts", "@agentcontext/adapters-mongodb", "@agentcontext/adapters-secrets-manager", "@agentcontext/application", "@agentcontext/credential-management", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/credential-management": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/adapters-secrets-manager": ["@agentcontext/credential-management"],
   "@agentcontext/adapters-sqs": ["@agentcontext/contracts", "@agentcontext/ports"],
@@ -184,6 +184,10 @@ for (const { directory, manifest } of workspacePackages.values()) {
 
       if (specifier === "@aws-sdk/client-secrets-manager" && manifest.name !== "@agentcontext/adapters-secrets-manager") {
         errors.push(`${path.relative(root, file)} imports the connector secret SDK outside its isolated adapter.`);
+      }
+      if (["@aws-sdk/client-sts", "@aws-sdk/client-lambda", "@aws-sdk/client-cloudwatch", "@aws-sdk/client-cloudwatch-logs"].includes(specifier) &&
+          manifest.name !== "@agentcontext/credential-worker") {
+        errors.push(`${path.relative(root,file)} imports an onboarding SDK outside the protected worker.`);
       }
       const moduleName = specifier.replace(/^node:/, "");
       if (!testFile &&

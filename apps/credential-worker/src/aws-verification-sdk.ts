@@ -1,0 +1,82 @@
+import { open } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { AssumeRoleCommand, GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
+import { GetFunctionConfigurationCommand, LambdaClient, ListFunctionsCommand } from "@aws-sdk/client-lambda";
+import { CloudWatchClient, GetMetricStatisticsCommand } from "@aws-sdk/client-cloudwatch";
+import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
+import { z } from "zod";
+import { materialSchema } from "@agentcontext/credential-management";
+import { VerificationFailure, type SessionKeys, type VerificationTransport } from "./aws-verification";
+
+const bootstrap = materialSchema.options[2].pick({ accessKeyId: true,secretAccessKey: true,sessionToken: true })
+  .extend({ expiration: z.string().datetime() });
+export function verificationSdk(file: string): VerificationTransport {
+  if (!isAbsolute(file)) throw new VerificationFailure("workload_identity");
+  function config(credentials: SessionKeys, region: string, service: string) {
+    return { credentials, region, defaultsMode: "standard" as const, maxAttempts: 1, endpoint: `https://${service}.${region}.amazonaws.com` };
+  }
+  async function use<T extends { destroy(): void },R>(client: T, send: (client: T) => Promise<R>) {
+    try { return await send(client); } finally { client.destroy(); }
+  }
+  return {
+    async workload() {
+      const handle = await open(file,"r");
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > 24576) throw new VerificationFailure("workload_identity");
+        const bytes = Buffer.alloc(24577);
+        try {
+          const { bytesRead } = await handle.read(bytes,0,bytes.length,0);
+          if (bytesRead !== stat.size) throw new VerificationFailure("workload_identity");
+          const input = bootstrap.parse(JSON.parse(bytes.toString("utf8",0,bytesRead)));
+          return { ...input,expiration: new Date(input.expiration) };
+        } finally { bytes.fill(0); }
+      } finally { await handle.close(); }
+    },
+    caller(keys,region,signal) {
+      return use(new STSClient(config(keys,region,"sts")),async client => {
+        const result = await client.send(new GetCallerIdentityCommand({}),{ abortSignal: signal });
+        return { account: result.Account,arn: result.Arn,userId: result.UserId };
+      });
+    },
+    assume(keys,input,region,signal) {
+      return use(new STSClient(config(keys,region,"sts")),async client => {
+        const result = await client.send(new AssumeRoleCommand({ RoleArn: input.role, RoleSessionName: input.session,
+          DurationSeconds: 900, Policy: input.policy, ...(input.externalId && { ExternalId: input.externalId }) }),{ abortSignal: signal });
+        const c = result.Credentials, user = result.AssumedRoleUser;
+        if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken || !c.Expiration || !user?.Arn || !user.AssumedRoleId)
+          throw new VerificationFailure("invalid_response");
+        return { arn: user.Arn,userId: user.AssumedRoleId, keys: { accessKeyId: c.AccessKeyId,secretAccessKey: c.SecretAccessKey,
+          sessionToken: c.SessionToken, expiration: c.Expiration } };
+      });
+    },
+    list(keys,region,marker,signal) {
+      return use(new LambdaClient(config(keys,region,"lambda")),async client => {
+        const result = await client.send(new ListFunctionsCommand({ MaxItems: 4, Marker: marker }),{ abortSignal: signal });
+        if (!Array.isArray(result.Functions)) throw new VerificationFailure("invalid_response");
+        return { functions: result.Functions.map(f => ({ arn: f.FunctionArn,name: f.FunctionName })),next: result.NextMarker };
+      });
+    },
+    configuration(keys,region,arn,signal) {
+      return use(new LambdaClient(config(keys,region,"lambda")),async client =>
+        (await client.send(new GetFunctionConfigurationCommand({ FunctionName: arn }),{ abortSignal: signal })).FunctionArn);
+    },
+    metric(keys,region,name,now,signal) {
+      const end = new Date(Math.floor(now.getTime()/60000)*60000);
+      return use(new CloudWatchClient(config(keys,region,"monitoring")),async client => {
+        const result = await client.send(new GetMetricStatisticsCommand({ Namespace: "AWS/Lambda", MetricName: "Invocations",
+          Dimensions: [{ Name: "FunctionName",Value: name }], StartTime: new Date(end.getTime()-300000),EndTime: end,
+          Statistics: ["Sum"],Period: 60 }),{ abortSignal: signal });
+        if (!Array.isArray(result.Datapoints)) throw new VerificationFailure("invalid_response");
+        return result.Datapoints.length;
+      });
+    },
+    logs(keys,region,name,now,signal) {
+      return use(new CloudWatchLogsClient(config(keys,region,"logs")),async client => {
+        const result = await client.send(new FilterLogEventsCommand({ logGroupName: "/aws/lambda/"+name,
+          startTime: now.getTime()-60000,endTime: now.getTime(),limit: 1 }),{ abortSignal: signal });
+        if (!Array.isArray(result.events)) throw new VerificationFailure("invalid_response");
+      });
+    }
+  };
+}
