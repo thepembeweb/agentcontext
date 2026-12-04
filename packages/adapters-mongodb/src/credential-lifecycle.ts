@@ -21,7 +21,8 @@ type Operation = Row<"connector_credential_operations">;
 type AwsSetup = Row<"aws_connector_setups">;
 type StorageContext = { tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding;
   key: { organisationId: string; credentialId: string }; credential: Credential | null; original?: Operation["original"] };
-type PendingSetupAdmission = { setup: AwsSetup; fence: (tx: TransactionContext) => Promise<number> };
+type PendingSetupAdmission = { setup: AwsSetup; fence: (tx: TransactionContext) => Promise<number>; disabledRecovery?: true };
+type AwsSetupRecoveryAction = "inspect" | "reconcile" | "cleanup";
 type Intent = "bind" | "manage" | "recover" | "use";
 export interface CredentialPermission {
   /** Check current management/use entitlement, membership, owner and session in the supplied transaction. */
@@ -127,13 +128,14 @@ export class MongoCredentialLifecycle {
     const { setup, fence } = pending;
     return this.runtime.transaction("aws-pending-credential-"+intent,async tx => {
       const state = new IamState(tx,actor.organisationId);
-      const deadline = intent === "manage" ? await fence(tx) : Infinity;
+      const deadline = intent === "manage" || pending.disabledRecovery ? await fence(tx) : Infinity;
       const current = await state.one("aws_connector_setups",{ id: setup.id });
       const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
       if (!current || fingerprint(awsSetupBinding(current)) !== fingerprint(binding) ||
           fingerprint(current.command) !== fingerprint(setup.command) ||
           fingerprint(current.ref) !== fingerprint(versionReference(binding,setup.command.operationId,this.storageProvider)) ||
-          (intent === "manage" && (current.data.status !== "pending_setup" || current.data.setupRevision !== setup.data.setupRevision))) fail("not_found");
+          (intent === "manage" && (current.data.status !== "pending_setup" || current.data.setupRevision !== setup.data.setupRevision)) ||
+          (pending.disabledRecovery && (current.data.status !== "disabled" || current.data.setupRevision !== setup.data.setupRevision))) fail("not_found");
       const credential = await state.one("connector_credentials",key);
       requireMatch(!credential || (credential.initialOperation === setup.command.operationId &&
         fingerprint(credential.binding) === fingerprint(binding) && credential.activeVersion === null));
@@ -143,6 +145,49 @@ export class MongoCredentialLifecycle {
       assertLive(this.clock.now().getTime(),deadline);
       return value;
     });
+  }
+  /** Only the exact initial credential of a disabled setup can be recovered through this boundary. */
+  async recoverDisabledAwsSetup(who: Attribution,id: string,expectedSetupRevision: number,action: AwsSetupRecoveryAction,
+    inspector: SecretInspector,retirement: SecretRetirement,fence: PendingSetupAdmission["fence"]) {
+    const actor = actorOf(who), connectorId = parse(internalId,id);
+    const setup = await this.runtime.transaction("aws-setup-recovery-admission",async tx => {
+      const deadline = await fence(tx);
+      const row = await new IamState(tx,actor.organisationId).one("aws_connector_setups",{ id: connectorId });
+      if (!row || row.data.status !== "disabled") fail("not_found");
+      requireMatch(row.data.setupRevision === expectedSetupRevision);
+      assertLive(this.clock.now().getTime(),deadline);
+      return row;
+    });
+    const pending: PendingSetupAdmission = { setup,fence,disabledRecovery: true };
+    const binding = awsSetupBinding(setup), operationId = setup.command.operationId;
+    const check = <T>(work: (ctx: StorageContext) => Promise<T>) => this.storageTransaction(actor,binding,"recover",work,pending);
+    const inspect = () => check(async ({ state,credential,key }) => {
+      const op = await state.one("connector_credential_operations",{ ...key,operationId });
+      const version = await state.one("connector_credential_versions",{ ...key,operationId });
+      if (!credential && !op && !version) return { status: "not-admitted" as const,ref: null };
+      requireMatch(credential?.revokedAt != null && credential.activeVersion === null && credential.revision === 1 &&
+        op && fingerprint(op.ref) === fingerprint(setup.ref) && fingerprint(op.command) === fingerprint(setup.command) &&
+        op.verifiedAt === null && op.targets === null);
+      if (["admitted","unknown","failed"].includes(op.state)) {
+        requireMatch(!version && credential.cleanup === "due");
+        return { status: "unobserved" as const,ref: null };
+      }
+      requireMatch((op.state === "stored" || op.state === "orphan") && version && fingerprint(version.ref) === fingerprint(op.ref) &&
+        (credential.cleanup === "due" || credential.cleanup === "scheduled"));
+      return credential.cleanup === "scheduled" ? { status: "retirement-scheduled" as const,ref: null } :
+        { status: "retirement-due" as const,ref: version.ref };
+    });
+    let result = await inspect();
+    if (action === "reconcile" && result.status === "unobserved") {
+      await this.reconcileStorage(actor,binding,operationId,inspector,pending);
+      result = await inspect();
+    }
+    if (action === "cleanup" && result.ref) {
+      await retirement.scheduleDeletion(result.ref);
+      await check(ctx => this.completeCleanup(ctx,1,true));
+      result = await inspect();
+    }
+    return { connectorId,setupRevision: expectedSetupRevision,storageProvider: this.storageProvider,status: result.status };
   }
   submit(who: Attribution, input: CredentialBinding, request: StorageCommand, value: unknown, writer: SecretWriter, inspector: SecretInspector) {
     return this.submitMaterial(who,input,request,value,writer,inspector);
@@ -451,13 +496,14 @@ export class MongoCredentialLifecycle {
         after = next.versionId;
       }
     } else await retirement.scheduleDeletion(ref);
-    await this.transaction(actor,binding,"recover",async ({ tx,key,credential }) => {
-      requireMatch(credential && credential.revokedAt !== null && credential.revision === expectedRevision);
-      if (credential.cleanup === "scheduled") return;
-      requireMatch((await tx.collection("connector_credentials").updateOne({ ...key,revision: expectedRevision,cleanup: "due" },
-        { $set: { cleanup: "scheduled" } })).modifiedCount);
-      await this.audit(tx,actor,key.credentialId,"cleanup-scheduled",credential.initialOperation);
-    });
+    await this.transaction(actor,binding,"recover",ctx => this.completeCleanup(ctx,expectedRevision));
+  }
+  private async completeCleanup({ tx,key,credential,actor }: StorageContext,expectedRevision: number,organisationScoped = false) {
+    requireMatch(credential && credential.revokedAt !== null && credential.revision === expectedRevision);
+    if (credential.cleanup === "scheduled") return;
+    requireMatch((await tx.collection("connector_credentials").updateOne({ ...key,revision: expectedRevision,cleanup: "due" },
+      { $set: { cleanup: "scheduled" } })).modifiedCount);
+    await this.audit(tx,actor,key.credentialId,"cleanup-scheduled",credential.initialOperation,organisationScoped);
   }
   /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */
   active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext) {

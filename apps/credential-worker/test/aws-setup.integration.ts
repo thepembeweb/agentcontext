@@ -1,13 +1,16 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { applyMigrations, migrationStatus, MongoInfrastructure, validateRecords, type Diagnostic } from "@agentcontext/adapters-mongodb";
-import { SecretFailure } from "@agentcontext/credential-management";
+import { applyMigrations, migrationStatus, MongoExecutionStore, MongoInfrastructure, validateRecords, verifyIndexes, type Diagnostic } from "@agentcontext/adapters-mongodb";
+import { SecretFailure, type SecretRetirement } from "@agentcontext/credential-management";
 import { awsSetupInput, awsSetupService } from "./aws-setup-fixture";
 import { clock, openChild, openFixture, testProvider, value } from "./fixture";
 import { testSettings } from "../../../packages/adapters-mongodb/test/database";
+import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
+import { actor as executionActor } from "../../../packages/adapters-mongodb/test/fixtures";
 
 const exec = promisify(execFile);
 
@@ -146,22 +149,131 @@ it("settles storage after disablement as historical orphan evidence",async () =>
     let entered!: () => void, resume!: () => void;
     const issued = new Promise<void>(resolve => { entered = resolve; });
     const release = new Promise<void>(resolve => { resume = resolve; });
-    const { setup } = await awsSetupService(f.runtime,storage => ({ ...storage,async writer() {
+    const { setup,recover } = await awsSetupService(f.runtime,storage => ({ ...storage,async writer() {
       const writer = await storage.writer();
       return { ...writer,async store(...args) { entered(); await release; await writer.store(...args); } };
     } }));
     const creating = setup.create(f.actor,awsSetupInput);
     await Promise.race([issued,creating.then(() => { throw new Error("Expected storage issue"); })]);
-    try {
+    const stop = async () => {
       const [pending] = (await setup.list(f.second,{})).items;
       expect(pending?.progress).toBe("preparing");
-      await setup.change(f.second,pending!.id,{ operation: "disable",expectedRevision: pending!.setupRevision });
-    } finally { resume(); }
+      const disabled = await setup.change(f.second,pending!.id,{ operation: "disable",expectedRevision: pending!.setupRevision });
+      await expect(recover(f.second,disabled,"reconcile")).resolves.toMatchObject({ status: "unobserved" });
+      await expect(recover(f.second,disabled,"cleanup",port => ({ ...port,async scheduleDeletion() { throw new Error("must await exact provider observation"); } })))
+        .resolves.toMatchObject({ status: "unobserved" });
+      return disabled;
+    };
+    const disabled = await stop().finally(resume);
     await expect(creating).resolves.toMatchObject({ status: "disabled" });
     expect(await f.db.collection("connector_credential_operations").findOne({})).toMatchObject({ state: "orphan" });
     expect(await f.db.collection("connector_credentials").findOne({})).toMatchObject({ activeVersion: null,cleanup: "due" });
+    await expect(recover(f.second,disabled,"cleanup")).resolves.toMatchObject({ status: "retirement-scheduled" });
   } finally { await f.close(); }
 },15_000);
+
+it("recovers a lost initial write acknowledgement after disablement and preserves the replacement during cleanup retries",async () => {
+  const f = await openFixture();
+  try {
+    const { setup,recover,storage,lifecycle } = await awsSetupService(f.runtime,ports => ({ ...ports,async writer() {
+      const writer = await ports.writer();
+      return { ...writer,async store(...args) { await writer.store(...args); throw new SecretFailure("unknown-outcome"); } };
+    } }));
+    const initial = await setup.create(f.actor,awsSetupInput);
+    expect(initial.progress).toBe("storage_unavailable");
+    await expect(recover(f.second,initial,"inspect")).rejects.toMatchObject({ code: "not_found" });
+    const disabled = await setup.change(f.actor,initial.id,{ operation: "disable",expectedRevision: initial.setupRevision });
+    const { setup: normal } = await awsSetupService(f.runtime);
+    const replacement = await normal.create(f.second,{ ...awsSetupInput,operationId: "replacement-after-loss" });
+    const old = await f.db.collection("aws_connector_setups").findOne({ id: disabled.id });
+    const successor = await f.db.collection("aws_connector_setups").findOne({ id: replacement.id });
+    expect(old?.ref).not.toEqual(successor?.ref);
+    const bindings = await f.db.collection("connector_credentials").findOne({ credentialId: old?.ref.credentialId });
+    await expect(lifecycle.inspect({ ...f.second,workspaceId: f.second.organisationId },bindings?.binding,old?.command.operationId))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(recover(f.second,{ ...disabled,setupRevision: disabled.setupRevision-1 },"cleanup")).rejects.toMatchObject({ code: "conflict" });
+    await expect(recover({ ...f.second,organisationId: "other-org" },disabled,"reconcile")).rejects.toMatchObject({ code: "not_found" });
+    await f.db.collection("iam_accounts").updateOne({ id: f.actor.principalId },{ $set: { organisationRole: "organisation-member" } });
+    for (const action of ["inspect","reconcile","cleanup"] as const) {
+      await expect(recover(f.actor,disabled,action)).rejects.toMatchObject({ code: "not_found" });
+    }
+    await f.db.collection("iam_accounts").updateOne({ id: f.actor.principalId },{ $set: { organisationRole: "organisation-owner" } });
+    await f.db.collection("iam_sessions").updateOne({ id: f.actor.sessionId },{ $set: { expiresAt: clock.now().toISOString() } });
+    await expect(recover(f.actor,disabled,"reconcile")).rejects.toMatchObject({ code: "not_found" });
+    await f.db.collection("iam_memberships").deleteOne({ userId: f.second.principalId });
+
+    await expect(recover(f.second,disabled,"inspect")).resolves.toMatchObject({ status: "unobserved",storageProvider: testProvider });
+    await expect(recover(f.second,disabled,"reconcile")).resolves.toMatchObject({ status: "retirement-due" });
+    const history = await f.db.collection("connector_credential_operations").findOne({ operationId: old?.command.operationId });
+    expect(history).toMatchObject({ state: "orphan",ref: old?.ref,original: { principalId: f.actor.principalId },
+      recoveredBy: { principalId: f.second.principalId },verifiedAt: null,targets: null });
+    const failBefore = (port: SecretRetirement) => ({ ...port,
+      async scheduleDeletion() { throw new SecretFailure("unavailable"); } });
+    await expect(recover(f.second,disabled,"cleanup",failBefore)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(recover(f.second,disabled,"cleanup",port => ({ ...port,async scheduleDeletion(ref) {
+      expect(ref).toEqual(old?.ref);
+      await port.scheduleDeletion(ref);
+      throw new SecretFailure("unknown-outcome");
+    } }))).rejects.toMatchObject({ code: "unknown-outcome" });
+    await expect(recover(f.second,disabled,"inspect")).resolves.toMatchObject({ status: "retirement-due" });
+    await expect(recover(f.second,disabled,"cleanup")).resolves.toMatchObject({ status: "retirement-scheduled" });
+    await expect(recover(f.second,disabled,"cleanup",failBefore)).resolves.toMatchObject({ status: "retirement-scheduled" });
+    expect(await f.db.collection("connector_credential_operations").findOne({ operationId: old?.command.operationId })).toEqual(history);
+    expect(await f.db.collection("audit_events").countDocuments({ action: "credential:cleanup-scheduled",workspaceId: null })).toBe(1);
+    const reader = await storage.reader();
+    try {
+      await expect(reader.readExact(old!.ref,"managed-role")).rejects.toBeInstanceOf(SecretFailure);
+      await expect(reader.readExact(successor!.ref,"managed-role")).resolves.toMatchObject({ authentication: "managed-role" });
+    } finally { reader.close(); }
+    expect(await f.db.collection("connector_activations").countDocuments({ id: { $in: [disabled.id,replacement.id] } })).toBe(0);
+    expect(await f.db.collection("connector_shares").countDocuments({ connectorId: { $in: [disabled.id,replacement.id] } })).toBe(0);
+    expect(await f.db.collection("connector_credentials").countDocuments({ activeVersion: { $ne: null } })).toBe(0);
+    if (testProvider === "mongodb") {
+      expect(await f.db.collection("secret_material").findOne(old!.ref)).toMatchObject({ retired: true,removed: true });
+    }
+  } finally { await f.close(); }
+},30_000);
+
+it("uses the workspace-free stdin operator before admission and after successful storage",async () => {
+  const f = await openFixture();
+  try {
+    const { setup } = await awsSetupService(f.runtime,ports => ({ ...ports,async writer() { throw new SecretFailure("unavailable"); } }));
+    const initial = await setup.create(f.actor,awsSetupInput);
+    const disabled = await setup.change(f.actor,initial.id,{ operation: "disable",expectedRevision: initial.setupRevision });
+    await f.db.collection("iam_memberships").deleteMany({});
+    const forbidden = [f.sessionToken,f.csrfToken];
+    async function command(action: string,row: typeof disabled) {
+      const child = spawn(process.execPath,["--import","tsx",fileURLToPath(new URL("../src/operator.ts",import.meta.url))],{
+        stdio: ["pipe","pipe","pipe"],windowsHide: true,env: { ...process.env,MONGODB_DATABASE: f.database,
+          MONGODB_URI: "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true",CREDENTIAL_PROVIDER_MODE: "local-test",
+          CREDENTIAL_NAMESPACE: "test",SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",
+          CREDENTIAL_RECEIPT_KEY: createHash("sha256").update(`offline-setup-test/${f.database}`).digest("hex") } });
+      let stdout = "", stderr = "";
+      child.stdout.on("data",chunk => { stdout += chunk.toString(); });
+      child.stderr.on("data",chunk => { stderr += chunk.toString(); });
+      const closed = once(child,"close");
+      child.stdin.end(JSON.stringify({ action,organisationId: f.actor.organisationId,connectorId: row.id,
+        expectedSetupRevision: row.setupRevision,sessionToken: f.sessionToken,csrfToken: f.csrfToken }));
+      const [code] = await closed;
+      expect(forbidden.some(secret => (stdout+stderr).includes(secret))).toBe(false);
+      expect(code,stderr).toBe(0);
+      return JSON.parse(stdout);
+    }
+    expect(await command("aws-setup-cleanup",disabled)).toEqual({ connectorId: disabled.id,setupRevision: disabled.setupRevision,
+      storageProvider: testProvider,status: "not-admitted" });
+    expect(await f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+    expect(await f.db.collection("connector_credential_versions").countDocuments()).toBe(0);
+
+    const { setup: normal } = await awsSetupService(f.runtime);
+    const stored = await normal.create(f.actor,{ ...awsSetupInput,operationId: "stored-after-abandonment" });
+    await normal.template(f.actor,stored.id,stored.setupRevision);
+    forbidden.push((await normal.parameters(f.actor,stored.id,stored.setupRevision)).externalId);
+    const retired = await normal.change(f.actor,stored.id,{ operation: "disable",expectedRevision: stored.setupRevision });
+    expect(await command("aws-setup-reconcile",retired)).toMatchObject({ status: "retirement-due" });
+    expect(await command("aws-setup-cleanup",retired)).toMatchObject({ status: "retirement-scheduled" });
+    expect(await f.db.collection("connector_credential_operations").findOne()).toMatchObject({ state: "stored",verifiedAt: null });
+  } finally { await f.close(); }
+},30_000);
 
 it("preserves exact storage evidence when the creating administrator loses authority before settlement",async () => {
   const f = await openFixture();
@@ -183,8 +295,10 @@ it("preserves exact storage evidence when the creating administrator loses autho
   } finally { await f.close(); }
 },15_000);
 
-it("retains safe pending state during outage and preserves the populated 008 ledger and records on upgrade",async () => {
+it("applies 009 to populated 008, preserves the catalogue on interruption and rejects altered checksums",async () => {
   const f = await openFixture();
+  const ddl = await MongoInfrastructure.open({ ...testSettings(f.database),appName: "ac-aws-009-ddl" });
+  const admin = f.db.admin();
   try {
     const service = await awsSetupService(f.runtime);
     const outage = await awsSetupService(f.runtime,storage => ({ ...storage,async writer() { throw new SecretFailure("unavailable"); } }));
@@ -193,21 +307,79 @@ it("retains safe pending state during outage and preserves the populated 008 led
       await expect(service.lifecycle.submit(f.actor,f.binding,{ operationId: "prior-credential",connectorId: f.binding.connectorId,
         expectedRevision: 0,expiresAt: null },value(),writer,inspector)).resolves.toBe("stored");
     } finally { writer.close(); inspector.close(); }
-    const registry = f.db.collection<{ _id: string; applied: unknown[]; revision: number }>("schema_control");
+    const executions = new MongoExecutionStore(f.runtime,executionActor,1,{
+      check: async () => ({ revision: 1,validUntil: clock.now().getTime()+60000,role: "owner" })
+    },clock,{ next: prefix => prefix+"-aws-upgrade" });
+    await expect(executions.create(executionFixture(),"accepted-008")).resolves.toBe("created");
+    const registry = f.db.collection<{ _id: string; applied: {version: number; id: string; checksum: string}[]; revision: number }>("schema_control");
     const before = (await registry.findOne({ _id: "registry" }))!;
+    const published = [
+      ["001-workspace-migration-foundation","341691d436e49ffcb508dec06c21787584baceb50e6765806669ccb2ccc17af9"],
+      ["002-durable-iam","604a03aaa63f59ced8200cc3e4b29c66198bcc8a15038c529501f88abfcc33aa"],
+      ["003-durable-execution-state","7a93a2812503facdb05fdb44f9f6f2deb5772b11f1ea78f7f32e1b49324f9e67"],
+      ["004-durable-knowledge-workspace","e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9"],
+      ["005-sqs-execution-workers","a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146"],
+      ["006-production-retrieval","6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf"],
+      ["007-secret-management-foundation","c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6"],
+      ["008-mongodb-secret-provider","9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d"],
+      ["009-aws-connector-setup","6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450"]
+    ];
+    expect(before.applied.map(({ id,checksum }) => [id,checksum])).toEqual(published);
+    expect(before.applied.map(({ version }) => version)).toEqual([1,2,3,4,5,6,7,8,9]);
     await f.db.collection("aws_connector_setups").drop();
-    await registry.updateOne({ _id: "registry" },{ $set: { applied: before.applied.slice(0,8),revision: before.revision-1 } });
+    const accepted = before.applied.slice(0,8);
+    await registry.updateOne({ _id: "registry" },{ $set: { applied: accepted,revision: before.revision-1 } });
     const collections = (await f.db.listCollections({ type: "collection" }).toArray()).map(c => c.name).filter(name => name !== "schema_control");
-    const snapshots = await Promise.all(collections.map(name => f.db.collection(name).find().toArray()));
+    const snapshot = () => Promise.all(collections.map(name => f.db.collection(name).find().sort({ _id: 1 }).toArray()));
+    const snapshots = await snapshot();
+    await registry.updateOne({ _id: "registry" },{ $set: { "applied.7.checksum": "0".repeat(64) } });
+    const corrupted = await registry.findOne({ _id: "registry" });
+    await expect(applyMigrations(f.runtime,clock)).rejects.toMatchObject({ code: "migration_failed" });
+    expect(await registry.findOne({ _id: "registry" })).toEqual(corrupted);
+    expect(await f.db.listCollections({ name: "aws_connector_setups" }).hasNext()).toBe(false);
+    await registry.updateOne({ _id: "registry" },{ $set: { applied: accepted } });
+    await admin.command({ configureFailPoint: "failCommand",mode: { times: 1 },data: {
+      failCommands: ["createIndexes"],appName: "ac-aws-009-ddl",errorCode: 2 } });
+    await expect(applyMigrations(ddl,clock)).rejects.toThrow();
+    await expect(migrationStatus(f.db)).resolves.toMatchObject({ applied: accepted,outcome: "failed" });
+    expect(await f.db.listCollections({ name: "aws_connector_setups" }).hasNext()).toBe(false);
     await applyMigrations(f.runtime,clock);
+    const upgraded = await migrationStatus(f.db);
     await applyMigrations(f.runtime,clock);
-    expect((await migrationStatus(f.db))?.applied).toEqual(before.applied);
-    expect(await Promise.all(collections.map(name => f.db.collection(name).find().toArray()))).toEqual(snapshots);
+    expect(upgraded?.applied).toEqual(before.applied);
+    expect(await migrationStatus(f.db)).toEqual(upgraded);
+    await expect(verifyIndexes(f.db)).resolves.toBeUndefined();
+    expect(await snapshot()).toEqual(snapshots);
+    expect(await f.db.collection("aws_connector_setups").countDocuments()).toBe(0);
 
     const pending = await outage.setup.create(f.actor,{ ...awsSetupInput,operationId: randomUUID() });
     expect(pending.progress).toBe("storage_unavailable");
     await expect(outage.setup.template(f.actor,pending.id,pending.setupRevision)).rejects.toMatchObject({ code: "not_found" });
     await expect(service.setup.change(f.second,pending.id,{ operation: "resume",expectedRevision: pending.setupRevision })).resolves.toMatchObject({
       id: pending.id,createdBy: f.actor.principalId,progress: "template_ready" });
-  } finally { await f.close(); }
+  } finally { await admin.command({ configureFailPoint: "failCommand",mode: "off" }); await ddl.close(); await f.close(); }
 },30_000);
+
+it("enforces all three 009 unique indexes and detects malformed setup records through the repository codec",async () => {
+  const f = await openFixture();
+  try {
+    const { setup } = await awsSetupService(f.runtime);
+    const original = await setup.create(f.actor,awsSetupInput);
+    const table = f.db.collection("aws_connector_setups");
+    expect((await table.indexes()).filter(index => index.name !== "_id_")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "aws_setup_identity",unique: true,key: { organisationId: 1,id: 1 } }),
+      expect.objectContaining({ name: "aws_setup_operation",unique: true,key: { organisationId: 1,operationId: 1 } }),
+      expect.objectContaining({ name: "aws_setup_account_profile",unique: true,key: { organisationId: 1,uniquenessKey: 1 } })
+    ]));
+    const { _id,...row } = (await table.findOne({ id: original.id }))!;
+    const distinct = { ...row,id: "another-installation",operationId: "another-operation",uniquenessKey: "another-scope" };
+    for (const field of ["id","operationId","uniquenessKey"] as const) {
+      await expect(table.insertOne({ ...distinct,[field]: row[field] })).rejects.toMatchObject({ code: 11000,keyPattern: { organisationId: 1,[field]: 1 } });
+    }
+    await table.updateOne({ _id },{ $set: { "data.accountId": "invalid", "data.externalId": "synthetic-forbidden-field" } });
+    await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "invalid_record" });
+    await expect(setup.inspect(f.actor,original.id)).rejects.toMatchObject({ code: "invalid_record" });
+    await table.updateOne({ _id },{ $set: { data: row.data } });
+    await expect(validateRecords(f.db)).resolves.toBeUndefined();
+  } finally { await f.close(); }
+},15_000);

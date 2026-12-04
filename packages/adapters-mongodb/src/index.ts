@@ -1,5 +1,5 @@
 export { MongoCredentialLifecycle, type CredentialPermission, type CredentialVerifier } from "./credential-lifecycle";
-export { MongoAwsSetup } from "./aws-setup";
+export { MongoAwsSetup, fenceAwsSetupAuthority } from "./aws-setup";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import { MongoInfrastructure, type MongoSettings, type Diagnostic } from "./connection";
 import { MongoConnectorMigrations } from "./connector-migration";

@@ -32,6 +32,19 @@ interface Configuration {
 
 const ready = (data: Status) => data.progress === "template_ready" || data.progress === "awaiting_verification";
 
+export async function fenceAwsSetupAuthority(tx: TransactionContext, actor: Attribution,clock: Clock,
+  canManage: Configuration["canManage"], allowBlocked = false) {
+  const state = new IamState(tx,actor.organisationId), now = clock.now();
+  const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
+  const account = await state.account({ id: actor.principalId }), org = await state.organisation();
+  if (!session || !account || !org || session.credentialVersion !== account.credential.credentialVersion ||
+      !canManage(account.user,org) || (!allowBlocked && !permitsCredential(org.connectorPolicy,"aws","managed-role",false))) fail("not_found");
+  const deadline = Date.parse(session.expiresAt);
+  await state.fence(await state.revision());
+  if (!(clock.now().getTime() < deadline)) fail("not_found");
+  return deadline;
+}
+
 export class MongoAwsSetup {
   private readonly key: Uint8Array;
   private readonly principal: string;
@@ -42,21 +55,9 @@ export class MongoAwsSetup {
     this.principal = parse(AwsSetupPrincipal,config.trustedPrincipal);
   }
 
-  private async authority(tx: TransactionContext, actor: Attribution, allowBlocked = false) {
-    const state = new IamState(tx,actor.organisationId), now = this.clock.now();
-    const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
-    const account = await state.account({ id: actor.principalId }), org = await state.organisation();
-    if (!session || !account || !org || session.credentialVersion !== account.credential.credentialVersion ||
-        !this.config.canManage(account.user,org) || (!allowBlocked && !permitsCredential(org.connectorPolicy,"aws","managed-role",false))) fail("not_found");
-    const deadline = Date.parse(session.expiresAt);
-    await state.fence(await state.revision());
-    if (!(this.clock.now().getTime() < deadline)) fail("not_found");
-    return deadline;
-  }
-
   private async run<T>(actor: Attribution, work: (state: IamState) => Promise<T>,allowBlocked = false) {
     const result = await this.runtime.transaction("aws-setup",async tx => {
-      const deadline = await this.authority(tx,actor,allowBlocked);
+      const deadline = await fenceAwsSetupAuthority(tx,actor,this.clock,this.config.canManage,allowBlocked);
       const value = await work(new IamState(tx,actor.organisationId));
       return { deadline,value };
     });
@@ -147,7 +148,8 @@ export class MongoAwsSetup {
         const inspector = this.storage.inspector();
         try {
           const externalId = this.pin("aws-external-id-v1",JSON.stringify([setup.nonce,setup.ref.versionId]));
-          const status = await this.lifecycle.prepareAwsSetup(actor,setup,externalId,writer,inspector,tx => this.authority(tx,actor));
+          const status = await this.lifecycle.prepareAwsSetup(actor,setup,externalId,writer,inspector,
+            tx => fenceAwsSetupAuthority(tx,actor,this.clock,this.config.canManage));
           stored = status === "stored";
         } finally { inspector.close(); }
       } finally { writer.close(); }
