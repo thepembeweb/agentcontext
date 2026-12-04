@@ -14,7 +14,6 @@ export { MongoArtifactUploads } from "./task-uploads";
 export { retireTaskSchedules } from "./task-retention";
 export { MongoTaskNotifications } from "./task-notifications";
 export { MongoTriggers, reconcileTaskSchedules, type TaskOwner } from "./task-triggers";
-export { prepareTaskIntegrationSchema, taskMigrationCandidate, verifyTaskIndexes } from "./migrations";
 export { applyMigrations, migrationStatus, verifyFoundation, verifyIndexes, validateRecords } from "./migrations";
 export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";

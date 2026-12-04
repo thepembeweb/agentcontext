@@ -79,7 +79,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 8, id: "008-mongodb-secret-provider", indexes: materialIndexes,
   checksum: fingerprint({ version: 8,codecVersion: 2,collections: ["secret_vault","secret_vault_fence"],indexes: materialIndexes,view: materialView,pipeline: metadataPipeline }) },
 { version: 9, id: "009-aws-connector-setup", indexes: awsSetupIndexes,
-  checksum: fingerprint({ version: 9,codecVersion: 1,indexes: awsSetupIndexes }) }];
+  checksum: fingerprint({ version: 9,codecVersion: 1,indexes: awsSetupIndexes }) },
+{ version: 10, id: "010-durable-tasks-and-artifacts", indexes: taskIndexes,
+  checksum: fingerprint({ version: 10,codecVersion: 1,indexes: taskIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -115,21 +117,6 @@ export const verifyIndexes = (db: Db) => safe(async () => {
   if ((await pendingIndexes(db)).length) fail("incompatible_index");
 });
 
-/** Additive M6.11B test DDL over the verified published registry, pending final numbering. */
-export const taskMigrationCandidate = Object.freeze({ version: 11,id: "011-durable-tasks-and-artifacts",
-  checksum: fingerprint({ version: 11,codecVersion: 1,indexes: taskIndexes }) });
-export async function prepareTaskIntegrationSchema(runtime: MongoInfrastructure) {
-  await verifyFoundation(runtime.db);
-  await validateRecords(runtime.db);
-  for (const spec of await pendingIndexes(runtime.db, taskIndexes)) {
-    await runtime.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(key => [key, 1])),
-      { name: spec.name, unique: spec.unique });
-  }
-  await verifyTaskIndexes(runtime.db);
-}
-export async function verifyTaskIndexes(db: Db) {
-  if ((await pendingIndexes(db, taskIndexes)).length) fail("incompatible_index");
-}
 /** Explicit maintenance operation for pre-existing collections. Only additive DDL is permitted. */
 export const createIndexes = (db: Db) => safe(async () => {
   await readRegistry(db);
@@ -198,6 +185,15 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
           for (const name of ["secret_vault","secret_vault_fence"]) {
             try { await db.createCollection(name); }
             catch (error) { if (!(error instanceof Error && "code" in error && error.code === 48)) throw error; }
+          }
+        }
+        if (migration.version === 10) {
+          // A candidate installation may already contain task data or a partial index build.
+          // MongoDB only permits transactional index builds on newly created collections.
+          const existing = new Set((await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name));
+          for (const spec of await pendingIndexes(db, taskIndexes.filter(i => existing.has(i.collection)))) {
+            await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(key => [key, 1])),
+              { name: spec.name, unique: spec.unique });
           }
         }
         const missing = await pendingIndexes(db,migration.indexes);

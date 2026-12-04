@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { GetBucketVersioningCommand, GetPublicAccessBlockCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { CreateScheduleCommand, DeleteScheduleCommand, GetScheduleCommand, ListSchedulesCommand, SchedulerClient,
@@ -27,7 +27,7 @@ describe("provider boundaries", () => {
     vi.spyOn(client, "send").mockImplementation(async command => {
       if (command instanceof GetScheduleCommand) {
         if (!observed) throw Object.assign(Error(), { name: "ResourceNotFoundException" });
-        return structuredClone(observed);
+        return { ...structuredClone(observed), Arn: "arn:aws:scheduler:eu-west-1:123456789012:schedule/acceptance/" + observed.Name };
       }
       if (command instanceof CreateScheduleCommand) {
         observed = command.input; creates++;
@@ -66,7 +66,7 @@ describe("provider boundaries", () => {
       if (command instanceof CreateScheduleCommand) { observed = command.input; return {}; }
       if (!(command instanceof GetScheduleCommand)) throw Error("Unexpected mutation");
       if (!observed) throw Object.assign(Error(),{ name: "ResourceNotFoundException" });
-      return observed;
+      return { ...observed, Arn: "arn:aws:scheduler:eu-west-1:123456789012:schedule/acceptance/" + observed.Name };
     });
     const scheduler = new EventBridgeSchedules(config,client);
     try {
@@ -137,4 +137,137 @@ describe("provider boundaries", () => {
     await expect(S3ArtifactStorage.open({ deployment: "test", region: config.region, scope, bucket: "test-bucket", accountId: account },client))
       .rejects.toThrow("Private artifact bucket unavailable");
   });
+});
+
+
+describe("terminal schedule ownership", () => {
+  it.each(["description","deployment","tenant","generation","role","target","name","group","account","malformed","missing"] as const)(
+    "preserves a schedule with unverified %s", async mismatch => {
+      const client = new SchedulerClient({});
+      let stored: CreateScheduleCommandInput | undefined;
+      let deletes = 0;
+      vi.spyOn(client, "send").mockImplementation(async command => {
+        if (command instanceof CreateScheduleCommand) { stored = command.input; return {}; }
+        if (command instanceof DeleteScheduleCommand) { deletes++; return {}; }
+        if (!stored) throw Object.assign(Error(), { name: "ResourceNotFoundException" });
+        const observed = { ...structuredClone(stored), Arn: "arn:aws:scheduler:eu-west-1:123456789012:schedule/acceptance/" + stored.Name };
+        const target = observed.Target!;
+        const input = JSON.parse(target.Input!);
+        switch (mismatch) {
+          case "description": observed.Description = "unknown owner"; break;
+          case "deployment": observed.Description = "AgentContext " + createHash("sha256").update(JSON.stringify(
+            ["other",task.organisationId,task.workspaceId,task.generation,task.id])).digest("hex"); break;
+          case "tenant": target.Input = JSON.stringify({ ...input,workspaceId: "foreign" }); break;
+          case "generation": target.Input = JSON.stringify({ ...input,generation: 2 }); break;
+          case "role": target.RoleArn += "-foreign"; break;
+          case "target": target.Arn += "-foreign"; break;
+          case "name": observed.Name += "-foreign"; break;
+          case "group": observed.GroupName = "foreign"; break;
+          case "account": observed.Arn = observed.Arn.replace(account,"111111111111"); break;
+          case "malformed": target.Input = "not JSON"; break;
+          case "missing": delete target.Input; break;
+        }
+        return observed;
+      });
+      const provider = new EventBridgeSchedules(config,client);
+      try {
+        await provider.reconcile(task);
+        const { schedule, firstDue, ...identity } = task;
+        await expect(provider.reconcile({ ...identity, state: "absent" })).rejects.toThrow("Schedule reconciliation failed");
+        expect(deletes).toBe(0);
+      } finally { provider.close(); }
+    });
+});
+
+async function artifactReader(get: () => Promise<object>, readTimeoutMs = 10_000) {
+  const client = new S3Client({});
+  vi.spyOn(client, "send").mockImplementation(async command => {
+    if (command instanceof GetPublicAccessBlockCommand) return access;
+    if (command instanceof GetBucketVersioningCommand) return { Status: "Enabled" };
+    return get();
+  });
+  return S3ArtifactStorage.open({ deployment: config.deployment, region: config.region, scope, bucket: "private-bucket", accountId: account, readTimeoutMs }, client);
+}
+const headers = { VersionId: "v1", ContentType: "application/json", ContentLength: bytes.length, ServerSideEncryption: "AES256" };
+
+describe("end-to-end artifact read deadline", () => {
+  it("honors a shorter configured deadline and skips a request already cancelled", async () => {
+    const body = new PassThrough();
+    const get = vi.fn(async () => ({ ...headers, Body: body }));
+    const storage = await artifactReader(get, 250);
+    vi.useFakeTimers({ toFake: ["setTimeout","clearTimeout"] });
+    try {
+      expect(await storage.read(identity, AbortSignal.abort())).toEqual({ status: "unavailable" });
+      expect(get).not.toHaveBeenCalled();
+      const result = storage.read(identity);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await result).toEqual({ status: "unavailable" });
+      expect(body.destroyed).toBe(true);
+    } finally { vi.useRealTimers(); storage.close(); }
+  });
+  it.each(["stalled","partial","slow","cancelled"] as const)("bounds and destroys a %s stream", async mode => {
+    const body = new PassThrough();
+    const storage = await artifactReader(async () => ({ ...headers, Body: body }));
+    vi.useFakeTimers({ toFake: ["setTimeout","clearTimeout"] });
+    try {
+      const cancellation = new AbortController();
+      const result = storage.read(identity,cancellation.signal);
+      await vi.advanceTimersByTimeAsync(1);
+      if (mode !== "stalled") body.write(bytes.subarray(0,1));
+      await vi.advanceTimersByTimeAsync(9998);
+      if (mode === "slow") body.write(bytes.subarray(1,2));
+      if (mode === "cancelled") cancellation.abort();
+      else await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual({ status: "unavailable" });
+      expect(body.destroyed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      for (const event of ["end","data","error","close"]) expect(body.listenerCount(event)).toBe(0);
+    } finally { vi.useRealTimers(); storage.close(); }
+  });
+
+  it.each(["late body","late rejection"] as const)("bounds missing headers and handles %s", async mode => {
+    let reply!: (result: object) => void, fail!: (error: Error) => void;
+    const pending = new Promise<object>((resolve,reject) => { reply = resolve; fail = reject; });
+    const storage = await artifactReader(() => pending);
+    const body = new PassThrough();
+    vi.useFakeTimers({ toFake: ["setTimeout","clearTimeout"] });
+    try {
+      const result = storage.read(identity);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(await result).toEqual({ status: "unavailable" });
+      if (mode === "late body") reply({ ...headers, Body: body });
+      else fail(Error("private provider diagnostic"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (mode === "late body") expect(body.destroyed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); body.destroy(); storage.close(); }
+  });
+
+  it.each(["oversized","short","length header","digest","stream error","content type","encryption","version","UTF-8","JSON"] as const)(
+    "disposes the stream and sanitizes %s failures", async mode => {
+      const body = new PassThrough(), metadata = { ...headers };
+      let data: Buffer = bytes, ref = { ...identity };
+      if (mode === "oversized") data = Buffer.concat([bytes,bytes]);
+      if (mode === "short") data = bytes.subarray(1);
+      if (mode === "length header") metadata.ContentLength++;
+      if (mode === "digest") ref.digest = "0".repeat(64);
+      if (mode === "content type") metadata.ContentType = "text/plain";
+      if (mode === "encryption") metadata.ServerSideEncryption = "unknown";
+      if (mode === "version") metadata.VersionId = "null";
+      if (mode === "UTF-8" || mode === "JSON") {
+        data = mode === "UTF-8" ? Buffer.from([0xff]) : Buffer.from("not JSON");
+        metadata.ContentLength = ref.size = data.length;
+        ref.digest = createHash("sha256").update(data).digest("hex");
+      }
+      const storage = await artifactReader(async () => ({ ...metadata, Body: body }));
+      try {
+        const result = storage.read(ref);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (mode === "stream error") body.destroy(Error("private provider diagnostic"));
+        else body.end(data);
+        expect(await result).toEqual({ status: mode === "stream error" ? "unavailable" : "integrity" });
+        expect(body.destroyed).toBe(true);
+      } finally { storage.close(); }
+    });
 });

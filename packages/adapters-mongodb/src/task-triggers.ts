@@ -87,7 +87,7 @@ export class MongoTriggers implements TriggerRepository {
     const schedule = row.versions[version-1]!.input.schedule;
     const state = schedule.kind === "webhook" || status === "completed" || status === "cancelled" ? "absent" :
       status === "active" ? "enabled" : "disabled";
-    const firstDue = nextDue ?? (previous?.desired.version === version ? previous.desired.firstDue : null);
+    const firstDue = nextDue ?? (previous?.desired.version === version && "firstDue" in previous.desired ? previous.desired.firstDue : null);
     // A draft interval has no activation anchor, so there is nothing to provision yet.
     const desired = { ...key, generation, version, revision, schedule, firstDue,
       state: schedule.kind === "interval" && !firstDue ? "absent" : state };
@@ -103,7 +103,7 @@ export class MongoTriggers implements TriggerRepository {
 
 export type ScheduleRow = Row<"task_schedules">;
 export async function reconcileTaskSchedules(runtime: import("./connection").MongoInfrastructure,
-  provider: { reconcile(desired: ScheduleRow["desired"]): Promise<{ revision: number; state: string }> },
+  provider: { reconcile(desired: ScheduleRow["desired"]): Promise<{ revision: number; state: string; changed?: boolean }> },
   clock: import("@agentcontext/ports").Clock, limit = 8) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) fail("invalid_input");
   const rows = await runtime.transaction("schedule-due",tx => tx.collection("task_schedules").page({
@@ -119,20 +119,23 @@ export async function reconcileTaskSchedules(runtime: import("./connection").Mon
       $or: [{ claimUntil: null },{ claimUntil: { $lte: clock.now().toISOString() } }]
     },{ $set: { claimEpoch: epoch,claimUntil,nextCheckAt: claimUntil } }));
     if (!held.modifiedCount) continue;
-    let applied = false;
+    let applied = false, repaired = false;
     try {
       const result = await provider.reconcile(structuredClone(row.desired));
+      repaired = result.changed === true;
       applied = result.revision === row.desired.revision && result.state === row.desired.state;
     } catch { /* An uncertain provider call stays due for reconciliation. */ }
     const failures = applied ? 0 : Math.min(20,row.failures + 1);
-    const due = clock.now().getTime() + (applied ? 300000 : Math.min(300000, 1000 * 2 ** failures));
+    // Compacted terminal intents remain in the indexed due queue for the lifetime of the task.
+    const interval = "schedule" in row.desired ? 300000 : 3600000;
+    const due = clock.now().getTime() + (applied ? interval : Math.min(300000, 1000 * 2 ** failures));
     const changed = await runtime.transaction("schedule-observed",async tx => {
       const collection = tx.collection("task_schedules");
       const acknowledged = await collection.updateOne({ ...key,incarnation: row.incarnation,"desired.revision": row.desired.revision,
         claimEpoch: epoch,invalidations: row.invalidations,claimUntil: { $gt: clock.now().toISOString() } },{ $set: { claimUntil: null,
           observedRevision: applied ? row.desired.revision : null,failures,nextCheckAt: new Date(due).toISOString() } });
       if (acknowledged.modifiedCount) {
-        if (row.observedRevision !== row.desired.revision || !applied) {
+        if (row.observedRevision !== row.desired.revision || !applied || repaired) {
           const receipt = fingerprint(["schedule-observation",row.incarnation,row.desired.revision,epoch]);
           await appendAudit(tx,{ id: receipt,organisationId: key.organisationId,workspaceId: key.workspaceId,actorId: null,
             action: "trigger:schedule_reconcile",resourceType: "trigger",resourceId: row.id,outcome: applied ? "success" : "failure",
@@ -148,21 +151,6 @@ export async function reconcileTaskSchedules(runtime: import("./connection").Mon
         const own = latest.incarnation === row.incarnation && latest.claimEpoch === epoch;
         await collection.updateOne({ ...key,incarnation: latest.incarnation,claimEpoch: latest.claimEpoch },{ $inc: { invalidations: 1 },$set: { observedRevision: null,
           nextCheckAt: own || !latest.claimUntil ? clock.now().toISOString() : latest.claimUntil,...(own && { claimUntil: null }) } });
-      } else if (row.desired.state !== "absent") {
-        // Terminal retention may have run after a replacement worker confirmed deletion.
-        // Recover the deletion intent if the old provider call returns after that point.
-        const source = await tx.collection("task_triggers").findOne(key);
-        if (source) {
-          const task = decode("task_triggers",source).value;
-          const d = task.definition;
-          if (d.status === "cancelled" || d.status === "completed") {
-            const desired = { ...key,revision: d.revision,version: d.version,generation: d.generation,state: "absent",
-              firstDue: null,schedule: task.versions[d.version-1]!.input.schedule };
-            await collection.insertOne(decode("task_schedules",{ ...key,schemaVersion: 1,desired,observedRevision: null,
-              incarnation: fingerprint(["restored",row.incarnation,epoch]),claimEpoch: 0,claimUntil: null,invalidations: 0,
-              failures: 0,nextCheckAt: clock.now().toISOString() }));
-          }
-        }
       }
       return false;
     });

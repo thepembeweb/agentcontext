@@ -2,6 +2,7 @@ import { DeleteObjectCommand, GetBucketVersioningCommand, GetObjectCommand, GetP
   HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { artifactIdPattern, artifactLimits, safeContent } from "@agentcontext/domain";
 import { ArtifactDto } from "@agentcontext/contracts";
 import type { ArtifactContentRead, ArtifactStorage, ContentIdentity, PublishArtifactContent } from "@agentcontext/ports";
@@ -9,6 +10,7 @@ import { z } from "zod";
 
 const settings = z.object({
   region: z.string().regex(/^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/u),
+  readTimeoutMs: z.number().int().min(1).max(10_000).default(10_000),
   accountId: z.string().regex(/^\d{12}$/u),
   bucket: z.string().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]+[a-z0-9]$/u),
   deployment: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
@@ -22,11 +24,50 @@ function valid(ref: ContentIdentity) {
     /^[a-f0-9]{64}$/u.test(ref.digest) && Number.isSafeInteger(ref.size) && ref.size > 0 && ref.size <= artifactLimits.contentBytes;
 }
 
+// Take responsibility for the stream as soon as the headers arrive. Release every listener
+// synchronously on settlement, including on a partial response that never emits end or close.
+function readBody(body: Readable, ref: ContentIdentity, signal: AbortSignal): Promise<ArtifactContentRead> {
+  return new Promise(resolve => {
+    const parts: Buffer[] = [];
+    let length = 0;
+    function finish(result: ArtifactContentRead) {
+      body.off("data", onData);
+      body.off("end", onEnd);
+      body.off("error", unavailable);
+      body.off("close", unavailable);
+      signal.removeEventListener("abort", unavailable);
+      resolve(result);
+    }
+    function unavailable() { finish({ status: "unavailable" }); }
+    function onData(chunk: unknown) {
+      if (!(chunk instanceof Uint8Array) || (length += chunk.byteLength) > ref.size) {
+        body.pause();
+        finish({ status: "integrity" });
+      } else parts.push(Buffer.from(chunk));
+    }
+    function onEnd() {
+      const bytes = Buffer.concat(parts);
+      if (length !== ref.size || digest(bytes) !== ref.digest) return finish({ status: "integrity" });
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (safeContent(JSON.parse(text), artifactLimits.contentBytes))
+          return finish({ status: "available", text, current: () => true });
+      } catch { /* Malformed provider content is an integrity failure. */ }
+      finish({ status: "integrity" });
+    }
+    body.once("error", unavailable);
+    body.once("close", unavailable);
+    body.once("end", onEnd);
+    signal.addEventListener("abort", unavailable, { once: true });
+    body.on("data", onData);
+  });
+}
+
 /** Only ArtifactService resolves readable version metadata. No direct object URLs leave this adapter. */
 export class S3ArtifactStorage implements ArtifactStorage {
   private constructor(private readonly config: Settings, private readonly client: S3Client) {}
 
-  static async open(raw: Settings, client?: S3Client) {
+  static async open(raw: z.input<typeof settings>, client?: S3Client) {
     const config = settings.parse(raw);
     const storage = new S3ArtifactStorage(config, client ?? new S3Client({ region: config.region, maxAttempts: 2,
       ignoreConfiguredEndpointUrls: true }));
@@ -78,31 +119,45 @@ export class S3ArtifactStorage implements ArtifactStorage {
     return publish => publish() ? "committed" : "unavailable";
   }
 
-  async read(identity: ContentIdentity): Promise<ArtifactContentRead> {
+  async read(identity: ContentIdentity, cancellation?: AbortSignal): Promise<ArtifactContentRead> {
     const ref = { ...identity };
     if (!valid(ref)) return { status: "integrity" };
+    if (cancellation?.aborted) return { status: "unavailable" };
+    const controller = new AbortController();
+    let interrupt!: () => void;
+    const stopped = new Promise<ArtifactContentRead>(resolve => {
+      interrupt = () => { resolve({ status: "unavailable" }); controller.abort(); };
+    });
+    const timer = setTimeout(interrupt, this.config.readTimeoutMs);
+    cancellation?.addEventListener("abort", interrupt, { once: true });
     try {
-      const result = await this.client.send(new GetObjectCommand(this.object(ref)), { abortSignal: AbortSignal.timeout(10000) });
-      if (!(result.Body instanceof Readable)) return { status: "unavailable" };
-      const body = result.Body;
-      try {
-        if (!result.VersionId || result.VersionId === "null" || result.ContentType !== "application/json" || result.ContentLength !== ref.size ||
-            result.ServerSideEncryption !== "AES256") return { status: "integrity" };
-        const parts: Buffer[] = [];
-        let length = 0;
-        for await (const chunk of body) {
-          if (!(chunk instanceof Uint8Array) || (length += chunk.length) > ref.size) return { status: "integrity" };
-          parts.push(Buffer.from(chunk));
-        }
-        const bytes = Buffer.concat(parts);
-        if (length !== ref.size || digest(bytes) !== ref.digest) return { status: "integrity" };
-        try {
-          const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-          if (!safeContent(JSON.parse(text), artifactLimits.contentBytes)) return { status: "integrity" };
-          return { status: "available", text, current: () => true };
-        } catch { return { status: "integrity" }; }
-      } finally { body.destroy(); }
+      // A transport can ignore abort before headers. Observe its eventual settlement and
+      // dispose any late body in readObject, even after the caller has received its result.
+      return await Promise.race([this.readObject(ref, controller.signal), stopped]);
     } catch { return { status: "unavailable" }; }
+    finally {
+      clearTimeout(timer);
+      cancellation?.removeEventListener("abort", interrupt);
+    }
+  }
+
+  private async readObject(ref: ContentIdentity, signal: AbortSignal): Promise<ArtifactContentRead> {
+    const result = await this.client.send(new GetObjectCommand(this.object(ref)), { abortSignal: signal });
+    const body = result.Body;
+    if (!(body instanceof Readable)) {
+      if (body && "cancel" in body) void body.cancel().catch(() => {});
+      return { status: "unavailable" };
+    }
+    try {
+      if (signal.aborted || body.destroyed) return { status: "unavailable" };
+      if (!result.VersionId || result.VersionId === "null" || result.ContentType !== "application/json" ||
+          result.ContentLength !== ref.size || result.ServerSideEncryption !== "AES256") return { status: "integrity" };
+      return await readBody(body, ref, signal);
+    } finally {
+      // An HTTP stream may emit its abort error asynchronously during destruction.
+      void finished(body, { cleanup: true, writable: false }).catch(() => {});
+      body.destroy();
+    }
   }
 
   async currentObjectVersion(identity: ContentIdentity): Promise<string | null> {

@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import { notificationConformance, taskRepositoryConformance } from "./task-conformance";
 import { MongoTaskNotifications } from "../src/task-notifications";
+import { taskIndexes } from "../src/task-schema";
 import { retireTaskSchedules } from "../src/task-retention";
 import { MongoInfrastructure } from "../src/connection";
-import { migrationStatus, prepareTaskIntegrationSchema, validateRecords, verifyTaskIndexes } from "../src/migrations";
+import { applyMigrations, migrationStatus, validateRecords, verifyIndexes } from "../src/migrations";
 import { MongoTriggers, reconcileTaskSchedules } from "../src/task-triggers";
 import { testDatabase, testSettings } from "./database";
 import { clock, timestamp } from "./fixtures";
@@ -26,7 +27,6 @@ it.each(["before acknowledgement","after acknowledgement","after retention"] as 
       return { state: row.state,revision: row.revision };
     }
     try {
-      await prepareTaskIntegrationSchema(f.runtime);
       await f.db.collection("iam_organisations").insertOne(organisationFixture());
       await f.runtime.transaction("seed",async tx => {
         const repo = await MongoTriggers.open(tx,owner);
@@ -49,7 +49,7 @@ it.each(["before acknowledgement","after acknowledgement","after retention"] as 
       if (order !== "before acknowledgement") {
         allowSecond.release(); expect(await replacement).toBe(1);
         if (order === "after retention") expect(await retireTaskSchedules(other,owner,clock,{
-          dryRun: false,retentionMs: 60000,status: "cancelled",limit: 1 })).toMatchObject({ removed: 1 });
+          dryRun: false,retentionMs: 60000,status: "cancelled",limit: 1 })).toMatchObject({ compacted: 1 });
       }
       allowFirst.release(); expect(await stale).toBe(0);
       if (order === "before acknowledgement") { allowSecond.release(); expect(await replacement).toBe(0); }
@@ -60,22 +60,20 @@ it.each(["before acknowledgement","after acknowledgement","after retention"] as 
       expect(observed).toBe("absent");
       expect(await f.db.collection("task_schedules").findOne({})).toMatchObject({ observedRevision: 2 });
       if (order === "after retention") expect(await retireTaskSchedules(other,owner,clock,{
-        dryRun: false,retentionMs: 60000,status: "cancelled",limit: 1 })).toMatchObject({ removed: 1 });
+        dryRun: false,retentionMs: 60000,status: "cancelled",limit: 1 })).toMatchObject({ compacted: 0 });
     } finally { allowFirst.release(); allowSecond.release(); await other.close(); await f.close(); }
   },90000);
 
-it("stages task DDL over populated 009, recovers a committed task, rolls back before commit and fences duplicate confirmations and stale writes", async () => {
+it("recovers a committed task, rolls back before commit and fences duplicate confirmations and stale writes", async () => {
   const f = await testDatabase();
   const other = await MongoInfrastructure.open(testSettings(f.database));
   try {
     await f.db.collection("iam_organisations").insertOne(organisationFixture());
     const before = await migrationStatus(f.db);
-    expect(before?.applied.at(-1)).toMatchObject({ version: 9,id: "009-aws-connector-setup",
-      checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" });
-    await prepareTaskIntegrationSchema(f.runtime);
-    await prepareTaskIntegrationSchema(f.runtime);
+    expect(before?.applied.at(-1)).toMatchObject({ version: 10,id: "010-durable-tasks-and-artifacts",checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" });
+    await applyMigrations(f.runtime,clock);
     expect(await migrationStatus(f.db)).toEqual(before);
-    await verifyTaskIndexes(f.db);
+    await verifyIndexes(f.db);
     const first = initial("one");
     await expect(f.runtime.transaction("interrupted-task",async tx => {
       const repo = await MongoTriggers.open(tx,owner);
@@ -129,9 +127,9 @@ it("stages task DDL over populated 009, recovers a committed task, rolls back be
     const policy = { status: "completed" as const,retentionMs: 60000,limit: 16,dryRun: true };
     expect(await retireTaskSchedules(other,owner,later,policy)).toMatchObject({ eligible: 0 });
     await reconcileTaskSchedules(other,provider,later);
-    expect(await retireTaskSchedules(other,owner,later,policy)).toMatchObject({ eligible: 1,removed: 0 });
-    expect(await retireTaskSchedules(other,owner,later,{ ...policy,dryRun: false })).toMatchObject({ removed: 1 });
-    expect(await retireTaskSchedules(other,owner,later,{ ...policy,dryRun: false })).toMatchObject({ removed: 0 });
+    expect(await retireTaskSchedules(other,owner,later,policy)).toMatchObject({ eligible: 1,compacted: 0 });
+    expect(await retireTaskSchedules(other,owner,later,{ ...policy,dryRun: false })).toMatchObject({ compacted: 1 });
+    expect(await retireTaskSchedules(other,owner,later,{ ...policy,dryRun: false })).toMatchObject({ compacted: 0 });
     const time = { now: () => clock.now().getTime(),elapsed: () => 0 };
     await notificationConformance(operation => other.transaction("delivery-conformance",async tx => operation(await MongoTaskNotifications.open(tx,owner,time))));
     await validateRecords(f.db);
@@ -141,10 +139,108 @@ it("stages task DDL over populated 009, recovers a committed task, rolls back be
 it("discards a staged chat reservation when delivery is blocked and preserves the denial across transactions",async () => {
   const f = await testDatabase();
   try {
-    await prepareTaskIntegrationSchema(f.runtime);
     await f.db.collection("iam_organisations").insertOne(organisationFixture());
     await taskRepositoryConformance(operation => f.runtime.transaction("seed-task",async tx => operation(await MongoTriggers.open(tx,owner))));
     await notificationConformance(operation => f.runtime.transaction("blocked-delivery",async tx =>
       operation(await MongoTaskNotifications.open(tx,owner,{ now: () => clock.now().getTime(),elapsed: () => 0 }))),"blocked");
   } finally { await f.close(); }
 },90000);
+
+
+it.each(["cancelled","completed"] as const)("repairs a delayed creation after %s retention when the original worker dies", async status => {
+  const f = await testDatabase(), abandoned = await MongoInfrastructure.open(testSettings(f.database));
+  const peer = await MongoInfrastructure.open(testSettings(f.database));
+  let now = Date.parse(timestamp);
+  const time = { now: () => new Date(now) };
+  const started = gate();
+  let enabled = false, lateCreation!: () => void;
+  const provider = { async reconcile(row: import("../src/task-triggers").ScheduleRow["desired"]) {
+    const changed = enabled;
+    enabled = row.state === "enabled";
+    return { revision: row.revision, state: row.state, changed };
+  } };
+  try {
+    await f.db.collection("iam_organisations").insertOne(organisationFixture());
+    await f.runtime.transaction("create", async tx => {
+      const repo = await MongoTriggers.open(tx,owner);
+      expect(await repo.commit(initial("late"),0,event("create","late"),() => true)).toBe(true);
+    });
+    void reconcileTaskSchedules(abandoned,{ async reconcile(row) {
+      expect(row.state).toBe("enabled");
+      lateCreation = () => { enabled = true; };
+      started.release();
+      // No acknowledgement or database continuation from this worker, even after the external write.
+      return new Promise<never>(() => {});
+    } },time);
+    await started.wait;
+    await abandoned.close();
+    await peer.transaction("terminal", async tx => {
+      const repo = await MongoTriggers.open(tx,owner), task = repo.task("late")!;
+      task.definition.status = status; task.definition.revision++; task.definition.nextDue = null;
+      expect(await repo.commit(task,1,event("terminal","late"),() => true)).toBe(true);
+    });
+    const history = await f.db.collection("task_triggers").findOne({});
+    now += 60001;
+    expect(await reconcileTaskSchedules(peer,provider,time)).toBe(1);
+    expect(await retireTaskSchedules(peer,owner,time,{ dryRun: false,retentionMs: 60000,status,limit: 1 }))
+      .toMatchObject({ compacted: 1 });
+    const tombstone = await f.db.collection("task_schedules").findOne({});
+    expect(tombstone?.desired).toMatchObject({ state: "absent", revision: 2 });
+    expect(tombstone?.desired).not.toHaveProperty("schedule");
+    lateCreation();
+    now += 300000;
+    const restarted = await MongoInfrastructure.open(testSettings(f.database));
+    try {
+      expect(await reconcileTaskSchedules(restarted,{ async reconcile() { throw Error("private provider diagnostic"); } },time)).toBe(0);
+      expect(enabled).toBe(true);
+      now += 2000;
+      const claimed = gate(), release = gate();
+      const repair = reconcileTaskSchedules(restarted,{ async reconcile(row) {
+        claimed.release(); await release.wait; return provider.reconcile(row);
+      } },time);
+      await claimed.wait;
+      try { expect(await reconcileTaskSchedules(peer,provider,time)).toBe(0); }
+      finally { release.release(); }
+      expect(await repair).toBe(1);
+      expect(enabled).toBe(false);
+      const audit = f.db.collection("audit_events");
+      const count = await audit.countDocuments();
+      now += 3600000;
+      expect(await reconcileTaskSchedules(peer,provider,time)).toBe(1);
+      expect(await audit.countDocuments()).toBe(count);
+      expect(await audit.countDocuments({ action: "trigger:schedule_retention" })).toBe(1);
+      expect(await f.db.collection("task_triggers").findOne({})).toEqual(history);
+      expect(await f.db.collection("task_schedules").findOne({})).toMatchObject({ observedRevision: 2, failures: 0 });
+      await validateRecords(f.db);
+    } finally { await restarted.close(); }
+  } finally { await peer.close(); await abandoned.close(); await f.close(); }
+},90000);
+
+it("installs and verifies all task indexes through the registry and rejects invalid stored rows", async () => {
+  const f = await testDatabase(false);
+  try {
+    await applyMigrations(f.runtime,clock);
+    const groups = new Set(taskIndexes.map(i => i.collection));
+    expect(groups.size).toBe(8);
+    expect(taskIndexes).toHaveLength(12);
+    for (const name of groups) {
+      const actual = (await f.db.collection(name).indexes()).filter(i => i.name !== "_id_");
+      const required = taskIndexes.filter(i => i.collection === name);
+      expect(actual).toHaveLength(required.length);
+      for (const spec of required) {
+        const index = actual.find(i => i.name === spec.name);
+        expect(Object.entries(index!.key)).toEqual(spec.keys.map(k => [k,1]));
+        expect(Boolean(index!.unique)).toBe(spec.unique);
+      }
+      const table = f.db.collection(name);
+      const invalid = await table.insertOne({ schemaVersion: 1, id: "invalid-fixture" });
+      await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "invalid_record" });
+      await table.deleteOne({ _id: invalid.insertedId });
+    }
+    const schedules = f.db.collection("task_schedules");
+    await schedules.dropIndex("due_schedule");
+    await expect(verifyIndexes(f.db)).rejects.toMatchObject({ code: "incompatible_index" });
+    await schedules.createIndex({ id: 1 },{ name: "due_schedule" });
+    await expect(verifyIndexes(f.db)).rejects.toMatchObject({ code: "incompatible_index" });
+  } finally { await f.close(); }
+},30000);

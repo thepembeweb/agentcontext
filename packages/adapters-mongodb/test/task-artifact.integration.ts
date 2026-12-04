@@ -3,7 +3,7 @@ import { artifactLimits, sha256, type Artifact, type StoredArtifactVersion } fro
 import type { ArtifactContentRead, ContentIdentity } from "@agentcontext/ports";
 import { MongoArtifacts } from "../src/task-artifacts";
 import { MongoArtifactUploads } from "../src/task-uploads";
-import { prepareTaskIntegrationSchema, validateRecords } from "../src/migrations";
+import { validateRecords } from "../src/migrations";
 import { MongoInfrastructure } from "../src/connection";
 import { testDatabase, testSettings } from "./database";
 import { timestamp } from "./fixtures";
@@ -39,7 +39,6 @@ class FixtureBytes {
 it("publishes only verified bytes with the authorized immutable version and recovers interrupted cleanup", async () => {
   const f = await testDatabase(), reopened = await MongoInfrastructure.open(testSettings(f.database));
   try {
-    await prepareTaskIntegrationSchema(f.runtime);
     await f.db.collection("iam_organisations").insertOne(organisationFixture());
     let now = Date.parse(timestamp), allowed = true;
     const clock = { now: () => new Date(now) }, provider = new FixtureBytes();

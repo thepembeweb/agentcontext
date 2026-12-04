@@ -1,6 +1,6 @@
 import { AgentTaskConfigurationDto, ConnectorGrantTargetDto, NotificationConversationDto, ConversationNotificationMessageDto,
   NotificationDeliveryDto, OccurrenceDto, TaskEvaluationDto, TaskNotificationDto, TaskRunDto, TriggerDto, TriggerIdDto,
-  TriggerInputDto, DesiredScheduleDto, ArtifactDto, ArtifactVersionDto, ArtifactSourceDto, InvestigationProvenanceDto,
+  TriggerInputDto, ScheduleIntentDto, ArtifactDto, ArtifactVersionDto, ArtifactSourceDto, InvestigationProvenanceDto,
   ScoutProvenanceDto } from "@agentcontext/contracts";
 import { CompositionSnapshotDto } from "@agentcontext/contracts/agent-composition";
 import { artifactLimits, taskLimits, taskMetrics, triggerLimits, validStoredTrigger, type TriggerState } from "@agentcontext/domain";
@@ -43,7 +43,7 @@ export const taskSchemas = {
       r.confirmation === confirmationIdentity(t.id,r.value.task?.creationKey) &&
       validStoredTrigger(r.value as TriggerState);
   }),
-  task_schedules: tenant.extend({ id, incarnation: digest, desired: DesiredScheduleDto, observedRevision: positive.nullable(), nextCheckAt: time,
+  task_schedules: tenant.extend({ id, incarnation: digest, desired: ScheduleIntentDto, observedRevision: positive.nullable(), nextCheckAt: time,
     claimEpoch: z.number().int().nonnegative().safe(), invalidations: z.number().int().nonnegative().safe(), claimUntil: time.nullable(),
     failures: z.number().int().min(0).max(20) }).refine(r => r.id === r.desired.id &&
       r.organisationId === r.desired.organisationId && r.workspaceId === r.desired.workspaceId),

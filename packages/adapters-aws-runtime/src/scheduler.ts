@@ -1,7 +1,7 @@
 import { CreateScheduleCommand, DeleteScheduleCommand, GetScheduleCommand, ListSchedulesCommand, SchedulerClient, UpdateScheduleCommand,
-  type CreateScheduleCommandInput } from "@aws-sdk/client-scheduler";
+  type GetScheduleCommandOutput, type CreateScheduleCommandInput } from "@aws-sdk/client-scheduler";
 import { createHash } from "node:crypto";
-import { DesiredScheduleDto, ScheduledWakeupDto, TriggerIdDto } from "@agentcontext/contracts";
+import { DesiredScheduleDto, ScheduleIntentDto, ScheduledWakeupDto, TriggerIdDto } from "@agentcontext/contracts";
 import { z } from "zod";
 
 const settings = z.object({
@@ -12,6 +12,8 @@ const settings = z.object({
   deadLetterArn: z.string().regex(/^arn:aws:sqs:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]+$/u).optional()
 }).strict();
 export type DesiredSchedule = z.infer<typeof DesiredScheduleDto>;
+type ScheduleIntent = z.infer<typeof ScheduleIntentDto>;
+const wakeup = ScheduledWakeupDto.extend({ dueAt: z.literal("<aws.scheduler.scheduled-time>") });
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const missing = (e: unknown) => e instanceof Error && e.name === "ResourceNotFoundException";
 
@@ -28,8 +30,24 @@ export class EventBridgeSchedules {
   }
   close() { this.client.destroy(); }
 
-  async reconcile(input: DesiredSchedule) {
-    const row = DesiredScheduleDto.parse(input);
+  private ownedWakeup(actual: GetScheduleCommandOutput, name: string) {
+    const { deployment, group, targetArn, roleArn, region } = this.config;
+    const account = roleArn.split(":")[4];
+    if (actual.Name !== name || actual.GroupName !== group ||
+        actual.Arn !== "arn:aws:scheduler:" + region + ":" + account + ":schedule/" + group + "/" + name ||
+        actual.Target?.Arn !== targetArn || actual.Target.RoleArn !== roleArn) return null;
+    let input: unknown;
+    try { input = JSON.parse(actual.Target.Input ?? "null"); } catch { return null; }
+    const parsed = wakeup.safeParse(input);
+    if (!parsed.success) return null;
+    const { organisationId, workspaceId, generation, triggerId } = parsed.data;
+    const identity = hash([deployment, organisationId, workspaceId, generation, triggerId]);
+    return actual.Description === "AgentContext " + identity && name === this.prefix() + identity.slice(0, 40)
+      ? parsed.data : null;
+  }
+
+  async reconcile(input: ScheduleIntent) {
+    const row = ScheduleIntentDto.parse(input);
     const { deployment, group, roleArn, targetArn, deadLetterArn } = this.config;
     const identity = hash([deployment, row.organisationId, row.workspaceId, row.generation, row.id]);
     const key = { GroupName: group, Name: this.prefix() + identity.slice(0, 40) };
@@ -40,12 +58,16 @@ export class EventBridgeSchedules {
         if (!missing(e)) throw e;
         return null;
       });
-      if (observed && observed.Description !== owner) throw Error("Schedule identity collision");
-      const schedule = row.schedule;
-      if (row.state === "absent" || schedule.kind === "webhook") {
-        if (observed) await this.client.send(new DeleteScheduleCommand(key), options()).catch((e: unknown) => { if (!missing(e)) throw e; });
-        return { name: key.Name, state: "absent" as const, revision: row.revision };
+      if (observed) {
+        const owned = this.ownedWakeup(observed, key.Name);
+        if (!owned || owned.organisationId !== row.organisationId || owned.workspaceId !== row.workspaceId ||
+            owned.generation !== row.generation || owned.triggerId !== row.id) throw Error("Unverified schedule identity");
       }
+      if (row.state === "absent" || row.schedule.kind === "webhook") {
+        if (observed) await this.client.send(new DeleteScheduleCommand(key), options()).catch((e: unknown) => { if (!missing(e)) throw e; });
+        return { name: key.Name, state: "absent" as const, revision: row.revision, changed: observed !== null };
+      }
+      const schedule = row.schedule;
       let expression: string, timezone = "UTC";
       if (schedule.kind === "calendar") {
         const [hour, minute] = schedule.localTime.split(":").map(Number);
@@ -81,7 +103,7 @@ export class EventBridgeSchedules {
   private prefix() { return "ac-" + hash(this.config.deployment).slice(0,16) + "-"; }
   /** Report discrepancies. Inventory never deletes a schedule or admits an execution. */
   async inspectInventory(expected: (identity: { organisationId: string; workspaceId: string; id: string }) =>
-    Promise<DesiredSchedule | null>, cursor?: string, limit = 16) {
+    Promise<ScheduleIntent | null>, cursor?: string, limit = 16) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32 || (cursor && cursor.length > 2048)) throw Error("Invalid inventory page");
     const options = () => ({ abortSignal: AbortSignal.timeout(10000) });
     const page = await this.client.send(new ListSchedulesCommand({ GroupName: this.config.group,NamePrefix: this.prefix(),
@@ -93,15 +115,9 @@ export class EventBridgeSchedules {
       const actual = await this.client.send(new GetScheduleCommand({ GroupName: this.config.group,Name: name }),options())
         .catch((error: unknown) => { if (!missing(error)) throw Error("Schedule inventory unavailable"); return null; });
       if (!actual) continue;
-      let payload: unknown;
-      try { payload = JSON.parse(actual.Target?.Input ?? "null"); } catch { payload = null; }
-      const decoded = ScheduledWakeupDto.extend({ dueAt: z.literal("<aws.scheduler.scheduled-time>") }).safeParse(payload);
-      if (!decoded.success) { findings.push({ name,reason: "unrecognized" }); continue; }
-      const { organisationId,workspaceId,generation,triggerId: id,version,scheduleRevision } = decoded.data;
-      const identity = hash([this.config.deployment,organisationId,workspaceId,generation,id]);
-      if (actual.Description !== "AgentContext " + identity || name !== this.prefix() + identity.slice(0,40)) {
-        findings.push({ name,reason: "unrecognized" }); continue;
-      }
+      const owned = this.ownedWakeup(actual, name);
+      if (!owned) { findings.push({ name, reason: "unrecognized" }); continue; }
+      const { organisationId, workspaceId, generation, triggerId: id, version, scheduleRevision } = owned;
       const row = await expected({ organisationId,workspaceId,id });
       if (!row || row.state === "absent") findings.push({ name,reason: "orphan" });
       else if (row.generation !== generation || row.version !== version || row.revision !== scheduleRevision ||

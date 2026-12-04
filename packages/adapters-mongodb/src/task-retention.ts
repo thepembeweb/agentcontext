@@ -5,7 +5,7 @@ import { appendAudit } from "./records";
 import { fail } from "./errors";
 import { captureTaskOwner, type TaskOwner } from "./task-triggers";
 
-/** Prune only an acknowledged absent provisioning record. All task and execution provenance survives. */
+/** Compact an acknowledged terminal schedule into a permanently discoverable deletion intent. */
 export async function retireTaskSchedules(runtime: MongoInfrastructure, owner: TaskOwner, clock: Clock,
   options: { retentionMs: number; limit: number; status: "completed" | "cancelled"; after?: string | undefined; dryRun: boolean }) {
   const scope = captureTaskOwner(owner), { retentionMs,limit,status,after,dryRun } = options;
@@ -16,7 +16,7 @@ export async function retireTaskSchedules(runtime: MongoInfrastructure, owner: T
   return runtime.transaction("schedule-retention",async tx => {
     const docs = await tx.collection("task_triggers").page({ ...scope,"value.definition.status": status,
       "value.definition.updatedAt": { $lte: cutoff },...(after && { id: { $gt: after } }) },{ id: 1 },limit+1,"terminal_task_history");
-    let eligible = 0,removed = 0;
+    let eligible = 0,compacted = 0;
     for (const doc of docs.slice(0,limit)) {
       const task = decode("task_triggers",doc);
       if (task.value.task?.cancelling.length || task.value.occurrences.some(o => o.status === "preparing")) continue;
@@ -24,21 +24,22 @@ export async function retireTaskSchedules(runtime: MongoInfrastructure, owner: T
       const raw = await tx.collection("task_schedules").findOne(key);
       if (!raw) continue;
       const row = decode("task_schedules",raw);
-      if (row.desired.state !== "absent" || row.claimUntil || row.observedRevision !== row.desired.revision ||
+      if (!("schedule" in row.desired) || row.desired.state !== "absent" || row.claimUntil || row.observedRevision !== row.desired.revision ||
           row.desired.version !== task.value.definition.version || row.desired.generation !== scope.generation) continue;
       eligible++;
       if (!dryRun) {
-        const result = await tx.collection("task_schedules").deleteOne({ ...key,incarnation: row.incarnation,"desired.revision": row.desired.revision,
-          claimEpoch: row.claimEpoch,claimUntil: null,observedRevision: row.observedRevision });
-        if (result.deletedCount) {
+        const result = await tx.collection("task_schedules").updateOne({ ...key,incarnation: row.incarnation,"desired.revision": row.desired.revision,
+          claimEpoch: row.claimEpoch,claimUntil: null,observedRevision: row.observedRevision, "desired.schedule": { $exists: true } },
+          { $unset: { "desired.schedule": "", "desired.firstDue": "" } });
+        if (result.modifiedCount) {
           const receipt = fingerprint(["schedule-retention",scope,row.incarnation,row.desired.revision]);
           await appendAudit(tx,{ id: receipt,organisationId: scope.organisationId,workspaceId: scope.workspaceId,actorId: null,
             action: "trigger:schedule_retention",resourceType: "trigger",resourceId: row.id,outcome: "success",requestId: receipt,
             timestamp: clock.now().toISOString(),metadata: { revisionId: String(row.desired.revision) } });
-          removed++;
+          compacted++;
         }
       }
     }
-    return { eligible,removed,next: docs.length > limit ? decode("task_triggers",docs[limit-1]).id : null };
+    return { eligible,compacted,next: docs.length > limit ? decode("task_triggers",docs[limit-1]).id : null };
   });
 }

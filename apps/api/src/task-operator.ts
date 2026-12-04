@@ -1,7 +1,7 @@
 import { EventBridgeSchedules, S3ArtifactStorage } from "@agentcontext/adapters-aws-runtime";
-import { MongoArtifactUploads, MongoInfrastructure, prepareTaskIntegrationSchema, reconcileTaskSchedules, retireTaskSchedules,
-  settings, taskMigrationCandidate, verifyFoundation, verifyTaskIndexes } from "@agentcontext/adapters-mongodb";
-import { DesiredScheduleDto } from "@agentcontext/contracts";
+import { MongoArtifactUploads, MongoInfrastructure, reconcileTaskSchedules, retireTaskSchedules,
+  settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { ScheduleIntentDto } from "@agentcontext/contracts";
 
 function required(name: string) {
   const value = process.env[name];
@@ -13,14 +13,8 @@ async function main() {
   const config = settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT });
   const runtime = await MongoInfrastructure.open(config);
   try {
-    if (command === "prepare-test-schema") {
-      if (config.environment !== "test" || !config.database.startsWith("ac_m611b_test_")) throw Error("Expected dedicated test database");
-      await prepareTaskIntegrationSchema(runtime);
-      return;
-    }
     await verifyFoundation(runtime.db);
-    await verifyTaskIndexes(runtime.db);
-    if (command === "verify") { console.log(JSON.stringify({ provisional: taskMigrationCandidate,indexes: "verified" })); return; }
+    if (command === "verify") { console.log(JSON.stringify({ indexes: "verified" })); return; }
     if (command === "schedules" || command === "inventory") {
       const region = required("AWS_REGION"), deployment = required("M611B_DEPLOYMENT");
       const schedules = new EventBridgeSchedules({ region,deployment,group: required("M611B_SCHEDULE_GROUP"),
@@ -30,7 +24,7 @@ async function main() {
         if (command === "schedules") console.log(JSON.stringify({ settled: await reconcileTaskSchedules(runtime,schedules,clock) }));
         else console.log(JSON.stringify(await schedules.inspectInventory(async key => {
           const row = await runtime.db.collection("task_schedules").findOne(key);
-          return row ? DesiredScheduleDto.parse(row.desired) : null;
+          return row ? ScheduleIntentDto.parse(row.desired) : null;
         },process.argv[3])));
       } finally { schedules.close(); }
       return;
