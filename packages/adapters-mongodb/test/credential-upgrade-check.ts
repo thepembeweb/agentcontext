@@ -42,7 +42,8 @@ export async function checkCredentialUpgrade(runtime: MongoInfrastructure) {
   const upgraded = await migrationStatus(db);
   expect(upgraded?.applied).toEqual([...before,expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
       expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d" }),
-      expect.objectContaining({ version: 9,id: "009-aws-connector-setup",checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" })]);
+      expect.objectContaining({ version: 9,id: "009-aws-connector-setup",checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" }),
+      expect.objectContaining({ version: 10,id: "010-github-onboarding",checksum: "1d8da494193fd910d1a2710b9610b6433c014b7b39d5a38a2f7b8a2b739a5a35" })]);
   await applyMigrations(runtime,clock);
   expect(await migrationStatus(db)).toEqual(upgraded);
   await verifyFoundation(db);

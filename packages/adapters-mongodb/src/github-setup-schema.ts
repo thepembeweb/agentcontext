@@ -1,0 +1,47 @@
+import { githubConnection, githubRepositoryIds, githubSetupStatus } from "@agentcontext/contracts/github-setup";
+import { digest, internalId, reference, storageCommand, versionReference, type CredentialBinding } from "@agentcontext/credential-management";
+import { z } from "zod";
+import { verifiedTargets } from "./credential-schema";
+
+const base = z.object({ schemaVersion: z.literal(1), organisationId: internalId, id: internalId }).strict();
+const revision = githubSetupStatus.shape.setupRevision;
+const timestamp = z.string().datetime();
+const callback = z.object({ hash: digest, principalId: internalId, sessionId: internalId,
+  revision, expiresAt: z.number().int().positive().safe(), consumedAt: timestamp.nullable() }).strict();
+const setup = base.extend({
+  originId: internalId, operationId: internalId, commandHash: digest, creatorSessionId: internalId,
+  configurationId: internalId, configurationPin: digest, reservation: digest,
+  connection: githubConnection, command: storageCommand, ref: reference, callback: callback.nullable(), data: githubSetupStatus
+});
+export type GitHubSetup = z.infer<typeof setup>;
+export function githubSetupBinding(row: GitHubSetup): CredentialBinding {
+  const ownership = row.data.ownership;
+  return { organisationId: row.organisationId, connectorId: row.id, originId: row.originId,
+    provider: "github", authentication: row.connection.authentication,
+    workspaceId: ownership.type === "workspace" ? ownership.workspaceId : null,
+    ownerId: ownership.type === "workspace" ? row.data.createdBy : null };
+}
+export const githubSetupSchemas = {
+  github_connector_setups: setup.refine(row => {
+    const { data, connection, command, callback: correlation } = row;
+    const managed = connection.authentication === "github-installation";
+    const ref = versionReference(githubSetupBinding(row), command.operationId, row.ref.store === "mongodb" ? "mongodb" : "aws-secrets-manager");
+    return data.id === row.id && data.ownership.organisationId === row.organisationId &&
+      (data.ownership.type === "organisation") === managed && data.authentication === connection.authentication &&
+      data.accountId === connection.accountId && command.connectorId === row.id && command.expectedRevision === 0 &&
+      (command.expiresAt === null) === managed && ref.organisationId === row.ref.organisationId &&
+      ref.versionId === row.ref.versionId && ref.credentialId === row.ref.credentialId &&
+      data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
+      (data.installationId === null || (managed && data.installationId === connection.installationId)) &&
+      (!correlation || (managed && correlation.revision <= data.setupRevision &&
+        (correlation.consumedAt !== null) === (data.installationId !== null))) &&
+      (!managed || !["selecting","verified_inactive"].includes(data.progress) || !!correlation?.consumedAt) &&
+      (data.progress !== "awaiting_callback" || (managed && data.installationId === null)) &&
+      (data.progress !== "verified_inactive" || data.selected.length > 0);
+  }),
+  github_verified_coverage: base.extend({ configurationId: internalId, configurationPin: digest, connection: githubConnection,
+    configurationRevision: revision, accessRevision: revision, setupRevision: revision, credentialVersion: digest,
+    selected: githubRepositoryIds, targets: verifiedTargets, verifiedAt: timestamp
+  }).refine(row => row.selected.length === row.targets.length && row.targets.every((target,index) =>
+    target.providerResourceId === String(row.selected[index]) && target.region === null && target.capability === "read"))
+};

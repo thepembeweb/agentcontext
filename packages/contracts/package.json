@@ -6,6 +6,7 @@
   "exports": {
     "./report-presentation": "./src/report-presentation.ts",
     ".": "./src/index.ts",
+    "./github-setup": "./src/github-setup.ts",
     "./openapi": "./src/openapi.ts",
     "./agent-composition": "./src/agent-composition.ts",
     "./model-gateway": "./src/model-gateway.ts",

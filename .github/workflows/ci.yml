@@ -107,6 +107,7 @@ jobs:
       - run: pnpm test:secrets:mongodb
       - run: pnpm test:secrets:integration
       - run: pnpm test:secrets:provider
+      - run: pnpm test:github:onboarding
       - run: pnpm test:aws:setup:providers
       - run: pnpm test:secrets:isolation
       - if: always()

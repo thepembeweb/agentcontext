@@ -1,3 +1,4 @@
+import { githubRepositoryIds, githubPage as discoveryPage } from "@agentcontext/contracts/github-setup";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
 import { z } from "zod";
@@ -6,8 +7,8 @@ import { GitHubFailure, GitHubTransport, requireCurrent, type GitHubFetch, type 
 
 const pageSize = 50;
 const lastPage = 20;
-const selectedIds = z.array(githubId).min(1).max(64).refine(ids => new Set(ids).size === ids.length);
-const discoveryPage = z.number().int().min(1).max(lastPage);
+const selectedIds = githubRepositoryIds.refine(ids => ids.length > 0);
+
 
 const installation = z.object({
   id: githubId,
@@ -72,6 +73,7 @@ function isApp(auth: AuthenticatedConnection): auth is InstallationAuthenticatio
 }
 
 type VerificationIntent = { readonly connection: Readonly<GitHubConnection> } & (
+  { readonly operation: "bind-installation" } |
   { readonly operation: "discover-repositories"; readonly page: number } |
   { readonly operation: "verify-repositories"; readonly repositoryIds: readonly number[] }
 );
@@ -162,6 +164,14 @@ export class GitHubVerification {
       repositories: result.data.filter(repo => repo.ownerId === accountId),
       nextPage: result.hasNext ? page + 1 : null
     };
+  }
+
+  async confirmInstallation(connection: GitHubConnection, material: GitHubMaterial, access: GitHubVerificationAccess) {
+    const auth = validateConnection(connection, material);
+    if (!isApp(auth)) throw new GitHubFailure("invalid-configuration");
+    const authority = snapshotAuthority(access, { operation: "bind-installation", connection: auth.configuration });
+    await this.appInstallation(auth, authority);
+    await requireCurrent(authority);
   }
 
   async discoverRepositories(connection: GitHubConnection, material: GitHubMaterial, requestedPage: number, access: GitHubVerificationAccess) {

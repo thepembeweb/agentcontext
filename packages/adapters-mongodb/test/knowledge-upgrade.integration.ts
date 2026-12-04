@@ -34,7 +34,8 @@ it("installs knowledge 004 over populated 001â€“003 without changing their 
       expect.objectContaining({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
       expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" }),
       expect.objectContaining({ version: 8,id: "008-mongodb-secret-provider",checksum: "9f7345c3800c8659448b48fdeb9cfdc7b9c9825011595c0c376c679c3bdf251d" }),
-      expect.objectContaining({ version: 9,id: "009-aws-connector-setup",checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" })]);
+      expect.objectContaining({ version: 9,id: "009-aws-connector-setup",checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" }),
+      expect.objectContaining({ version: 10,id: "010-github-onboarding",checksum: "1d8da494193fd910d1a2710b9610b6433c014b7b39d5a38a2f7b8a2b739a5a35" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

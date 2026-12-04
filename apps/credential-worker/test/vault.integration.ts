@@ -172,7 +172,7 @@ it("resumes interrupted and concurrent KEK rewrap and restores a real database a
     expect(await rotate.dependencies("fixture-v2")).toBe(2);
     await mongoAdministration(f.runtime,"test",next,clock).store(mongoReference.parse(versionReference(f.binding,"third","mongodb")),value(),false);
     expect(await rotate.dependencies("fixture-v2")).toBe(3);
-    const container = execFileSync("docker",["compose","-p","agentcontext-m611a","-f","compose.secrets.yml","ps","-q","mongodb"],
+    const container = execFileSync("docker",["compose","-f","compose.secrets.yml","ps","-q","mongodb"],
       { cwd: new URL("../../../",import.meta.url),encoding: "utf8",windowsHide: true }).trim();
     const dump = execFileSync("docker",["exec",container,"mongodump","--quiet","--port","27171","--db",f.database,"--archive"],{ windowsHide: true });
     expect(dump.includes(Buffer.from(canary.privateKey))).toBe(false);

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./github-onboarding": { "node": "./src/github-setup.ts" },
     "./secrets": { "node": "./src/secret-provider.ts" },
     ".": {
       "node": "./src/index.ts"
