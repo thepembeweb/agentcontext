@@ -9,7 +9,7 @@ import { digestText } from "../src/knowledge-state";
 it("adds retrieval 006 to populated published 001–005 without rewriting queue or knowledge history",async () => {
   const f = await testDatabase(false);
   try {
-    for (const spec of indexes.filter(index => !index.collection.startsWith("retrieval_"))) {
+    for (const spec of indexes.filter(index => !index.collection.startsWith("retrieval_") && !index.collection.startsWith("connector_credential"))) {
       await f.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(k => [k,1])),{ name: spec.name,unique: spec.unique });
     }
     const applied = [
@@ -33,7 +33,7 @@ it("adds retrieval 006 to populated published 001–005 without rewriting queue 
     await f.db.collection("knowledge_generations").insertOne({ ...row,id: "legacy-generation",publicationId: "publication",revisionId: "revision",
       attempt: 1,count: 1,digest: digestText(content),status: "active" });
     await f.db.collection("knowledge_datasets").insertOne({ ...row,id: "dataset",nameKey: "baseline" });
-    const previousCollections = [...new Set(indexes.filter(i => !i.collection.startsWith("retrieval_")).map(i => i.collection))];
+    const previousCollections = [...new Set(indexes.filter(i => !i.collection.startsWith("retrieval_") && !i.collection.startsWith("connector_credential")).map(i => i.collection))];
     const history = () => Promise.all(previousCollections.map(n => f.db.collection(n).find({}).sort({ _id: 1 }).toArray()));
     const before = await history();
     expect(await f.db.listCollections({ name: /^retrieval_/u }).hasNext()).toBe(false);
@@ -44,7 +44,8 @@ it("adds retrieval 006 to populated published 001–005 without rewriting queue 
     await applyMigrations(f.runtime,clock);
     expect(await migrationStatus(f.db)).toEqual(upgraded);
     expect(upgraded?.applied).toEqual([...applied,expect.objectContaining({ id: "006-production-retrieval",version: 6,
-      checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" })]);
+      checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" }),
+      expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
     expect(await history()).toEqual(before);
     await verifyFoundation(f.db);
     for (const name of new Set(indexes.filter(i => i.collection.startsWith("retrieval_")).map(i => i.collection))) {

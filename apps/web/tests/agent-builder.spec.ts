@@ -48,7 +48,20 @@ async function configure(p: Page, lambda = false) {
 const agents = async (p: Page) => apiContract.listAgents.responses[200].parse((await request(p,root + "/agents")).body).data;
 const runs = async (p: Page) => apiContract.listAgentRuns.responses[200].parse((await request(p,root + "/agent-executions")).body).data.runs;
 const detail = async (p: Page,id: string) => apiContract.getProfileConfiguration.responses[200].parse((await request(p,root + "/agents/" + id + "/configuration")).body).data;
-const validate = async (p: Page) => { await click(p,"Validate configuration"); await expect(create(p)).toBeEnabled(); };
+// Current-read guards can reject a click before it enters the API client during a polling refresh.
+async function enterRequest(p: Page, operation: "templateReview" | "publication", activate: () => Promise<void>) {
+  const calls = () => p.evaluate(op => window.protectedReads.calls[op], operation);
+  const before = await calls();
+  await expect.poll(async () => {
+    if (await calls() === before) await activate();
+    return (await calls()) - before;
+  }).toBe(1);
+}
+
+async function validate(p: Page) {
+  await enterRequest(p,"templateReview",() => click(p,"Validate configuration"));
+  await expect(create(p)).toBeEnabled();
+}
 test.afterEach(async ({page}) => {
   if (await page.getByLabel("Email").isVisible()) await login(page,"daniel");
   await loadScenario(page,"healthy");
@@ -135,7 +148,10 @@ test("invalidates a held validation and reconciles one ambiguous creation",async
   await expect(create(page)).toBeDisabled(); await validate(page);
   const before = await agents(page);
   await page.evaluate(() => window.protectedReads.arm("publication","lost"));
-  await create(page).evaluate(el => { if (!(el instanceof HTMLButtonElement)) throw new Error("Expected Create button"); el.click(); el.click(); });
+  await enterRequest(page,"publication",() => create(page).evaluate(el => {
+    if (!(el instanceof HTMLButtonElement)) throw new Error("Expected Create button");
+    el.click(); el.click();
+  }));
   await page.evaluate(() => window.protectedReads.whenEntered("lost"));
   await expect(create(page)).toBeDisabled();
   await page.evaluate(() => window.protectedReads.release("lost","network"));
@@ -187,7 +203,7 @@ test("requires fresh validation after a rejected transaction and treats a post-c
   const before = await agents(page);
   expect((await request(page,root + "/agent-profiles",{fromTemplate,profileId:null,expectedVersionId:null,expectedRevision:0})).status).toBe(200);
   const rejected = page.waitForResponse(r => r.url().endsWith("/agent-profiles") && r.status() === 409);
-  await create(page).click();
+  await enterRequest(page,"publication",() => create(page).click());
   expect((await (await rejected).json()).details).toEqual({publicationOutcome:"rejected"});
   await expect(create(page)).toBeDisabled();
   const added = async () => (await agents(page)).filter(p => !before.some(b => b.id === p.id));
@@ -196,7 +212,7 @@ test("requires fresh validation after a rejected transaction and treats a post-c
   await page.getByLabel("Profile name").fill("Reviewed second assistant");
   await click(page,"Continue"); await click(page,"Continue"); await click(page,"Continue"); await validate(page);
   await page.evaluate(() => window.protectedReads.arm("publication","late-denial"));
-  await create(page).click(); await page.evaluate(() => window.protectedReads.whenEntered("late-denial"));
+  await enterRequest(page,"publication",() => create(page).click()); await page.evaluate(() => window.protectedReads.whenEntered("late-denial"));
   await page.evaluate(() => window.protectedReads.release("late-denial","denied"));
   await expect(page.getByRole("heading",{name:"Creation unconfirmed"})).toBeVisible();
   expect(await added()).toHaveLength(2);

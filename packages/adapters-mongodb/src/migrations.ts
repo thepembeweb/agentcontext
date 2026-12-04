@@ -1,3 +1,4 @@
+import { credentialIndexes } from "./credential-schema";
 import type { Db, IndexDescriptionInfo } from "mongodb";
 import { knowledgeIndexes } from "./knowledge-schema";
 import { retrievalIndexes } from "./retrieval-schema";
@@ -61,7 +62,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 5, id: "005-sqs-execution-workers", indexes: queueIndexes,
   checksum: fingerprint({ version: 5, codecVersion: 2, indexes: queueIndexes }) },
 { version: 6, id: "006-production-retrieval", indexes: retrievalIndexes,
-  checksum: fingerprint({ version: 6, codecVersion: 2, indexes: retrievalIndexes }) }];
+  checksum: fingerprint({ version: 6, codecVersion: 2, indexes: retrievalIndexes }) },
+{ version: 7, id: "007-secret-management-foundation", indexes: credentialIndexes,
+  checksum: fingerprint({ version: 7, codecVersion: 2, indexes: credentialIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {

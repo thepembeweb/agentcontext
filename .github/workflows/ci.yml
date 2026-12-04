@@ -81,3 +81,30 @@ jobs:
         run: docker compose -f compose.retrieval.yml down -v
       - if: always()
         run: docker compose -f compose.mongodb.yml down
+
+  secret-management:
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      AGENTCONTEXT_TEST_STACK: m611a
+      MONGODB_URI: mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: git rev-parse HEAD
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:secrets:conformance
+      - run: pnpm test:integration:secrets:live plan
+      - run: docker compose -p agentcontext-m611a -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:secrets:mongodb
+      - run: pnpm test:secrets:integration
+      - if: always()
+        run: docker compose -p agentcontext-m611a -f compose.secrets.yml down

@@ -97,6 +97,43 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
 
+  apps/credential-worker:
+    dependencies:
+      '@agentcontext/adapters-mongodb':
+        specifier: workspace:*
+        version: link:../../packages/adapters-mongodb
+      '@agentcontext/adapters-secrets-manager':
+        specifier: workspace:*
+        version: link:../../packages/adapters-secrets-manager
+      '@agentcontext/application':
+        specifier: workspace:*
+        version: link:../../packages/application
+      '@agentcontext/credential-management':
+        specifier: workspace:*
+        version: link:../../packages/credential-management
+      '@agentcontext/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@agentcontext/ports':
+        specifier: workspace:*
+        version: link:../../packages/ports
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: 22.18.11
+        version: 22.18.11
+      tsx:
+        specifier: 4.20.6
+        version: 4.20.6
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
+
   apps/web:
     dependencies:
       '@agentcontext/api-client':
@@ -170,6 +207,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@agentcontext/credential-management':
+        specifier: workspace:*
+        version: link:../credential-management
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain
@@ -226,6 +266,28 @@ importers:
       '@agentcontext/demo-runtime':
         specifier: workspace:*
         version: link:../demo-runtime
+      '@types/node':
+        specifier: 22.18.11
+        version: 22.18.11
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
+
+  packages/adapters-secrets-manager:
+    dependencies:
+      '@agentcontext/credential-management':
+        specifier: workspace:*
+        version: link:../credential-management
+      '@aws-sdk/client-secrets-manager':
+        specifier: 3.1184.0
+        version: 3.1184.0
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
+    devDependencies:
       '@types/node':
         specifier: 22.18.11
         version: 22.18.11
@@ -346,6 +408,31 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
 
+  packages/credential-management:
+    dependencies:
+      '@agentcontext/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agentcontext/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@agentcontext/ports':
+        specifier: workspace:*
+        version: link:../ports
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: 22.18.11
+        version: 22.18.11
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.18.11)(msw@2.11.3(@types/node@22.18.11)(typescript@5.9.3))(tsx@4.20.6)
+
   packages/demo-runtime:
     dependencies:
       '@agentcontext/adapters-mock':
@@ -453,6 +540,10 @@ packages:
     peerDependencies:
       openapi3-ts: ^2.0.0 || ^3.0.0
       zod: ^3.20.0
+
+  '@aws-sdk/client-secrets-manager@3.1184.0':
+    resolution: {integrity: sha512-p1RDPrPmtzvxedOGTrme4dtpDUUKu4dCzxFJQMr/1Zx50jJqtnnobireBheh1VBg1XZ1y7ZX1kXFva7ASVA8KA==}
+    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sqs@3.1184.0':
     resolution: {integrity: sha512-NxFurslLYaYpze9kRsnn0vjScuUIa+bvbvxBTOTUCcuzyJEyzyhtJedFlj/CBk0YJy239AFcfCzvMVqeh/qS2Q==}
@@ -2704,6 +2795,17 @@ snapshots:
       openapi3-ts: 2.0.2
       ts-deepmerge: 6.2.1
       zod: 3.25.76
+
+  '@aws-sdk/client-secrets-manager@3.1184.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
 
   '@aws-sdk/client-sqs@3.1184.0':
     dependencies:

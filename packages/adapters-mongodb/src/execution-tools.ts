@@ -1,3 +1,7 @@
+import type { ActionAuthority } from "@agentcontext/credential-management";
+import type { VersionedReference } from "@agentcontext/domain";
+import type { MongoCredentialLifecycle } from "./credential-lifecycle";
+import { IamState } from "./iam-state";
 import { ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
@@ -17,8 +21,8 @@ function budget(u: ExecutionUnit): ToolInvocationBudget {
   return { logicalLimit: row.value.effectiveLimits.maxToolInvocations,retryLimit: row.value.effectiveLimits.maxRetries,
     logicalInvocations: row.logicalTools,dispatchAttempts: row.attempts,retries: row.retries };
 }
-async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,action: string) {
-  await appendAudit(u.tx,{ id: "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
+async function auditTool(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,action: string,observationId?: string) {
+  await appendAudit(u.tx,{ id: observationId ?? "tool-"+fingerprint([u.scope,receipt.attemptId,action]),organisationId: u.scope.organisationId,
     workspaceId: u.scope.workspaceId,actorId: u.row.principalId,requestId: u.row.value.correlationId,resourceType: "tool",resourceId: r.tool.id,
     action,outcome: "success",timestamp: new Date(u.now).toISOString(),metadata: { correlationId: u.row.value.correlationId } });
 }
@@ -35,7 +39,7 @@ async function replace(u: ExecutionUnit, r: ToolInvocationRecord, status: ToolIn
   const { attempts: _history,...metadata } = r;
   const value = { ...metadata,status,updatedAt: new Date(u.now).toISOString(),revision: next(r.revision) };
   const row = decode("exec_invocations",{ ...u.scope,schemaVersion: 1,value });
-  if (!(await u.tx.collection("exec_invocations").replaceOne({ ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision },row)).matchedCount) fail("conflict");
+  if (!(await u.tx.collection("exec_invocations").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision },{ $set: { value: row.value } })).matchedCount) fail("conflict");
   return value.revision;
 }
 type ToolCheck = (u: ExecutionUnit, intent: ToolInvocationIntent, stage: "admission" | "claim" | "issue" | "result") =>
@@ -71,9 +75,9 @@ export class MongoExecutionTools implements DurableToolEffects {
     this.#fence = captureFence(fence);
   }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence); }
-  private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean) => Promise<T>) {
+  private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean,policyUntil: number) => Promise<T>) {
     const { validUntil,approvalRequired } = await this.check(u,r,stage);
-    const value = await fn(approvalRequired);
+    const value = await fn(approvalRequired,validUntil);
     if (!Number.isSafeInteger(validUntil) || this.store.clock.now().getTime() >= validUntil) fail("not_found");
     return value;
   }
@@ -170,6 +174,70 @@ export class MongoExecutionTools implements DurableToolEffects {
       });
     });
   }
+  /** Composition inside the action workload. Every lookup uses the persisted invocation and current M6.4 fence. */
+  credentialAction(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
+    args: ModelJsonObject): ActionAuthority {
+    const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args);
+    return { current: async (identity,phase) => {
+      const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
+      if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
+        identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
+        fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
+      const argumentsHash = await sha256(canonicalJson(actualArgs));
+      const proof = phase === "issue" ? issueSecret() : null;
+      const result = await this.work(async u => {
+        const r = await invocation(u,receipt.invocationId), attempt = r?.attempts.at(-1);
+        if (!r || !attempt || r.principalId !== actor.principalId || !sameToolAttemptReceipt(attempt,receipt) ||
+          r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
+          r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
+        const connectorId = r.connectorId, resource = r.resource;
+        const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
+        if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
+          (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
+        return this.guarded(u,r,"issue",async (required,policyUntil) => {
+          const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
+          const state = new IamState(u.tx,actor.organisationId);
+          const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
+          const connector = mode && await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,mode: mode.mode,status: "active" });
+          if (!mode || !connector) fail("not_found");
+          const credential = await state.one("connector_credentials",{ "binding.workspaceId": mode.mode === "managed" ? null : actor.workspaceId,
+            "binding.connectorId": connectorId,"binding.originId": connector.originId,revokedAt: null,revision: requestedRevision });
+          if (!credential) fail("not_found");
+          const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
+            capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
+          // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
+          const pin = fingerprint([credential.credentialId,selected.revision,selected.reference.versionId]);
+          const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
+          if (proof) {
+            if (!await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
+            if (!await this.recordIssue(u,r,receipt,approval?.id ?? null,proof)) fail("conflict");
+          } else {
+            const pending = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,issuedAt: null,outcome: null });
+            if (!pending) fail("conflict");
+            const pinned = await u.tx.collection("exec_invocations").updateOne({ ...invocationKey,
+              $or: [{ credentialPin: { $exists: false } },{ credentialPin: pin }] },{ $set: { credentialPin: pin } });
+            if (!pinned.matchedCount) fail("conflict");
+            await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
+          }
+          if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
+          if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
+          return { ...selected,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+            approval ? Date.parse(approval.expiresAt) : Infinity) };
+        });
+      });
+      if (proof) this.#issued.set(receipt.attemptId,proof);
+      return result;
+    } };
+  }
+  private async recordIssue(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,approvalId: string | null,proof: string) {
+    const update = await u.tx.collection("exec_attempts").updateOne({ ...u.scope,"value.invocationId": r.invocationId,
+      "value.ordinal": receipt.ordinal,issuedAt: null,outcome: null },{ $set: { issuedAt: new Date(u.now).toISOString(),
+      issueDigest: fingerprint(proof),issueBinding: issueBinding(r,receipt,approvalId) } });
+    if (!update.modifiedCount) return false;
+    await auditTool(u,r,receipt,"tool:issue-authorized");
+    await u.trace({ kind: "gateway",stage: "claimed",invocationId: r.invocationId,attemptId: receipt.attemptId });
+    return true;
+  }
   async markIssue(input: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject) {
     const receipt = parse(ToolAttemptReceiptDto,input), argumentsHash = sha256(canonicalJson(args)), proof = issueSecret();
     const issued = await this.work(async u => {
@@ -178,11 +246,7 @@ export class MongoExecutionTools implements DurableToolEffects {
           r.status !== "running" || operationKey !== r.idempotencyKey || await argumentsHash !== r.argumentsHash) fail("conflict");
       return this.guarded(u,r,"issue",async required => {
         const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
-        const update = await u.tx.collection("exec_attempts").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.ordinal": receipt.ordinal,issuedAt: null,outcome: null },
-          { $set: { issuedAt: new Date(u.now).toISOString(),issueDigest: fingerprint(proof),issueBinding: issueBinding(r,receipt,approval?.id ?? null) } });
-        if (!update.modifiedCount) return false;
-        await auditTool(u,r,receipt,"tool:issue-authorized");
-        await u.trace({ kind: "gateway",stage: "claimed",invocationId: r.invocationId,attemptId: receipt.attemptId });
+        if (!await this.recordIssue(u,r,receipt,approval?.id ?? null,proof)) return false;
         if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
         return true;
       });

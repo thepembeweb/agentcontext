@@ -10,7 +10,7 @@ const [database,configJson,role,cut,advance] = process.argv.slice(2);
 if (!database || !configJson || !["worker","publisher"].includes(role ?? "")) throw Error("Expected queue fixture arguments");
 const runtime = await MongoInfrastructure.open(testSettings(database));
 const config = queueSettings(JSON.parse(configJson));
-if (config.localEndpoint !== "http://127.0.0.1:9325") throw Error("Expected disposable emulator");
+if (config.localEndpoint !== (process.env.AGENTCONTEXT_TEST_STACK === "m611a" ? "http://127.0.0.1:9331" : "http://127.0.0.1:9325")) throw Error("Expected disposable emulator");
 const queue = new SqsExecutionQueue(config);
 const shutdown = new AbortController();
 let atCrashBoundary = false;

@@ -1,3 +1,4 @@
+import { credentialSchemas } from "./credential-schema";
 import { createHash } from "node:crypto";
 import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, OrganisationDto, ResourceGrantDto,
   ResourceLibraryDto, SessionDto, UserDto, WorkspaceDto, WorkspaceMembershipDto } from "@agentcontext/contracts";
@@ -46,6 +47,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  ...credentialSchemas,
   ...executionSchemas,
   ...knowledgeSchemas,
   ...retrievalSchemas,

@@ -6,6 +6,7 @@ import { KnowledgeRequest,MongoInfrastructure,MongoPublication,migrationStatus,v
 import { openDurableIam } from "../src/durable-iam";
 import { bootstrap,counts,latch,options } from "./iam-fixture";
 import { testDatabase,testSettings } from "../../../packages/adapters-mongodb/test/database";
+import { verifyPopulatedCredentialUpgrade } from "../../../packages/adapters-mongodb/test/credential-upgrade-check";
 import { actor } from "../../../packages/adapters-mongodb/test/fixtures";
 import { client,knowledgeConformance } from "./knowledge-conformance";
 
@@ -41,6 +42,7 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     expect(recoveries).toBe(7);
     expect([...attempted].sort()).toEqual(["draft-save","evaluation-run","index-activate","job-update","refinery-save","review","source-sync"]);
     const { headers,p,document,cp,sp,jobId,sessionParams,dp,citation } = journey;
+    await verifyPopulatedCredentialUpgrade(f.runtime);
     await counts(f,{ knowledge_collections: 1,knowledge_documents: 2,knowledge_notes: 1,knowledge_revisions: 3,
       source_bindings: 1,source_binding_versions: 3,knowledge_snapshots: 1,knowledge_jobs: 1,knowledge_refineries: 1,knowledge_answers: 1,
       knowledge_publications: 1,knowledge_reviews: 1,knowledge_approvals: 1,knowledge_chunks: 2,knowledge_generations: 1,
@@ -57,7 +59,8 @@ it("persists the shared lifecycle, restores protected history in a separate proc
     const migration = applied.find(entry => entry.version === 4);
     expect(migration).toMatchObject({ version: 4,id: "004-durable-knowledge-workspace",checksum: "e84448f361820b20e4e05478a8312c68adc8bd0ef8ad7e76f48e0a45320508b9" });
     expect(applied.find(entry => entry.version === 5)).toMatchObject({ version: 5,id: "005-sqs-execution-workers",checksum: "a1f03352167abb242b730cb471e9859a47b7280c5c1b056f93f44dc04bc80146" });
-    expect(applied.at(-1)).toMatchObject({ version: 6,id: "006-production-retrieval" });
+    expect(applied.at(-2)).toMatchObject({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" });
+    expect(applied.at(-1)).toMatchObject({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" });
     const child = fork(new URL("./knowledge-process.ts",import.meta.url),[f.database],{ execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"] });
     const exit = once(child,"exit");
     try {

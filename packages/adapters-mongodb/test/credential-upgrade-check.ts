@@ -1,0 +1,42 @@
+import { expect } from "vitest";
+import type { MongoInfrastructure } from "../src/connection";
+import { credentialIndexes } from "../src/credential-schema";
+import { applyMigrations,migrationStatus,verifyFoundation } from "../src/migrations";
+import { fingerprint } from "../src/schema";
+import { testSettings } from "./database";
+import { clock } from "./fixtures";
+
+export async function verifyPopulatedCredentialUpgrade(runtime: MongoInfrastructure, validateDatabase: (name: string) => unknown = testSettings) {
+  const db = runtime.db;
+  validateDatabase(db.databaseName);
+  const tables = new Set<string>(credentialIndexes.map(i => i.collection));
+  for (const name of tables) {
+    expect(await db.collection(name).countDocuments()).toBe(0);
+    await db.collection(name).drop();
+  }
+  const registry = db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
+  await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 7 } } });
+  await checkCredentialUpgrade(runtime);
+}
+
+// Read all pre-existing collections before installing 007. The calling fixture owns the disposable database.
+export async function checkCredentialUpgrade(runtime: MongoInfrastructure) {
+  const db = runtime.db;
+  const tables = new Set<string>(credentialIndexes.map(i => i.collection));
+  expect(await db.listCollections({ name: /^connector_credential/u }).hasNext()).toBe(false);
+  const accepted = (await db.listCollections().toArray()).map(c => c.name).filter(n => n !== "schema_control" && !tables.has(n));
+  const snapshot = () => Promise.all(accepted.map(async n => fingerprint(await db.collection(n).find({}).sort({ _id: 1 }).toArray())));
+  const history = await snapshot();
+  const before = (await migrationStatus(db))!.applied;
+  expect(before).toHaveLength(6);
+  expect(before.at(-1)).toMatchObject({ version: 6,id: "006-production-retrieval",checksum: "6470d9be5fbef4c7df9ac3df30fe0bed3a51c8d0fcdbec94f925b28e8696afbf" });
+  await expect(verifyFoundation(db)).rejects.toMatchObject({ code: "migration_failed" });
+  await applyMigrations(runtime,clock);
+  const upgraded = await migrationStatus(db);
+  expect(upgraded?.applied).toEqual([...before,expect.objectContaining({ version: 7,id: "007-secret-management-foundation",checksum: "c112a2aac549b07bbe83c03d0c93bf846190d9892002a398fac430d40c010bd6" })]);
+  await applyMigrations(runtime,clock);
+  expect(await migrationStatus(db)).toEqual(upgraded);
+  await verifyFoundation(db);
+  expect(await snapshot()).toEqual(history);
+  for (const name of tables) expect(await db.collection(name).countDocuments()).toBe(0);
+}

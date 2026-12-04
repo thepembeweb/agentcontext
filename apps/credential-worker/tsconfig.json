@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "customConditions": ["node"], "outDir": "dist" },
+  "include": ["src", "test", "vitest.integration.config.ts"]
+}

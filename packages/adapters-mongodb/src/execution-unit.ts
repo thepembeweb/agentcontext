@@ -28,6 +28,7 @@ export interface ExecutionUnit {
   row: ExecutionRow;
   scope: ReturnType<typeof executionScope>;
   now: number;
+  readonly dispatchUntil?: number;
   activity(type: ExecutionActivity, ordinal?: number): Promise<void>;
   trace(detail: TraceDetail): Promise<void>;
 }

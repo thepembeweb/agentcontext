@@ -11,6 +11,7 @@ import { bootstrap,options } from "./iam-fixture";
 import { openDurableIam } from "../src/durable-iam";
 import { client,knowledgeConformance } from "./knowledge-conformance";
 import { inProcess } from "./knowledge-process-client";
+import { verifyPopulatedCredentialUpgrade } from "../../../packages/adapters-mongodb/test/credential-upgrade-check";
 import { fixtureProviders,localSearchSettings } from "./retrieval-fixture";
 
 describe.sequential("production retrieval over an approved M6.3 publication",() => {
@@ -87,6 +88,20 @@ describe.sequential("production retrieval over an approved M6.3 publication",() 
       console.info("M6.7 synthetic evaluation",strategy,rerank,JSON.stringify({ metrics: run.aggregateMetrics,accounting: run.retrievalConfiguration.production }));
     },30000);
   }
+
+  it("applies credential 007 twice over populated production retrieval and evaluation history",async () => {
+    for (const name of ["retrieval_serving","retrieval_active","retrieval_generations","retrieval_chunks","retrieval_projections",
+      "knowledge_documents","knowledge_revisions","knowledge_chunks","knowledge_runs","knowledge_results"]) {
+      expect(await runtime.db.collection(name).countDocuments({}),name).toBeGreaterThan(0);
+    }
+    for (const kind of ["document-embedding","query-embedding","rerank"]) {
+      expect(await runtime.db.collection("retrieval_operations").countDocuments({ kind,state: "settled" }),kind).toBeGreaterThan(0);
+    }
+    await verifyPopulatedCredentialUpgrade(runtime,localSearchSettings);
+    const call = client(production.app,journey.headers);
+    expect(apiContract.getCitation.responses[200].parse(await call("getCitation",journey.cp)).data).toEqual(journey.citation);
+    expect(apiContract.getCitation.responses[200].parse(await call("getCitation",{ ...journey.cp,chunkId: exact.chunkId })).data).toEqual(exact);
+  });
 
   it("delivers authorised production evidence to the Knowledge Assistant graph",async () => {
     const docId = journey.document.documentId,revId = journey.cp.revisionId;

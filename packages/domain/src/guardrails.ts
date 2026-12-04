@@ -15,7 +15,8 @@ export function fitsUtf8(text: string, bytes: number): boolean {
 }
 
 const credentialNames = new Set(["authorization", "cookie", "credentials", "password", "passwd", "accesstoken",
-  "refreshtoken", "sessiontoken", "idtoken", "token", "apikey", "privatekey", "secretaccesskey", "clientsecret", "secret"]);
+  "refreshtoken", "sessiontoken", "idtoken", "token", "apikey", "privatekey", "secretaccesskey", "clientsecret", "secret",
+  "secretstring", "secretbinary", "apitoken", "personalaccesstoken", "externalid", "accesskeyid"]);
 export function credentialKey(key: string): boolean {
   return credentialNames.has(key.replace(/[^a-z0-9]/giu, "").toLowerCase());
 }
