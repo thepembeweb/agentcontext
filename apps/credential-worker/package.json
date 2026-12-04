@@ -21,7 +21,6 @@
   "dependencies": {
     "@agentcontext/adapters-mongodb": "workspace:*",
     "@agentcontext/adapters-secrets-manager": "workspace:*",
-    "@agentcontext/contracts": "workspace:*",
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/credential-management": "workspace:*",
