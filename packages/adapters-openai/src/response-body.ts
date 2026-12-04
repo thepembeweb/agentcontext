@@ -2,7 +2,7 @@
 export const responseBodyLimit = 512 * 1024;
 
 export class InvalidResponseBody extends Error {
-  constructor() { super("Invalid OpenAI response body"); }
+  constructor(readonly reason: "invalid-body" | "transport" = "invalid-body") { super("Invalid OpenAI response body"); }
 }
 
 export async function readResponseBody(response: Response, signal: AbortSignal, checkActive: () => void) {
@@ -18,7 +18,7 @@ export async function readResponseBody(response: Response, signal: AbortSignal, 
     let buffer = new Uint8Array(0);
     let used = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch(() => { throw new InvalidResponseBody("transport"); });
       checkActive(); // cancel() can resolve a pending read as EOF.
       if (done) break;
       const next = used + value.byteLength;
@@ -33,10 +33,10 @@ export async function readResponseBody(response: Response, signal: AbortSignal, 
       used = next;
     }
     return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used));
-  } catch {
+  } catch (error) {
     cancel();
     checkActive();
-    throw new InvalidResponseBody();
+    throw error instanceof InvalidResponseBody ? error : new InvalidResponseBody();
   } finally {
     signal.removeEventListener("abort", cancel);
     reader?.releaseLock();

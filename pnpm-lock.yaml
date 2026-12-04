@@ -44,6 +44,9 @@ importers:
       '@agentcontext/adapters-mongodb':
         specifier: workspace:*
         version: link:../../packages/adapters-mongodb
+      '@agentcontext/adapters-openai':
+        specifier: workspace:*
+        version: link:../../packages/adapters-openai
       '@agentcontext/adapters-sqs':
         specifier: workspace:*
         version: link:../../packages/adapters-sqs
@@ -75,9 +78,6 @@ importers:
         specifier: 3.25.76
         version: 3.25.76
     devDependencies:
-      '@agentcontext/adapters-openai':
-        specifier: workspace:*
-        version: link:../../packages/adapters-openai
       '@agentcontext/mock-handlers':
         specifier: workspace:*
         version: link:../../packages/mock-handlers

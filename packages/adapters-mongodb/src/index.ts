@@ -19,6 +19,8 @@ export { IamPlatform } from "./iam-platform";
 export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records";
 export { MongoConnectorMigrations } from "./connector-migration";
 export { fingerprint } from "./schema";
+export { AtlasSearch, lexicalIndex, vectorIndex } from "./atlas-search";
+export { MongoRetrieval } from "./production-retrieval";
 export type { TransactionContext } from "./transaction";
 export { MongoExecutionStore, type ExecutionAuthority } from "./execution-store";
 export { MongoGraphState } from "./execution-graph";

@@ -89,6 +89,15 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
     const authority = durableAuthority(runtime,org,clock), boundary = new WriteBoundary(runtime,clock,authority);
     const throttle = loginThrottle(runtime,org), audit = new MongoAuditEvents(runtime);
+    function knowledgeFor(ws: string,failures: AuditEvent[]) {
+      if (!knowledgeOptions) throw new PlatformNotFoundError("Durable knowledge unavailable");
+      return durableKnowledge(runtime,org,clock,ids,ws,async (state,token,csrf) => {
+        const s = services(state,clock,ids,hasher,dummy,throttle,failures);
+        const user = csrf === undefined ? await s.authentication.authenticate(token) : await s.authentication.authenticateMutation(token,csrf);
+        if (!s.auth.observedSession) throw new AuthenticationError();
+        return { user,sessionId: s.auth.observedSession.id,deadline: s.auth.deadline };
+      },knowledgeOptions);
+    }
     async function execute(operation: Operation,request: TransportRequest,operationKey?: string): Promise<TransportResponse> {
       const consumed = new Map<string,boolean>(), failures: AuditEvent[] = [];
       const identity = ids.next("iam");
@@ -125,12 +134,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
         if (knowledgeOptions) {
           const params = request.params;
           const ws = params && typeof params === "object" && "id" in params && typeof params.id === "string" ? params.id : "";
-          const knowledge = durableKnowledge(runtime,org,clock,ids,ws,async (state,token,csrf) => {
-            const s = services(state,clock,ids,hasher,dummy,throttle,failures);
-            const user = csrf === undefined ? await s.authentication.authenticate(token) : await s.authentication.authenticateMutation(token,csrf);
-            if (!s.auth.observedSession) throw new AuthenticationError();
-            return { user,sessionId: s.auth.observedSession.id,deadline: s.auth.deadline };
-          },knowledgeOptions);
+          const knowledge = knowledgeFor(ws,failures);
           // Agent resource permission checks still belong to the IAM composition.
           const evaluation = operation === "evaluatePermission" && apiContract.evaluatePermission.body.safeParse(JSON.parse(request.body ?? "null") as unknown);
           const handler = evaluation && (!evaluation.success || !["knowledge-collection","knowledge-document","quick-note","knowledge-source"].includes(evaluation.data.resourceType))
@@ -263,7 +267,10 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       if (cookies.length) reply.header("set-cookie",cookies);
       return reply.code(result.status).send(result.status === 204 ? undefined : result.body);
     });
-    return { app,authority,audit,current: currentIam(runtime,org,clock),groups: new MongoResourceGroups(boundary),migrations: new MongoConnectorMigrations(boundary,ids),
+    return { app,authority,audit,assistantRetrieval(token: string,workspaceId: string) {
+      if (!knowledgeOptions?.productionRetrieval) throw new PlatformNotFoundError("Production retrieval unavailable");
+      return knowledgeFor(workspaceId,[]).assistantRetrieval(token);
+    },current: currentIam(runtime,org,clock),groups: new MongoResourceGroups(boundary),migrations: new MongoConnectorMigrations(boundary,ids),
       close: () => app.close() };
   } catch (error) { await runtime.close(); throw error; }
 }

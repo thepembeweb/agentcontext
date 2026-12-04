@@ -35,6 +35,7 @@ export * from "./refinery-workflow";
 export * from "./refinery";
 export * from "./publication";
 export * from "./retrieval";
+export * from "./production-ranking";
 export * from "./evaluation";
 export * from "./freshness";
 

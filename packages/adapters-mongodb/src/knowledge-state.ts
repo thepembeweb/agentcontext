@@ -50,8 +50,16 @@ export class KnowledgeRows {
   }
 }
 
-export async function retainGeneration(rows: KnowledgeRows,documentId: string,revisionId: string | null) {
+export async function retainGeneration(rows: KnowledgeRows,documentId: string,revisionId: string | null,includeProduction = true) {
   if (!revisionId) return;
+  if (includeProduction) {
+    const pointer = await rows.one("retrieval_active",{ id: documentId });
+    const active = pointer && await rows.one("retrieval_generations",{ id: pointer.generationId,documentId,revisionId,status: "active" });
+    if (active) {
+      await rows.replace("retrieval_generations",active.id,active.revision,{ ...active,status: "retained" });
+      await rows.tx.collection("retrieval_active").deleteOne({ ...rows.scope,id: documentId,revision: pointer!.revision });
+    }
+  }
   const pub = await rows.one("knowledge_publications",{ "value.documentId": documentId,"value.revisionId": revisionId });
   const generation = pub && await rows.one("knowledge_generations",{ publicationId: pub.id,status: "active" });
   if (generation) await rows.replace("knowledge_generations",generation.id,generation.revision,{ ...generation,status: "retained" });
@@ -103,6 +111,14 @@ export class KnowledgeRequest {
     { $inc: { fence: 1,...(advance && { dependencyRevision: 1 }) } });
     requireState(result.modifiedCount && Number.isSafeInteger(this.dependency+Number(advance)));
     this.live();
+  }
+  async retrievalTransaction<T>(operation: string, body: (rows: KnowledgeRows) => Promise<T>) {
+    return this.runtime.transaction(operation,async tx => {
+      await this.fence(tx,false);
+      const result = await body(new KnowledgeRows(tx,this.scope));
+      this.live();
+      return result;
+    });
   }
   async disclose() {
     await this.runtime.transaction("knowledge-disclosure",tx => this.fence(tx,false));

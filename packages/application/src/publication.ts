@@ -161,7 +161,7 @@ export class PublicationService {
       publishedRevisionId: review.revisionId, updatedAt: now };
     await this.commit(actor, document, review, updated, publishedDocument,
       "publication:publish", proof, approval, publication);
-    const indexingProof = await this.access(actor, publishedDocument, "knowledge:publish");
+    const indexingProof = await this.indexingAccess(actor,publishedDocument);
     const indexed = await this.deps.transactions.indexPublication(publication, publishedDocument, indexingProof, this.deps.clock);
     if (indexed !== "updated") throw new PlatformConflictError("Publication indexing was interrupted; retry indexing");
     return updated;
@@ -174,8 +174,9 @@ export class PublicationService {
       .find((item) => item.id === publicationId);
     if (!publication) throw new PlatformNotFoundError("Publication not found");
     if (this.deps.transactions.resumableIndexing && publication.status === "published" && publication.indexingStatus === "indexed" &&
-      document.searchableRevisionId === publication.revisionId) return publication;
-    const interrupted = this.deps.transactions.resumableIndexing && ["pending","indexing"].includes(publication.indexingStatus);
+      document.searchableRevisionId === publication.revisionId && !this.deps.transactions.productionIndexing) return publication;
+    const interrupted = this.deps.transactions.resumableIndexing && (["pending","indexing"].includes(publication.indexingStatus) ||
+      (this.deps.transactions.productionIndexing && publication.indexingStatus === "indexed"));
     if ((!interrupted && publication.indexingStatus !== "failed") || publication.status !== "published") {
       throw new PlatformConflictError("Publication is not eligible for indexing retry");
     }
@@ -216,6 +217,9 @@ export class PublicationService {
         document.refinerySource ? { sourceResource: { id: document.refinerySource.sourceId, workspaceId: document.workspaceId, type: "knowledge-source" as const } } : {}) };
   }
 
+  indexingAccess(actor: RequestActor,document: KnowledgeDocument) {
+    return this.access(actor,document,"knowledge:publish");
+  }
   private async access(actor: RequestActor, document: KnowledgeDocument, action: Permission): Promise<AuthorisationWriteProof> {
     return this.combine(
       await this.deps.authorisation.requireForWrite({ ...actor, workspaceId: document.workspaceId, action: "knowledge:read", ...this.scope(document) }),

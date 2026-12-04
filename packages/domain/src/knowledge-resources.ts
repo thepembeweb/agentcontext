@@ -342,7 +342,16 @@ export interface RetrievalEvidenceAvailability {
   status: "available" | "unavailable";
   supportingChunkCount: number;
 }
+export interface ProductionTiming {
+  lexicalMs: number; embeddingMs: number; vectorMs: number; fusionMs: number; rerankMs: number; revalidationMs: number;
+}
+export interface ProductionRanking {
+  timing?: ProductionTiming | undefined;
+  profile: string; embedding: string; chunking: string; fusion: string | null; reranker: string | null;
+  corpusDigest: string; elapsedMs: number; reservedMicroUsd: number; estimatedMicroUsd: number | null; requests: number;
+}
 export interface RetrievalDiagnostics {
+  production?: ProductionRanking | undefined;
   authorizedDocumentCount: number;
   eligibleChunkCount: number;
   matchedChunkCount: number;
@@ -386,9 +395,12 @@ export interface EvaluationRun {
   workspaceId: string;
   datasetId: string;
   datasetVersion: number;
-  retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number };
+  retrievalConfiguration: { strategy: (typeof RetrievalStrategies)[number]; topK: number;
+    production?: ProductionRanking | undefined; corpus?: { documentId: string; revisionId: string; publicationId: string; generationId: string }[] | undefined };
   status: (typeof EvaluationRunStatuses)[number];
-  results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null }[];
+  results: { caseId: string; metrics: RetrievalMetrics; failureCategory: string | null;
+    retrieved?: Pick<RetrievalResult,"documentId"|"revisionId"|"chunkId"|"rank">[] | undefined;
+    production?: ProductionRanking | undefined }[];
   aggregateMetrics: RetrievalMetrics | null;
   createdAt: string;
   completedAt: string | null;
@@ -413,6 +425,7 @@ export interface KnowledgeFreshnessSource {
 }
 
 export interface KnowledgeDocumentFreshness {
+  retrievalGenerations?: { active: string | null; pending: number; failed: number; servingProfile?: { embedding: string; chunking: string } | null | undefined } | undefined;
   documentId: string;
   title: string;
   status: KnowledgeDocument["status"];
