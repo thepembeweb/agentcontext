@@ -662,6 +662,37 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async listManagedAwsSetups(after?: string) {
+    const response = await this.client.listManagedAwsSetups({ query: after ? { after } : {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async createManagedAwsSetup(body: z.infer<typeof apiContract.createManagedAwsSetup.body>) {
+    const response = await this.client.createManagedAwsSetup({ body });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async inspectManagedAwsSetup(connectorId: string) {
+    const response = await this.client.inspectManagedAwsSetup({ params: { connectorId } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async changeManagedAwsSetup(connectorId: string,body: z.infer<typeof apiContract.changeManagedAwsSetup.body>) {
+    const response = await this.client.changeManagedAwsSetup({ params: { connectorId },body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async readManagedAwsTemplate(connectorId: string,expectedRevision: number) {
+    const response = await this.client.readManagedAwsTemplate({ params: { connectorId },body: { expectedRevision } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async readManagedAwsParameters(connectorId: string,expectedRevision: number,signal: AbortSignal) {
+    const response = await this.client.readManagedAwsParameters({ params: { connectorId },body: { expectedRevision },
+      fetchOptions: { signal,cache: "no-store" } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async createManagedAwsConnector(body: z.infer<typeof apiContract.createManagedAwsConnector.body>) {
     const response = await this.client.createManagedAwsConnector({ body });
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));

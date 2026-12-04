@@ -27,6 +27,7 @@ export * from "./connector-management";
 export * from "./trigger";
 export * from "./scout";
 export * from "./aws-connector";
+export * from "./aws-setup";
 export * from "./agent-composition";
 export * from "./agent-management";
 export * from "./skill-authoring";

@@ -14,9 +14,14 @@ import { actorOf, advanceWorkspaceRevision, appendAudit, tenantOf } from "./reco
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
 import type { TransactionContext } from "./transaction";
 import type { VaultAccess } from "./secret-vault";
+import { awsSetupBinding, awsSetupSchemas } from "./aws-setup-schema";
 
 type Credential = Row<"connector_credentials">;
 type Operation = Row<"connector_credential_operations">;
+type AwsSetup = Row<"aws_connector_setups">;
+type StorageContext = { tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding;
+  key: { organisationId: string; credentialId: string }; credential: Credential | null; original?: Operation["original"] };
+type PendingSetupAdmission = { setup: AwsSetup; fence: (tx: TransactionContext) => Promise<number> };
 type Intent = "bind" | "manage" | "recover" | "use";
 export interface CredentialPermission {
   /** Check current management/use entitlement, membership, owner and session in the supplied transaction. */
@@ -92,8 +97,8 @@ export class MongoCredentialLifecycle {
     };
     return existing ? run(existing) : this.runtime.transaction("credential-"+intent,run);
   }
-  private async audit(tx: TransactionContext, actor: Attribution, credentialId: string, action: string, operationId: string) {
-    await appendAudit(tx,{ id: this.ids.next("credential-audit"),...tenantOf(actor),actorId: actor.principalId,resourceId: credentialId,
+  private async audit(tx: TransactionContext, actor: Attribution, credentialId: string, action: string, operationId: string,organisationScoped = false) {
+    await appendAudit(tx,{ id: this.ids.next("credential-audit"),...tenantOf(actor),workspaceId: organisationScoped ? null : actor.workspaceId,actorId: actor.principalId,resourceId: credentialId,
       resourceType: "connector-credential", action: "credential:"+action,requestId: operationId,
       outcome: "success",timestamp: this.clock.now().toISOString(),metadata: {} });
   }
@@ -109,7 +114,41 @@ export class MongoCredentialLifecycle {
       credentialId: op.credentialId,operationId: op.operationId,state: op.state,attempts: op.attempts },next);
     requireMatch(changed.matchedCount);
   }
-  async submit(who: Attribution, input: CredentialBinding, request: StorageCommand, value: unknown, writer: SecretWriter, inspector: SecretInspector) {
+  /** Only the pending AWS setup repository composes this path. Ordinary verification, activation and use keep their existing fences. */
+  prepareAwsSetup(actor: Attribution, setup: AwsSetup, externalId: string, writer: SecretWriter, inspector: SecretInspector,
+    fence: PendingSetupAdmission["fence"]) {
+    const admitted = parse(awsSetupSchemas.aws_connector_setups,setup);
+    return this.submitMaterial(actor, awsSetupBinding(admitted), admitted.command, { authentication: "managed-role", externalId },
+      writer, inspector, { setup: admitted, fence });
+  }
+  private storageTransaction<T>(actor: Attribution,binding: CredentialBinding,intent: "manage" | "recover",
+    work: (ctx: StorageContext) => Promise<T>,pending?: PendingSetupAdmission) {
+    if (!pending) return this.transaction(actor,binding,intent,work);
+    const { setup, fence } = pending;
+    return this.runtime.transaction("aws-pending-credential-"+intent,async tx => {
+      const state = new IamState(tx,actor.organisationId);
+      const deadline = intent === "manage" ? await fence(tx) : Infinity;
+      const current = await state.one("aws_connector_setups",{ id: setup.id });
+      const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
+      if (!current || fingerprint(awsSetupBinding(current)) !== fingerprint(binding) ||
+          fingerprint(current.command) !== fingerprint(setup.command) ||
+          fingerprint(current.ref) !== fingerprint(versionReference(binding,setup.command.operationId,this.storageProvider)) ||
+          (intent === "manage" && (current.data.status !== "pending_setup" || current.data.setupRevision !== setup.data.setupRevision))) fail("not_found");
+      const credential = await state.one("connector_credentials",key);
+      requireMatch(!credential || (credential.initialOperation === setup.command.operationId &&
+        fingerprint(credential.binding) === fingerprint(binding) && credential.activeVersion === null));
+      assertLive(this.clock.now().getTime(),deadline);
+      const value = await work({ tx,state,actor,binding,key,credential,original: { principalId: current.data.createdBy,
+        sessionId: current.creatorSessionId,workspaceId: actor.organisationId } });
+      assertLive(this.clock.now().getTime(),deadline);
+      return value;
+    });
+  }
+  submit(who: Attribution, input: CredentialBinding, request: StorageCommand, value: unknown, writer: SecretWriter, inspector: SecretInspector) {
+    return this.submitMaterial(who,input,request,value,writer,inspector);
+  }
+  private async submitMaterial(who: Attribution, input: CredentialBinding, request: StorageCommand, value: unknown,
+    writer: SecretWriter, inspector: SecretInspector,pending?: PendingSetupAdmission) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), command = parse(storageCommand,request);
     const material = validateMaterial(value), ref = versionReference(binding,command.operationId,this.storageProvider);
     if (material.authentication !== binding.authentication || command.connectorId !== binding.connectorId ||
@@ -117,7 +156,7 @@ export class MongoCredentialLifecycle {
     if (!this.receiptKey) fail("invalid_input");
     const proof = resubmissionProof(this.receiptKey,ref,material);
     const vault = await this.materialAuthority();
-    const admitted = await this.transaction(actor,binding,"manage",async ({ state,tx,key,credential }) => {
+    const admitted = await this.storageTransaction(actor,binding,"manage",async ({ state,tx,key,credential,original }) => {
       await vault?.fence(tx);
       // The first admitted write pins storage for all concurrently composed workloads.
       const settings = tx.collection<{ _id: string; store: string }>("schema_control");
@@ -132,7 +171,7 @@ export class MongoCredentialLifecycle {
       const old = await state.one("connector_credential_operations",{ ...key,operationId: command.operationId });
       if (old) {
         requireMatch(fingerprint(old.ref) === fingerprint(ref) && old.proof === proof && fingerprint(old.command) === fingerprint(command) &&
-          old.original.workspaceId === actor.workspaceId);
+          old.original.workspaceId === (original?.workspaceId ?? actor.workspaceId));
         if (!["admitted","unknown","failed"].includes(old.state)) return { state: old.state, retry: false };
       }
       assertLive(this.clock.now().getTime(),command.expiresAt);
@@ -141,45 +180,49 @@ export class MongoCredentialLifecycle {
       const now = this.clock.now().getTime();
       if (!old) requireMatch(await tx.collection("connector_credential_operations").count({ ...key,
         "command.expectedRevision": command.expectedRevision },16) < 16);
-      if (!credential) assertLive(now,await this.permission.fence(tx,actor,binding,"bind"));
+      if (!credential && !pending) assertLive(now,await this.permission.fence(tx,actor,binding,"bind"));
       if (!credential) await state.insert("connector_credentials",{ schemaVersion: 1,...key,binding,revision: 0,
-        activeVersion: null,initialOperation: command.operationId,createdBy: actor.principalId,createdAt: now,revokedAt: null,cleanup: "none" });
+        activeVersion: null,initialOperation: command.operationId,createdBy: original?.principalId ?? actor.principalId,createdAt: now,revokedAt: null,cleanup: "none" });
       if (old) await this.update(tx,old,{ attempts: old.attempts+1,state: "admitted",failure: null,recoveredBy: attribution(actor) });
       else await state.insert("connector_credential_operations",{ schemaVersion: 1,...key,command,operationId: command.operationId,proof,
-        original: attribution(actor),recoveredBy: null,ref,createdAt: now,attempts: 1,state: "admitted",failure: null,verifiedAt: null,
+        original: original ?? attribution(actor),recoveredBy: original && original.principalId !== actor.principalId ? attribution(actor) : null,
+        ref,createdAt: now,attempts: 1,state: "admitted",failure: null,verifiedAt: null,
         authorityRevision: null,dependencyRevision: null,targets: null });
-      await this.audit(tx,actor,key.credentialId,"admitted",command.operationId);
+      await this.audit(tx,actor,key.credentialId,"admitted",command.operationId,!!pending);
       return { state: "admitted" as const,retry: !!old };
-    });
+    },pending);
     if (admitted.state !== "admitted") return admitted.state;
     try {
       if (!admitted.retry || await inspector.inspect(ref) !== "present") {
-        await this.transaction(actor,binding,"manage",async ({ state,credential }) => {
+        await this.storageTransaction(actor,binding,"manage",async ({ state,credential }) => {
           const op = await this.operation(state,binding,command.operationId);
           requireMatch(op.state === "admitted" && credential?.revokedAt === null && credential.revision === command.expectedRevision);
           assertLive(this.clock.now().getTime(),command.expiresAt);
-        });
+        },pending);
         await writer.store(ref,material,command.expectedRevision === 0);
       }
     } catch (error) {
       const failure = error instanceof SecretFailure ? error.code : "unknown-outcome";
-      await this.transaction(actor,binding,"recover",async ({ tx,state }) => {
+      await this.storageTransaction(actor,binding,"recover",async ({ tx,state }) => {
         const op = await this.operation(state,binding,command.operationId);
         if (["admitted","unknown","failed"].includes(op.state)) {
-          await this.audit(tx,actor,op.credentialId,"storage-failure",op.operationId);
+          await this.audit(tx,actor,op.credentialId,"storage-failure",op.operationId,!!pending);
           await this.update(tx,op,{ failure,state: ["conflict","unknown-outcome","timeout","unavailable","unsupported-state"].includes(failure) ? "unknown" : "failed" });
         }
-      });
+      },pending);
       throw new SecretFailure(failure);
     }
-    return this.reconcile(actor,binding,command.operationId,inspector);
+    return this.reconcileStorage(actor,binding,command.operationId,inspector,pending);
   }
-  async reconcile(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector) {
+  reconcile(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector) {
+    return this.reconcileStorage(who,input,id,inspector);
+  }
+  private async reconcileStorage(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector,pending?: PendingSetupAdmission) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
-    const op = await this.transaction(actor,binding,"recover",({ state }) => this.operation(state,binding,operationId));
+    const op = await this.storageTransaction(actor,binding,"recover",({ state }) => this.operation(state,binding,operationId),pending);
     if (!["admitted","unknown","failed"].includes(op.state)) return op.state;
     const observation = await inspector.inspect(op.ref);
-    return this.transaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
+    return this.storageTransaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
       const current = await this.operation(state,binding,operationId);
       if (!["admitted","unknown","failed"].includes(current.state)) return current.state;
       requireMatch(credential);
@@ -192,9 +235,9 @@ export class MongoCredentialLifecycle {
         expiresAt: op.command.expiresAt,createdAt: op.createdAt,createdBy: op.original.principalId });
       const status = credential.revokedAt !== null || credential.revision !== op.command.expectedRevision ? "orphan" : "stored";
       await this.update(tx,current,{ state: status,recoveredBy,failure: null });
-      await this.audit(tx,actor,key.credentialId,status,operationId);
+      await this.audit(tx,actor,key.credentialId,status,operationId,!!pending);
       return status;
-    });
+    },pending);
   }
   async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);

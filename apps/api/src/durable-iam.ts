@@ -5,12 +5,12 @@ import { AuditService, AuthenticationError, AuthenticationService, Authorisation
   LoginThrottledError, PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError,
   PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService } from "@agentcontext/application";
 import { clearThrottle, fingerprint, IamAuthentication, IamPlatform, IamState, loginThrottle, MongoAuditEvents, MongoConnectorMigrations,
-  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, type MongoSettings } from "@agentcontext/adapters-mongodb";
+  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
 import type { AuditEvent } from "@agentcontext/domain";
 import type { Clock, IdGenerator, LoginThrottle, PasswordHasher, SourceDirectory } from "@agentcontext/ports";
 import { authenticationOperations, discloseResponse, governanceOperations, MAX_BODY_BYTES, operationError, readSessionCookie,
   RequestError, responseCookies, validateResponse, workspaceOperations, type Handler, type Operation, type TransportRequest,
-  type TransportResponse } from "@agentcontext/transport";
+  type TransportResponse, awsSetupOperations, type AwsSetupService } from "@agentcontext/transport";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
 import { durableAuthority } from "./durable-authority";
 import { currentIam } from "./current-iam";
@@ -69,7 +69,10 @@ function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: Passw
 }
 
 type Options = { organisationId: string; origin: string; clock?: Clock; ids?: IdGenerator; hasher?: PasswordHasher;
-  knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies };
+  knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies;
+  composeAwsSetup?: (runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator) => Promise<AwsSetupService<Attribution>>;
+  trustLoopbackProxy?: boolean;
+};
 const domainError = (e: unknown) => e instanceof AuthenticationError || e instanceof AuthorisationDeniedError ||
   e instanceof CsrfError || e instanceof PasswordPolicyError || e instanceof LoginThrottledError || e instanceof RequestError ||
   e instanceof PlatformConflictError || e instanceof PlatformNotFoundError || e instanceof PlatformInvalidInputError;
@@ -89,6 +92,23 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
     const authority = durableAuthority(runtime,org,clock), boundary = new WriteBoundary(runtime,clock,authority);
     const throttle = loginThrottle(runtime,org), audit = new MongoAuditEvents(runtime);
+    const setup = await options.composeAwsSetup?.(runtime,clock,ids);
+    const setupHandlers = awsSetupOperations(setup ? async (request,write) => {
+      let rejected: unknown;
+      try {
+        const actor = await runtime.transaction("aws-setup-session",async tx => {
+          const state = new IamState(tx,org);
+          const { authentication,auth } = services(state,clock,ids,hasher,dummy,throttle,[]);
+          const token = request.sessionToken ?? "";
+          try {
+            const user = write ? await authentication.authenticateMutation(token,request.csrfToken ?? "") : await authentication.authenticate(token);
+            if (!auth.observedSession) throw new AuthenticationError();
+            return { organisationId: org,workspaceId: org,principalId: user.id,sessionId: auth.observedSession.id };
+          } catch (error) { rejected = error; throw error; }
+        });
+        return { actor,service: setup };
+      } catch (error) { throw rejected ?? error; }
+    } : undefined);
     function knowledgeFor(ws: string,failures: AuditEvent[]) {
       if (!knowledgeOptions) throw new PlatformNotFoundError("Durable knowledge unavailable");
       return durableKnowledge(runtime,org,clock,ids,ws,async (state,token,csrf) => {
@@ -99,6 +119,24 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       },knowledgeOptions);
     }
     async function execute(operation: Operation,request: TransportRequest,operationKey?: string): Promise<TransportResponse> {
+      if (Object.hasOwn(setupHandlers,operation)) {
+        try {
+          if (request.body !== undefined && request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+            throw new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json");
+          }
+          return validateResponse(operation,discloseResponse(await setupHandlers[operation as keyof typeof setupHandlers](request),request.requestId));
+        } catch (error) {
+          if (domainError(error)) return operationError(operation,request.requestId,error);
+          if (error instanceof PersistenceError && error.code === "not_found")
+            return operationError(operation,request.requestId,new PlatformNotFoundError("AWS connector setup unavailable"));
+          if (error instanceof PersistenceError && ["duplicate","conflict","write_conflict","transient","unknown_outcome"].includes(error.code))
+            return operationError(operation,request.requestId,new PlatformConflictError("AWS setup changed or is already in progress"));
+          // Never log request bodies, provider errors or response validation failures on the protected route.
+          const status = operation === "readManagedAwsParameters" ? 503 : 500;
+          return validateResponse(operation,{ status,body: ApiError.parse({ code: "INTERNAL",
+            message: "AWS setup is temporarily unavailable",requestId: request.requestId }) });
+        }
+      }
       const consumed = new Map<string,boolean>(), failures: AuditEvent[] = [];
       const identity = ids.next("iam");
       let initial: number | undefined, logicalError: unknown;
@@ -243,7 +281,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
         return operationError(operation,request.requestId,conflict ? stale : error);
       }
     }
-    const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request") });
+    const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request"),
+      trustProxy: options.trustLoopbackProxy ? "loopback" : false });
     app.addHook("onClose",() => runtime.close());
     app.setErrorHandler((error,req,reply) => {
       const status = error.statusCode === 413 ? 413 : error.statusCode === 415 ? 415 : error.statusCode === 400 ? 400 : 500;

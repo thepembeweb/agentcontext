@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { awsAccessProfile, awsProbeOutcomes, awsReadCapabilities, awsRegions, awsStates, awsVerificationReasons } from "@agentcontext/domain";
+import { awsAccessProfile, awsProbeOutcomes, awsReadCapabilities, awsRegions, awsStates, awsVerificationReasons,
+  awsSetupPageSize, awsSetupRolePath, awsSetupTemplateVersion } from "@agentcontext/domain";
 import { connectorOwnership } from "./knowledge-resources";
 
 export { awsRegions, awsAccessProfile };
 const id = z.string().min(1).max(200);
-const accountId = z.string().regex(/^[0-9]{12}$/u);
+const accountId = z.string().length(12).regex(/^[0-9]{12}$/u);
 const region = z.enum(awsRegions);
 const capability = z.enum(awsReadCapabilities);
 const reason = z.enum(awsVerificationReasons);
@@ -50,3 +51,54 @@ const regionalObservation = z.object({ region, probes: z.array(probe.omit({ regi
 const failure = z.object({ ok: z.literal(false), reason: reason.exclude(["VERIFIED"]) }).strict();
 export const AwsIdentityObservationDto = z.discriminatedUnion("ok", [failure, z.object({ ok: z.literal(true), value: identityObservation }).strict()]);
 export const AwsRegionalObservationDto = z.discriminatedUnion("ok", [failure, z.object({ ok: z.literal(true), value: regionalObservation }).strict()]);
+
+// Commercial regions reviewed for Lambda, CloudWatch and CloudFormation in setup template v1.
+export const awsSetupRegions = ["af-south-1", ...awsRegions] as const;
+const setupRegion = z.enum(awsSetupRegions);
+const setupRegions = z.array(setupRegion).min(1).max(awsSetupRegions.length).refine(distinct);
+const setupId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\s\S])/u);
+const logFunctions = z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}(?![\s\S])/u)).max(8).refine(distinct);
+export const AwsSetupSettings = AwsSettingsDto.pick({ name: true }).extend({
+  enabledRegions: setupRegions, stackRegion: setupRegion, logFunctions
+});
+export const AwsSetupCreate = AwsSetupSettings.extend({
+  name: AwsSetupSettings.shape.name.optional(), logFunctions: logFunctions.optional(),
+  accountId, partition: AwsSettingsDto.shape.partition, accessProfile: AwsSettingsDto.shape.accessProfile,
+  operationId: setupId
+});
+export const AwsSetupRevision = z.object({ expectedRevision: revision }).strict();
+export const AwsSetupChange = z.discriminatedUnion("operation", [
+  AwsSetupRevision.extend({ operation: z.literal("configure"), settings: AwsSetupSettings }),
+  AwsSetupRevision.extend({ operation: z.enum(["resume", "acknowledge", "disable"]) })
+]);
+export const AwsSetupPrincipal = z.string().max(512).regex(/^arn:aws:iam::[0-9]{12}:role\/(?:[a-zA-Z0-9+=,.@_-]+\/)*[a-zA-Z0-9+=,.@_-]{1,64}(?![\s\S])/u);
+export const AwsSetupStatus = AwsSetupSettings.extend({
+  id: setupId, ownership: connectorOwnership.options[1], accountId, partition: AwsSettingsDto.shape.partition,
+  accessProfile: AwsSettingsDto.shape.accessProfile, profileVersion: z.literal(1), regionListVersion: z.literal(1),
+  provider: z.literal("aws"), authentication: z.literal("managed-role"), mode: z.enum(["live", "simulated"]),
+  expectedRoleName: z.string().regex(/^AgentContext-[a-f0-9]{40}$/u), expectedRolePath: z.literal(awsSetupRolePath),
+  expectedRoleArn: AwsSetupPrincipal, stackName: z.string().regex(/^AgentContext-[a-f0-9]{40}$/u),
+  templateVersion: z.literal(awsSetupTemplateVersion),
+  configurationRevision: revision, accessRevision: revision, setupRevision: revision,
+  stackRegionLocked: z.boolean(),
+  status: z.enum(["pending_setup", "disabled"]), progress: z.enum(["preparing", "storage_unavailable", "template_ready", "awaiting_verification", "disabled"]),
+  acknowledgedAt: timestamp.nullable(), createdBy: id, createdAt: timestamp, updatedAt: timestamp
+});
+export const AwsSetupArtifact = z.object({
+  template: z.string().min(1).max(51200), digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  stackName: AwsSetupStatus.shape.stackName, stackRegion: setupRegion,
+  accountId, expectedRoleArn: AwsSetupPrincipal, templateVersion: AwsSetupStatus.shape.templateVersion,
+  setupRevision: revision, mode: AwsSetupStatus.shape.mode, capability: z.literal("CAPABILITY_NAMED_IAM"),
+  consoleUrl: z.string().url().max(200)
+}).strict();
+export const AwsSetupParameters = z.object({
+  setupRevision: revision, digest: AwsSetupArtifact.shape.digest,
+  externalId: z.string().length(64).regex(/^[a-f0-9]{64}$/u)
+}).strict();
+export const AwsSetupListQuery = z.object({ after: setupId.optional() }).strict();
+export const AwsSetupPage = z.object({ mode: AwsSetupStatus.shape.mode, items: z.array(AwsSetupStatus).max(awsSetupPageSize), next: setupId.nullable() }).strict();
+export type AwsSetupConfiguration = z.infer<typeof AwsSetupSettings>;
+export type AwsSetupCreation = z.infer<typeof AwsSetupCreate>;
+export type AwsSetupMutation = z.infer<typeof AwsSetupChange>;
+export type AwsSetupList = z.infer<typeof AwsSetupListQuery>;
+export type AwsSetupView = z.infer<typeof AwsSetupStatus>;

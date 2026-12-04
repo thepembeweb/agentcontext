@@ -20,6 +20,7 @@ const allowedDependencies = {
     "@agentcontext/agent-framework",
     "@agentcontext/application",
     "@agentcontext/contracts",
+    "@agentcontext/credential-worker",
     "@agentcontext/demo-runtime",
     "@agentcontext/domain",
     "@agentcontext/ports",
