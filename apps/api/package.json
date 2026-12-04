@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "aws:setup": "tsx src/aws-setup-server.ts",
     "iam": "tsx src/iam-operator.ts",
     "queue": "tsx src/queue-process.ts",
     "queue:api": "tsx src/queue-api.ts",
@@ -25,6 +26,7 @@
     "@agentcontext/adapters-sqs": "workspace:*",
     "@agentcontext/application": "workspace:*",
     "@agentcontext/contracts": "workspace:*",
+    "@agentcontext/credential-worker": "workspace:*",
     "@agentcontext/domain": "workspace:*",
     "@agentcontext/demo-runtime": "workspace:*",
     "@agentcontext/ports": "workspace:*",

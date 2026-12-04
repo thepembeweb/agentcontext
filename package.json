@@ -7,6 +7,9 @@
     "pnpm": ">=10.26.0"
   },
   "scripts": {
+    "aws:setup": "pnpm --filter @agentcontext/api aws:setup",
+    "test:aws:setup": "pnpm --filter @agentcontext/domain exec vitest run src/aws-setup.test.ts && pnpm --filter @agentcontext/contracts exec vitest run src/aws-setup.test.ts",
+    "test:aws:setup:providers": "pnpm --filter @agentcontext/credential-worker exec vitest run --config vitest.integration.config.ts test/aws-setup.integration.ts && pnpm --filter @agentcontext/credential-worker test:provider test/aws-setup.integration.ts",
     "credential-keys": "pnpm --filter @agentcontext/credential-worker keys",
     "credentials": "pnpm --filter @agentcontext/credential-worker operator",
     "test:secrets:conformance": "pnpm --filter @agentcontext/credential-management --filter @agentcontext/adapters-secrets-manager test",
