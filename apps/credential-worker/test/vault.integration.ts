@@ -69,9 +69,10 @@ it("upgrades populated 007 twice, preserving legacy references and every pre-exi
     await f.db.collection("secret_material").drop();
     await f.db.collection("secret_vault").drop();
     await f.db.collection("secret_vault_fence").drop();
+    await f.db.collection("aws_connector_setups").drop();
     const registry = f.db.collection<{ _id: string; applied: {version: number}[] }>("schema_control");
     await registry.deleteOne({ _id: "credential-storage" });
-    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 8 } } });
+    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 8 } } } });
     const tables = (await f.db.listCollections().toArray()).map(c => c.name).filter(n => n !== "schema_control" && !n.startsWith("system."));
     const snapshot = () => Promise.all(tables.map(n => f.db.collection(n).find({}).sort({ _id: 1 }).toArray()));
     const before = await snapshot();

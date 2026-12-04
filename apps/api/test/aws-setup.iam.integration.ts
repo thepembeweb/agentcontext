@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apiContract, awsAccessProfile } from "@agentcontext/contracts";
@@ -14,11 +14,15 @@ import { bootstrap,options } from "./iam-fixture";
 it("enforces live setup transport validation, administrator authority and no-store protected disclosure",async () => {
   const f = await testDatabase();
   const directory = await mkdtemp(join(tmpdir(),"ac-aws-setup-http-"));
-  const active = "aws-setup-local-v1", key = join(directory,active);
+  const active = "aws-setup-local-v1", key = join(directory,active), wrongDirectory = join(directory,"mismatch");
+  const wrongKey = join(wrongDirectory,active);
+  await mkdir(wrongDirectory);
   await writeFile(key,randomBytes(32),{ flag: "wx",mode: 0o400 });
+  await writeFile(wrongKey,randomBytes(32),{ flag: "wx",mode: 0o400 });
   const env = { SECRET_DEPLOYMENT_ID: "test",SECRET_KEY_DIRECTORY: directory,SECRET_ACTIVE_KEY_ID: active,
     CREDENTIAL_RECEIPT_KEY: randomBytes(32).toString("hex"),AWS_SETUP_ACTION_ROLE_ARN: "arn:aws:iam::123456789012:role/offline-action" };
   let host: Awaited<ReturnType<typeof openDurableIam>> | undefined;
+  let inconsistent: Awaited<ReturnType<typeof openDurableIam>> | undefined;
   try {
     await bootstrap(f.runtime);
     await configureVault(f.runtime,"test",await loadKeyring({ directory,active,retained: [] }),options.clock,"initialize",active);
@@ -27,12 +31,20 @@ it("enforces live setup transport validation, administrator authority and no-sto
     const base = apiContract.createManagedAwsSetup.path;
     const command = { accountId: "000000000000",partition: "aws",accessProfile: awsAccessProfile,enabledRegions: ["af-south-1"],
       stackRegion: "us-east-1",operationId: "offline-live-transport" };
+    inconsistent = await openDurableIam(testSettings(f.database),{ ...options,composeAwsSetup: (runtime,clock,ids) =>
+      composeAwsSetup(runtime,clock,ids,{ ...env,SECRET_KEY_DIRECTORY: wrongDirectory }) });
+    const blocked = await inconsistent.app.inject({ method: "POST",url: base,headers,payload: command });
+    expect(blocked.statusCode,blocked.body).toBe(201);
+    const pending = apiContract.createManagedAwsSetup.responses[201].parse(blocked.json()).data;
+    expect(pending.progress).toBe("storage_unavailable");
+    expect(await f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+    expect(await f.db.collection("secret_material").countDocuments()).toBe(0);
     expect((await app.inject({ method: "POST",url: base,headers,payload: { ...command,trustedPrincipal: "*" } })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST",url: base,headers: { cookie: headers.cookie },payload: command })).statusCode).toBe(403);
     const created = await app.inject({ method: "POST",url: base,headers,payload: command });
     expect(created.statusCode,created.body).toBe(201);
     const setup = apiContract.createManagedAwsSetup.responses[201].parse(created.json()).data;
-    expect(setup).toMatchObject({ mode: "live",progress: "template_ready",status: "pending_setup" });
+    expect(setup).toMatchObject({ id: pending.id,mode: "live",progress: "template_ready",status: "pending_setup" });
     const body = { expectedRevision: setup.setupRevision }, url = `${base}/${setup.id}`;
     const template = await app.inject({ method: "POST",url: `${url}/template`,headers,payload: body });
     expect(template.statusCode).toBe(200);
@@ -65,8 +77,11 @@ it("enforces live setup transport validation, administrator authority and no-sto
     expect(await f.db.collection("connector_shares").countDocuments()).toBe(0);
     console.log(JSON.stringify({ offlineTemplateDigest: digest,templateVersion: setup.templateVersion }));
   } finally {
+    await inconsistent?.close();
     await host?.close();
     await f.close();
+    await unlink(wrongKey);
+    await rmdir(wrongDirectory);
     await unlink(key);
     await rmdir(directory);
   }
