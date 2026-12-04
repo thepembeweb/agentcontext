@@ -4,6 +4,7 @@ import { isAbsolute,join } from "node:path";
 import { MongoInfrastructure,verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { loadKeyring,mongoKeyMaintenance,secretRoles,validDeployment,validKeyId,verifyProviderCompatibility } from "@agentcontext/adapters-mongodb/secrets";
 import { configuredProvider,SecretFailure } from "@agentcontext/credential-management";
+import { workerDatabase } from "./worker-settings";
 import { mountSettings } from "./provider";
 
 async function run() {
@@ -23,10 +24,8 @@ async function run() {
   }
   if (command !== "dependencies" && command !== "rewrap") throw new SecretFailure("invalid-request");
   const deployment = env.SECRET_DEPLOYMENT_ID;
-  if (!validDeployment(deployment) || !deployment || configuredProvider(env.SECRET_MANAGEMENT_PROVIDER) !== "mongodb" ||
-    !env.MONGODB_URI || !env.MONGODB_DATABASE) throw new SecretFailure("invalid-configuration");
-  const runtime = await MongoInfrastructure.open({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,
-    environment: env.CREDENTIAL_PROVIDER_MODE === "local-test" ? "test" : "production" });
+  if (!validDeployment(deployment) || !deployment || configuredProvider(env.SECRET_MANAGEMENT_PROVIDER) !== "mongodb") throw new SecretFailure("invalid-configuration");
+  const runtime = await MongoInfrastructure.open(workerDatabase(env));
   try {
     await verifyFoundation(runtime.db);
     await verifyProviderCompatibility(runtime.db,"mongodb");

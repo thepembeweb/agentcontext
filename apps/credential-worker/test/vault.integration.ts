@@ -1,8 +1,9 @@
-import { execFileSync,fork } from "node:child_process";
+import { execFileSync,fork,spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
 import { chmod,copyFile,mkdtemp,rmdir,unlink,writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { expect,it } from "vitest";
 import { applyMigrations,verifyFoundation,MongoCredentialLifecycle } from "@agentcontext/adapters-mongodb";
@@ -11,7 +12,7 @@ import { mongoReference,SecretFailure,versionReference } from "@agentcontext/cre
 import { secretResolution as awsReader } from "@agentcontext/adapters-secrets-manager";
 import { storageConformance } from "../../../packages/adapters-secrets-manager/test/conformance";
 import { testDatabase } from "../../../packages/adapters-mongodb/test/database";
-import { aws,clock,openFixture,target,value } from "./fixture";
+import { aws,clock,openChild,openFixture,target,value } from "./fixture";
 import { composeStorage } from "../src/provider";
 import { credentialPermission } from "../src/permission";
 
@@ -46,6 +47,10 @@ it("admits only the selected provider, rejects wrong keys/categories and recover
     await db.collection("secret_material").updateOne(ref,{ $set: { "payload.tag": randomBytes(16).toString("base64url") } });
     await expect(reader.readExact(ref,material.authentication)).rejects.toThrow("unsupported-state");
     expect(await inspector.inspect(ref)).toBe("present");
+    const offline = await openChild(f.database);
+    const unavailable = mongoResolution(offline.db,"test",keys);
+    await offline.close();
+    await expect(unavailable.readExact(ref,material.authentication)).rejects.toThrow("unavailable");
   } finally { await f.close(); }
 });
 
@@ -78,6 +83,38 @@ it("upgrades populated 007 twice, preserving legacy references and every pre-exi
   } finally { writer.close(); inspector.close(); reader.close(); retire.close(); await f.close(); }
 },30000);
 
+it("provisions keys exclusively, reports dependencies and resumes the bounded operator batch",async () => {
+  const f = await openFixture(), directory = await mkdtemp(join(tmpdir(),"ac-vault-operator-"));
+  const operator = fileURLToPath(new URL("../src/key-operator.ts",import.meta.url));
+  const env = { ...process.env,SECRET_KEY_DIRECTORY: directory,SECRET_ACTIVE_KEY_ID: "new-key",SECRET_RETAINED_KEY_IDS: "old-key",
+    SECRET_DEPLOYMENT_ID: "test",SECRET_MANAGEMENT_PROVIDER: "mongodb",CREDENTIAL_PROVIDER_MODE: "local-test",MONGODB_DATABASE: f.database,
+    MONGODB_URI: "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true" };
+  const run = (command: string,id: string) => {
+    const child = spawnSync(process.execPath,["--import","tsx",operator,command,id],{ env,encoding: "utf8",windowsHide: true });
+    return { status: child.status,result: child.status === 0 ? JSON.parse(child.stdout) : null };
+  };
+  try {
+    expect(run("rewrap","old-key").status).toBe(1);
+    for (const id of ["old-key","new-key"]) expect(run("generate",id)).toEqual({ status: 0,result: { generatedKeyId: id } });
+    expect(run("generate","old-key").status).toBe(1);
+    const ring = await loadKeyring({ directory,active: "old-key",retained: [] });
+    const ref = versionReference(f.binding,"batch","mongodb"),canary = value();
+    await mongoAdministration(f.db,"test",ring,clock).store(ref,canary,true);
+    expect(run("dependencies","old-key").result).toEqual({ keyId: "old-key",dependentVersions: 1 });
+    expect(run("rewrap","old-key").result).toEqual({ processed: 1,remaining: 0,activeKeyId: "new-key" });
+    expect(run("rewrap","old-key").result).toEqual({ processed: 0,remaining: 0,activeKeyId: "new-key" });
+    const newRing = await loadKeyring({ directory,active: "new-key",retained: [] });
+    const exact = await mongoResolution(f.db,"test",newRing).readExact(ref,canary.authentication);
+    expect(JSON.stringify(exact) === JSON.stringify(canary)).toBe(true);
+  } finally {
+    await f.close();
+    for (const id of ["old-key","new-key"]) {
+      await chmod(join(directory,id),0o600).catch(() => {}); await unlink(join(directory,id)).catch(() => {});
+    }
+    await rmdir(directory);
+  }
+},60000);
+
 it("resumes interrupted and concurrent KEK rewrap and restores a real database archive with separately restored keys",async () => {
   const f = await openFixture(), restored = await testDatabase(false), directory = await mkdtemp(join(tmpdir(),"ac-keys-"));
   const backupDir = await mkdtemp(join(tmpdir(),"ac-restored-keys-"));
@@ -108,7 +145,8 @@ it("resumes interrupted and concurrent KEK rewrap and restores a real database a
     expect(await rotate.rewrap({ ref: first,from: "fixture-v1",to: "fixture-v2",revision: 1 })).toBe("already-rewrapped");
     expect((await f.db.collection("secret_material").findOne(first))?.payload).toEqual(original?.payload);
     const command = { ref: structuredClone(second),from: "fixture-v1",to: "fixture-v2",revision: 1 };
-    const race = Promise.allSettled([rotate.rewrap(command),rotate.rewrap(command)]);
+    const other = await openChild(f.database);
+    const race = Promise.allSettled([rotate.rewrap(command),mongoKeyMaintenance(other.db,"test",next).rewrap(command)]).finally(() => other.close());
     Object.assign(command,{ revision: 9,from: "altered",to: "altered" }); command.ref.versionId = first.versionId;
     const results = await race;
     expect(results.some(r => r.status === "fulfilled")).toBe(true);

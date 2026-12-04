@@ -25,6 +25,8 @@ it("accepts write-only stdin, authenticates both operator tokens and keeps stdou
     return { code, safe: code === 0 ? JSON.parse(output) : null };
   }
   try {
+    const status = await command({ ...common,action: "provider-status" });
+    expect(status.safe).toMatchObject({ configuration: "ready",provider: process.env.AGENTCONTEXT_SECRET_TEST_PROVIDER ?? "aws-secrets-manager" });
     const submit = { ...common,action: "submit",command: { operationId: "operator",expectedRevision: 0,expiresAt: null,
       connectorId: f.binding.connectorId },material };
     expect((await command({ ...submit,csrfToken: "x".repeat(43) })).code).toBe(1);

@@ -309,6 +309,10 @@ export class MongoCredentialLifecycle {
         credentialStatus(asAuthority(credential.binding,credential.revision,selected.createdAt,selected.expiresAt,activated.targets),
           policy,false,this.clock.now().getTime()) : "pending";
   }
+  /** Readiness must be available before the first credential has been submitted. */
+  authorizeAdministration(who: Attribution,input: CredentialBinding) {
+    return this.transaction(who,input,"manage",async () => undefined);
+  }
   metrics(who: Attribution,input: CredentialBinding) {
     return this.transaction(who,input,"recover",async ({ state,key,credential,policy }) => {
       if (!credential) fail("not_found");

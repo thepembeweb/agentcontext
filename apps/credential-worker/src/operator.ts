@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { IamState, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { workerDatabase } from "./worker-settings";
 import { composeStorage } from "./provider";
 import { credentialBinding, internalId, materialSchema, SecretFailure, storageCommand } from "@agentcontext/credential-management";
 import { credentialPermission } from "./permission";
@@ -32,11 +33,8 @@ async function run() {
   const clock = { now: () => new Date() };
   const env = process.env;
   const local = env.CREDENTIAL_PROVIDER_MODE === "local-test";
-  if ((!local && env.CREDENTIAL_PROVIDER_MODE !== "live") || !env.MONGODB_URI || !env.MONGODB_DATABASE ||
-    !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
-  if (local && (!/^ac_m611a_test_[a-z0-9_]+$/u.test(env.MONGODB_DATABASE) ||
-    env.MONGODB_URI !== "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true")) throw new SecretFailure("invalid-configuration");
-  const runtime = await MongoInfrastructure.open({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: local ? "test" : "production" });
+  if (!env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
+  const runtime = await MongoInfrastructure.open(workerDatabase(env));
   try {
     await verifyFoundation(runtime.db);
     const digest = (s: string) => createHash("sha256").update(s).digest("base64url");
@@ -48,7 +46,7 @@ async function run() {
     const storage = await composeStorage(runtime,env,clock,key);
     const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider);
     switch (c.action) {
-      case "provider-status": await service.metrics(actor,c.binding); return await storage.status();
+      case "provider-status": await service.authorizeAdministration(actor,c.binding); return await storage.status();
       case "metrics": return await service.metrics(actor,c.binding);
       case "inspect": return await service.inspect(actor,c.binding,c.operationId);
       case "revoke": await service.revoke(actor,c.binding,c.expectedRevision,c.operationId); break;

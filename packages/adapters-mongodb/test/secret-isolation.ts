@@ -19,7 +19,8 @@ const actionUid = process.getuid?.() || 10001;
 const orchestrationUid = actionUid === 10002 ? 10003 : 10002;
 const docker = (...args: string[]) => execFileSync("docker",args,{ encoding: "utf8",env: { ...process.env,MONGO_INITDB_ROOT_PASSWORD: password },stdio: ["ignore","pipe","pipe"],windowsHide: true }).trim();
 let network = false,server = false,stage = "bootstrap";
-async function probe(action: boolean,userPassword: string,ref: ReturnType<typeof versionReference>) {
+async function probe(role: "action" | "orchestration" | "recovery",userPassword: string,ref: ReturnType<typeof versionReference>) {
+  const action = role === "action";
   const args = ["run","--rm","-i","--network",namespace,"--cap-drop","ALL","--security-opt","no-new-privileges",
     "--user",action ? actionUid+":"+actionUid : orchestrationUid+":"+orchestrationUid,"--env","HOME=/tmp","--env","MONGOSH_DISABLE_TELEMETRY=1",
     ...(action ? ["--mount","type=bind,src="+keyFile+",dst=/run/vault/fixture-v1,readonly"] : []),
@@ -29,14 +30,14 @@ async function probe(action: boolean,userPassword: string,ref: ReturnType<typeof
   proc.stdout.on("data",chunk => { result += chunk; });
   proc.stderr.resume();
   const closed = new Promise<number|null>((resolve,reject) => { proc.once("error",reject); proc.once("close",resolve); });
-  const role = action ? "action" : "orchestration";
   // Each process receives just its own SCRAM credentials. Never echo the script or connection string.
   const uri = "mongodb://"+role+":"+userPassword+"@"+namespace+":27017/"+dbName;
   proc.stdin.end(`const fs=require("fs"); const d=connect(${JSON.stringify(uri)});
     const key="/run/vault/fixture-v1"; const filter=${JSON.stringify(ref)};
     if (fs.existsSync("/var/run/docker.sock") || Object.keys(process.env).some(k=>/KEY_DIRECTORY|RECEIPT_KEY|MONGO_INITDB/.test(k))) quit(10);
     ${action ? 'if (fs.readFileSync(key).length!==32 || !d.secret_material.findOne(filter)) quit(11);' :
-      'if(fs.existsSync(key)) quit(12); if(!d.workspace_modes.findOne({})) quit(13); try { d.secret_material.findOne(filter); quit(14); } catch(e) { if(e.code!==13) quit(15); }'}
+      `if(fs.existsSync(key)) quit(12); if(!${role === "recovery" ? "d.secret_material_metadata.findOne(filter)" : "d.workspace_modes.findOne({})"}) quit(13);
+      try { d.secret_material.findOne(filter); quit(14); } catch(e) { if(e.code!==13) quit(15); }`}
     print("scope-check-passed");`);
   assert.equal(await closed,0,role+" workload probe");
   assert.equal(result.includes("scope-check-passed"),true);
@@ -105,9 +106,11 @@ try {
   // Linux bind mounts preserve file ownership and mode. Docker Desktop mediates the Windows filesystem.
   if (process.getuid?.() === 0) await chown(keyFile,actionUid,actionUid);
   stage = "trusted-container";
-  await probe(true,passwords.get("action")!,ref);
+  await probe("action",passwords.get("action")!,ref);
   stage = "orchestration-container";
-  await probe(false,passwords.get("orchestration")!,ref);
+  await probe("orchestration",passwords.get("orchestration")!,ref);
+  stage = "recovery-container";
+  await probe("recovery",passwords.get("recovery")!,ref);
   stage = "cleanup";
   assert.equal(await mongoKeyMaintenance(scoped("rewrap"),"isolation",keys).dependencies("fixture-v1"),1);
   await mongoRetirement(scoped("cleanup"),"isolation").scheduleDeletion(ref);
