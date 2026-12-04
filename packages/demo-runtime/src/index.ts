@@ -3,6 +3,7 @@ import { demoScenarios, scenarioManifest } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
 import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contracts";
 export { demoTransportContext } from "./transport-context";
+import { simulatedAwsSetup } from "./aws-setup";
 export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
 import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TaskMonitoring, TaskNotifications, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
@@ -474,6 +475,8 @@ async function buildState(
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
+  const awsSetup = simulatedAwsSetup({ iam: authorisation,organisations: identity.organisations,clock: options.clock,ids,
+    current: proof => generationCurrent() && authorisationCurrent(proof) });
   let seedConnectorId = scenario !== "new-organisation" && permitsCredential(organisation.connectorPolicy, "aws", "managed-role", false);
   const awsConnectors = new AwsConnectorService({ governance: connectorGovernance, repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
     iam: authorisation, current: authorisationCurrent, generationCurrent, workspaces: identity.workspaces, organisations: identity.organisations,
@@ -903,7 +906,7 @@ async function buildState(
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
     notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
-    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsSetup, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

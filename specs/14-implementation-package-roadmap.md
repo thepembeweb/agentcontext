@@ -66,6 +66,11 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M6.6 OpenAI Model Gateway adapter](../docs/milestone-6/m6.06-openai-model-gateway-adapter.md) | M5 acceptance | Structured outputs, tools, usage, limits and cost | Controlled live conformance; no mock fallback |
 | M6.7 Production retrieval | M6.3 | Migration 006, versioned embeddings, Atlas Search/Vector Search, RRF, Voyage and atomic corpus activation | Accepted in PR #55 with published migration 006. [Implementation and verification](../docs/milestone-6/m6.07-production-retrieval.md) |
 | M6.8 Live AWS connector | M6.2, accepted M6.11A.1 | CloudFormation, STS, verification and SDK tools | Controlled account probes, scoped temporary credentials |
+| M6.8a AWS connector setup | M6.8 baseline dependencies, M3.8, M3.9 | Managed pending setup, versioned template, protected External ID and recovery | [Offline policy, persistence and provider gates](../docs/milestone-6/m6.08a-aws-connector-setup.md) |
+| M6.8b AWS verification | Accepted M6.8a | Exact installation, trust and regional probes, verified inventory and activation | Controlled AWS account and scoped verification only |
+| M6.8c STS credential management | Accepted M6.8b | Bounded sessions, cache and revocation fencing | Exclusive expiry and current credential, policy and share |
+| M6.8d Live AWS SDK tools | Accepted M6.8c | Governed Lambda and CloudWatch reads | Exact verified resource scope and approved output projections |
+| M6.8e Revocation and integrated acceptance | Accepted M6.8d | Upstream revocation and live Lambda Insights | Selected-provider workload isolation and controlled account acceptance |
 | M6.9 Live GitHub connector | M6.2, accepted M6.11A.1 | GitHub App, repo discovery, installation tokens and permitted PAT | Selected repos and revocation enforced |
 | M6.10 Live Atlassian connectors | M6.2, accepted M6.11A.1 | Feasibility gate, supported auth, Jira/Confluence scoped access | Provider terms and background token lifecycle verified |
 | M6.11A Secret Management Foundation | M6.1, M6.2, connector governance, M6.4 authority and fencing | Secret storage, credential metadata, ownership, versioning, rotation and revocation | Migration 007; shared implementation accepted; AWS-specific live acceptance deferred, not passed. |

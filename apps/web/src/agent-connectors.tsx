@@ -7,28 +7,32 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { awsAccessProfile, awsRegions } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
+import ManagedAwsSetup from "./managed-aws-setup";
 
 type Client = AgentContextApiClient;
 type Workspace = Awaited<ReturnType<Client["listWorkspaces"]>>[number];
 type Config = Awaited<ReturnType<Client["inspectManagedAwsConnector"]>>;
 type Share = Parameters<Client["saveAwsWorkspaceShare"]>[1];
-export default function AgentConnectors({
+type ConnectorsProps = {
+  client: Client; workspace: Workspace | undefined; workspaces: Workspace[]; orgAdmin: boolean; userId: string;
+};
+
+export default function AgentConnectors({ live, ...props }: ConnectorsProps & { live: boolean }) {
+  if (live) return props.orgAdmin ? <ManagedAwsSetup client={props.client} simulated={false}/> : <p>No eligible AWS connectors.</p>;
+  return <SimulatedConnectors {...props}/>;
+}
+
+function SimulatedConnectors({
   client,
   workspace,
   workspaces,
   orgAdmin,
   userId
-}: {
-  client: Client;
-  workspace: Workspace | undefined;
-  workspaces: Workspace[];
-  orgAdmin: boolean;
-  userId: string;
-}) {
+}: ConnectorsProps) {
   const disclosure = useCredentialDisclosure();
   const qc = useQueryClient(),
     ws = workspace?.id ?? "";
-  const [mode, setMode] = useState<"discovery" | "managed" | "independent">(orgAdmin ? "managed" : "discovery");
+  const [mode, setMode] = useState<"discovery" | "managed" | "independent" | "setup">(orgAdmin ? "managed" : "discovery");
   const [selected, setSelected] = useState(""),
     [name, setName] = useState(""),
     [account, setAccount] = useState(""),
@@ -84,6 +88,7 @@ export default function AgentConnectors({
         {[
           [member, "discovery", "Workspace discovery"],
           [orgAdmin, "managed", "Managed administration"],
+          [orgAdmin, "setup", "Guided AWS setup"],
           [canIndependent, "independent", "Independent setup"]
         ].map(
           ([ok, value, label]) =>
@@ -102,6 +107,7 @@ export default function AgentConnectors({
             )
         )}
       </div>
+      {mode === "setup" && orgAdmin && <ManagedAwsSetup client={client} simulated/>}
       {mode === "discovery" &&
         (member ? (
           <>

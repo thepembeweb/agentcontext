@@ -14,6 +14,7 @@ import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 import { retrievalSchemas } from "./retrieval-schema";
 import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
+import { awsSetupSchemas } from "./aws-setup-schema";
 
 export const id = z.string().min(1).max(200);
 export const revision = z.number().int().positive().safe();
@@ -51,6 +52,7 @@ const terminal = attribution.extend({ schemaVersion: version, operationId: id, o
 }).refine(r => r.result.id === r.operationId && r.result.workspaceId === r.workspaceId);
 
 export const schemas = {
+  ...awsSetupSchemas,
   ...taskSchemas,
   secret_material: materialRecord,
   secret_vault: vaultConfiguration,

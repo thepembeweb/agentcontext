@@ -57,6 +57,11 @@ const materialIndexes = [
   index("secret_material","exact_secret_identity",["organisationId","credentialId","versionId"]),
   index("secret_material","key_dependencies",["kekId","organisationId","credentialId","versionId"],false)
 ];
+const awsSetupIndexes = [
+  index("aws_connector_setups","aws_setup_identity",["organisationId","id"]),
+  index("aws_connector_setups","aws_setup_operation",["organisationId","operationId"]),
+  index("aws_connector_setups","aws_setup_account_profile",["organisationId","uniquenessKey"])
+];
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
   checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
@@ -72,7 +77,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 7, id: "007-secret-management-foundation", indexes: credentialIndexes,
   checksum: fingerprint({ version: 7, codecVersion: 2, indexes: credentialIndexes }) },
 { version: 8, id: "008-mongodb-secret-provider", indexes: materialIndexes,
-  checksum: fingerprint({ version: 8,codecVersion: 2,collections: ["secret_vault","secret_vault_fence"],indexes: materialIndexes,view: materialView,pipeline: metadataPipeline }) }];
+  checksum: fingerprint({ version: 8,codecVersion: 2,collections: ["secret_vault","secret_vault_fence"],indexes: materialIndexes,view: materialView,pipeline: metadataPipeline }) },
+{ version: 9, id: "009-aws-connector-setup", indexes: awsSetupIndexes,
+  checksum: fingerprint({ version: 9,codecVersion: 1,indexes: awsSetupIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -108,7 +115,7 @@ export const verifyIndexes = (db: Db) => safe(async () => {
   if ((await pendingIndexes(db)).length) fail("incompatible_index");
 });
 
-/** Additive M6.11B test DDL over published 008, pending integration numbering. */
+/** Additive M6.11B test DDL over the verified published registry, pending final numbering. */
 export const taskMigrationCandidate = Object.freeze({ version: 11,id: "011-durable-tasks-and-artifacts",
   checksum: fingerprint({ version: 11,codecVersion: 1,indexes: taskIndexes }) });
 export async function prepareTaskIntegrationSchema(runtime: MongoInfrastructure) {

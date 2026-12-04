@@ -31,6 +31,8 @@ import { sourceOperations } from "./operations/sources";
 import { connectorGovernanceOperations } from "./operations/connector-governance";
 import { connectorManagementOperations } from "./operations/connector-management";
 import { awsOperations } from "./operations/aws-connectors";
+import { awsSetupOperations, type AwsSetupService } from "./operations/aws-setup";
+export { awsSetupOperations, type AwsSetupService } from "./operations/aws-setup";
 import type { AwsConnectorService } from "@agentcontext/application";
 import { ingestionOperations } from "./operations/ingestion";
 import { refineryOperations } from "./operations/refinery";
@@ -90,6 +92,7 @@ export interface TransportDependencies {
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; resourceGroups: import("@agentcontext/application").ResourceGroups;
     migrations: import("@agentcontext/application").ConnectorMigrations; authentication: AuthenticationService }>;
+  awsSetupContext?: (request: TransportRequest,write: boolean) => Promise<{ actor: RequestActor; service: AwsSetupService<RequestActor>; current?: () => boolean }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
   retrieval: () => Promise<RetrievalService>;
@@ -184,6 +187,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...evaluationOperations(deps.evaluation, deps.authentication),
       ...sourceOperations(deps.sources, deps.authentication),
       ...awsOperations(deps),
+      ...awsSetupOperations(deps.awsSetupContext),
       ...connectorGovernanceOperations(deps),
       ...connectorManagementOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),

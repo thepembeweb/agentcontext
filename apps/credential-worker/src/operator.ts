@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { IamState, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { fenceAwsSetupAuthority, IamState, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { workerDatabase } from "./worker-settings";
 import { composeStorage } from "./provider";
 import { credentialBinding, internalId, materialSchema, SecretFailure, storageCommand } from "@agentcontext/credential-management";
-import { credentialPermission } from "./permission";
+import { canManageAwsSetup, credentialPermission } from "./permission";
 
-const common = z.object({ binding: credentialBinding, workspaceId: internalId,
+const proof = z.object({
   sessionToken: z.string().regex(/^[\w-]{43}$/u), csrfToken: z.string().regex(/^[\w-]{43}$/u) }).strict();
+const common = proof.extend({ binding: credentialBinding, workspaceId: internalId });
 const op = common.extend({ operationId: internalId });
 const input = z.discriminatedUnion("action",[
   common.extend({ action: z.literal("submit"),command: storageCommand,material: materialSchema }),
@@ -15,7 +16,9 @@ const input = z.discriminatedUnion("action",[
   op.extend({ action: z.literal("verify-synthetic") }),op.extend({ action: z.literal("activate") }),
   op.extend({ action: z.literal("revoke"),expectedRevision: z.number().int().nonnegative() }),
   op.extend({ action: z.literal("retire-orphan"),expectedRevision: z.number().int().positive() }),
-  op.extend({ action: z.literal("cleanup"),expectedRevision: z.number().int().positive() })
+  op.extend({ action: z.literal("cleanup"),expectedRevision: z.number().int().positive() }),
+  proof.extend({ action: z.enum(["aws-setup-inspect","aws-setup-reconcile","aws-setup-cleanup"]),
+    organisationId: internalId,connectorId: internalId,expectedSetupRevision: z.number().int().positive().safe() })
 ]);
 async function readCommand() {
   let bytes = 0;
@@ -38,13 +41,25 @@ async function run() {
   try {
     await verifyFoundation(runtime.db);
     const digest = (s: string) => createHash("sha256").update(s).digest("base64url");
-    const session = await runtime.transaction("credential-operator-session",tx => new IamState(tx,c.binding.organisationId)
+    const organisationId = "organisationId" in c ? c.organisationId : c.binding.organisationId;
+    const session = await runtime.transaction("credential-operator-session",tx => new IamState(tx,organisationId)
       .session({ secretHash: digest(c.sessionToken),csrfSecretHash: digest(c.csrfToken) },clock.now()));
     if (!session) throw new SecretFailure("access-denied");
-    const actor = { organisationId: c.binding.organisationId,workspaceId: c.workspaceId,principalId: session.userId,sessionId: session.id };
+    const actor = { organisationId,workspaceId: "workspaceId" in c ? c.workspaceId : organisationId,principalId: session.userId,sessionId: session.id };
     const key = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
     const storage = await composeStorage(runtime,env,clock,key);
     const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider,storage.loadVault);
+    if ("connectorId" in c) {
+      const action = { "aws-setup-inspect": "inspect","aws-setup-reconcile": "reconcile","aws-setup-cleanup": "cleanup" } as const;
+      const inspector = storage.inspector();
+      try {
+        const retirement = storage.retirement();
+        try {
+          return await service.recoverDisabledAwsSetup(actor,c.connectorId,c.expectedSetupRevision,action[c.action],inspector,retirement,
+            tx => fenceAwsSetupAuthority(tx,actor,clock,canManageAwsSetup,true));
+        } finally { retirement.close(); }
+      } finally { inspector.close(); }
+    }
     switch (c.action) {
       case "provider-status": await service.authorizeAdministration(actor,c.binding); return await storage.status();
       case "metrics": return await service.metrics(actor,c.binding);

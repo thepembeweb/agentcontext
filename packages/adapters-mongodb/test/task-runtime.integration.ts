@@ -64,12 +64,14 @@ it.each(["before acknowledgement","after acknowledgement","after retention"] as 
     } finally { allowFirst.release(); allowSecond.release(); await other.close(); await f.close(); }
   },90000);
 
-it("upgrades populated 008, recovers a committed task, rolls back before commit and fences duplicate confirmations and stale writes", async () => {
+it("stages task DDL over populated 009, recovers a committed task, rolls back before commit and fences duplicate confirmations and stale writes", async () => {
   const f = await testDatabase();
   const other = await MongoInfrastructure.open(testSettings(f.database));
   try {
     await f.db.collection("iam_organisations").insertOne(organisationFixture());
     const before = await migrationStatus(f.db);
+    expect(before?.applied.at(-1)).toMatchObject({ version: 9,id: "009-aws-connector-setup",
+      checksum: "6e1605a3e0b31a5ed638103b5be8dc4751d579d96717e584c0039a19736b8450" });
     await prepareTaskIntegrationSchema(f.runtime);
     await prepareTaskIntegrationSchema(f.runtime);
     expect(await migrationStatus(f.db)).toEqual(before);
