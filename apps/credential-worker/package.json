@@ -12,6 +12,7 @@
     "lint": "tsc -p tsconfig.json --noEmit",
     "keys": "tsx src/key-operator.ts",
     "operator": "tsx src/operator.ts",
+    "test": "vitest run src",
     "test:mongodb": "vitest run --config vitest.integration.config.ts test/credential.integration.ts test/authority.integration.ts test/issue.integration.ts test/races.integration.ts test/managed.integration.ts",
     "test:provider": "node test/run-mongo-provider.mjs",
     "test:integration": "vitest run --config vitest.integration.config.ts"
