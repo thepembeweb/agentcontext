@@ -7,6 +7,10 @@
     "pnpm": ">=10.26.0"
   },
   "scripts": {
+    "task-runtime": "pnpm --filter @agentcontext/api task-runtime",
+    "test:integration:tasks:live": "tsx packages/adapters-aws-runtime/scripts/live.ts",
+    "test:tasks:conformance": "pnpm --filter @agentcontext/adapters-aws-runtime test && pnpm --filter @agentcontext/adapters-mongodb exec vitest run test/task-memory.test.ts && pnpm --filter @agentcontext/application exec vitest run src/task-monitoring.test.ts",
+    "test:tasks:mongodb": "pnpm --filter @agentcontext/adapters-mongodb exec vitest run --config vitest.mongodb.config.ts test/task-runtime.integration.ts test/task-artifact.integration.ts",
     "credential-keys": "pnpm --filter @agentcontext/credential-worker keys",
     "credentials": "pnpm --filter @agentcontext/credential-worker operator",
     "test:secrets:conformance": "pnpm --filter @agentcontext/credential-management --filter @agentcontext/adapters-secrets-manager test",

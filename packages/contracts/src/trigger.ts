@@ -40,3 +40,9 @@ export const TriggerLifecycleDto = TriggerRevisionDto.extend({ action: z.enum(["
 const option = TriggerBindingDto
   .extend({ resource: z.string().min(1).max(256), name: z.string().min(1).max(160) });
 export const TriggerOptionsDto = z.object({ generation: revision, choices: z.array(option).max(triggerLimits.definitions) }).strict();
+
+export const DesiredScheduleDto = TriggerDto.pick({ id: true, organisationId: true, workspaceId: true, generation: true,
+  version: true, revision: true }).extend({ schedule: TriggerScheduleDto, firstDue: instant.nullable(),
+  state: z.enum(["enabled","disabled","absent"]) }).strict();
+export const ScheduledWakeupDto = WebhookEventDto.omit({ eventId: true }).extend({ organisationId: TriggerIdDto,
+  workspaceId: TriggerIdDto, scheduleRevision: revision, dueAt: instant }).strict();

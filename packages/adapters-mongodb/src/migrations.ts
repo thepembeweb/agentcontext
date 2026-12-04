@@ -1,5 +1,6 @@
 import { materialView,metadataPipeline } from "./secret-format";
 import { credentialIndexes } from "./credential-schema";
+import { taskIndexes } from "./task-schema";
 import type { Db, IndexDescriptionInfo } from "mongodb";
 import { knowledgeIndexes } from "./knowledge-schema";
 import { retrievalIndexes } from "./retrieval-schema";
@@ -106,6 +107,19 @@ async function verifyMetadataView(db: Db,create = false) {
 export const verifyIndexes = (db: Db) => safe(async () => {
   if ((await pendingIndexes(db)).length) fail("incompatible_index");
 });
+
+/** Additive M6.11B test DDL over published 008, pending integration numbering. */
+export async function prepareTaskIntegrationSchema(runtime: MongoInfrastructure) {
+  await verifyFoundation(runtime.db);
+  for (const spec of await pendingIndexes(runtime.db, taskIndexes)) {
+    await runtime.db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(key => [key, 1])),
+      { name: spec.name, unique: spec.unique });
+  }
+  await verifyTaskIndexes(runtime.db);
+}
+export async function verifyTaskIndexes(db: Db) {
+  if ((await pendingIndexes(db, taskIndexes)).length) fail("incompatible_index");
+}
 /** Explicit maintenance operation for pre-existing collections. Only additive DDL is permitted. */
 export const createIndexes = (db: Db) => safe(async () => {
   await readRegistry(db);
