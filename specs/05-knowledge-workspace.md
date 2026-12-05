@@ -323,3 +323,5 @@ Candidate scope for the integration review:
 M6 review deliverable: decide scope and sequencing, document schema/index/traversal tradeoffs, migration and security design, benchmark criteria and acceptance tests before implementation. Do not expand current milestones or introduce a graph database without a separate decision.
 
 Design input: [DataMuscle video](https://www.youtube.com/watch?v=1oyvw3300qE) and its [Neo4j source article](https://neo4j.com/blog/knowledge-graph/taxonomy-vs-ontology-vs-knowledge-graph/). Property graphs are one representation; RDF is also valid, and performance/quality benefits require measurement.
+
+For GitHub source management and current acceptance evidence, see [M6.9e](../docs/milestone-6/m6.09e-github-management-live-acceptance.md).

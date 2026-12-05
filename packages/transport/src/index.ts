@@ -1,3 +1,5 @@
+import { githubManagementOperations, githubManagementUnexpected, isGitHubManagementOperation, type GitHubManagementContext } from "./operations/github-management";
+export { githubManagementOperations, isGitHubManagementOperation };
 import { fitsUtf8 } from "@agentcontext/domain";
 import { ExecutionConflictError, ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "@agentcontext/application/execution";
 import { triggerOperations } from "./operations/triggers";
@@ -92,6 +94,7 @@ export interface TransportDependencies {
   managementContext: () => Promise<{ service: import("@agentcontext/application").AgentManagementService; authentication: AuthenticationService }>;
   awsContext: () => Promise<{ service: AwsConnectorService; governance: import("@agentcontext/application").ConnectorGovernance; resourceGroups: import("@agentcontext/application").ResourceGroups;
     migrations: import("@agentcontext/application").ConnectorMigrations; authentication: AuthenticationService }>;
+  githubManagementContext?: GitHubManagementContext;
   awsSetupContext?: (request: TransportRequest,write: boolean) => Promise<{ actor: RequestActor; service: AwsSetupService<RequestActor>; current?: () => boolean }>;
   ingestion: () => Promise<IngestionService>;
   refinery: () => Promise<RefineryService>;
@@ -188,6 +191,7 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...sourceOperations(deps.sources, deps.authentication),
       ...awsOperations(deps),
       ...awsSetupOperations(deps.awsSetupContext),
+      ...githubManagementOperations(deps.githubManagementContext),
       ...connectorGovernanceOperations(deps),
       ...connectorManagementOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
@@ -229,6 +233,7 @@ export function operationError(operation: Operation, requestId: string, caught: 
     } else if (caught instanceof InvalidAgentError || caught instanceof PlatformInvalidInputError) {
       status = 400; code = "BAD_REQUEST"; message = caught.message;
     } else {
+      if (isGitHubManagementOperation(operation)) return validateResponse(operation, githubManagementUnexpected(requestId));
       console.error("Unexpected transport error", requestId, caught);
       status = 500; code = "INTERNAL"; message = "Unexpected server error";
     }

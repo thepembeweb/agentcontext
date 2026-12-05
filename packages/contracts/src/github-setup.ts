@@ -4,6 +4,7 @@ import { AwsSetupCreate, AwsSetupRevision } from "./aws-connector";
 
 export const githubId = z.number().int().positive().safe();
 export const githubRepositoryIds = z.array(githubId).max(64).refine(ids => new Set(ids).size === ids.length);
+export const githubFineGrainedToken = z.string().regex(/^github_pat_[A-Za-z0-9_]{30,245}$/u);
 export const githubPage = z.number().int().min(1).max(20);
 const revision = AwsSetupRevision.shape.expectedRevision;
 const id = AwsSetupCreate.shape.operationId;

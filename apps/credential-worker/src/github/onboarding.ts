@@ -1,7 +1,7 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto";
 import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type ExecutionAuthority,type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
-import { credentialActor, type credentialSessionProof } from "../session";
+import { credentialActor, credentialReadActor, type credentialSessionProof } from "../session";
 import { githubCallback, githubConnection, githubCredentialCandidate, githubCredentialRotation, githubInstallationRelease, githubPage,
   githubSetupVersion, githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { digest, internalId, SecretFailure, validateMaterial } from "@agentcontext/credential-management";
@@ -185,6 +185,8 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
   const authenticate = async (proof: z.input<typeof credentialSessionProof>) => {
     const actor = await credentialActor(runtime,clock,trusted.organisationId,trusted.workspaceId ?? trusted.organisationId,proof);
     return {
+      inspectManagement: repo.inspectManagement.bind(repo,actor),
+      initialManagementCandidate: repo.initialManagementCandidate.bind(repo,actor),
       create: operations.create.bind(null,actor), status: operations.status.bind(null,actor), select: operations.select.bind(null,actor),
       submit: operations.submit.bind(null,actor), reconcile: operations.reconcile.bind(null,actor),
       beginCallback: operations.beginCallback.bind(null,actor), acceptCallback: operations.acceptCallback.bind(null,actor),
@@ -276,7 +278,15 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
     ? githubToolAccess(runtime,clock,ids,trusted.organisationId,lifecycle,configurationPin,executionAuthority,action) : undefined;
   const sources = fixtureMode ? githubSourceAccess(runtime,clock,ids,trusted.organisationId,trusted.connection,configurationPin,lifecycle,action,reads,
     sourceSigner(receipt,configurationPin)) : undefined;
-  return { authenticate,tools,sources, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
+  return { authenticate, fixtureManagementEnabled: fixtureMode, async managementRead(proof: { sessionToken: string }) {
+    const actor = await credentialReadActor(runtime,clock,trusted.organisationId,trusted.workspaceId ?? trusted.organisationId,proof);
+    if (trusted.ownerId !== null && trusted.ownerId !== actor.principalId) throw new SecretFailure("access-denied");
+    return { list: repo.listManagement.bind(repo,actor), inspect: repo.inspectManagement.bind(repo,actor) };
+  }, async managementWrite(proof: z.input<typeof credentialSessionProof>) {
+    const actor = await credentialActor(runtime,clock,trusted.organisationId,trusted.workspaceId ?? trusted.organisationId,proof);
+    if (trusted.ownerId !== null && trusted.ownerId !== actor.principalId) throw new SecretFailure("access-denied");
+    return authenticate(proof);
+  },tools,sources, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
     assertFixtureMode();
     return action.execute(tools,input,control);
   } };

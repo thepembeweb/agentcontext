@@ -1,5 +1,6 @@
+import type { GitHubManagedStatus, GitHubManagementPage } from "@agentcontext/contracts";
 import { timingSafeEqual } from "node:crypto";
-import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubSelection, githubSetupCreate, githubSetupVersion,
+import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubId, githubSelection, githubSetupCreate, githubSetupVersion,
   githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { internalId, matchesResubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
 import type { ConnectorTarget } from "@agentcontext/domain";
@@ -166,6 +167,76 @@ export class MongoGitHubSetup {
   }
   status(actor: Attribution, id: string) {
     return this.run(actor,id,(state,_actor,row,authority) => this.currentStatus(state,row,authority),"status");
+  }
+
+  private async managementStatus(state: IamState, row: GitHubSetup, authority: GitHubAuthorityBinding): Promise<GitHubManagedStatus> {
+    const current = await this.currentStatus(state,row,authority);
+    const { id, ownership, authentication, installationId, selected, setupRevision, accessRevision, progress, createdAt, updatedAt } = current;
+    const credential = await state.one("connector_credentials",{ credentialId: row.ref.credentialId });
+    const active = credential?.activeVersion ? await this.activeReceipt(state,row) : null;
+    const coverage = await state.one("github_verified_coverage",{ id, accessRevision });
+    const activeVersion = active ? await state.one("connector_credential_versions",{ credentialId: row.ref.credentialId,
+      "ref.versionId": active.ref.versionId }) : null;
+    const rows = await state.tx.collection("connector_activations").page({ organisationId: row.organisationId, id,
+      originId: row.originId, githubEnrollment: { $exists: true } },{ workspaceId: 1 },100);
+    return { id, ownership, authentication, installationId, selected, setupRevision, accessRevision, progress, createdAt, updatedAt,
+      expiresAt: activeVersion?.expiresAt ?? row.command.expiresAt, credentialRevision: credential?.revision ?? null,
+      verifiedAt: active?.verifiedAt ? new Date(active.verifiedAt).toISOString() : coverage?.verifiedAt ?? null,
+      shares: rows.map(raw => {
+        const item = decode("connector_activations",raw);
+        const active = item.status === "active";
+        return { workspaceId: item.workspaceId, revision: item.revision, status: active ? "active" : "revoked",
+          repositoryIds: active ? item.resources.map(resource => parse(githubId,Number(resource.member.providerResourceId))) : [] };
+      })
+    };
+  }
+
+  inspectManagement(actor: Attribution, id: string) {
+    return this.run(actor,id,(state,_actor,row,authority) => this.managementStatus(state,row,authority),"status");
+  }
+
+  listManagement(who: Attribution, after?: string): Promise<GitHubManagementPage> {
+    const actor = actorOf(who), config = this.enrollment;
+    if (actor.organisationId !== config.organisationId ||
+      (config.workspaceId !== null && (actor.workspaceId !== config.workspaceId || actor.principalId !== config.ownerId))) fail("not_found");
+    return this.runtime.transaction("github-management-list",async tx => {
+      const state = new IamState(tx,actor.organisationId);
+      const account = await state.account({ id: actor.principalId });
+      const session = await state.session({ id: actor.sessionId,userId: actor.principalId },this.clock.now());
+      if (!account || !session || account.credential.credentialVersion !== session.credentialVersion) fail("not_found");
+      if (config.workspaceId === null) {
+        const organisation = await state.orgRow();
+        if (!organisation || !this.permission.canManageOrganisation?.(account.user,organisation)) fail("not_found");
+      } else if (!await state.one("iam_memberships",{ workspaceId: config.workspaceId, userId: actor.principalId, status: "active" })) {
+        fail("not_found");
+      }
+      const rows = await tx.collection("github_connector_setups").page({ organisationId: config.organisationId,
+        configurationId: config.configurationId, "data.ownership.type": config.workspaceId === null ? "organisation" : "workspace",
+        ...(config.workspaceId && { "data.ownership.workspaceId": config.workspaceId, "data.createdBy": actor.principalId }),
+        ...(after && { id: { $gt: after } }) },{ id: 1 },26);
+      const setups: GitHubManagedStatus[] = [];
+      for (const raw of rows.slice(0,25)) {
+        const row = decode("github_connector_setups",raw);
+        const enrolled = !!await this.enrolledProjection(state,row);
+        try {
+          const { authority } = await this.authorize(state,actor,row,row.data.progress === "disabled",enrolled);
+          setups.push(await this.managementStatus(state,row,authority));
+        } catch (error) {
+          if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error;
+        }
+      }
+      if (!(this.clock.now().getTime() < Date.parse(session.expiresAt))) fail("not_found");
+      return { setups, next: rows.length > 25 ? decode("github_connector_setups",rows[24]).id : null };
+    });
+  }
+
+  initialManagementCandidate(actor: Attribution, version: Version, workspaceId: string) {
+    return this.run(actor,version.id,async (state,_actor,row) => {
+      this.exact(row,version);
+      const projection = await state.one("connector_activations",{ id: row.id, originId: row.originId, workspaceId });
+      if (projection?.status !== "active" || !projection.githubEnrollment) fail("not_found");
+      return { id: row.id, workspaceId, operationId: row.command.operationId };
+    },"enrolled");
   }
 
   /** All pending provider reads require the exact inactive canonical credential and installed version. */

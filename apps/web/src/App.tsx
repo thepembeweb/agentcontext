@@ -1,3 +1,4 @@
+import GitHubManagementPanel, { readGitHubReturn } from "./github-management";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
@@ -49,6 +50,8 @@ const RefineryPanel = lazy(() => import("./refinery").then((module) => ({ defaul
 const SearchPanel = lazy(() => import("./search").then((module) => ({ default: module.SearchPanel })));
 const EvaluationsPanel = lazy(() => import("./evaluations").then((module) => ({ default: module.EvaluationsPanel })));
 
+const initialGitHubReturn = readGitHubReturn();
+
 interface AppProps { runtimeMode: "mock" | "simulated" | "live" }
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
 let nextRealmId = 0;
@@ -95,7 +98,8 @@ export default function App({ runtimeMode }: AppProps) {
 function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
   const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
   const [authoringStart,setAuthoringStart] = useState<{ws:string; base:import("./builder-fields").Pin | null; profile?:string}>();
-  const [page, setPage] = useState("Agents");
+  const gitHubReturn = runtimeMode === "live" ? initialGitHubReturn : null;
+  const [page, setPage] = useState(gitHubReturn ? "Organisation" : "Agents");
   const [taskHash, setTaskHash] = useState(() => window.location.hash);
   const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
   const sourceLink = readCitationLink(taskHash);
@@ -290,6 +294,9 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Approval Inbox" && pages["Approval Inbox"] && workspace && <ApprovalInbox key={workspace.id} client={client} ws={workspace.id} audit={pages["Audit logs"]}/>}
         {(active === "Workspaces" || active === "Workspace settings") && <WorkspacesPanel {...panels} workspaces={workspaces.data ?? []}
           onSelect={setWorkspaceId} canCreate={currentUser.organisationRole === "organisation-owner"} />}
+        {active === "Workspace settings" && workspace?.connectorAccessMode === "independent" &&
+          workspace.access.permissions.includes("connector:update") && <GitHubManagementPanel key={currentUser.id + "/" + workspace.id}
+          client={client} workspace={workspace} workspaces={[]} live={runtimeMode === "live"} />}
         {active === "Memberships" && <MembersPanel key={workspace?.id} {...panels} />}
         {active === "Users" && <UsersPanel key={workspace?.id} {...panels} currentUser={currentUser} />}
         {active === "Roles and permissions" && <PermissionsPanel key={workspace?.id} {...panels} />}
@@ -297,6 +304,8 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         {active === "Audit logs" && available(active) && <AuditPanel key={workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} user={currentUser} />}
         {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
         {active === "Organisation" && <OrganisationPanel client={client} user={currentUser} />}
+        {active === "Organisation" && orgOwner && <GitHubManagementPanel key={currentUser.id} client={client}
+          workspaces={workspaces.data ?? []} live={runtimeMode === "live"} returned={gitHubReturn} />}
         {active === "Demo environment" && ScenarioLab && <ScenarioLab client={client} workspace={workspace?.type === "agent" && workspace.access.canAccessResources ? workspace.id : undefined} userId={currentUser.id}
           organisationId={currentUser.organisationId} replaceRealm={replaceRealm} signOut={signOut} navigate={setActive}/>}
         {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}

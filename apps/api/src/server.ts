@@ -86,7 +86,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         reply.header("cache-control", "no-store");
         return reply.status(result.status).send(result.status === 204 ? undefined : result.body);
   };
-  registerBusinessRoutes(app,dispatch);
+  registerBusinessRoutes(app,dispatch,true);
   registerDemoRoutes(app,dispatch);
   return app;
 }

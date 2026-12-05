@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "campaign": "example-fixture",
+  "candidate": "abe9f5ebdfd987f4031122c7e9c4350f5d41b2ee",
+  "deployment": "local-fixture",
+  "provider": "mongodb",
+  "scope": {
+    "accountId": 40,
+    "repositoryIds": [60, 61],
+    "installationId": 30,
+    "patUserId": 50,
+    "agentWorkspaceId": "example-agents",
+    "knowledgeWorkspaceId": "example-knowledge"
+  },
+  "deadline": "2027-01-02T00:00:00Z",
+  "maxRequests": 140,
+  "allocations": [
+    { "phase": "managed-app", "runId": "example-app", "maxRequests": 25 },
+    { "phase": "independent-pat", "runId": "example-pat", "maxRequests": 25 },
+    { "phase": "agent-execution", "runId": "example-agent", "maxRequests": 20 },
+    { "phase": "knowledge-ingestion", "runId": "example-knowledge", "maxRequests": 70 }
+  ]
+}

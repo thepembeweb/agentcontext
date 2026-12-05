@@ -1,0 +1,54 @@
+import { expect, test } from "@playwright/test";
+import { login, navigate } from "./management-journeys";
+import { waitForAppReady } from "./readiness";
+
+test("onboards the approved fixture App and restricts an explicit Managed share", async ({ page }, info) => {
+  await page.goto("/");
+  await waitForAppReady(page, info.project.name);
+  await login(page, "olivia");
+  await navigate(page, "Organisation");
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Managed GitHub App" }) }).last();
+  const action = (name: string) => panel.getByRole("button", { name, exact: true });
+  await action("Create GitHub setup").click();
+  await action("Load approved App credential").click();
+  await action("Begin fixture installation").click();
+  await action("Confirm installation").click();
+  await action("Discover repositories").click();
+  await panel.getByRole("group", { name: "Repository selection" }).getByRole("checkbox", { name: "fixture-org/checkout" }).check();
+  await action("Save repository selection").click();
+  await action("Verify selected repositories").click();
+  await panel.getByLabel("Share workspace").selectOption("workspace-platform");
+  await panel.getByRole("group", { name: "Workspace repositories" }).getByRole("checkbox", { name: "fixture-org/checkout" }).check();
+  await action("Enroll workspace").click();
+  await action("Activate GitHub connector").click();
+  await expect(panel.getByRole("status").filter({ hasText: "Active · 1 selected" })).toBeVisible();
+  await panel.getByRole("group", { name: "Workspace repositories" }).getByRole("checkbox", { name: "fixture-org/checkout" }).uncheck();
+  await action("Restrict workspace share").click();
+  await expect(panel.getByText("Workspace scope revoked")).toBeVisible();
+});
+
+test("creates and activates an Independent connector without collecting a real token", async ({ page }, info) => {
+  await page.goto("/");
+  await waitForAppReady(page, info.project.name);
+  await login(page, "maya");
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await navigate(page, "Workspace settings");
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Independent GitHub connector" }) }).last();
+  const action = (name: string) => panel.getByRole("button", { name, exact: true });
+  const expiration = new Date(Date.now() + 60 * 60_000);
+  const local = new Date(expiration.getTime() - expiration.getTimezoneOffset() * 60_000);
+  await panel.getByLabel("Credential expiration (local time)").fill(local.toISOString().slice(0, 16));
+  await action("Create GitHub setup").click();
+  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  await action("Submit synthetic token").click();
+  await action("Discover repositories").click();
+  await panel.getByRole("group", { name: "Repository selection" }).getByRole("checkbox", { name: "fixture-org/runbooks" }).check();
+  await action("Save repository selection").click();
+  await action("Verify selected repositories").click();
+  await action("Enroll workspace").click();
+  await action("Activate GitHub connector").click();
+  await expect(panel.getByRole("status").filter({ hasText: "Active · 1 selected" })).toBeVisible();
+  page.once("dialog", dialog => { void dialog.accept(); });
+  await action("Withdraw connector access").click();
+  await expect(panel.getByRole("status").filter({ hasText: "Disabled · 1 selected" })).toBeVisible();
+});

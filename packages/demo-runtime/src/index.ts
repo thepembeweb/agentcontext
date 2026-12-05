@@ -1,3 +1,4 @@
+import { fixtureGitHubManagement } from "./github-management";
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, scenarioManifest } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
@@ -475,6 +476,8 @@ async function buildState(
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
+  const githubManagement = fixtureGitHubManagement({ iam: authorisation, organisations: identity.organisations,
+    workspaces: identity.workspaces, clock: options.clock, ids });
   const awsSetup = simulatedAwsSetup({ iam: authorisation,organisations: identity.organisations,clock: options.clock,ids,
     current: proof => generationCurrent() && authorisationCurrent(proof) });
   let seedConnectorId = scenario !== "new-organisation" && permitsCredential(organisation.connectorPolicy, "aws", "managed-role", false);
@@ -906,7 +909,7 @@ async function buildState(
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
     notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
-    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsSetup, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsSetup, githubManagement, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

@@ -225,6 +225,7 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
   const selectedConnector = connectors?.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
+  const repositoryPicker = type === "git" && (managed || selectedConnector?.resources.some(resource => resource.kind === "repository"));
   const selectedManagedConfluenceResource = selectedConnector?.resources.find(
     (resource) => resource.providerResourceId === managedConfluenceResourceId
   );
@@ -302,13 +303,13 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
     {(type === "confluence" || type === "jira" || type === "git") && <label>Connector<select required value={connectorId}
       onChange={(event) => setConnectorId(event.target.value)}><option value="">Select connector</option>
       {options.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
-    {managed && (type === "confluence" || type === "jira" || type === "git") &&
-      <label>Shared resource<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
+    {((managed && (type === "confluence" || type === "jira")) || repositoryPicker) &&
+      <label>{type === "git" && !managed ? "Repository" : "Shared resource"}<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
         onChange={(event) => {
           if (type === "confluence") setManagedConfluenceResourceId(event.target.value);
           else if (type === "jira") setProject(event.target.value);
           else setRepository(event.target.value);
-        }}><option value="">Select shared resource</option>{selectedConnector.resources
+        }}><option value="">Select shared resource</option>{selectedConnector?.resources
           .filter((resource) => type !== "confluence" || ["space", "page", "page-tree"].includes(resource.kind))
           .map((resource) =>
           <option key={resource.id} value={resource.providerResourceId}>{resource.name}</option>)}</select></label>}
@@ -320,12 +321,12 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
       <label>Issue<input value={issue} onChange={(event) => setIssue(event.target.value)} /></label>
       <label>JQL<input value={jql} onChange={(event) => setJql(event.target.value)} /></label></>}
       <label>Issue type<input value={issueType} onChange={(event) => setIssueType(event.target.value)} /></label></>}
-    {type === "git" && <>{!managed && <label>Repository<input required value={repository} onChange={(event) => setRepository(event.target.value)} /></label>}
-      <label>Branch<input required value={branch} onChange={(event) => setBranch(event.target.value)} /></label>
+    {type === "git" && <>{!repositoryPicker && <label>Repository<input required value={repository} onChange={(event) => setRepository(event.target.value)} /></label>}
+      <label>Branch, tag or commit<input required value={branch} onChange={(event) => setBranch(event.target.value)} /></label>
       <label>Directory<input value={directory} onChange={(event) => setDirectory(event.target.value)} /></label>
       <label>File paths, comma-separated<input value={files} onChange={(event) => setFiles(event.target.value)} /></label>
       <label>Extensions, comma-separated<input value={extensions} onChange={(event) => setExtensions(event.target.value)} /></label>
-      <p>Synthetic files: README.md and docs/checkout.md. Other selected paths simulate import failures.</p></>}
+</>}
     <button type="button" className="secondary" onClick={() => setPreviewSelection(selectionKey)}>Preview selection</button>
     {previewSelection === selectionKey && <SourcePreview key={selectionKey} client={client} workspaceId={workspaceId} input={selection} />}
     {(!source || permission.visible) && <button disabled={save.isPending || (!!source && !permission.allowed) || (type === "quick-notes" && !noteIds.length)}>

@@ -3,7 +3,7 @@ import { materialSchema, type SecretMaterial } from "@agentcontext/credential-ma
 import { z } from "zod";
 import { GitHubFailure } from "./transport";
 
-import { githubConnection as connection, githubId, type GitHubConnection } from "@agentcontext/contracts/github-setup";
+import { githubConnection as connection, githubFineGrainedToken, githubId, type GitHubConnection } from "@agentcontext/contracts/github-setup";
 export { githubId, type GitHubConnection };
 const ownerLogin = z.string().regex(/^[a-z\d][a-z\d-]{0,99}$/iu);
 export const account = z.object({ id: githubId, login: ownerLogin });
@@ -26,7 +26,7 @@ export function validateConnection(input: GitHubConnection, inputMaterial: GitHu
     return { configuration, material: { ...material } };
   }
   if (configuration.authentication === "github-fine-grained-token" && material.authentication === "github-fine-grained-token" &&
-    /^github_pat_[A-Za-z0-9_]{30,245}$/u.test(material.token)) {
+    githubFineGrainedToken.safeParse(material.token).success) {
     return { configuration, material: { ...material } };
   }
   throw new GitHubFailure("invalid-credential");
