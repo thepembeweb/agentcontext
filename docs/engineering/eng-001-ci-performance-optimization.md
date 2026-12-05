@@ -43,7 +43,7 @@ flowchart LR
 
 ## Validation tiers
 
-Tier 1 runs the frozen install, selector and evidence tests, affected lint, typecheck and workspace tests, shared ESLint and boundaries. It runs OpenAPI validation with the affected contracts and targeted offline AWS units with credential impact. Tier 2 includes impacted integration jobs and browser modes. Both use the same PR run so that they supersede together. The offline job reports results independently of integration. Tier 3 runs the complete [accepted gate inventory](eng-001-validation-inventory.md). A development fallback can run the full suite. Its result is still development evidence.
+Tier 1 runs the frozen install, selector and evidence tests, affected lint, typecheck and workspace tests, shared ESLint and boundaries. It runs OpenAPI validation with the affected contracts and targeted offline AWS units with credential impact. Tier 2 includes impacted integration jobs and browser modes. Both use the same PR run so that they supersede together. The offline job reports results independently of integration. Lint, typecheck and unit tests use separate Turbo phases to preserve the accepted CPU load within a runner. Tier 3 runs the complete [accepted gate inventory](eng-001-validation-inventory.md). A development fallback can run the full suite. Its result is still development evidence.
 
 ```mermaid
 flowchart LR
@@ -135,7 +135,7 @@ The repository branch endpoint reported `main` as `protected: false` and classic
 
 ## Measurement and independent review
 
-Use the baseline timestamp sample and compare the new run's attempt-specific job timings. Separate runner minutes from wall-clock elapsed time, and count setup, cache work, browser startup and canceled work. The baseline documents what was measured. A 4.82-minute median contract wrapper is the removed duplication. Shards shorten the sequential browser path with four installs and independent startup overhead. Total savings need a measured cycle after rollout. The pilot deliberately spends additional runner time on legacy and comparison coverage.
+Use the baseline timestamp sample and compare the new run's attempt-specific job timings. Separate runner minutes from wall-clock elapsed time, and count setup, cache work, browser startup and canceled work. The baseline documents what was measured. A 4.82-minute median contract wrapper is the removed duplication. Shards shorten the sequential browser path with four installs and independent startup overhead. The first optimized pilot comparison completed in 18.27 minutes and used 89.77 runner minutes. Windows full workspace tests hit a 5-second timeout when Turbo combined lint, typecheck and tests. The isolated case and the existing sequential workspace-test command passed. The final workflow restores separate Turbo phases. The PR records measurements for the revised candidate. Total savings need a measured cycle after rollout. [First optimized comparison](https://github.com/thepembeweb/agentcontext/actions/runs/47516812568) The pilot deliberately spends additional runner time on legacy and comparison coverage.
 
 | Scenario | Baseline evidence | Optimized measurement |
 | --- | --- | --- |

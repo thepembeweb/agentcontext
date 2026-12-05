@@ -6,9 +6,16 @@ const full = plan.tier === 3;
 const packages = [...new Set(plan.affected)];
 if (!packages.every(name => /^@agentcontext\/[a-z0-9-]+$/.test(name))) throw new Error("Invalid Turbo filter");
 const filters = full ? [] : packages.map(name => "--filter=" + name);
+const turboFlags = ["--concurrency=2", "--cache=local:rw", ...filters];
+const runWorkspaceChecks = full || filters.length > 0;
+// Keep unit tests separate from TypeScript workers to preserve the accepted execution load.
 const checks = [
-  ...(full || filters.length ? [["exec", "turbo", "run", "lint", "typecheck", "test", "--concurrency=2", "--cache=local:rw", ...filters]] : []),
+  ...(runWorkspaceChecks ? [["exec", "turbo", "run", "lint", ...turboFlags]] : []),
   ["exec", "eslint", ".", "--max-warnings=0"],
+  ...(runWorkspaceChecks ? [
+    ["exec", "turbo", "run", "typecheck", ...turboFlags],
+    ["exec", "turbo", "run", "test", ...turboFlags]
+  ] : []),
   ["check:boundaries"],
   ...(full || packages.includes("@agentcontext/contracts") ? [["check:openapi"]] : []),
   ...(full || plan.groups.includes("credentials") ? [["test:aws:verify"], ["test:aws:credentials"]] : []),
