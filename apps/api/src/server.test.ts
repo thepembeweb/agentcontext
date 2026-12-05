@@ -1103,6 +1103,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "operateIndependentAwsConnector",
         "listManagedAwsSetups", "createManagedAwsSetup", "inspectManagedAwsSetup", "changeManagedAwsSetup",
         "readManagedAwsTemplate", "readManagedAwsParameters",
+        "listGitHubSetups", "createGitHubSetup", "inspectGitHubSetup", "operateGitHubSetup", "submitGitHubPat",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
         "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
@@ -1134,6 +1135,25 @@ for (const mode of ["mock", "simulated"] as const) {
       const admin = session(await checkResponse("login", 200, {
         body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
       }));
+      await check("listGitHubSetups", 200, admin);
+      const managedGitHub = apiContract.createGitHubSetup.responses[201].parse(await check("createGitHubSetup", 201, {
+        ...admin, body: JSON.stringify({ operationId: "coverage-github-app", authentication: "github-installation" })
+      })).data;
+      await check("inspectGitHubSetup", 200, { ...admin, connectorId: managedGitHub.id });
+      await check("operateGitHubSetup", 200, { ...admin, connectorId: managedGitHub.id, body: JSON.stringify({
+        operation: "admit-app", setupRevision: managedGitHub.setupRevision, accessRevision: managedGitHub.accessRevision
+      }) });
+      const patOwner = session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email: "maya@example.test", password: demoPassword })
+      }));
+      const patScope = { ...patOwner, query: "?workspaceId=workspace-checkout" };
+      const personalGitHub = apiContract.createGitHubSetup.responses[201].parse(await check("createGitHubSetup", 201, {
+        ...patScope, body: JSON.stringify({ operationId: "coverage-github-pat", authentication: "github-fine-grained-token",
+          expiresAt: Date.parse(timestamp) + 600_000 })
+      })).data;
+      await check("submitGitHubPat", 200, { ...patScope, connectorId: personalGitHub.id, body: JSON.stringify({
+        setupRevision: personalGitHub.setupRevision, accessRevision: personalGitHub.accessRevision, token: "github_pat_" + "fixture".repeat(5)
+      }) });
       await check("listWorkspaces", 200, admin);
       const workspace = await check("createWorkspace", 201, {
         ...admin, body: JSON.stringify({ name: "Coverage workspace", description: "", type: "agent" })
