@@ -1,7 +1,14 @@
-import { AwsSetupPrincipal, AwsSetupStatus } from "@agentcontext/contracts";
+import { AwsCustomerIdentity, AwsSetupPrincipal, AwsSetupStatus, AwsVerificationAttempt } from "@agentcontext/contracts";
 import { digest, internalId, reference, storageCommand } from "@agentcontext/credential-management";
 import { z } from "zod";
 import type { CredentialBinding } from "@agentcontext/credential-management";
+
+export const awsAttemptKey = z.object({ principalId: internalId, sessionId: internalId, operationId: internalId }).strict();
+export const awsAttemptRecord = z.object({
+  attempt: AwsVerificationAttempt, ref: reference, originId: internalId, trustedPrincipal: AwsSetupPrincipal,
+  workloadRoleId: AwsCustomerIdentity.shape.roleId, expectedRoleArn: AwsSetupPrincipal, enabledRegions: AwsSetupStatus.shape.enabledRegions,
+  logFunctions: AwsSetupStatus.shape.logFunctions
+}).strict();
 
 export const awsSetupSchemas = {
   aws_connector_setups: z.object({
@@ -10,7 +17,7 @@ export const awsSetupSchemas = {
     uniquenessKey: z.string().max(185), operationId: internalId, commandHash: digest,
     originId: internalId, creatorSessionId: internalId, nonce: digest, keyConfirmation: digest,
     trustedPrincipal: AwsSetupPrincipal, issuedConfigurationRevision: AwsSetupStatus.shape.configurationRevision.nullable(), command: storageCommand,
-    ref: reference, data: AwsSetupStatus
+    ref: reference, data: AwsSetupStatus.omit({ verification: true }), verificationKey: awsAttemptKey.optional()
   }).strict().superRefine((r, ctx) => {
     const d = r.data;
     const valid = d.mode === "live" && d.id === r.id && d.ownership.type === "organisation" &&

@@ -905,7 +905,7 @@ const awsContract = c.router({
   },
   changeManagedAwsSetup: {
     method: "POST", path: "/api/v1/organisation/aws-setups/:connectorId/operations", pathParams: OrganisationAwsParams, body: AwsSetupChange,
-    responses: { 200: z.object({ data: AwsSetupStatus }).strict(), ...knowledgeErrors }, summary: "Resume, edit, acknowledge or disable an exact pending setup"
+    responses: { 200: z.object({ data: AwsSetupStatus }).strict(), ...knowledgeErrors, 503: ApiError }, summary: "Resume, configure, acknowledge, verify or disable an exact AWS installation"
   },
   readManagedAwsTemplate: {
     method: "POST", path: "/api/v1/organisation/aws-setups/:connectorId/template", pathParams: OrganisationAwsParams, body: AwsSetupRevision,

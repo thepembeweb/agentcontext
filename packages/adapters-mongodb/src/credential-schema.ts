@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
+import { AwsSetupCreate, ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
 import { credentialBinding, digest, failureCodes, internalId, reference, storageCommand } from "@agentcontext/credential-management";
 
 const time = z.number().int().nonnegative().safe();
@@ -19,6 +19,11 @@ export const credentialSchemas = {
     state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan","retired-orphan"]),
     failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
     verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]) }).strict().optional(),
+    // Organisation-scoped eligibility; the workspace activation path requires its own verifiedProjection.
+    setupVerification: z.object({ attemptId: internalId, configurationRevision: time, accessRevision: time,
+      observationProof: digest.optional(), acknowledgedAt: time.optional(), confirmationAdmittedAt: time.optional(),
+      targets: z.array(CreateConnectorGrantInput.shape.target.extend({ region: AwsSetupCreate.shape.stackRegion })).min(1).max(128)
+    }).strict().optional(),
     authorityRevision: time.nullable(), dependencyRevision: time.nullable()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
 };

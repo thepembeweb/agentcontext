@@ -1,5 +1,5 @@
 import { MongoClient, type Db, type ReadConcernLevel } from "mongodb";
-import { runTransaction, type Diagnostic, type TransactionContext } from "./transaction";
+import { runTransaction, type Diagnostic, type TransactionBudget, type TransactionContext } from "./transaction";
 import { z } from "zod";
 import { fail, safe } from "./errors";
 
@@ -75,8 +75,8 @@ export class MongoInfrastructure {
   }
 
   /** Only retry database operations. Never perform network effects or allocate logical IDs in the body. */
-  async transaction<T>(operation: string, body: (tx: TransactionContext) => Promise<T>, readConcern: ReadConcernLevel = "snapshot"): Promise<T> {
+  async transaction<T>(operation: string, body: (tx: TransactionContext) => Promise<T>, readConcern: ReadConcernLevel = "snapshot", guard?: TransactionBudget): Promise<T> {
     if (this.closing) fail("unavailable");
-    return this.track(runTransaction(this.client,this.db,this.config,operation,body,readConcern,this.observe,undefined,work => this.track(work)));
+    return this.track(runTransaction(this.client,this.db,this.config,operation,body,readConcern,this.observe,undefined,work => this.track(work),guard));
   }
 }

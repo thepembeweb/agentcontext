@@ -132,7 +132,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
           if (error instanceof PersistenceError && ["duplicate","conflict","write_conflict","transient","unknown_outcome"].includes(error.code))
             return operationError(operation,request.requestId,new PlatformConflictError("AWS setup changed or is already in progress"));
           // Never log request bodies, provider errors or response validation failures on the protected route.
-          const status = operation === "readManagedAwsParameters" ? 503 : 500;
+          const status = operation === "readManagedAwsParameters" || (operation === "changeManagedAwsSetup" &&
+            error instanceof PersistenceError && error.code === "unavailable") ? 503 : 500;
           return validateResponse(operation,{ status,body: ApiError.parse({ code: "INTERNAL",
             message: "AWS setup is temporarily unavailable",requestId: request.requestId }) });
         }
