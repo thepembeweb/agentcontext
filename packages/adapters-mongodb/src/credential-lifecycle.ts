@@ -718,11 +718,12 @@ export class MongoCredentialLifecycle {
     return { ...active,github: active.github };
   }
 
-  active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext) {
-    const use = structuredClone(requested);
+  active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext,
+    related: readonly ConnectorUse[] = []) {
+    const use = structuredClone(requested), additional = structuredClone(related);
     return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,shareTargets,policy,validUntil,authorityRevision,workspace,projection,githubEnrollment }) => {
-      if (!credential?.activeVersion || credential.revokedAt !== null || use.purpose === "background" ||
-        use.credentialVersion !== credential.revision) fail("not_found");
+      if (!credential?.activeVersion || credential.revokedAt !== null || [use,...additional].some(target =>
+        target.purpose === "background" || target.credentialVersion !== credential.revision)) fail("not_found");
       const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
       if (!version) fail("not_found");
       const op = await this.operation(state,binding,version.operationId);
@@ -738,12 +739,16 @@ export class MongoCredentialLifecycle {
         principalId: actor.principalId,credentialVersion: credential.revision,revokedAt: null },65);
       if (matches.length > 64) fail("not_found");
       const delegated = matches.map(row => decode("connector_credential_grants",row));
-      const evidence = connectorAuthorityEvidence(authority,policy,actor.workspaceId,actor.principalId,use,delegated,this.clock.now().getTime());
-      if (!evidence) fail("not_found");
+      let authorityUntil = validUntil;
+      for (const target of [use,...additional]) {
+        const evidence = connectorAuthorityEvidence(authority,policy,actor.workspaceId,actor.principalId,target,delegated,this.clock.now().getTime());
+        if (!evidence) fail("not_found");
+        authorityUntil = Math.min(authorityUntil,evidence.deadline);
+      }
       return { credential: authority,reference: version.ref,revision: credential.revision,use,grants: delegated,policy,originId: binding.originId,
         createdBy: version.createdBy,
         github: github && { ...github,proof: op.proof,authority: fingerprint([authorityRevision,workspace.authorityRevision,workspace.dependencyRevision,projection]) },
-        validUntil: Math.min(validUntil,evidence.deadline),
+        validUntil: authorityUntil,
         ...(aws && { aws: { ...aws,originId: binding.originId,proof: op.proof,operationId: op.operationId,
            authorityRevision,workspaceAuthorityRevision: workspace.authorityRevision,dependencyRevision: workspace.dependencyRevision,projection } }) };
     },existing);

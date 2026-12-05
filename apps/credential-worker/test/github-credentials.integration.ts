@@ -293,7 +293,20 @@ it.each([false,true])("GitHub R01 fences historical results, traces, and replay 
       { tool: metadata,arguments: { repositoryId: 61 } }
     ]);
     const one = { ...attempt.input,tool: file };
-    await worker.tools!.execute(proof,one,apiDeadline);
+    const unissued = (await attempt.gateway.find(one.receipt.invocationId))!;
+    const claimed = { effect: "completed" as const,resultRef: "tool:"+one.receipt.attemptId };
+    await expect(attempt.gateway.markIssue(one.receipt,unissued.idempotencyKey,one.arguments)).rejects.toMatchObject({ code: "conflict" });
+    await expect(attempt.gateway.settle(one.receipt,unissued.revision,claimed,{ content: "forged" }))
+      .rejects.toMatchObject({ code: "conflict" });
+    await expect(attempt.gateway.publish(one.receipt,claimed,{
+      tool: file,connectorId,resource: { id: "60" },attemptId: one.receipt.attemptId,argumentHash: unissued.argumentsHash,
+      value: { content: "forged" }
+    })).rejects.toMatchObject({ code: "conflict" });
+    expect(await f.db.collection("exec_evidence").countDocuments({ executionId: one.receipt.fence.executionId })).toBe(0);
+    await expect(worker.tools!.execute(proof,one,apiDeadline)).resolves.toEqual(claimed);
+    await expect(attempt.gateway.settle(one.receipt,unissued.revision,claimed)).resolves.toBe("unchanged");
+    await expect(attempt.gateway.settle(one.receipt,unissued.revision,claimed,{ content: "forged" }))
+      .rejects.toMatchObject({ code: "conflict" });
     const two = { ...await attempt.reserve(1),tool: metadata };
     await worker.tools!.execute(proof,two,apiDeadline);
     const { arguments: _args,credentialRevision: _revision,...lookup } = one;

@@ -1,6 +1,6 @@
 import {
-  LambdaListInputDto, LambdaListOutputDto, LambdaConfigInputDto, LambdaConfigOutputDto, LambdaConfigPayloadDto,
-  LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto, LambdaMetricsPayloadDto, LambdaLogsInputDto, LambdaLogsOutputDto, LambdaLogsPayloadDto
+  lambdaToolContracts, LambdaListInputDto, LambdaListOutputDto, LambdaConfigPayloadDto,
+  LambdaMetricsV2InputDto, LambdaMetricsPayloadDto, LambdaLogsInputDto, LambdaLogsPayloadDto
 } from "@agentcontext/contracts/lambda-tools";
 import { anchoredLambdaWindow, lambdaDataset, lambdaResource, type ToolDefinition } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -8,13 +8,13 @@ import type { LambdaDataProvider, LambdaReadContext, ModelSchema } from "@agentc
 import type { ExecutableTool, ReadToolAdapter, ToolAdapterRequest } from "@agentcontext/ports/execution";
 
 const specs = {
-  inventory: { id: "lambda-list", version: 2, capability: "lambda:inventory", input: LambdaListInputDto, output: LambdaListOutputDto,
+  inventory: { ...lambdaToolContracts.inventory,
     name: "List authorised Lambda functions", description: "List eligible pinned Lambda functions. An optional region narrows the inventory." },
-  configuration: { id: "lambda-config", version: 2, capability: "lambda:configuration", input: LambdaConfigInputDto, output: LambdaConfigOutputDto,
+  configuration: { ...lambdaToolContracts.configuration,
     name: "Read Lambda configuration", description: "Read bounded configuration metadata by stable function ARN and its region." },
-  metrics: { id: "lambda-metrics", version: 2, capability: "cloudwatch:metrics", input: LambdaMetricsV2InputDto, output: LambdaMetricsV2OutputDto,
+  metrics: { ...lambdaToolContracts.metrics,
     name: "Read Lambda metric evidence", description: "Read one supported metric and statistic for the selected resource and bounded window." },
-  logs: { id: "lambda-logs", version: 1, capability: "cloudwatch:logs", input: LambdaLogsInputDto, output: LambdaLogsOutputDto,
+  logs: { ...lambdaToolContracts.logs,
     name: "Read redacted Lambda log events", description: "Read scoped structured log events for the selected resource and bounded window." }
 } as const;
 type Operation = keyof typeof specs;

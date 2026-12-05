@@ -106,9 +106,10 @@ export async function buildInvestigationReport(run: GraphRun, gateway: ToolGatew
       const logs = LambdaLogsOutputDto.parse(raw);
       report.incident = logs.window;
       fact(name + " returned " + logs.events.length + " representative events across " + logs.coverage.observedMinutes + "/" +
-        logs.coverage.expectedMinutes + " observed minutes. Results " + (logs.truncated ? "reached the event cap." : "fit within the event cap."), e.id);
-      if (!logs.coverage.complete) gap(name + " has missing log minutes.");
-      if (logs.truncated) gap(name + " has additional representative events beyond the cap.");
+        logs.coverage.expectedMinutes + " observed minutes.", e.id);
+      if (logs.coverage.observedMinutes < logs.coverage.expectedMinutes) gap(name + " has missing log minutes.");
+      if (logs.paginationComplete === false) gap(name + " has unread CloudWatch Logs pages.");
+      else if (logs.truncated) gap(name + " has log observations omitted from the structured result.");
       for (const category of ["initialization", "application-timeout"] as const) {
         const event = logs.events.find(v => v.category === category && (category !== "initialization" || v.initializationMs !== null));
         if (event) fact(name + " recorded " + (category === "initialization" ? event.initializationMs + " ms of initialization" :

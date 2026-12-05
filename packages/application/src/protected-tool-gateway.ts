@@ -61,7 +61,14 @@ export interface ToolGatewayDependencies {
   readonly codecs: { definition: Decoder<ToolDefinition>; args: Decoder<ModelJsonObject>; bounded: Decoder<ModelJson> };
 }
 export class ProtectedToolGateway implements ToolGateway {
-  constructor(private readonly deps: ToolGatewayDependencies) {}
+  constructor(private readonly deps: ToolGatewayDependencies,
+    private readonly protectedRead?: (tool: VersionedReference) => boolean) {}
+
+  /** Installed only by the trusted durable host with the protected read workload. */
+  forDurableProtectedReads(execution: ExecutionRecord, approvals: import("@agentcontext/ports").RuntimeApprovals,
+    accepts: (tool: VersionedReference) => boolean) {
+    return new ProtectedToolGateway({ ...this.deps, execution: () => execution, approvals: () => approvals }, accepts);
+  }
 
   forDurableExecution(execution: ExecutionRecord, approvals: import("@agentcontext/ports").RuntimeApprovals,
     provider: import("@agentcontext/ports/execution").ProviderWriteAdapter) {
@@ -160,7 +167,11 @@ export class ProtectedToolGateway implements ToolGateway {
     }
     proofs.push(await getProof("connector:read", "connector", binding.connectorId!));
     const { adapter } = this.deps.registry.resolve(def);
-    const resolved = await toolResourceScope(e, def, this.deps,adapter.kind !== "write" && !!adapter.executeAdmitted);
+    const protectedAws = this.protectedRead?.(def) ?? false;
+    if (this.protectedRead && def.connectorRequirement?.providerId === "aws" && !protectedAws)
+      throw new ToolGatewayError("UNREGISTERED_TOOL");
+    const protectedGitHub = def.connectorRequirement?.providerId === "github" && adapter.kind !== "write" && !!adapter.executeAdmitted;
+    const resolved = await toolResourceScope(e,def,this.deps,protectedAws ? "aws" : protectedGitHub ? "github" : undefined);
     return { ...resolved, role, current: (time: number) => resolved.current() &&
       version === this.deps.catalog.toolAccessRevision() && proofs.every(p => this.deps.proofCurrent(p, time)) };
   }
@@ -377,7 +388,7 @@ export class ProtectedToolGateway implements ToolGateway {
         return timer.check();
       };
       verify("preparation");
-      if (external && external.adapter.kind !== "write" && external.adapter.executeAdmitted) {
+      if (def.connectorRequirement?.providerId === "github" && external && external.adapter.kind !== "write" && external.adapter.executeAdmitted) {
         const adapter = external.adapter;
         if (!context.effects || !adapterRequest || e.trigger) throw new ToolGatewayError("TOOL_PERMISSION");
         await timer.run(() => this.audit(e,"tool:dispatch","success",tool,"ALLOWED",receipt,"preparation",decision));
@@ -393,7 +404,14 @@ export class ProtectedToolGateway implements ToolGateway {
           !("resultRef" in outcome) || outcome.resultRef !== "tool:"+receipt.attemptId) throw new ToolGatewayError("INVALID_OUTPUT");
         return { effect: "completed",resultRef: outcome.resultRef };
       }
-      const issue = internal ? () => internal.read(e, args, () => guardrail("knowledge-withheld")) : external && adapterRequest ?
+      const protectedRead = this.protectedRead?.(tool);
+      const protectedDispatch = context.effects?.readProtected;
+      if (protectedRead && (!protectedDispatch || !external || !adapterRequest || external.adapter.kind === "write" || e.trigger))
+        throw new ToolGatewayError("TOOL_PERMISSION");
+      const issue = protectedRead ? (timeoutMs: number, signal: AbortSignal) => protectedDispatch!({
+        tool, receipt, args, connectorId: adapterRequest!.connectorId, resource: adapterRequest!.resource,
+        observedAt: adapterRequest!.observedAt, timeoutMs
+      }, signal) : internal ? () => internal.read(e, args, () => guardrail("knowledge-withheld")) : external && adapterRequest ?
         await timer.run(() => external.adapter.kind === "write" ? external.adapter.prepareWrite(writeBinding!,args,timer.signal) : external.adapter.prepare(adapterRequest, timer.signal)) : null;
       if (!issue) throw new ToolGatewayError("RESOURCE_SCOPE");
       await timer.run(() => this.audit(e, "tool:dispatch", "success", tool, "ALLOWED", receipt, "preparation", decision));
@@ -429,7 +447,8 @@ export class ProtectedToolGateway implements ToolGateway {
             if (use.kind !== "recorded") throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
           }
           verify("issue");
-          if (!await context.effects.markIssue(receipt,idempotencyKey,args)) throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
+          if (!protectedRead && !await context.effects.markIssue(receipt,idempotencyKey,args))
+            throw new ToolGatewayError("INVALID_RECEIPT", { effect: "unknown", code: "unobserved" });
           // MongoDB may already have committed the marker if cancellation wins the deadline race.
           issued = true;
           claimAndIssue();
@@ -449,14 +468,14 @@ export class ProtectedToolGateway implements ToolGateway {
       if (rawDecision === "invalid" || rawDecision === "limit") throw new ToolGatewayError("INVALID_OUTPUT");
       const bounded = this.deps.codecs.bounded.safeParse(raw);
       if (!bounded.success) throw new ToolGatewayError("INVALID_OUTPUT");
-      const decoded = (internal?.output ?? external!.entry.rawOutput).safeParse(bounded.data);
+      const decoded = (internal?.output ?? (protectedRead ? external!.output : external!.entry.rawOutput)).safeParse(bounded.data);
       if (!decoded.success) throw new ToolGatewayError("INVALID_OUTPUT");
       if (external?.adapter.kind === "write") {
         if (!writeBinding || !external.adapter.confirms(writeBinding,decoded.data) ||
             !sameWriteOperation(writeBinding, decoded.data.binding)) throw new ToolGatewayError("INVALID_OUTPUT");
         confirmedRef = decoded.data.issue.issueId;
       }
-      const projected = internal ? decoded : external!.output.safeParse(external!.entry.project(decoded.data, adapterRequest!));
+      const projected = internal || protectedRead ? decoded : external!.output.safeParse(external!.entry.project(decoded.data, adapterRequest!));
       const value = projected.success && this.deps.codecs.bounded.safeParse(projected.data);
       if (!value || !value.success) throw new ToolGatewayError("INVALID_OUTPUT");
       const projection = inspectJson(value.data, guardrailLimits.providerBytes, { content: true });
@@ -475,8 +494,12 @@ export class ProtectedToolGateway implements ToolGateway {
       const result = { tool, connectorId: allowed.connectorId, resource,
         ...(approvalId && { approvalId }), attemptId: receipt.attemptId, argumentHash: hash, value: value.data };
       const outcome = { effect: "completed" as const, resultRef: ref, ...(confirmedRef && { externalRef: confirmedRef }) };
-      if (context.effects) await context.effects.publish(receipt,outcome,result);
-      else this.deps.results.put(e, receipt.invocationId, ref, result);
+      if (context.effects) {
+        const effects = context.effects;
+        if (protectedRead) await timer.run(() => effects.publish(receipt,outcome,result,
+          { signal: timer.signal, remainingMS: () => timer.signal.aborted ? 0 : timer.check() }));
+        else await effects.publish(receipt,outcome,result);
+      } else this.deps.results.put(e, receipt.invocationId, ref, result);
       recordTrace(this.deps.traces, e, "committed", { kind: "gateway", invocationId: receipt.invocationId, attemptId: receipt.attemptId, stage: "published" });
       void this.audit(e, "tool:result", "success", tool, "PUBLISHED", receipt, "publication", decision).catch(() => {});
       return outcome;

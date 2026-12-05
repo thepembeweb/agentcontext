@@ -1,5 +1,4 @@
 import type { KnowledgeScope, VersionedReference } from "./agent-composition";
-import type { AwsRegion } from "./aws-connector";
 import type { LambdaEventKind, LambdaMetric, LambdaResource, LambdaStatistic, LambdaWindowInput, lambdaPeriods } from "./lambda-tools";
 import type { RetrievalStrategies } from "./knowledge-resources";
 import type { WorkspaceRole } from "./identity";
@@ -16,7 +15,7 @@ export type ApprovalCitation = Pick<KnowledgeCitation, "workspaceId" | "collecti
 type LambdaTarget = Pick<LambdaResource, "resourceId" | "region">;
 export type ApprovalPreview =
   | { operation: "jira-create-issue@1"; parameters: import("./jira-write").JiraIssueInput; issueType: "Task"; provider: "synthetic-jira" }
-  | { operation: "lambda-list@2"; parameters: { region?: AwsRegion | undefined } }
+  | { operation: "lambda-list@2"; parameters: { region?: LambdaResource["region"] | undefined } }
   | { operation: "lambda-config@2"; parameters: LambdaTarget }
   | { operation: "lambda-metrics@1"; parameters: { functionName: string; minutes: number } }
   | { operation: "lambda-metrics@2"; parameters: LambdaTarget & { window: LambdaWindowInput; periodSeconds: typeof lambdaPeriods[number]; metric: LambdaMetric; statistic: LambdaStatistic } }

@@ -1,15 +1,15 @@
 import { githubAgentReadId,githubAgentReads,githubReadCapability,githubReadCatalogue,githubReadEffect,githubReadLimits,githubReadVersion,
   type GitHubAgentReadId } from "@agentcontext/contracts/github-reads";
-import { ToolAttemptOutcomeDto,ToolInvocationInputDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { IamState,MongoExecutionTools,PersistenceError,currentExecutionPolicy,fingerprint,
   type Attribution,type GitHubDisclosureChannel,type MongoExecutionStore,type TransactionContext } from "@agentcontext/adapters-mongodb";
-import { prepareExecutionInvocations,type ProtectedToolGateway } from "@agentcontext/application/execution";
+import type { ProtectedToolGateway } from "@agentcontext/application/execution";
 import type { ToolDefinition,VersionedReference } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { ExecutionFence,ExecutionRecord,ToolAttemptReceipt } from "@agentcontext/domain/execution";
-import type { ExecutableTool,ExecutionToolLedger,ProtectedToolResult,ReadToolAdapter,ToolAdapterRequest } from "@agentcontext/ports/execution";
+import type { ExecutableTool,ProtectedToolResult,ReadToolAdapter,ToolAdapterRequest } from "@agentcontext/ports/execution";
 import type { CompositionDefinitions,RuntimeApprovals } from "@agentcontext/ports";
+import { durableToolLedger } from "./durable-tool-ledger";
 
 type RepositoryTool = { id: GitHubAgentReadId;version: typeof githubReadVersion };
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
@@ -63,22 +63,7 @@ export function workerGitHub(store: MongoExecutionStore,execution: ExecutionReco
     if (decision.effect === "deny") return unavailable();
     return { approvalRequired: decision.effect === "approval-required",validUntil: Math.min(u.row.authorityUntil,decision.validUntil ?? Infinity) };
   });
-  const prepare = prepareExecutionInvocations(execution,catalogue,{ intentInput: ToolInvocationInputDto,tool: ToolDefinitionDto });
-  const ledger: ExecutionToolLedger = {
-    invocationBudget: () => ledgerEffects.invocationBudget(),
-    recordedIntent: async occurrence => ledgerEffects.find(await prepare.invocationFor(occurrence)),
-    async ensureIntent(raw) { const intent = await prepare.prepare(raw); return typeof intent === "string" ? { status: intent } : ledgerEffects.ensureIntent(intent); },
-    admitAttempt: (id,revision) => ledgerEffects.claim(id,revision),
-    recordOutcome: (receipt,revision,value) => ledgerEffects.settle(receipt,revision,ToolAttemptOutcomeDto.parse(value)),
-    async recover(raw,revision) {
-      const intent = await prepare.prepare(raw);
-      if (typeof intent === "string") return { status: intent };
-      const current = await ledgerEffects.find(intent.invocationId);
-      if (!current || current.revision !== revision || current.idempotencyKey !== intent.idempotencyKey) return { status: "stale_revision" };
-      return ledgerEffects.recover(intent.invocationId);
-    },
-    retainLateEvidence: (receipt,evidence) => ledgerEffects.retainLateEvidence(receipt,evidence)
-  };
+  const ledger = durableToolLedger(execution,catalogue,ledgerEffects);
   return { ledger,approvals: control.approvals,tools: control.gateway.forDurableReadExecution(execution,control.approvals),effects: {
     markIssue: unavailable,publish: unavailable,
     async retrieve(invocationId: string,ref: string) {

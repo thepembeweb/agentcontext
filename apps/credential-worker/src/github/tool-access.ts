@@ -33,7 +33,7 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
       if (decision.effect === "deny") throw new GitHubFailure("authority-denied");
       return { approvalRequired: decision.effect === "approval-required",
         validUntil: Math.min(row.authorityUntil,decision.validUntil ?? Infinity) };
-  },{ lifecycle,configurationPin });
+  },undefined,undefined,{ lifecycle,configurationPin });
   const open = async (proof: z.input<typeof credentialSessionProof>,workspaceId: string,fence: ExecutionFence,control: GitHubOperationControl) => {
     const budget = githubOperationBudget(clock,control);
     const actor = await budget.run(() => credentialActor(runtime,clock,organisationId,workspaceId,proof))
