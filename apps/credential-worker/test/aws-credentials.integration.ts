@@ -518,6 +518,7 @@ it.runIf(process.env.M68C_REVIEW_BENCHMARK === "1")("measures protected fixture 
   try {
     await activateFixture(f);
     let reads = 0, authorityChecks = 0;
+    let authorityQueue = Promise.resolve();
     const storage = { reader: async () => {
       const reader = await f.primary.storage.reader();
       return { ...reader,async readExact(...args: Parameters<typeof reader.readExact>) {
@@ -532,11 +533,16 @@ it.runIf(process.env.M68C_REVIEW_BENCHMARK === "1")("measures protected fixture 
       const action = gateway.credentialAction.bind(gateway);
       vi.spyOn(gateway,"credentialAction").mockImplementationOnce((...args) => {
         const port = action(...args);
-        return { ...port,async current(...request) {
-          authorityChecks++;
-          const result = await port.current(...request);
-          if (request[1] === "issue") issued?.();
-          return result;
+        return { ...port,current(...request) {
+          // Keep measured cache overlap independent of MongoDB write contention on the shared IAM fence.
+          const pending = authorityQueue.then(async () => {
+            authorityChecks++;
+            const result = await port.current(...request);
+            if (request[1] === "issue") issued?.();
+            return result;
+          });
+          authorityQueue = pending.then(() => {},() => {});
+          return pending;
         } };
       });
       return (active: AwsCredentialActionWorker) => active.execute(input,gateway);
