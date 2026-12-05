@@ -31,6 +31,7 @@ Baseline 37d81e55057e1b41fe5d8f19885c2a724862e05d. Package test globs are relati
 | pnpm test:secrets:integration | Worker test/*.integration.ts, including archive, restore, task and GitHub upgrades | Local Mongo and AWS Secrets Manager emulator, default fixture provider | credentials, selected and Tier 3 |
 | pnpm test:secrets:provider | Worker test/*.integration.ts through run-mongo-provider.mjs | Local Mongo vault with fixture key and provider override | credentials, selected and Tier 3 |
 | pnpm test:github:onboarding | Worker test/{github-onboarding,github-upgrade}.integration.ts | Both secret providers in dedicated onboarding phase | credentials, selected and Tier 3 |
+| pnpm test:github:credentials | Worker test/github-credentials.integration.ts and its isolated issue/revoke child processes | Both secret providers in the recreated GitHub workload phase | credentials, selected and Tier 3 |
 | pnpm test:aws:setup:providers | Worker test/aws-setup.integration.ts | Both providers in dedicated onboarding/setup phase | credentials, selected and Tier 3 |
 | pnpm test:aws:verify:providers | Worker test/aws-verification.integration.ts | Both providers in recreated verification phase | credentials, selected and Tier 3 |
 | pnpm test:aws:credentials:providers | Worker test/aws-credentials.integration.ts | Both providers in recreated STS phase | credentials, selected and Tier 3 |
@@ -42,6 +43,33 @@ Baseline 37d81e55057e1b41fe5d8f19885c2a724862e05d. Package test globs are relati
 - The standalone AWS verification and STS units remain. The workspace worker command selects src, while the focused commands select test.
 - Credential tests repeat for the two material custody providers and their dedicated fixture lifecycles. Focused Mongo lifecycle, onboarding, setup, verification, STS, archive/restore and isolation retain their existing environments.
 - The adapter execution tests repeat across foundation and focused execution. The focused legacy gate pairs them with API execution and remains. The memory, retrieval and secrets conformance repetitions also remain because their CI job environments differ.
-- The historical GitHub workload branch ran test:github:credentials. The accepted baseline has GitHub onboarding and upgrade coverage but has no accepted standalone GitHub workload command. Register it if it lands.
+- The R01 accepted baseline 49465c5d02c1c12909211d2dc375719f7adf7bf9 adds test:github:credentials. The optimized job keeps its standalone provider matrix and accepted fixture recreation alongside GitHub onboarding, AWS setup and AWS verification.
 - The task-specific Mongo command selects task-runtime.integration.ts and task-artifact.integration.ts from the same configuration as the required full Mongo command. Task memory, task monitoring and AWS runtime conformance also participate in workspace tests.
 - Hosted Windows compatibility remains manually dispatchable for build, owner bootstrap, ingestion and boundaries. Separately authorized live provider operations remain outside these CI jobs.
+
+## R01 impact ownership
+
+Domain, contracts, ports, application, transport, agent framework, mock and MongoDB adapters, demo runtime, mock handlers, credential management and the Secrets Manager adapter are shared policy or runtime packages. Direct changes to any of them select full validation. These packages carry or consume shared data and authority across connector, IAM, approval, execution, task and disclosure paths. In the pinned graph, domain feeds contracts, MongoDB, the credential worker and the API. The full selection also applies if those edges change.
+
+| Integration owner | Minimum suite(s) selected for a changed or transitively affected owner |
+| --- | --- |
+| API, web, browser API client | Browser |
+| Credential worker, MongoDB adapter | Persistence and credentials |
+| OpenAI adapter | Knowledge |
+| SQS adapter | Persistence and queue |
+| AWS runtime adapter | Persistence, queue and credentials |
+
+API source narrows only at registered Knowledge entrypoints. Accepted API integration file patterns select their corresponding suites. Unclassified API source and direct MongoDB adapter changes use full validation. Scoped AWS and GitHub worker edits retain provider and persistence gates and include browser validation through the API consumer. The simulated Knowledge strategy retains knowledge and browser. Durable Knowledge also retains persistence and credentials because it checks grants, membership and connector authority. Web-only edits retain browser validation.
+
+## R01 validation policy inputs
+
+| Input | Discovery and review rule |
+| --- | --- |
+| Orchestration and aggregation | All tracked files under `.github/workflows/`, `.github/actions/`, `scripts/`, and package-level `scripts/`, `ci/` and `validation/`. Includes shard matrix, boundary and OpenAPI launchers and the required job registry. |
+| Commands and toolchain | Complete `package.json` files, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `turbo.json`, TypeScript configuration, Node pin files, package manager config and hooks, and Git checkout and ignore configuration. Both script changes and unrelated manifest metadata changes require comparison. |
+| Discovery and test environment | Vitest, Playwright, Vite, ESLint and other recognized test configuration names, executable `*.config.*` files, setup and teardown entrypoints, test server and port helpers, and tracked environment configuration. |
+| Integration fixtures and providers | Compose and Dockerfiles, `infra/`, package infrastructure, and non-case support under package `test/`, `tests/`, `e2e/` and `__tests__/`. Includes the Mongo provider launcher, provider fixture defaults, browser startup, Mongo test fixtures and workload isolation launcher. |
+| Production-tree validation entrypoints | The AWS verification acceptance plan and Mongo migration operator are named because the CI commands invoke them from `src/`. Register any additional validation entrypoint that lives outside the discovered families. |
+| Ordinary source, test cases and docs | File identities outside these families remain part of the exact candidate SHA. Normal `*.test.*`, `*.spec.*` and `*.integration.*` case bodies still receive ordinary independent code review. |
+
+The policy digest includes the literal Git path, regular-file mode and blob identity. It changes for recognized additions, deletions or renames, including a rename with identical contents. Required workflow, setup, manifest, orchestration and dependency metadata provide minimum anchors. Invalidation of a required configuration either blocks trusted dispatch on the digest or causes the affected required suite to fail during comparison. Independent reviewers evaluate assertion changes in individual test implementations.

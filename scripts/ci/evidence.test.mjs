@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { aggregate, assertRunSource } from "./evidence.mjs";
 import { browserShards, fullGroups, requiredJobs } from "./policy.mjs";
+import { policyVersion } from "./policy-identity.mjs";
 
 const identity = {
   repository: "thepembeweb/agentcontext", pull: 80, candidate: "a".repeat(40),
-  base: "b".repeat(40), policy: "c".repeat(64), run: 90, attempt: 2, mode: "acceptance"
+  base: "b".repeat(40), policy: "c".repeat(64), policyVersion, run: 90, attempt: 2, mode: "acceptance"
 };
 const plan = { candidate: identity.candidate, base: identity.base, tier: 3, groups: fullGroups, shards: browserShards };
 const completed = ["prepare", ...requiredJobs(fullGroups, browserShards)].map(name => ({ name, conclusion: "success" }));
@@ -28,7 +29,7 @@ for (const missing of ["suites / knowledge", "suites / credentials", "suites / b
   });
 }
 for (const [field, value] of [
-  ["candidate", "d".repeat(40)], ["base", "e".repeat(40)], ["policy", "f".repeat(64)], ["attempt", 1], ["mode", "comparison"]
+  ["candidate", "d".repeat(40)], ["base", "e".repeat(40)], ["policy", "f".repeat(64)], ["policyVersion", policyVersion - 1], ["attempt", 1], ["mode", "comparison"]
 ]) {
   test("mismatched " + field + " rejects old or unrelated evidence", () => {
     assert.throws(() => verify({ expected: { ...identity, [field]: value } }), /mismatch/);
@@ -63,4 +64,13 @@ test("maintainer dispatch uses the trusted workflow commit and rejects old attem
   assert.doesNotThrow(() => assertRunSource(source, context));
   assert.throws(() => assertRunSource({ ...source, run_attempt: 1 }, context), /no longer matches/);
   assert.throws(() => assertRunSource({ ...source, path: ".github/workflows/ci-development.yml" }, context), /no longer matches/);
+});
+test("earlier or missing policy metadata cannot be accepted even when both identity inputs agree", () => {
+  for (const earlier of [
+    { ...identity, policyVersion: undefined },
+    { ...identity, policyVersion: policyVersion - 1 },
+    { ...identity, policy: undefined }
+  ]) {
+    assert.throws(() => verify({ identity: earlier, expected: earlier }), /Invalid validation policy identity/);
+  }
 });

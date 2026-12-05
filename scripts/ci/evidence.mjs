@@ -1,11 +1,15 @@
+import { policyVersion } from "./policy-identity.mjs";
 import { browserShards, fullGroups, requiredJobs, shaPattern, workflowPath } from "./policy.mjs";
 
 export function aggregate({ identity, expected, plan, jobs }) {
-  for (const field of ["repository", "pull", "candidate", "base", "policy", "run", "attempt", "mode"]) {
+  for (const field of ["repository", "pull", "candidate", "base", "policy", "policyVersion", "run", "attempt", "mode"]) {
     if (identity[field] !== expected[field]) throw new Error("Evidence " + field + " mismatch");
   }
+  if (identity.policyVersion !== policyVersion || !/^[a-f0-9]{64}$/.test(identity.policy)) {
+    throw new Error("Invalid validation policy identity");
+  }
   if (!shaPattern.test(identity.candidate) || !shaPattern.test(identity.base) ||
-      !/^[a-f0-9]{64}$/.test(identity.policy) || plan.candidate !== identity.candidate ||
+      plan.candidate !== identity.candidate ||
       plan.base !== identity.base || plan.tier !== 3 || JSON.stringify(plan.groups) !== JSON.stringify(fullGroups) ||
       JSON.stringify(plan.shards) !== JSON.stringify(browserShards)) {
     throw new Error("Invalid full validation plan");

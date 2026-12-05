@@ -1,23 +1,36 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
-import { browserShards, fullGroups, policyPaths, shaPattern } from "./policy.mjs";
+import { git } from "./git.mjs";
+import { isPolicyPath } from "./policy-identity.mjs";
+import { browserShards, fullGroups, shaPattern } from "./policy.mjs";
 
 const security = /(?:^|\/)(?:migrations?|shared-transaction|transaction|secret-provider|secret-envelope|protected-material|execution-authority|tool-invocation-ledger|approval-policy|credential-lifecycle|durable-iam)(?:[./-]|$)/i;
 const persistence = /(?:^|[/.-])(?:iam|execution|approvals?|tool-gateway|artifacts?|tasks?|triggers?|notifications?)(?:[/.-]|$)/i;
 const knowledge = /(?:^|[/.-])(?:knowledge|retrieval|ingestion|embedding|ranking)(?:[/.-]|$)/i;
-const queue = /(?:^|[/.-])(?:queue|sqs|tasks?|triggers?|notifications?)(?:[/.-]|$)/i;
+const queue = /(?:^|[/.-])(?:queue|sqs|execution|tasks?|triggers?|notifications?)(?:[/.-]|$)/i;
 const connectors = /(?:^|[/.-])(?:aws|github|credentials?|secrets?|vault)(?:[/.-]|$)/i;
-const knownPackages = new Set([
-  "api", "web", "credential-worker", "api-client", "agent-framework", "adapters-aws-runtime",
-  "adapters-mock", "adapters-mongodb", "adapters-openai", "adapters-secrets-manager", "adapters-sqs",
-  "application", "contracts", "credential-management", "demo-runtime", "domain", "mock-handlers",
-  "ports", "transport"
+const sharedRuntimePackages = new Set([
+  "domain", "contracts", "ports", "application", "transport", "agent-framework",
+  "adapters-mock", "adapters-mongodb", "demo-runtime", "mock-handlers", "credential-management", "adapters-secrets-manager"
 ].map(name => "@agentcontext/" + name));
 
-export function git(args) {
-  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
-}
+// A consumer can own suites even if the changed file belongs to one of its dependencies.
+const integrationOwners = new Map(Object.entries({
+  "@agentcontext/api": ["browser"],
+  "@agentcontext/web": ["browser"],
+  "@agentcontext/api-client": ["browser"],
+  "@agentcontext/credential-worker": ["persistence", "credentials"],
+  "@agentcontext/adapters-mongodb": ["persistence", "credentials"],
+  "@agentcontext/adapters-openai": ["knowledge"],
+  "@agentcontext/adapters-sqs": ["persistence", "queue"],
+  "@agentcontext/adapters-aws-runtime": ["persistence", "queue", "credentials"]
+}));
+// Scope only reviewed source boundaries and the integration patterns used by the API's Vitest configs.
+const scopedApiSources = new Map([
+  ["apps/api/src/scripted-knowledge.ts", ["knowledge"]],
+  ["apps/api/src/durable-knowledge.ts", ["persistence", "knowledge", "credentials"]]
+]);
+const apiIntegration = /^apps\/api\/test\/[^/]+\.(?:iam|execution|knowledge|retrieval|queue)\.integration\.ts$/;
+const browserPackages = new Set(["@agentcontext/web", "@agentcontext/api-client"]);
 
 function closeOver(start, edges) {
   const visited = new Set(start);
@@ -34,7 +47,7 @@ function graphFor(packages) {
   if (!packages.length || names.size !== packages.length ||
       new Set(packages.map(pkg => pkg.directory)).size !== packages.length) throw new Error("Invalid workspace graph");
   for (const pkg of packages) {
-    if (!knownPackages.has(pkg.name) || !/^(?:apps|packages)\/[a-z0-9-]+$/.test(pkg.directory) ||
+    if ((!sharedRuntimePackages.has(pkg.name) && !integrationOwners.has(pkg.name)) || !/^(?:apps|packages)\/[a-z0-9-]+$/.test(pkg.directory) ||
         !Array.isArray(pkg.dependencies) || pkg.dependencies.some(name => !names.has(name))) {
       throw new Error("Unknown workspace package or dependency");
     }
@@ -60,36 +73,52 @@ export function planImpact({ base, candidate, paths = [], packages = [], full = 
   try {
     if (!shaPattern.test(base) || !shaPattern.test(candidate) || !validPaths) throw new Error("Invalid comparison input");
     if (!fallback) {
-      const graph = full ? null : graphFor(packages);
+      const graph = graphFor(packages);
       for (const path of changedPaths) {
-        if (/^(?:docs\/.+\.(?:md|png|jpg|svg|json)|README\.md|specs\/[^/]+\.md)$/.test(path) && !path.endsWith("/AGENTS.md")) continue;
-        if (security.test(path) || /^packages\/(?:credential-management|adapters-secrets-manager)\//.test(path)) {
-          fallback ??= "Shared security or migrations changed";
+        if (isPolicyPath(path)) {
+          fallback ??= "Validation policy input changed: " + path;
+        } else if (/^(?:docs\/.+\.(?:md|png|jpg|svg|json)|README\.md|specs\/[^/]+\.md)$/.test(path) &&
+                   !path.endsWith("/AGENTS.md")) {
+          continue;
         }
         const pkg = packages.find(({ directory }) => path.startsWith(directory + "/"));
-        if (!pkg || /\/(?:package\.json|tsconfig[^/]*\.json|AGENTS\.md)$/.test(path)) {
-          if (!full) fallback ??= "Shared configuration or unregistered path changed";
+        if (!pkg) {
+          if (!full) fallback ??= "Shared configuration or unregistered path changed: " + path;
           continue;
         }
         direct.add(pkg.name);
-        const name = pkg.name.slice("@agentcontext/".length);
-        if (name === "adapters-mongodb" || persistence.test(path) || connectors.test(path)) select("persistence", path);
-        if (knowledge.test(path) || name === "adapters-openai") select("knowledge", path);
-        if (queue.test(path)) { select("queue", path); select("persistence", path); }
-        if (connectors.test(path) || ["credential-worker", "adapters-mongodb"].includes(name) || persistence.test(path)) select("credentials", path);
-        if (["api", "application", "transport", "ports", "agent-framework", "adapters-mongodb"].includes(name) &&
-            ![persistence, knowledge, queue, connectors].some(rule => rule.test(path))) {
-          fallback ??= "Unclassified shared runtime boundary";
+        if (sharedRuntimePackages.has(pkg.name)) {
+          fallback ??= "Shared runtime or security package changed: " + pkg.name;
+        }
+        if (security.test(path) || path.endsWith("/AGENTS.md")) {
+          fallback ??= "Shared security, migration or engineering configuration changed: " + path;
+        }
+        if (browserPackages.has(pkg.name)) continue;
+
+        if (pkg.name === "@agentcontext/api") {
+          const groups = scopedApiSources.get(path);
+          if (groups) {
+            for (const group of groups) select(group, "Reviewed API boundary: " + path);
+          } else if (!apiIntegration.test(path)) {
+            fallback ??= "Unclassified shared runtime boundary: " + pkg.name;
+          }
+        }
+        // Path hints supplement package ownership and never exempt unclassified API source.
+        if (persistence.test(path) || connectors.test(path)) {
+          select("persistence", path);
+          select("credentials", path);
+        }
+        if (knowledge.test(path)) select("knowledge", path);
+        if (queue.test(path)) {
+          select("queue", path);
+          select("persistence", path);
         }
       }
-      if (graph) {
-        affected = closeOver(direct, graph.consumers);
-        dependencies = closeOver(affected, graph.dependencies).filter(name => !affected.includes(name));
-        if (affected.includes("@agentcontext/contracts")) {
-          for (const group of fullGroups) select(group, "Shared contracts and their consumers");
-        }
-        if (affected.some(name => ["@agentcontext/web", "@agentcontext/api"].includes(name))) {
-          select("browser", "Browser runtime consumer affected");
+      affected = closeOver(direct, graph.consumers);
+      dependencies = closeOver(affected, graph.dependencies).filter(name => !affected.includes(name));
+      for (const name of affected) {
+        for (const group of integrationOwners.get(name) ?? []) {
+          select(group, (direct.has(name) ? "Changed integration owner: " : "Affected integration consumer: ") + name);
         }
       }
     }
@@ -109,14 +138,14 @@ export function planImpact({ base, candidate, paths = [], packages = [], full = 
   };
 }
 
-function manifestsAt(sha) {
-  const workspace = git(["show", sha + ":pnpm-workspace.yaml"]);
+function manifestsAt(sha, runGit) {
+  const workspace = runGit(["show", sha + ":pnpm-workspace.yaml"]);
   if (!/^packages:\s+- "apps\/\*"\s+- "packages\/\*"\s*$/.test(workspace)) {
     throw new Error("Unrecognized pnpm workspace configuration");
   }
-  const files = git(["ls-tree", "-r", "-z", "--name-only", sha, "--", "apps", "packages"]).split("\0");
+  const files = runGit(["ls-tree", "-r", "-z", "--name-only", sha, "--", "apps", "packages"]).split("\0");
   return files.filter(path => /^(apps|packages)\/[^/]+\/package\.json$/.test(path)).map(path => {
-    const manifest = JSON.parse(git(["show", sha + ":" + path]));
+    const manifest = JSON.parse(runGit(["show", sha + ":" + path]));
     const dependencies = Object.assign({}, manifest.dependencies, manifest.devDependencies,
       manifest.peerDependencies, manifest.optionalDependencies);
     return {
@@ -134,17 +163,10 @@ export function planGit({ base, candidate, full = false, runGit = git }) {
     if (runGit(["merge-base", base, candidate]).trim() !== base) throw new Error("Candidate has not reconciled the accepted base");
     // Treat adds and deletes independently, including both sides of a rename.
     const paths = runGit(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, candidate, "--"]).split("\0").filter(Boolean);
-    return planImpact({ base, candidate, full, paths, packages: manifestsAt(candidate) });
+    return planImpact({ base, candidate, full, paths, packages: manifestsAt(candidate, runGit) });
   } catch {
     return planImpact({ base, candidate, full, error: "Git comparison or workspace graph unavailable" });
   }
-}
-
-export function policyDigest(sha) {
-  if (!shaPattern.test(sha)) throw new Error("Invalid policy commit");
-  const tree = git(["ls-tree", "-r", "-z", sha, "--", ...policyPaths]);
-  if (!tree) throw new Error("Missing CI policy");
-  return createHash("sha256").update(tree).digest("hex");
 }
 
 export function event() {

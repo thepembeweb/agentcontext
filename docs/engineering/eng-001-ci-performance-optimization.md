@@ -54,7 +54,25 @@ flowchart LR
   Nightly[Scheduled main] --> Full
 ```
 
-The planner compares Git objects with NUL-delimited paths and treats renames as a removal plus an addition. It reads pnpm workspace manifests at the candidate, walks all dependency types in both directions and feeds explicit package filters into Turbo. Turbo builds dependency prerequisites. Shared contracts, migration and security primitives, credential providers, lockfile, CI policy changes, unknown ownership and an unreconciled base expand to full scope. Sensitive service paths add integration gates even when the package graph alone would miss a runtime dependency. Docs-only paths run the lightweight shared checks.
+The planner compares Git objects with NUL-delimited paths and treats renames as a removal plus an addition. It reads pnpm workspace manifests at the candidate, walks all dependency types in both directions and feeds explicit package filters into Turbo. Turbo builds dependency prerequisites.
+
+### R01 impact selection
+
+ENG-001-001 addressed a gap in direct domain classification. A change to connector management, resource identity, workspace roles, tool permissions or approval policy could depend on the shape of the contracts graph or a matching filename to reach security integrations. Domain and other shared packages now select the complete suite at package level. These packages also influence execution admission, result disclosure, task authority, secret custody and authorization, so changes to unclassified files receive the same treatment.
+
+Integration ownership supplies the minimum scope for every affected package, including transitive consumers. The planner records which owner changed or was reached through a dependency. Reviewed source and integration paths provide scoped API validation. Unclassified API source, direct MongoDB adapter changes, unregistered paths, invalid graphs, migration changes, unreconciled histories and validation policy changes all expand to full scope. See the [impact ownership inventory](eng-001-validation-inventory.md#r01-impact-ownership).
+
+| Changed area | Selected integration groups in addition to shared offline checks |
+| --- | --- |
+| Shared connector management, an unclassified domain file, or shared execution authority | Persistence, knowledge, queue, credentials and browser |
+| Dedicated AWS or GitHub credential-worker implementation | Persistence, credentials and browser |
+| Simulated Knowledge strategy | Knowledge and browser |
+| Durable Knowledge API implementation | Persistence, knowledge, credentials and browser |
+| Isolated web component | Browser |
+| Documentation | Shared offline checks only |
+| CI policy change | Persistence, knowledge, queue, credentials and browser |
+
+The planner regression tests load the real committed workspace manifests. They exercise domain connector management, governance, scope, identity and approval paths and verify consumer reasons for credentials, Mongo authorization, retrieval and durable tasks. A separate graph fixture verifies that a domain change receives full scope without a contracts edge.
 
 ```mermaid
 flowchart LR
@@ -79,7 +97,7 @@ flowchart TD
   O & D & K & Q & C & B --> A[Current-attempt evidence]
 ```
 
-Each job owns its runner and disposable service state. The Mongo, knowledge and queue jobs apply canonical migrations against their own fixtures. Credential services follow the accepted recreation sequence. Playwright keeps one worker, file-level sharding, existing test timeouts and existing mode skips. A Windows discovery check found 157 case identities in each mode, with 82 in shard 1 and 75 in shard 2. Each shard list is disjoint and their union equals the unsharded list. Hosted browser jobs retain only the case counters and the existing failed-test traces and contexts for three days.
+Each job owns its runner and disposable service state. The Mongo, knowledge and queue jobs apply canonical migrations against their own fixtures. Credential services follow the accepted recreation sequence. R01 reconciles accepted main `49465c5d02c1c12909211d2dc375719f7adf7bf9` and mirrors the newly accepted GitHub credential workload gate, with both providers and its dedicated fixture recreation. Playwright keeps one worker, file-level sharding, existing test timeouts and existing mode skips. A Windows discovery check found 157 case identities in each mode, with 82 in shard 1 and 75 in shard 2. Each shard list is disjoint and their union equals the unsharded list. Hosted browser jobs retain only the case counters and the existing failed-test traces and contexts for three days.
 
 The pinned setup uses the existing pnpm store cache and frozen lockfile. New Turbo runs use only local task caching. Build outputs are confined to declared dist directories, with source/configuration and dependency hashes and the Node/Vite build environment included. Lint, typecheck and tests run fresh. Hosted build cache entries remain within a job. GitHub's pnpm store caching stays scoped by its branch rules. Cross-run Turbo caches, browser binaries and Docker caches can be evaluated once cache hit and setup timings warrant the maintenance. Database, test outcomes, credentials and browser state are outside the cache.
 
@@ -114,7 +132,15 @@ flowchart LR
   Advance[New head, base or policy] --> Obsolete[Previous receipt is obsolete]
 ```
 
-A maintainer dispatch selects the workflow from main. Validation jobs check out the exact candidate with read-only contents permission and unset checkout credentials. Separate runner jobs resolve PR metadata and evaluate job results. The trusted gate compares the CI policy digest against current main and requires main to be an ancestor of the candidate. A CI-policy PR uses legacy CI and the labeled comparison, with independent review of the policy diff. Acceptance is bound to repository, PR, candidate, base, policy digest, workflow run and attempt. Rerun all jobs for usable fresh evidence. Reviewing after a new base or PR head requires fresh evidence. Full CI on the integrated main commit checks the actual merge result.
+A maintainer dispatch selects the workflow from main. Validation jobs check out the exact candidate with read-only contents permission and unset checkout credentials. Separate runner jobs resolve PR metadata and evaluate job results. The trusted gate requires main to be an ancestor of the candidate. Acceptance is bound to repository, PR, candidate, base, policy version and digest, workflow run and attempt. Rerun all jobs for usable fresh evidence. Reviewing after a new base or PR head requires fresh evidence. Full CI on the integrated main commit checks the actual merge result.
+
+### R01 validation policy identity
+
+ENG-001-002 addressed the original digest's focus on workflow files, CI scripts and Turbo configuration. Scripts in package manifests, test discovery, runtime setup and provider infrastructure could change while those original inputs stayed the same.
+
+Policy version 2 hashes the sorted path, Git file mode and blob identity of each tracked validation input from the exact commit. The [validation policy inventory](eng-001-validation-inventory.md#r01-validation-policy-inputs) lists the file families and named entry points. Full-file hashing deliberately treats package metadata and dependency resolution changes as policy changes. It avoids keeping a second definition of validation command aliases or interpreting executable configuration. File additions, removals, renames and mode changes alter the digest. The calculator reads Git objects with replacement refs disabled, so local edits and Git traversal order do not affect the result. Missing anchors, malformed required metadata, invalid commits and policy paths that resolve to symlinks or submodules fail closed.
+
+Trusted dispatch requires matching version 2 policies from the candidate and current main. Policy changes use legacy CI and the labeled comparison, with independent coverage review. The comparison records the candidate policy even while the base still uses only legacy CI. Ordinary source and test case bodies remain tied to the exact candidate and subject to independent review. Git-based tests exercise real command changes, substitutions, discovery changes, fixture and provider changes, additions, deletions and renames. Receipt tests also reject stale attempts and old or missing policy metadata.
 
 ```mermaid
 flowchart TD

@@ -1,6 +1,8 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { aggregate, assertRunSource } from "./evidence.mjs";
-import { emitPlan, event, git, planGit, policyDigest } from "./impact.mjs";
+import { git } from "./git.mjs";
+import { emitPlan, event, planGit } from "./impact.mjs";
+import { acceptancePolicy } from "./policy-identity.mjs";
 import { shaPattern, workflowPath } from "./policy.mjs";
 
 const env = process.env;
@@ -70,10 +72,7 @@ if (identity.pull) fetchPrHead(identity.pull);
 if (git(["merge-base", identity.base, identity.candidate]).trim() !== identity.base) {
   throw new Error("Reconcile the exact candidate with latest main before acceptance");
 }
-identity.policy = policyDigest(identity.candidate);
-if (identity.mode === "acceptance" && identity.policy !== policyDigest(identity.base)) {
-  throw new Error("CI policy changed. Use legacy CI plus the explicitly labeled comparison path and independent review.");
-}
+Object.assign(identity, acceptancePolicy(identity));
 const plan = planGit({ ...identity, full: true });
 if (env.CI_PHASE === "prepare") {
   emitPlan(plan);
@@ -94,7 +93,7 @@ if (env.CI_PHASE === "prepare") {
   const started = Date.parse(metadata.run_started_at);
   const summary = [
     "## " + (identity.mode === "comparison" ? "Full comparison" : identity.mode === "nightly" ? "Nightly regression" : "Candidate acceptance"),
-    "", "- Candidate " + identity.candidate, "- Base " + identity.base, "- Policy " + identity.policy,
+    "", "- Candidate " + identity.candidate, "- Base " + identity.base, "- Policy v" + identity.policyVersion + " " + identity.policy,
     "- Run " + run + ", attempt " + attempt,
     "- Runner minutes before aggregation " + (runnerSeconds / 60).toFixed(2),
     "- Elapsed minutes through aggregation " + ((Date.now() - started) / 60_000).toFixed(2),
