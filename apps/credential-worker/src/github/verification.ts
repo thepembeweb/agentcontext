@@ -1,6 +1,7 @@
 import { githubRepositoryIds, githubPage as discoveryPage } from "@agentcontext/contracts/github-setup";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
+import type { IssueInstallationToken } from "./token-cache";
 import { z } from "zod";
 import { account, appJwt, githubId, validateConnection, type GitHubConnection, type GitHubMaterial } from "./authentication";
 import { GitHubFailure, GitHubTransport, requireCurrent, type GitHubFetch, type VerificationAuthority } from "./transport";
@@ -28,6 +29,10 @@ const installationAccess = z.object({
   expires_at: z.string().datetime({ offset: true }),
   permissions: grantedPermissions
 });
+const scopedInstallationAccess = installationAccess.extend({
+  repositories: z.array(z.object({ id: githubId })).max(64).optional(),
+  repository_selection: z.enum(["all","selected"]).optional()
+});
 
 const repository = z.object({
   id: githubId,
@@ -49,7 +54,7 @@ const repository = z.object({
   archived: repo.archived
 }));
 const repositories = z.array(repository).max(pageSize).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);
-const installationRepositories = z.object({ repositories });
+const installationRepositories = z.object({ repositories, total_count: z.number().int().nonnegative().safe().optional() });
 const branches = z.array(z.object({ name: z.string().min(1).max(1024) })).max(1);
 
 type Repository = z.infer<typeof repository>;
@@ -57,7 +62,7 @@ type AuthenticatedConnection = ReturnType<typeof validateConnection>;
 type InstallationAuthentication = Extract<AuthenticatedConnection, { material: { authentication: "github-installation" } }>;
 type PatAuthentication = Extract<AuthenticatedConnection, { material: { authentication: "github-fine-grained-token" } }>;
 
-interface InstallationSession {
+export interface InstallationSession {
   kind: "installation";
   token: string;
   validUntil: number;
@@ -152,7 +157,7 @@ export class GitHubVerification {
     const result = session.kind === "installation"
       ? await this.transport.request(installationRepositories, {
         ...request, path: "/installation/repositories", query, credentialDeadline: session.validUntil
-      }, authority).then(({ data, hasNext }) => ({ data: data.repositories, hasNext }))
+      }, authority).then(({ data, hasNext }) => ({ data: data.repositories, hasNext, total: data.total_count }))
       : await this.transport.request(repositories, {
         ...request, path: "/user/repos", query: { ...query, affiliation: "owner,collaborator,organization_member", sort: "full_name", direction: "asc" }
       }, authority);
@@ -162,7 +167,8 @@ export class GitHubVerification {
     }
     return {
       repositories: result.data.filter(repo => repo.ownerId === accountId),
-      nextPage: result.hasNext ? page + 1 : null
+      nextPage: result.hasNext ? page + 1 : null,
+      total: "total" in result ? result.total : undefined
     };
   }
 
@@ -225,5 +231,51 @@ export class GitHubVerification {
     }
     await requireCurrent(authority);
     return ids.map(id => ({ providerResourceId: String(id), region: null, capability: "read" }));
+  }
+
+  /** A single admitted identity observation. The cache receives only the scoped App token. */
+  async checkRepository(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
+    acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>) {
+    const auth = validateConnection(connection,material);
+    if (isApp(auth)) {
+      const installation = await this.appInstallation(auth,authority);
+      if (!installation.permissions.contents) throw new GitHubFailure("insufficient-permissions");
+      const session = await acquire(async (trackTransport,invalidated) => {
+        const acquisition = { ...authority,signal: AbortSignal.any([authority.signal,invalidated]),trackTransport };
+        const jwt = appJwt(auth.configuration,auth.material.privateKey,this.clock.now().getTime());
+        const { data } = await this.transport.request(scopedInstallationAccess,{
+          path: "/app/installations/" + installation.id + "/access_tokens",token: jwt,missing: "installation-inaccessible",
+          body: { repository_ids: [id], permissions: { metadata: "read",contents: "read" } },unknownIssuance: true
+        },acquisition);
+        const now = this.clock.now().getTime(), validUntil = Date.parse(data.expires_at);
+        if (!Number.isFinite(now) || validUntil <= now || validUntil > now + 3_600_000) throw new GitHubFailure("malformed-response");
+        if (data.permissions.contents !== "read" || data.repository_selection === "all" ||
+          (data.repositories && (data.repositories.length !== 1 || data.repositories[0]?.id !== id))) throw new GitHubFailure("insufficient-permissions");
+        const token = { kind: "installation",token: data.token,validUntil } as const;
+        await this.singleRepository(token,auth.configuration.accountId,id,acquisition);
+        await requireCurrent(acquisition);
+        return token;
+      });
+      await this.singleRepository(session,auth.configuration.accountId,id,authority);
+      return;
+    }
+    const session = await this.patSession(auth,authority);
+    for (let page: number | null = 1; page !== null;) {
+      const result = await this.page(session,auth.configuration.accountId,page,authority);
+      const repo = result.repositories.find(row => row.id === id);
+      if (repo) {
+        if (repo.visibility !== "private") throw new GitHubFailure("insufficient-permissions");
+        await this.verifyPatRepository(repo,session,authority);
+        return;
+      }
+      page = result.nextPage;
+    }
+    throw new GitHubFailure("repository-inaccessible");
+  }
+
+  private async singleRepository(session: InstallationSession, accountId: number, id: number, authority: VerificationAuthority) {
+    const scope = await this.page(session,accountId,1,authority);
+    if (scope.nextPage !== null || (scope.total !== undefined && scope.total !== 1) ||
+      scope.repositories.length !== 1 || scope.repositories[0]?.id !== id) throw new GitHubFailure("insufficient-permissions");
   }
 }

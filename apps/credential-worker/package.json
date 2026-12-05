@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./github-onboarding": "./src/github/onboarding.ts",
+    "./github-onboarding": { "node": "./src/github/onboarding.ts" },
     "./aws-setup": "./src/aws-setup.ts",
     "./aws-credentials": "./src/aws-credentials.ts"
   },

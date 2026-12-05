@@ -16,6 +16,7 @@ const callback = z.object({ hash: digest, principalId: internalId, sessionId: in
 const setup = base.extend({
   originId: internalId, operationId: internalId, commandHash: digest, creatorSessionId: internalId,
   configurationId: internalId, configurationPin: digest, reservation: digest,
+  releasedCredentialRevision: revision.optional(),
   connection: githubConnection, command: storageCommand, ref: reference, callback: callback.nullable(), data: githubSetupStatus
 });
 export type GitHubSetup = z.infer<typeof setup>;
@@ -36,7 +37,8 @@ export const githubSetupSchemas = {
       data.accountId === connection.accountId && command.connectorId === row.id && command.expectedRevision === 0 &&
       (command.expiresAt === null) === managed && ref.organisationId === row.ref.organisationId &&
       ref.versionId === row.ref.versionId && ref.credentialId === row.ref.credentialId &&
-      data.progress !== "reverification_required" && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
+      !["enrolled","activated","reverification_required"].includes(data.progress) && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
+      (row.releasedCredentialRevision === undefined || (managed && data.progress === "disabled")) &&
       (data.installationId === null || (managed && data.installationId === connection.installationId)) &&
       (!correlation || (managed && correlation.revision <= data.setupRevision &&
         (correlation.consumedAt !== null) === (data.installationId !== null))) &&

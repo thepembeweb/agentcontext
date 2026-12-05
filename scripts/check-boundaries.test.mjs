@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dependencyErrors, sourceImports } from "./boundary-helpers.mjs";
+import { dependencyErrors, importsProtectedGitHubWorkload, sourceImports } from "./boundary-helpers.mjs";
 
 test("validates dev dependencies even without runtime dependencies", () => {
   const errors = dependencyErrors("@agentcontext/domain", {
@@ -28,4 +28,13 @@ test("finds imports and ignores commented-out imports", () => {
     import(name);
   `);
   assert.deepEqual(imports, ["@agentcontext/domain", "fastify", "node:fs", "mongodb", null]);
+});
+
+test("rejects GitHub workload imports from ordinary API and browser packages", () => {
+  for (const dependency of ["@agentcontext/credential-worker/github-onboarding","@agentcontext/adapters-mongodb/github-onboarding"]) {
+    assert.equal(importsProtectedGitHubWorkload("@agentcontext/api",dependency),true);
+    assert.equal(importsProtectedGitHubWorkload("@agentcontext/web",dependency),true);
+    assert.equal(importsProtectedGitHubWorkload("@agentcontext/credential-worker",dependency),false);
+  }
+  assert.equal(importsProtectedGitHubWorkload("@agentcontext/api","@agentcontext/credential-worker/aws-setup"),false);
 });
