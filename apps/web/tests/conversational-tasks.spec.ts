@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { AgentTaskConfigurationDto, apiContract, TaskCreateDto, TaskReviewDto } from "@agentcontext/contracts";
 import { loadScenario, login, logout, navigate } from "./management-journeys";
 import { governance, grantCheckout, request, root } from "./trigger-journeys";
@@ -7,6 +7,26 @@ const tasksPath = root + "/tasks";
 const profile = "agent-lambda-investigator";
 const question = "What is the configuration of checkout?";
 const procedure = "review the checkout Lambda configuration and summarise its memory allocation, timeout settings and any missing evidence.";
+
+const refreshFixture = "/tests/task-replacement-refresh-fixture.ts";
+type TaskRefreshFixture = typeof import("./task-replacement-refresh-fixture");
+
+function waitForProtectedReadCache(page: Page) {
+  return page.evaluate(async url => (await import(url) as TaskRefreshFixture).watchTaskReads(), refreshFixture);
+}
+
+async function clickDuringProtectedRefresh(page: Page, button: Locator, change: "equivalent" | "revision" | "consent", check: () => Promise<void>) {
+  await button.evaluate(async (element, { url, change }) =>
+    (await import(url) as TaskRefreshFixture).refreshBeforeClick(element, change), { url: refreshFixture, change });
+  try {
+    await button.click();
+    await check();
+  } finally {
+    expect(await page.evaluate(async ({ url, restore }) =>
+      (await import(url) as TaskRefreshFixture).releaseTaskReads(restore), { url: refreshFixture, restore: change !== "equivalent" })).toBe(true);
+  }
+}
+
 
 async function setup(page: Page) {
   await page.goto("/");
@@ -164,9 +184,20 @@ test("reviews a weekday task, recovers its lost acknowledgement and edits a comm
     await editor.getByLabel("Investigation procedure").fill("Summarise the memory limit first, then the timeout and evidence gaps.");
     await expect(editor.getByRole("button", { name: "Publish replacement version" })).toHaveCount(0);
     expect(publicationRequests).toEqual([]);
-    const reviewRequest = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith(tasksPath + "/review"));
-    await editor.getByRole("button", { name: "Review task configuration" }).click();
-    const reviewed = TaskReviewDto.parse((await reviewRequest).postDataJSON());
+    await waitForProtectedReadCache(page);
+    const requests: Request[] = [];
+    const recordReview = (request: Request) => {
+      if (request.method() === "POST" && request.url().endsWith(tasksPath + "/review")) requests.push(request);
+    };
+    page.on("request", recordReview);
+    try {
+      await clickDuringProtectedRefresh(page, editor.getByRole("button", { name: "Review task configuration" }), "equivalent", async () => {
+        await expect.poll(() => requests.length, { message: "Equivalent protected refresh permits one replacement review" }).toBe(1);
+        await expect(editor.getByRole("button", { name: "Publish replacement version" })).toBeVisible();
+        expect(requests).toHaveLength(1);
+      });
+    } finally { page.off("request", recordReview); }
+    const reviewed = TaskReviewDto.parse(requests[0]!.postDataJSON());
     await editor.getByRole("button", { name: "Publish replacement version" }).click();
     await expect(card).toContainText("paused · Version 2");
     expect(publicationRequests).toHaveLength(1);
@@ -523,6 +554,49 @@ test("clarifies incomplete schedules, rejects unsupported monitoring and preserv
     await expect(proposal).toHaveCount(0);
     expect(await owned(page)).toEqual([]);
   } finally { await loadScenario(page, "healthy"); }
+});
+
+test("replacement publication is fenced by a queued task revision or consent change", async ({ page }) => {
+  await setup(page);
+  try {
+    await send(page, "Review checkout configuration every 15 minutes.");
+    const proposal = page.getByRole("article", { name: "Proposed agent task" });
+    await proposal.getByRole("button", { name: "Review task configuration" }).click();
+    await proposal.getByRole("button", { name: "Save task as draft" }).click();
+
+    const card = page.getByRole("article", { name: "Committed agent task" });
+    await card.getByRole("button", { name: "Open task editor" }).click();
+    const editor = page.getByRole("dialog", { name: "Task editor" });
+    const [task] = await owned(page);
+    const versionsPath = `${tasksPath}/${task!.id}/versions`;
+    const publications: Request[] = [], reviews: Request[] = [];
+    page.on("request", request => {
+      if (request.method() !== "POST") return;
+      if (request.url().endsWith(versionsPath)) publications.push(request);
+      if (request.url().endsWith(tasksPath + "/review")) reviews.push(request);
+    });
+    await waitForProtectedReadCache(page);
+    for (const change of ["revision", "consent"] as const) {
+      await editor.getByLabel("Investigation procedure").fill("Review the timeout and document any missing evidence.");
+      const review = editor.getByRole("button", { name: "Review task configuration" });
+      const publish = editor.getByRole("button", { name: "Publish replacement version" });
+      const before = reviews.length;
+      await clickDuringProtectedRefresh(page, review, change, async () => {
+        await expect(editor.getByRole("alert")).toContainText("Check the current task and review the replacement again.");
+        expect(reviews).toHaveLength(before);
+      });
+      await clickDuringProtectedRefresh(page, review, "equivalent", async () => { await expect(publish).toBeVisible(); });
+      await clickDuringProtectedRefresh(page, publish, change, async () => {
+        await expect(editor.getByRole("alert")).toContainText("Task changed. Review the current revision");
+        await expect(publish).toHaveCount(0);
+        expect(publications).toHaveLength(0);
+      });
+    }
+    expect(apiContract.listTaskVersions.responses[200].parse((await request(page, versionsPath)).body).data).toHaveLength(1);
+  } finally {
+    if (await page.getByRole("dialog", { name: "Task editor" }).isVisible()) await page.keyboard.press("Escape");
+    await loadScenario(page, "healthy");
+  }
 });
 
 test("recovers a review error, saves an inactive draft and rejects a stale replacement", async ({ page }) => {
