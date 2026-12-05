@@ -22,7 +22,7 @@ interface Minute {
 function check(context: LambdaReadContext, capability: LambdaReadContext["capability"]): FunctionName {
   context.signal.throwIfAborted();
   if (!(context.timeoutMs > 0) || context.capability !== capability || !context.connectorId ||
-      !syntheticLambdaNames[context.resource.region].includes(context.resource.name)) throw new Error("Unavailable synthetic Lambda scope");
+      context.resource.region === "af-south-1" || !syntheticLambdaNames[context.resource.region].includes(context.resource.name)) throw new Error("Unavailable synthetic Lambda scope");
   return context.resource.name as FunctionName;
 }
 function minute(resource: LambdaResource, name: FunctionName, index: number): Minute | null {

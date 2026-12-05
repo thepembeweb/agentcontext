@@ -155,6 +155,10 @@ jobs:
       - name: Start fresh credential services for AWS STS sessions
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:aws:credentials:providers
+      - run: pnpm test:aws:tools
+      - name: Start fresh credential services for SDK tools
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:aws:tools:providers
       - run: pnpm test:secrets:isolation
       - name: Collect credential service diagnostics
         if: failure()

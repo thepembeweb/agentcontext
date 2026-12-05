@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  awsRegions, lambdaDataset, lambdaEventKinds, lambdaMetrics, lambdaMinuteMs, lambdaResource, lambdaResourcePattern,
+  awsSetupRegions, lambdaDataset, lambdaSdkDataset, lambdaEventKinds, lambdaMetrics, lambdaMinuteMs, lambdaResource, lambdaResourcePattern,
   lambdaStatisticAllowed, lambdaStatistics, maxLambdaDatapoints, maxLambdaLogEvents, maxLambdaWindowMinutes
 } from "@agentcontext/domain";
 import { maxInventoryScope } from "@agentcontext/domain/execution";
@@ -9,7 +9,7 @@ import { VersionedReferenceDto } from "./agent-composition";
 const utc = z.string().datetime({ precision: 3 });
 const uint = z.number().int().nonnegative().safe();
 const number = z.number().finite().nonnegative();
-const region = z.enum(awsRegions);
+const region = z.enum(awsSetupRegions);
 const arn = z.string().regex(lambdaResourcePattern);
 const target = z.object({ resourceId: arn, region }).strict();
 const matchingTarget = (value: z.infer<typeof target>) => lambdaResource(value.resourceId, value.region) !== null;
@@ -55,17 +55,20 @@ const identity = target.extend({ name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u
     const resource = lambdaResource(value.resourceId, value.region);
     return resource?.name === value.name && resource.accountId === value.accountId;
   });
-const evidence = z.object({ synthetic: z.literal(true), observedAt: utc, dataset: z.literal(lambdaDataset), tool: VersionedReferenceDto }).strict();
+const evidence = z.object({
+  synthetic: z.boolean(), observedAt: utc, dataset: z.enum([lambdaDataset, lambdaSdkDataset]), tool: VersionedReferenceDto
+}).strict();
+const consistentProvenance = (value: z.infer<typeof evidence>) => value.synthetic === (value.dataset === lambdaDataset);
 const row = z.object({ resource: identity, kind: z.literal("lambda-function"),
   eligibleCapabilities: z.tuple([z.literal("lambda:inventory")]), inventoryRevision: uint.min(1) }).strict();
-export const LambdaListOutputDto = evidence.extend({ functions: z.array(row).max(maxInventoryScope), complete: z.literal(true) }).strict();
+export const LambdaListOutputDto = evidence.extend({ functions: z.array(row).max(maxInventoryScope), complete: z.literal(true) }).strict().refine(consistentProvenance);
 
 export const LambdaConfigPayloadDto = z.object({
   runtime: z.enum(["nodejs22.x", "python3.13"]).nullable(), architecture: z.enum(["arm64", "x86_64"]).nullable(),
   memoryMb: uint.min(128).max(10240), timeoutSeconds: uint.min(1).max(900), ephemeralStorageMb: uint.min(512).max(10240).nullable(),
   lastModified: utc.nullable(), functionVersion: z.literal("$LATEST"), reservedConcurrency: uint.nullable()
 }).strict();
-export const LambdaConfigOutputDto = evidence.extend({ resource: identity, configuration: LambdaConfigPayloadDto }).strict();
+export const LambdaConfigOutputDto = evidence.extend({ resource: identity, configuration: LambdaConfigPayloadDto }).strict().refine(consistentProvenance);
 
 const point = z.object({ start: utc, value: number.nullable(), observedMinutes: uint.max(15) }).strict();
 export const LambdaMetricsPayloadDto = z.object({
@@ -76,13 +79,13 @@ export const LambdaMetricsPayloadDto = z.object({
 }).strict();
 export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).extend({
   resource: identity, window: absolute, periodSeconds: period, metric: z.enum(lambdaMetrics), statistic: z.enum(lambdaStatistics),
-  unit: z.enum(["Count", "Milliseconds"])
+  unit: z.enum(["Count", "Milliseconds"]), countsComplete: z.boolean().optional()
 }).strict().superRefine((value, ctx) => {
   const { summary, datapoints, metric, statistic, periodSeconds } = value;
   const from = Date.parse(value.window.start), to = Date.parse(value.window.end);
   const periodMs = periodSeconds * 1000, minutes = periodSeconds / 60;
   const observed = datapoints.reduce((total, item) => total + item.observedMinutes, 0);
-  if (!lambdaStatisticAllowed(metric, statistic) || value.unit !== (metric === "Duration" ? "Milliseconds" : "Count") ||
+  if (!consistentProvenance(value) || !lambdaStatisticAllowed(metric, statistic) || value.unit !== (metric === "Duration" ? "Milliseconds" : "Count") ||
       !consistentCoverage(summary, (to - from) / lambdaMinuteMs) || summary.observedMinutes !== observed ||
       datapoints.length * periodMs !== to - from || from % periodMs !== 0 ||
       summary.errors > summary.invocations ||
@@ -90,7 +93,8 @@ export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).
       (observed > 0 && metric === "Errors" && summary.value !== summary.errors) || (!observed && (summary.invocations !== 0 || summary.value !== null)) ||
       (metric !== "Duration" && observed > 0 && summary.value === null) ||
       (metric !== "Duration" && summary.value !== null && !Number.isSafeInteger(summary.value)) ||
-      summary.errorRate !== (summary.complete && summary.invocations > 0 ? summary.errors / summary.invocations : null) ||
+      (value.synthetic ? value.countsComplete !== undefined : value.countsComplete === undefined) ||
+      summary.errorRate !== (summary.complete && value.countsComplete !== false && summary.invocations > 0 ? summary.errors / summary.invocations : null) ||
       datapoints.some((item, index) => Date.parse(item.start) !== from + index * periodMs || item.observedMinutes > minutes ||
         (item.observedMinutes === 0 && item.value !== null) ||
         (metric !== "Duration" && (item.observedMinutes > 0 && (item.value === null || !Number.isSafeInteger(item.value)))))) {
@@ -122,8 +126,8 @@ export const LambdaLogsOutputDto = evidence.merge(logObservation).extend({
 }).strict().superRefine((value, ctx) => {
   const start = Date.parse(value.window.start), end = Date.parse(value.window.end);
   const eventMinutes = new Set(value.events.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs)));
-  if (!consistentCoverage(value.coverage, (end - start) / lambdaMinuteMs) ||
-      eventMinutes.size > value.coverage.observedMinutes || (value.truncated && !value.events.length)) {
+  if (!consistentProvenance(value) || !consistentCoverage(value.coverage, (end - start) / lambdaMinuteMs) ||
+      eventMinutes.size > value.coverage.observedMinutes || (value.synthetic && value.truncated && !value.events.length)) {
     ctx.addIssue({ code: "custom", path: ["coverage"], message: "Inconsistent log observation coverage" });
   }
   if (!value.events.every((item, index) => {
@@ -135,3 +139,17 @@ export const LambdaLogsOutputDto = evidence.merge(logObservation).extend({
 });
 export { period as LambdaPeriodDto, absolute as LambdaWindowDto, coverage as LambdaCoverageDto, identity as LambdaResourceDto, point as LambdaPointDto };
 export const LambdaLibraryAcknowledgementDto = z.object({ complete: z.literal(true) }).strict();
+
+export const lambdaToolContracts = {
+  inventory: { id: "lambda-list", version: 2, capability: "lambda:inventory", input: LambdaListInputDto, output: LambdaListOutputDto },
+  configuration: { id: "lambda-config", version: 2, capability: "lambda:configuration", input: LambdaConfigInputDto, output: LambdaConfigOutputDto },
+  metrics: { id: "lambda-metrics", version: 2, capability: "cloudwatch:metrics", input: LambdaMetricsV2InputDto, output: LambdaMetricsV2OutputDto },
+  logs: { id: "lambda-logs", version: 1, capability: "cloudwatch:logs", input: LambdaLogsInputDto, output: LambdaLogsOutputDto }
+} as const;
+
+export function lambdaToolOperation(tool: { id: string; version: number }): keyof typeof lambdaToolContracts | undefined {
+  return (Object.keys(lambdaToolContracts) as (keyof typeof lambdaToolContracts)[]).find(key => {
+    const known = lambdaToolContracts[key];
+    return known.id === tool.id && known.version === tool.version;
+  });
+}

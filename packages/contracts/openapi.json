@@ -188,7 +188,7 @@
                                     },
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
@@ -915,7 +915,7 @@
                               },
                               "resourceId": {
                                 "type": "string",
-                                "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                               },
                               "region": {
                                 "type": "string",
@@ -1635,7 +1635,7 @@
                               },
                               "resourceId": {
                                 "type": "string",
-                                "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                               },
                               "region": {
                                 "type": "string",
@@ -3326,7 +3326,7 @@
                                         },
                                         "resourceId": {
                                           "type": "string",
-                                          "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                          "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                         },
                                         "region": {
                                           "type": "string",
@@ -16602,7 +16602,7 @@
                                     },
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
@@ -19954,11 +19954,12 @@
                                     "properties": {
                                       "resourceId": {
                                         "type": "string",
-                                        "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                        "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                       },
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -20206,11 +20207,12 @@
                                         "properties": {
                                           "resourceId": {
                                             "type": "string",
-                                            "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                            "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                           },
                                           "region": {
                                             "type": "string",
                                             "enum": [
+                                              "af-south-1",
                                               "eu-west-1",
                                               "us-east-1",
                                               "us-west-2"
@@ -20394,11 +20396,12 @@
                                         "properties": {
                                           "resourceId": {
                                             "type": "string",
-                                            "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                            "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                           },
                                           "region": {
                                             "type": "string",
                                             "enum": [
+                                              "af-south-1",
                                               "eu-west-1",
                                               "us-east-1",
                                               "us-west-2"
@@ -49899,13 +49902,14 @@
                               },
                               {
                                 "type": "string",
-                                "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                               }
                             ]
                           },
                           "region": {
                             "type": "string",
                             "enum": [
+                              "af-south-1",
                               "eu-west-1",
                               "us-east-1",
                               "us-west-2"
@@ -54719,7 +54723,7 @@
                                 },
                                 "resourceId": {
                                   "type": "string",
-                                  "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                  "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                 },
                                 "region": {
                                   "type": "string",
@@ -55673,13 +55677,14 @@
                                 },
                                 {
                                   "type": "string",
-                                  "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                  "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                 }
                               ]
                             },
                             "region": {
                               "type": "string",
                               "enum": [
+                                "af-south-1",
                                 "eu-west-1",
                                 "us-east-1",
                                 "us-west-2"
@@ -55854,7 +55859,7 @@
                                 },
                                 "resourceId": {
                                   "type": "string",
-                                  "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                  "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                 },
                                 "region": {
                                   "type": "string",
@@ -57528,6 +57533,7 @@
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -57559,11 +57565,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -57633,11 +57640,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -57741,11 +57749,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -58734,6 +58743,7 @@
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -58765,11 +58775,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -58839,11 +58850,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -58947,11 +58959,12 @@
                                   "properties": {
                                     "resourceId": {
                                       "type": "string",
-                                      "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                      "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                     },
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -65781,7 +65794,7 @@
                         "items": {
                           "type": "string",
                           "maxLength": 512,
-                          "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                          "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                         },
                         "minItems": 1,
                         "maxItems": 16
@@ -74680,7 +74693,7 @@
                                 "items": {
                                   "type": "string",
                                   "maxLength": 512,
-                                  "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                  "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                 },
                                 "minItems": 1,
                                 "maxItems": 16
@@ -157633,13 +157646,14 @@
                           },
                           {
                             "type": "string",
-                            "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                            "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                           }
                         ]
                       },
                       "region": {
                         "type": "string",
                         "enum": [
+                          "af-south-1",
                           "eu-west-1",
                           "us-east-1",
                           "us-west-2"
@@ -158251,11 +158265,12 @@
                             "properties": {
                               "resourceId": {
                                 "type": "string",
-                                "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                               },
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -158503,11 +158518,12 @@
                                 "properties": {
                                   "resourceId": {
                                     "type": "string",
-                                    "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                   },
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -158691,11 +158707,12 @@
                                 "properties": {
                                   "resourceId": {
                                     "type": "string",
-                                    "pattern": "^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\\d{12}):function:([a-zA-Z0-9_-]{1,64})$"
+                                    "pattern": "^arn:aws:lambda:(af-south-1|eu-west-1|us-east-1|us-west-2):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$"
                                   },
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"

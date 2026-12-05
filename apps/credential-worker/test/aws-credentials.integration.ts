@@ -1,12 +1,16 @@
 import { createHash,randomUUID } from "node:crypto";
 import { expect,it,vi } from "vitest";
 import { IamPlatform,IamState,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
-import { canonicalJson,jiraCreate,sha256,type ConnectorTarget } from "@agentcontext/domain";
+import { canonicalJson,jiraCreate,sha256,type ConnectorTarget,type ModelJsonObject } from "@agentcontext/domain";
+import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
+import { openSdkInvestigation } from "./aws-tools-graph";
+import { lambdaToolContracts, LambdaConfigOutputDto, LambdaListOutputDto } from "@agentcontext/contracts/lambda-tools";
+import type { AwsToolTransport } from "../src/aws-tools-sdk";
 import { mongoResolution,keyring } from "@agentcontext/adapters-mongodb/secrets";
 import { SecretFailure } from "@agentcontext/credential-management";
 import { toolOperationKey } from "@agentcontext/domain/execution";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
-import { AwsCredentialActionWorker,type AwsCredentialActionInput } from "../src/aws-credentials";
+import { AwsCredentialActionWorker,type AwsCredentialActionInput, type AwsToolObservation } from "../src/aws-credentials";
 import { onboardingProvider } from "../src/aws-verification";
 import { awsSetupInput,awsSetupService } from "./aws-setup-fixture";
 import { deferred } from "./deferred";
@@ -14,7 +18,7 @@ import { clock,openChild,openFixture,testProvider } from "./fixture";
 import { principal,verificationFixture,workloadId } from "./verification-fixture";
 
 const ids = { next: () => randomUUID() };
-async function installation() {
+async function installation(logFunctions: string[] = []) {
   const f = await openFixture(), peer = await openChild(f.database);
   let externalId = "", verifications = 0;
   try {
@@ -27,7 +31,7 @@ async function installation() {
     } };
     const primary = await awsSetupService(f.runtime,undefined,undefined,key,verifier);
     const other = await awsSetupService(peer,undefined,undefined,key,verifier);
-    const initial = await primary.setup.create(f.actor,awsSetupInput);
+    const initial = await primary.setup.create(f.actor,{ ...awsSetupInput,logFunctions });
     await primary.setup.template(f.actor,initial.id,initial.setupRevision);
     const ack = await primary.setup.change(f.actor,initial.id,{ operation: "acknowledge",expectedRevision: initial.setupRevision });
     const verified = await primary.setup.change(f.actor,initial.id,{ operation: "verify",expectedRevision: ack.setupRevision,operationId: "verified" });
@@ -48,14 +52,19 @@ async function installation() {
   } catch (error) { await peer.close(); await f.close(); throw error; }
 }
 
-async function admit(f: Awaited<ReturnType<typeof installation>>) {
-  const { actor,request } = f, tool = { id: "aws-lambda-configuration-fixture",version: 1 };
+async function admit(f: Awaited<ReturnType<typeof installation>>,sdk?: {
+  operation: keyof typeof lambdaToolContracts; worker: AwsCredentialActionWorker; args?: ModelJsonObject
+}) {
+  const { actor,request } = f, contract = sdk && lambdaToolContracts[sdk.operation];
+  const tool = contract ? { id: contract.id,version: contract.version } : { id: "aws-lambda-configuration-fixture",version: 1 };
   const tenant = { organisationId: actor.organisationId,workspaceId: actor.workspaceId };
   const base = executionFixture(), connectorId = f.initial.id, timestamp = clock.now().toISOString();
-  const resource = { id: request.providerResourceId,region: request.region }, args = { resourceId: resource.id,region: resource.region };
+  const target = { id: request.providerResourceId,region: request.region };
+  const resource = { ...target,...(sdk?.operation === "inventory" && { members: [target] }) };
+  const args = sdk?.args ?? { resourceId: resource.id,region: resource.region };
   const snapshot = { ...base.compositionSnapshot,...tenant,tools: [{ tool,connectorId }],
     connectorBindings: [{ connectorId,mode: "managed" as const,resourceIds: [resource.id],
-      regions: [resource.region],requiredCapabilities: [request.capability] }] };
+      regions: [resource.region],requiredCapabilities: [contract?.capability ?? request.capability] }] };
   const execution = { ...base,...tenant,id: "execution-"+randomUUID(),principalId: actor.principalId,compositionSnapshot: snapshot };
   const validUntil = clock.now().getTime()+120_000;
   const store = new MongoExecutionStore(f.runtime,actor,1,{ check: async () => ({ role: "owner",revision: 1,validUntil }) },clock,ids);
@@ -76,17 +85,111 @@ async function admit(f: Awaited<ReturnType<typeof installation>>) {
   const invocationId = await sha256(JSON.stringify(["agentcontext-invocation-v1",tenant.organisationId,tenant.workspaceId,
     execution.id,1,graph.id,graph.version,"","tools","turn-1",0]));
   const argumentsHash = await sha256(canonicalJson(args));
-  const gateway = new MongoExecutionTools(store,lease.lease,async () => ({ validUntil,approvalRequired: false }));
+  const check = async () => ({ validUntil,approvalRequired: false });
+  const gateway = sdk?.worker.toolEffects(store,lease.lease,check) ?? new MongoExecutionTools(store,lease.lease,check);
   await gateway.ensureIntent({ tool,connectorId,resource,invocationId,idempotencyKey: await toolOperationKey(invocationId,tool,connectorId,resource,argumentsHash),
     argumentsHash,occurrence,effect: "read-only",argumentHashAlgorithm: "sha256-json-v1",checkpointId: "parent",maxAttempts: 1 });
   const claim = await gateway.claim(invocationId,1);
   if (claim.status !== "admitted") throw Error("attempt missing");
   const input: AwsCredentialActionInput = { ...actor,receipt: claim.receipt,credentialRevision: 1,connectorId,
     operation: "aws-lambda-configuration-fixture",version: 1,target: request,deadline: new Date(validUntil).toISOString() };
-  return { gateway,input };
+  return { gateway,input,tool,resource,args,argumentHash: argumentsHash,observedAt: execution.createdAt };
 }
 
 type Installation = Awaited<ReturnType<typeof installation>>;
+
+function sdkFixture(f: Installation, sdk: Partial<AwsToolTransport>, observations?: AwsToolObservation[]) {
+  const unexpected = async () => { throw Error("unexpected SDK request"); };
+  return new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,f.primary.storage,f.fixture.transport,
+    unexpected,{ configuration: unexpected, list: unexpected, metrics: unexpected, logs: unexpected, ...sdk },
+    observations && (observation => { observations.push(observation); }));
+}
+
+it("M6.8d validates exact argument hashes, reuses scoped sessions and fences result publication and retrieval", async () => {
+  const f = await installation();
+  try {
+    await activateFixture(f);
+    const configuration = vi.fn<AwsToolTransport["configuration"]>().mockResolvedValue({ $metadata: {},
+      FunctionArn: f.request.providerResourceId, FunctionName: "checkout", MemorySize: 512, Timeout: 8, Version: "$LATEST",
+      Environment: { Variables: { password: "protected-canary" } } });
+    const observations: AwsToolObservation[] = [];
+    const worker = sdkFixture(f,{ configuration },observations);
+    const invoke = async (selectedWorker = worker) => {
+      const admitted = await admit(f,{ operation: "configuration",worker: selectedWorker });
+      const { gateway,input,tool,resource,args,observedAt,argumentHash } = admitted;
+      const req = { tool,receipt: input.receipt,args,connectorId: input.connectorId,resource,observedAt,timeoutMs: 5000 };
+      const started = performance.now();
+      const value = LambdaConfigOutputDto.parse(await gateway.readProtected!(req,new AbortController().signal));
+      const ms = performance.now() - started;
+      const resultRef = "tool:" + input.receipt.attemptId;
+      const result = { tool,connectorId: input.connectorId,resource,attemptId: input.receipt.attemptId,argumentHash,value };
+      return { gateway,req,value,result,ms,resultRef,receipt: input.receipt };
+    };
+    const cold = await invoke(), warm = await invoke();
+    expect(cold.value).toEqual(warm.value);
+    expect(observations).toMatchObject([
+      { protectedReads: 3,stsAssume: 1,sdkRequests: 1,callerIdentity: 2,cache: { miss: 1 },outcome: "completed" },
+      { protectedReads: 2,stsAssume: 0,sdkRequests: 1,callerIdentity: 0,cache: { hit: 1 },outcome: "completed" }
+    ]);
+    expect(JSON.stringify(cold.value)).not.toMatch(/protected-canary|customer-opaque/u);
+    expect(f.fixture.inputs).toHaveLength(1);
+    expect(configuration).toHaveBeenCalledTimes(2);
+    await expect(warm.gateway.readProtected!(warm.req,new AbortController().signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+
+    const mismatch = await admit(f,{ operation: "configuration",worker });
+    const foreignResource = { id: mismatch.resource.id + "-other",region: mismatch.resource.region };
+    await expect(mismatch.gateway.readProtected!({ ...warm.req, receipt: mismatch.input.receipt,resource: foreignResource,
+      args: { resourceId: foreignResource.id,region: foreignResource.region } },new AbortController().signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(configuration).toHaveBeenCalledTimes(2);
+
+    if (process.env.M68D_BENCHMARK === "1") {
+      const concurrentObservations: AwsToolObservation[] = [];
+      const fresh = sdkFixture(f,{ configuration },concurrentObservations);
+      const started = performance.now();
+      await Promise.all([invoke(fresh),invoke(fresh)]);
+      expect(concurrentObservations.reduce((total,observation) => total + observation.stsAssume,0)).toBe(1);
+      console.info({ provider: testProvider,concurrentMs: performance.now() - started,requests: concurrentObservations });
+    }
+    await expect(cold.gateway.publish(cold.receipt,{ effect: "completed",resultRef: cold.resultRef },
+      { ...cold.result,value: { ...cold.value,configuration: { ...cold.value.configuration,memoryMb: 1024 } } })).rejects.toThrow("conflict");
+    await cold.gateway.publish(cold.receipt,{ effect: "completed",resultRef: cold.resultRef },cold.result);
+    await expect(cold.gateway.retrieve(cold.receipt.invocationId,cold.resultRef)).resolves.toMatchObject({ value: cold.value });
+    await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
+    await expect(cold.gateway.retrieve(cold.receipt.invocationId,cold.resultRef)).rejects.toThrow();
+    await expect(warm.gateway.publish(warm.receipt,{ effect: "completed",resultRef: warm.resultRef },warm.result)).rejects.toThrow();
+    const evidence = await f.db.collection("exec_evidence").find({}).toArray();
+    expect(evidence).toHaveLength(1);
+    expect(JSON.stringify(evidence)).not.toMatch(/protected-canary|customer-opaque/u);
+    if (process.env.M68D_BENCHMARK === "1") console.info({ provider: testProvider,coldMs: cold.ms,warmMs: warm.ms,
+      payloadBytes: Buffer.byteLength(JSON.stringify(cold.value)),requests: observations.slice(0,2) });
+  } finally { await f.close(); }
+},45_000);
+
+it("M6.8d checks explicit inventory share on every page and denies stale or unadmitted results", async () => {
+  const f = await installation();
+  try {
+    await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,{ ...f.selection,
+      resources: [{ ...f.selection.resources[0]!,capabilities: ["lambda:inventory","lambda:configuration"] }] });
+    await f.primary.setup.activateEnrollment(f.actor,f.initial.id);
+    const checkout = { FunctionArn: f.request.providerResourceId,FunctionName: "checkout" };
+    const list = vi.fn<AwsToolTransport["list"]>().mockResolvedValueOnce({ $metadata: {},Functions: [],NextMarker: "page-2" })
+      .mockResolvedValueOnce({ $metadata: {},Functions: [checkout] });
+    const worker = sdkFixture(f,{ list });
+    const invoke = async () => {
+      const { gateway,input,tool,args,resource,observedAt } = await admit(f,{ operation: "inventory",worker,args: { region: f.request.region } });
+      return gateway.readProtected!({ tool,args,resource,observedAt,receipt: input.receipt,connectorId: f.initial.id,timeoutMs: 5000 },new AbortController().signal);
+    };
+    await expect(invoke().then(LambdaListOutputDto.parse)).resolves.toMatchObject({ complete: true,functions: [{ resource: { name: "checkout" } }] });
+    expect(list.mock.calls.map(call => call[2])).toEqual([undefined,"page-2"]);
+    list.mockImplementationOnce(async () => {
+      await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
+      return { $metadata: {},Functions: [checkout],NextMarker: "page-2" };
+    });
+    await expect(invoke()).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(f.fixture.inputs).toHaveLength(1);
+  } finally { await f.close(); }
+},45_000);
 async function activateFixture(f: Installation) {
   await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,f.selection);
   await f.primary.setup.activateEnrollment(f.actor,f.initial.id);
@@ -97,6 +200,62 @@ async function invoke(f: Installation,worker: AwsCredentialActionWorker) {
   const { input,gateway } = await admit(f);
   return worker.execute(input,gateway);
 }
+
+it("M6.8d runs the existing Lambda Insights graph through the protected SDK gateway",async () => {
+  const f = await installation(["checkout"]);
+  try {
+    const capabilities = Object.values(lambdaToolContracts).map(contract => contract.capability);
+    await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,{ ...f.selection,
+      resources: [{ ...f.selection.resources[0]!,capabilities }] });
+    await f.primary.setup.activateEnrollment(f.actor,f.initial.id);
+    const selected = await f.primary.lifecycle.active(f.actor,f.binding,f.use);
+    const arn = f.request.providerResourceId,region = f.request.region;
+    const incident = { start: "2025-12-31T23:10:00.000Z",end: "2025-12-31T23:25:00.000Z" };
+    const baseline = { start: "2025-12-31T22:10:00.000Z",end: "2025-12-31T22:25:00.000Z" };
+    const observations: AwsToolObservation[] = [];
+    const worker = sdkFixture(f,{
+      list: async () => ({ $metadata: {},Functions: [{ FunctionArn: arn,FunctionName: "checkout" }] }),
+      configuration: async () => ({ $metadata: {},FunctionArn: arn,FunctionName: "checkout",MemorySize: 512,Timeout: 8,Version: "$LATEST" }),
+      metrics: async (_keys,_region,_name,input) => {
+        const start = input.StartTime!.getTime(), end = input.EndTime!.getTime(), step = input.Period! * 1000;
+        return { $metadata: {},Datapoints: Array.from({ length: (end-start)/step },(_,index) => {
+          const Timestamp = new Date(start+index*step);
+          return input.MetricName === "Duration" ? { Timestamp,Unit: "Milliseconds" as const,
+            ExtendedStatistics: { p95: start >= Date.parse(incident.start) ? 600 : 180 } } :
+            { Timestamp, Unit: "Count" as const, Sum: input.MetricName === "Errors" ? 0 : 20 };
+        }) };
+      },
+      logs: async () => ({ $metadata: {},events: [{
+        timestamp: Date.parse(incident.start)+5000,message: "INIT_START Runtime Version: nodejs22.x"
+      }] })
+    },observations);
+    const { host,profile } = await openSdkInvestigation(f,worker,selected,arn,region,ids);
+    const execution = await host.admit({ agentProfileId: profile.id,investigation: {
+      question: "Why has checkout duration increased?",resource: arn,region,incident,baseline
+    } });
+    const started = performance.now();
+    const completed = await host.run(execution.id,"protected-sdk-test",60_000,new AbortController().signal);
+    if (completed.status === "updated" && completed.execution.status !== "succeeded") {
+      const invocations = await f.db.collection("exec_invocations").find({ executionId: execution.id },
+        { projection: { _id: 0,"value.tool": 1,"value.status": 1 } }).toArray();
+      const attempts = await f.db.collection("exec_attempts").find({ executionId: execution.id },
+        { projection: { _id: 0,outcome: 1,issuedAt: 1 } }).toArray();
+      throw Error(JSON.stringify({ terminal: completed.execution.terminalOutcome,invocations,attempts }));
+    }
+    expect(completed).toMatchObject({ status: "updated",execution: { status: "succeeded" } });
+    const report = InvestigationReportDto.parse(await host.store.content(execution.id,"result"));
+    expect(report.mode).toBe("simulated-graph");
+    expect(report.charts).toHaveLength(2);
+    expect(report.comparisons[0]).toMatchObject({ baseline: 180,incident: 600,change: 420 });
+    expect(new Set(report.evidence.map(item => item.tool.id))).toEqual(new Set(["lambda-list","lambda-config","lambda-metrics","lambda-logs"]));
+    expect(report.evidence.every(item => item.dataset === "aws-sdk-lambda-v1")).toBe(true);
+    expect(observations.find(item => item.operation === "logs")).toMatchObject({ cache: { hit: 1,miss: 1 },sdkRequests: 2 });
+    if (process.env.M68D_BENCHMARK === "1") console.info({ provider: testProvider,graphMs: performance.now() - started,
+      payloadBytes: Buffer.byteLength(JSON.stringify(report)),requests: observations });
+    await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
+    await expect(host.store.content(execution.id,"result")).rejects.toThrow();
+  } finally { await f.close(); }
+},90_000);
 
 it("reconciles Cape Town onboarding, atomically enrolls explicit coverage, and recovers a lost canonical activation acknowledgement",async () => {
   const f = await installation();

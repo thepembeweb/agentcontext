@@ -1,6 +1,6 @@
 import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
-import { awsRegions, inspectText, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
+import { awsSetupRegions, inspectText, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
 import { KnowledgeCitationDto } from "./knowledge-resources";
 import { LambdaCoverageDto, LambdaPointDto, LambdaResourceDto, LambdaWindowDto } from "./lambda-tools";
 import { ToolInvocationResultLinkDto } from "./execution-recovery";
@@ -9,7 +9,7 @@ import { VersionedReferenceDto } from "./agent-composition";
 export const InvestigationInputDto = z.object({
   question: GuardedQuestionDto,
   resource: z.union([z.string().regex(/^[\w-]{1,64}$/u), z.string().regex(lambdaResourcePattern)]).optional(),
-  region: z.enum(awsRegions).optional(), incident: LambdaWindowDto.optional(), baseline: LambdaWindowDto.optional()
+  region: z.enum(awsSetupRegions).optional(), incident: LambdaWindowDto.optional(), baseline: LambdaWindowDto.optional()
 }).strict();
 const plainTaskText = (text: string) => inspectText(text) === "allow" && !/https?:\/\/|javascript:|```|<script\b/iu.test(text);
 export const TaskInstructionsDto = z.string().trim().min(1).max(2400).refine(plainTaskText, "Expected plain task instructions");

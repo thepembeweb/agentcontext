@@ -7,18 +7,20 @@ import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/cont
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
-import { canonicalJson, isJiraCreate, sameWriteOperation, sha256, type ConsumedWriteOperation, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
-import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ToolAttemptOutcome,
-  type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord } from "@agentcontext/domain/execution";
+import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
+import { canonicalJson, isJiraCreate, lambdaSdkDataset, sameWriteOperation, sha256, type ConsumedWriteOperation, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
+import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ExecutionRecord, type ToolAttemptOutcome,
+  type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord, type ToolInvocationResource } from "@agentcontext/domain/execution";
 import { fail } from "./errors";
 import { appendAudit } from "./records";
 import type { MongoExecutionStore } from "./execution-store";
-import { captureFence,issueSecret,originalExecution,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
-import { decode, fingerprint, parse } from "./schema";
-import type { TransactionBudget } from "./transaction";
-import type { DurableToolEffects, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
+import { captureFence,executionScope,issueSecret,originalExecution,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
+import { decode, fingerprint, parse, type Attribution } from "./schema";
+import type { TransactionBudget, TransactionContext } from "./transaction";
+import type { DurableToolEffects, ProtectedReadDispatch, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 
-type ProtectedActionScope = { provider: "aws"; connectorId: string; resourceId: string; region: string } |
+type ProtectedActionScope = { provider: "aws"; connectorId: string; resourceId: string; region: string;
+  sdk?: { observedAt: string; members: ToolInvocationResource["members"] } } |
   { provider: "github"; connectorId: string; repositoryId: number; configurationPin: string };
 
 function budget(u: ExecutionUnit): ToolInvocationBudget {
@@ -47,7 +49,7 @@ async function replace(u: ExecutionUnit, r: ToolInvocationRecord, status: ToolIn
   if (!(await u.tx.collection("exec_invocations").updateOne({ ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision },{ $set: { value: row.value } })).matchedCount) fail("conflict");
   return value.revision;
 }
-type ToolCheck = (u: ExecutionUnit, intent: ToolInvocationIntent, stage: "admission" | "claim" | "issue" | "result") =>
+export type ToolCheck = (u: ExecutionUnit, intent: ToolInvocationIntent, stage: "admission" | "claim" | "issue" | "result") =>
   Promise<{ validUntil: number; approvalRequired: boolean }>;
 export async function closeRunningAttempts(u: ExecutionUnit) {
   // Updating each matching status removes it from the next page, in the same bounded transaction.
@@ -71,13 +73,93 @@ function issueBinding(r: ToolInvocationRecord, receipt: ToolAttemptReceipt, appr
   return fingerprint([receipt,r.principalId,r.graph,r.tool,r.connectorId,r.resource,r.argumentsHash,r.idempotencyKey,approvalId]);
 }
 
+async function selectExecutionCredential(u: Pick<ExecutionUnit,"tx" | "row">, actor: Attribution, credentials: MongoCredentialLifecycle,
+  r: ToolInvocationRecord, capability: string, requestedRevision?: number) {
+  const resource = r.resource;
+  if (!r.connectorId || !resource) fail("not_found");
+  const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === r.connectorId);
+  const members = [resource, ...(resource.members ?? []).filter(member => member.id !== resource.id || member.region !== resource.region)];
+  if (!configured?.requiredCapabilities.includes(capability) || members.some(member => !configured.resourceIds.includes(member.id) ||
+    (member.region !== undefined && !configured.regions?.some(region => region === member.region)))) fail("not_found");
+  const state = new IamState(u.tx,actor.organisationId);
+  const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
+  const connector = mode && await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: r.connectorId,mode: mode.mode,status: "active" });
+  if (!mode || !connector) fail("not_found");
+  const credential = await state.one("connector_credentials",{ "binding.workspaceId": mode.mode === "managed" ? null : actor.workspaceId,
+    "binding.connectorId": r.connectorId,"binding.originId": connector.originId,revokedAt: null,
+    ...(requestedRevision !== undefined && { revision: requestedRevision }) });
+  if (!credential) fail("not_found");
+  const revision = credential.revision;
+  const uses = members.map(member => ({ providerResourceId: member.id,region: member.region ?? null,
+    capability,credentialVersion: revision,purpose: "interactive" as const }));
+  // The Logs adapter must confirm the function still uses its verified conventional group.
+  if (lambdaToolOperation(r.tool) === "logs") {
+    const configuration = lambdaToolContracts.configuration;
+    if (!configured.requiredCapabilities.includes(configuration.capability) ||
+        !u.row.value.compositionSnapshot.tools.some(binding => binding.connectorId === r.connectorId &&
+          binding.tool.id === configuration.id && binding.tool.version === configuration.version)) fail("not_found");
+    uses.push({ providerResourceId: resource.id,region: resource.region ?? null,capability: configuration.capability,
+      credentialVersion: revision,purpose: "interactive" });
+  }
+  const [first,...related] = uses;
+  const selected = await credentials.active(actor,credential.binding,first!,u.tx,related);
+  return { ...selected,credentialId: credential.credentialId,inventoryRevision: connector.revision };
+}
+function awsCacheAuthority(epoch: number, approvalId: string | null, selection: Awaited<ReturnType<typeof selectExecutionCredential>>) {
+  const { aws,reference,credential,policy,grants } = selection;
+  if (!aws) fail("not_found");
+  return fingerprint(["aws-tool-authority-v1",aws,reference,credential,policy,[...grants].sort((a,b) => a.id.localeCompare(b.id)),epoch,approvalId]);
+}
+
+function awsResultPin(r: ToolInvocationRecord, epoch: number, approvalId: string | null,
+  selection: Awaited<ReturnType<typeof selectExecutionCredential>>) {
+  return fingerprint(["aws-tool-result-v1",awsCacheAuthority(epoch,approvalId,selection),selection.use,
+    r.tool,r.connectorId,r.resource,r.argumentsHash]);
+}
+
+/** Historical graph reports depend on every original scoped read retained in their execution. */
+export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,
+  credentials: MongoCredentialLifecycle,now: number) {
+  const scope = executionScope(execution);
+  const row = await new IamState(tx,actor.organisationId).one("exec_records",scope);
+  if (!row || row.principalId !== actor.principalId || execution.trigger) fail("not_found");
+  const limit = execution.effectiveLimits.maxToolInvocations;
+  const invocations = await tx.collection("exec_invocations").page({ ...scope,"value.status": "succeeded" },{ "value.invocationId": 1 },limit+1);
+  if (invocations.length > limit) fail("invalid_record");
+  const epoch = await policyEpoch(tx,scope);
+  let until = Number.MAX_SAFE_INTEGER;
+  for (const raw of invocations) {
+    const { value: r,credentialPin } = decode("exec_invocations",raw);
+    const op = lambdaToolOperation(r.tool);
+    if (!op || r.effect !== "read-only") fail("invalid_record");
+    const approval = await new IamState(tx,actor.organisationId).one("exec_approvals",{ ...scope,"value.binding.invocationId": r.invocationId,
+      "value.status": "consumed" });
+    const selected = await selectExecutionCredential({ tx,row },actor,credentials,{ ...r,attempts: [] },lambdaToolContracts[op].capability);
+    if (!credentialPin || credentialPin !== awsResultPin({ ...r,attempts: [] },epoch,approval?.value.id ?? null,selected)) fail("not_found");
+    until = Math.min(until,selected.validUntil);
+  }
+  if (now >= until) fail("not_found");
+  return until;
+}
+
 /** The trusted gateway resolves schemas and resource selection. Recheck policy and connector authority at issue and publication. */
 export class MongoExecutionTools implements DurableToolEffects {
   readonly #issued = new Map<string,string>();
+  readonly #protectedResults = new Map<string,string>();
+  readonly readProtected?: ProtectedReadDispatch | undefined;
   readonly #fence: ExecutionFence;
   private get fence() { return this.#fence; }
-  constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck) {
+  constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck,
+    private readonly awsCredentials?: MongoCredentialLifecycle,readProtected?: ProtectedReadDispatch) {
     this.#fence = captureFence(fence);
+    this.readProtected = readProtected && (async (request,signal) => {
+      const attemptId = request.receipt.attemptId;
+      const value = await readProtected(request,signal);
+      signal.throwIfAborted();
+      if (!this.#issued.has(attemptId)) fail("conflict");
+      this.#protectedResults.set(attemptId,fingerprint(value));
+      return value;
+    });
   }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>,budget?: TransactionBudget) {
     return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence,undefined,budget);
@@ -191,16 +273,30 @@ export class MongoExecutionTools implements DurableToolEffects {
     return this.actionAuthority(credentials,githubRepositoryCheckTool,"read",args,
       { provider: "github",connectorId,repositoryId: args.repositoryId,configurationPin });
   }
+  private async validateAwsResult(u: ExecutionUnit,r: ToolInvocationRecord,value: ModelJson,approvalId: string | null) {
+    const op = lambdaToolOperation(r.tool);
+    const sdk = value && typeof value === "object" && "dataset" in value && value.dataset === lambdaSdkDataset;
+    if (!sdk && (!op || !this.awsCredentials)) return;
+    if (!sdk || !op || !this.awsCredentials || u.row.value.trigger || r.effect !== "read-only") fail("not_found");
+    const contract = lambdaToolContracts[op];
+    if (!contract.output.safeParse(value).success) fail("invalid_record");
+    const selection = await selectExecutionCredential(u,this.store.actor,this.awsCredentials,r,contract.capability);
+    const pin = awsResultPin(r,await policyEpoch(u.tx,u.scope),approvalId,selection);
+    if (!await u.tx.collection("exec_invocations").findOne({ ...u.scope,"value.invocationId": r.invocationId,credentialPin: pin }) ||
+      this.store.clock.now().getTime() >= selection.validUntil) fail("not_found");
+  }
   private actionAuthority(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
     args: ModelJsonObject, scoped?: ProtectedActionScope) {
     const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args), scope = scoped && structuredClone(scoped);
     let continuation: { proof: string; revision: number } | undefined;
     let resolvedAuthority: string | undefined;
-    return { current: async (identity: ActionIdentity,phase: "resolve" | "issue" | "continue",budget?: TransactionBudget) => {
+    return { current: async (identity: Omit<ActionIdentity,"credentialRevision"> & { credentialRevision?: number },phase: "resolve" | "issue" | "continue",budget?: TransactionBudget) => {
       const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
         identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
         fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
+      const sdk = scope?.provider === "aws" ? scope.sdk : undefined;
+      if (requestedRevision === undefined && !sdk) fail("not_found");
       const argumentsHash = await sha256(canonicalJson(actualArgs));
       const resolutionBinding = (authorityPin: string,revision: number) => fingerprint([receipt,revision,authorityPin]);
       const proof = phase === "issue" ? issueSecret() : null;
@@ -209,36 +305,29 @@ export class MongoExecutionTools implements DurableToolEffects {
       const result = await this.work(async u => {
         const r = await invocation(u,receipt.invocationId), attempt = r?.attempts.at(-1);
         if (!r || !attempt || r.principalId !== actor.principalId || !sameToolAttemptReceipt(attempt,receipt) ||
-          r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
+          r.status !== "running" || !r.connectorId || !r.resource || (r.resource.members && !sdk) ||
           r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
         const connectorId = r.connectorId, resource = r.resource;
         if (scope && (r.effect !== "read-only" || scope.connectorId !== connectorId || u.row.value.trigger ||
           (scope.provider === "github" ? resource.id !== String(scope.repositoryId) || resource.region !== undefined :
             scope.resourceId !== resource.id || scope.region !== resource.region))) fail("not_found");
-        const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
-        if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
-          (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
+        if (sdk && (sdk.observedAt !== u.row.value.createdAt ||
+          fingerprint(sdk.members ?? null) !== fingerprint(resource.members ?? null))) fail("not_found");
         return this.guarded(u,r,"issue",async (required,policyUntil) => {
           const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
-          const state = new IamState(u.tx,actor.organisationId);
-          const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
-          const connector = mode && await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,mode: mode.mode,status: "active" });
-          if (!mode || !connector) fail("not_found");
-          const credential = await state.one("connector_credentials",{ "binding.workspaceId": mode.mode === "managed" ? null : actor.workspaceId,
-            "binding.connectorId": connectorId,"binding.originId": connector.originId,revokedAt: null,revision: requestedRevision });
-          if (!credential) fail("not_found");
-          const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
-            capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
+          const selected = await selectExecutionCredential(u,actor,credentials,r,capability,requestedRevision);
           const { aws,github,reference,credential: active,policy,use } = selected;
           if (scope?.provider === "github" ? github?.configurationPin !== scope.configurationPin : !!github) fail("not_found");
           const protectedAuthority = scope?.provider === "github" ? github : scope?.provider === "aws" ? aws : undefined;
-          const authorityPin = protectedAuthority ? fingerprint([protectedAuthority,reference,active,policy,use,
-            await policyEpoch(u.tx,u.scope),approval?.id ?? null]) : undefined;
+          const epoch = await policyEpoch(u.tx,u.scope);
+          const authorityPin = sdk ? awsResultPin(r,epoch,approval?.id ?? null,selected) :
+            protectedAuthority ? fingerprint([protectedAuthority,reference,active,policy,use,epoch,approval?.id ?? null]) : undefined;
           if (scope && (!authorityPin || (phase !== "resolve" && resolvedAuthority !== resolutionBinding(authorityPin,r.revision))))
             fail("conflict");
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
-          const identity = [credential.credentialId,selected.revision,selected.reference.versionId];
-          const pin = fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
+          const identity = [selected.credentialId,selected.revision,selected.reference.versionId];
+          const pin = sdk ? authorityPin! :
+            fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
           const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
           if (phase === "continue") {
             const current = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,
@@ -259,7 +348,9 @@ export class MongoExecutionTools implements DurableToolEffects {
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
-          return { ...selected,authorityPin,invocationRevision: r.revision,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+          return { ...selected,authorityPin,invocationRevision: r.revision,
+            ...(sdk && { awsCacheAuthority: awsCacheAuthority(epoch,approval?.id ?? null,selected) }),
+            validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
             approval ? Date.parse(approval.expiresAt) : Infinity) };
         });
       },budget);
@@ -308,7 +399,8 @@ export class MongoExecutionTools implements DurableToolEffects {
         issuing && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
     return approval;
   }
-  async publish(receipt: ToolAttemptReceipt, outcome: Extract<ToolAttemptOutcome,{ effect: "completed" }>, evidence: ProtectedToolResult) {
+  async publish(receipt: ToolAttemptReceipt, outcome: Extract<ToolAttemptOutcome,{ effect: "completed" }>, evidence: ProtectedToolResult,
+    publicationBudget?: TransactionBudget) {
     const data = structuredClone(evidence), accepted = parse(ToolAttemptReceiptDto,receipt), observed = parse(ToolAttemptOutcomeDto,outcome);
     if (observed.effect !== "completed") fail("invalid_input");
     await this.work(async u => {
@@ -319,9 +411,12 @@ export class MongoExecutionTools implements DurableToolEffects {
       await this.guarded(u,r,"result",async required => {
         const approval = required || r.effect !== "read-only" ? await this.approved(u,r,accepted,false) : undefined;
         if (data.approvalId !== approval?.id) fail("conflict");
+        if (this.awsCredentials && lambdaToolOperation(r.tool) &&
+          this.#protectedResults.get(accepted.attemptId) !== fingerprint(data.value)) fail("conflict");
+        await this.validateAwsResult(u,r,data.value,approval?.id ?? null);
         await this.record(u,r,accepted,r.revision,observed,data.value);
       });
-    });
+    },publicationBudget);
   }
   retrieve(invocationId: string,ref: string): Promise<ProtectedToolResult | null> {
     return this.work(async u => {
@@ -333,6 +428,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         if (!doc) fail("invalid_record");
         const entry = decode("exec_evidence",doc);
         if (r.argumentsHash !== entry.argumentHash) fail("invalid_record");
+        await this.validateAwsResult(u,r,entry.value,approvalId ?? null);
         return { ...(approvalId && { approvalId }), argumentHash: r.argumentsHash, tool: r.tool, connectorId: r.connectorId,
           resource: r.resource, attemptId: attempt.attemptId, value: entry.value };
       });
@@ -393,7 +489,13 @@ export class MongoExecutionTools implements DurableToolEffects {
         const doc = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId: id,attemptId: last.attemptId });
         if (!doc) fail("invalid_record");
         const protectedResult = decode("exec_evidence",doc);
-        return this.guarded(u,r,"result",async () => ({ status: "replay" as const,record: r,resultRef: protectedResult.ref,value: protectedResult.value }));
+        return this.guarded(u,r,"result",async required => {
+          const v = protectedResult.value;
+          const aws = v && typeof v === "object" && "dataset" in v && v.dataset === lambdaSdkDataset;
+          const approval = aws && required ? await this.approved(u,r,last,false) : undefined;
+          await this.validateAwsResult(u,r,protectedResult.value,approval?.id ?? null);
+          return { status: "replay" as const,record: r,resultRef: protectedResult.ref,value: protectedResult.value };
+        });
       }
       return { status: "decision",record: r,decision: toolRecoveryDecision(r,budget(u)) } as const;
     });

@@ -31,7 +31,7 @@ export { MongoRetrieval } from "./production-retrieval";
 export type { TransactionContext } from "./transaction";
 export { MongoExecutionStore, type ExecutionAuthority } from "./execution-store";
 export { MongoGraphState } from "./execution-graph";
-export { MongoExecutionTools } from "./execution-tools";
+export { MongoExecutionTools, currentAwsToolDisclosure, type ToolCheck } from "./execution-tools";
 export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies } from "./execution-governance";
 export { KnowledgeRequest } from "./knowledge-state";
 export { MongoKnowledgeDocuments } from "./knowledge-documents";

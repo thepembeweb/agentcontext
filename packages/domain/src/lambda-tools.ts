@@ -1,9 +1,11 @@
-import type { AwsRegion } from "./aws-connector";
+import { awsSetupRegions } from "./aws-connector";
 
-export const lambdaResourcePattern = /^arn:aws:lambda:(eu-west-1|us-east-1|us-west-2):(\d{12}):function:([a-zA-Z0-9_-]{1,64})$/u;
+export const lambdaResourcePattern = new RegExp(
+  `^arn:aws:lambda:(${awsSetupRegions.join("|")}):([0-9]{12}):function:([a-zA-Z0-9_-]{1,64})$`, "u"
+);
 export interface LambdaResource {
   readonly resourceId: string;
-  readonly region: AwsRegion;
+  readonly region: typeof awsSetupRegions[number];
   readonly name: string;
   readonly accountId: string;
 }
@@ -11,10 +13,11 @@ export interface LambdaResource {
 export function lambdaResource(resourceId: string, region: string | undefined): LambdaResource | null {
   const match = lambdaResourcePattern.exec(resourceId);
   if (!match || region !== match[1]) return null;
-  return { resourceId, region: match[1] as AwsRegion, accountId: match[2]!, name: match[3]! };
+  return { resourceId, region: match[1] as LambdaResource["region"], accountId: match[2]!, name: match[3]! };
 }
 
 export const lambdaDataset = "synthetic-lambda-v1";
+export const lambdaSdkDataset = "aws-sdk-lambda-v1";
 export const lambdaMinuteMs = 60_000;
 export const maxLambdaWindowMinutes = 120;
 export const maxLambdaDatapoints = 24;

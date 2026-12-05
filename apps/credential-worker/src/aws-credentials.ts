@@ -1,19 +1,27 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AwsCustomerIdentity, AwsSetupParameters, AwsSetupPrincipal, AwsSetupStatus, ConnectorGrantTargetDto } from "@agentcontext/contracts";
-import { fingerprint, MongoCredentialLifecycle, MongoExecutionTools, PersistenceError } from "@agentcontext/adapters-mongodb";
+import { currentAwsToolDisclosure, fingerprint, MongoCredentialLifecycle, MongoExecutionTools, PersistenceError } from "@agentcontext/adapters-mongodb";
 import { ActionIdentityDto, internalId, interruptible, matchesResubmissionProof, materialSchema,
   SecretFailure, type SecretReader } from "@agentcontext/credential-management";
-import { awsLambdaId } from "@agentcontext/domain";
+import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
+import { lambdaResource, type LambdaResource, type ModelJsonObject, type VersionedReference } from "@agentcontext/domain";
+import { maxInventoryScope, type ToolInvocationResource } from "@agentcontext/domain/execution";
+import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
+import type { ProtectedReadRequest } from "@agentcontext/ports/execution";
 import { AwsSessionCache } from "./aws-session-cache";
+import { AwsToolFailure, awsToolPolicy, type AwsToolOperation } from "./aws-tools-policy";
+import type { AwsToolTransport } from "./aws-tools-sdk";
+import { confirmDefaultLogGroup, readConfiguration, readInventory, readLogs, readMetrics } from "./aws-tool-operations";
 import { classifyAwsFailure, observedRole, type SessionKeys, type VerificationTransport } from "./aws-verification";
 
 const capability = "lambda:configuration";
 const tool = { id: "aws-lambda-configuration-fixture",version: 1 } as const;
 const target = ConnectorGrantTargetDto.extend({ region: AwsSetupStatus.shape.stackRegion, capability: z.literal(capability) });
-export const AwsCredentialAction = ActionIdentityDto.extend({ connectorId: internalId,target,
-  operation: z.literal(tool.id),version: z.literal(1),deadline: z.string().datetime() });
+const actionBase = ActionIdentityDto.extend({ connectorId: internalId,deadline: z.string().datetime() });
+export const AwsCredentialAction = actionBase.extend({ target,operation: z.literal(tool.id),version: z.literal(1) });
+const sdkIdentity = actionBase.omit({ credentialRevision: true });
 export const AwsCredentialResult = target.pick({ providerResourceId: true,region: true }).extend({ status: z.literal("verified") });
 export type AwsCredentialActionInput = z.input<typeof AwsCredentialAction>;
 type Target = z.infer<typeof target>;
@@ -22,19 +30,9 @@ type ApprovedSelection = Selection & { aws: NonNullable<Selection["aws"]>; autho
 type StsTransport = Pick<VerificationTransport,"workload" | "caller" | "assume">;
 
 export function configurationPolicy(account: string, scope: Target) {
-  const match = /^arn:aws:lambda:[a-z0-9-]+:([0-9]{12}):function:([A-Za-z0-9_-]{1,64})$/u.exec(scope.providerResourceId);
-  if (!target.safeParse(scope).success || !match || match[1] !== account ||
-    scope.providerResourceId !== awsLambdaId(account,scope.region,match[2]!)) throw new SecretFailure("access-denied");
-  const Action = "lambda:GetFunctionConfiguration", Resource = scope.providerResourceId;
-  const region = { "aws:RequestedRegion": scope.region };
-  const policy = JSON.stringify({ Version: "2012-10-17",Statement: [
-    { Effect: "Allow",Action,Resource,Condition: { StringEquals: region } },
-    { Effect: "Deny",NotAction: [Action,"sts:GetCallerIdentity"],Resource: "*" },
-    { Effect: "Deny",Action,NotResource: Resource },
-    { Effect: "Deny",Action,Resource: "*",Condition: { StringNotEquals: region } }
-  ] });
-  if (Buffer.byteLength(policy) > 2048) throw new SecretFailure("invalid-request");
-  return policy;
+  const exact = lambdaResource(scope.providerResourceId, scope.region);
+  if (!target.safeParse(scope).success || !exact || exact.accountId !== account) throw new SecretFailure("access-denied");
+  return awsToolPolicy("configuration", account, exact);
 }
 
 function validateKeys(keys: SessionKeys, now: number, maximum = Infinity) {
@@ -60,15 +58,49 @@ interface Configuration {
   receiptKey: Uint8Array;
 }
 type Fixture = (keys: SessionKeys, scope: Target, signal: AbortSignal) => Promise<string>;
+type Identity = z.infer<typeof sdkIdentity> & { credentialRevision?: number };
+type Operation = {
+  tool: VersionedReference; capability: string; resource: LambdaResource; args: ModelJsonObject;
+  sdk?: { operation: AwsToolOperation; observedAt: string; members: ToolInvocationResource["members"] };
+};
+type Request = <T>(region: LambdaResource["region"], task: (keys: SessionKeys, signal: AbortSignal) => Promise<T>,
+  preflight?: "configuration") => Promise<T>;
+const maximumToolActions = 16;
+const maximumToolRequests = 8;
+
+function toolCounts() {
+  return { authorityChecks: 0,protectedReads: 0,workloadReads: 0,stsAssume: 0,callerIdentity: 0,sdkRequests: 0,
+    cache: { hit: 0,miss: 0,shared: 0 } };
+}
+type ToolCounts = ReturnType<typeof toolCounts>;
+export type AwsToolObservation = ToolCounts & { operation: AwsToolOperation; region: LambdaResource["region"]; outcome: string };
+
+function providerFailure(error: unknown): AwsToolFailure {
+  if (error instanceof AwsToolFailure) return error;
+  switch (classifyAwsFailure(error)) {
+    case "access_denied": return new AwsToolFailure("access-denied");
+    case "resource_absent": return new AwsToolFailure("missing-resource");
+    case "region_unavailable": case "region_not_enabled": return new AwsToolFailure("unsupported-region");
+    case "expired": return new AwsToolFailure("expired-session");
+    case "throttled": return new AwsToolFailure("throttled");
+    case "timeout": return new AwsToolFailure("timeout");
+    case "cancelled": return new AwsToolFailure("cancelled");
+    case "invalid_response": return new AwsToolFailure("invalid-response");
+    default: return new AwsToolFailure("unavailable");
+  }
+}
 
 /** Compose inside the credential worker with the selected provider and deterministic fixture.
  * The ordinary invocation boundary receives only the worker's bounded result. */
 export class AwsCredentialActionWorker {
   private readonly cache: AwsSessionCache;
   private readonly config: Configuration;
+  private toolingInFlight = 0;
+  private sdkRequestsInFlight = 0;
   constructor(private readonly clock: Clock,private readonly ids: IdGenerator,configuration: Configuration,
     private readonly lifecycle: MongoCredentialLifecycle,private readonly storage: { reader(): Promise<Reader> },
-    private readonly transport: StsTransport,private readonly fixture: Fixture) {
+    private readonly transport: StsTransport,private readonly fixture: Fixture,private readonly sdk?: AwsToolTransport,
+    private readonly observe?: (observation: AwsToolObservation) => void) {
     if (!configuration.deployment || !configuration.namespace || configuration.receiptKey.byteLength !== 32 ||
       !AwsSetupPrincipal.safeParse(configuration.workloadPrincipal).success ||
       !AwsCustomerIdentity.shape.roleId.safeParse(configuration.workloadRoleId).success) throw new SecretFailure("invalid-configuration");
@@ -80,6 +112,88 @@ export class AwsCredentialActionWorker {
     const parsed = AwsCredentialAction.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
     const action = parsed.data, scope = Object.freeze(action.target);
+    const resource = lambdaResource(scope.providerResourceId, scope.region);
+    if (!resource) throw new SecretFailure("invalid-request");
+    return this.run(action,effects,{ tool,capability,resource,args: { resourceId: resource.resourceId,region: resource.region } },
+      async dispatch => {
+        const arn = await dispatch(scope.region,(keys,signal) => this.fixture(keys,scope,signal));
+        if (arn !== scope.providerResourceId) throw new SecretFailure("access-denied");
+        return AwsCredentialResult.parse({ providerResourceId: scope.providerResourceId,region: scope.region,status: "verified" });
+      },cancellation);
+  }
+
+  currentToolDisclosure(tx: Parameters<typeof currentAwsToolDisclosure>[0], actor: Parameters<typeof currentAwsToolDisclosure>[1],
+    execution: Parameters<typeof currentAwsToolDisclosure>[2],now: number) {
+    if (!this.sdk) throw new SecretFailure("invalid-configuration");
+    return currentAwsToolDisclosure(tx,actor,execution,this.lifecycle,now);
+  }
+
+  /** The host binds this to the same durable effects used for gateway publication. */
+  toolEffects(store: ConstructorParameters<typeof MongoExecutionTools>[0], fence: ConstructorParameters<typeof MongoExecutionTools>[1],
+    check: ConstructorParameters<typeof MongoExecutionTools>[2]) {
+    if (!this.sdk) throw new SecretFailure("invalid-configuration");
+    const effects: MongoExecutionTools = new MongoExecutionTools(store,fence,check,this.lifecycle,async (request,signal) => {
+      try { return await this.executeTool(store.actor,request,effects,signal); }
+      catch (failure) {
+        const code = failure instanceof SecretFailure || failure instanceof AwsToolFailure ? failure.code : "invalid-response";
+        if (code === "timeout") throw new ToolGatewayError("TOOL_TIMEOUT");
+        if (code === "cancelled" || signal.aborted) throw new ToolGatewayError("TOOL_CANCELLED");
+        if (code === "unknown-outcome") throw new ToolGatewayError("UNKNOWN_OUTCOME");
+        if (code === "invalid-request") throw new ToolGatewayError("INVALID_ARGUMENTS");
+        if (code === "access-denied" || code === "missing-secret" || code === "missing-version" || code === "kms-denied")
+          throw new ToolGatewayError("TOOL_PERMISSION");
+        if (code === "invalid-response" || code === "response-limit") throw new ToolGatewayError("INVALID_OUTPUT");
+        throw new ToolGatewayError("UNKNOWN_OUTCOME");
+      }
+    });
+    return effects;
+  }
+
+  async executeTool(actor: Pick<Identity,"organisationId" | "workspaceId" | "principalId" | "sessionId">,
+    request: ProtectedReadRequest,effects: MongoExecutionTools,cancellation?: AbortSignal) {
+    if (!this.sdk) throw new SecretFailure("invalid-configuration");
+    const sdk = this.sdk, operation = lambdaToolOperation(request.tool);
+    if (!operation || !Number.isSafeInteger(request.timeoutMs) || request.timeoutMs <= 0) throw new AwsToolFailure("invalid-request");
+    const { connectorId,receipt,observedAt } = request, ref = lambdaToolContracts[operation];
+    const args = ref.input.safeParse(request.args);
+    const resource = lambdaResource(request.resource.id,request.resource.region);
+    const members = structuredClone(request.resource.members);
+    if (!args.success || !resource || !Number.isFinite(Date.parse(observedAt)) || (operation === "inventory") !== (members !== undefined) ||
+      (members?.length ?? 0) > maxInventoryScope ||
+      (members?.length && (members[0]!.id !== resource.resourceId || members[0]!.region !== resource.region)) ||
+      members?.some(member => !lambdaResource(member.id,member.region) ||
+        lambdaResource(member.id,member.region)?.accountId !== resource.accountId ||
+        ("region" in args.data && args.data.region && member.region !== args.data.region)) ||
+      ("resourceId" in args.data && (args.data.resourceId !== resource.resourceId || args.data.region !== resource.region))) {
+      throw new AwsToolFailure("invalid-request");
+    }
+    const deadline = new Date(this.clock.now().getTime()+Math.min(request.timeoutMs,30_000)).toISOString();
+    const identity = sdkIdentity.parse({ ...actor,connectorId,receipt,deadline });
+    if (this.toolingInFlight >= maximumToolActions) throw new AwsToolFailure("throttled");
+    this.toolingInFlight++;
+    try {
+      const source = { target: resource, observedAt };
+      return await this.run(identity,effects,{ tool: { id: ref.id,version: ref.version },capability: ref.capability,resource,args: request.args,
+        sdk: { operation,observedAt,members } },async (dispatch,initial) => {
+        switch (operation) {
+          case "inventory": return readInventory(sdk,dispatch,source,(members ?? []).map(member => ({
+            resource: lambdaResource(member.id,member.region)!,inventoryRevision: initial.inventoryRevision
+          })));
+          case "configuration": return readConfiguration(sdk,dispatch,source);
+          case "metrics": return readMetrics(sdk,dispatch,source,lambdaToolContracts.metrics.input.parse(args.data),this.clock.now().getTime());
+          case "logs": return readLogs(sdk,dispatch,source,lambdaToolContracts.logs.input.parse(args.data),async () => {
+            const config = await dispatch(resource.region,(keys,signal) =>
+              sdk.configuration(keys,resource.region,resource.resourceId,signal),"configuration");
+            confirmDefaultLogGroup(config,resource);
+          });
+        }
+      },cancellation);
+    } finally { this.toolingInFlight--; }
+  }
+
+  private async run<T>(action: Identity,effects: MongoExecutionTools,operation: Operation,
+    perform: (dispatch: Request,initial: ApprovedSelection) => Promise<T>,cancellation?: AbortSignal): Promise<T> {
+    const { resource,capability,tool,sdk } = operation;
     const deadline = Math.min(Date.parse(action.deadline),this.clock.now().getTime()+30_000);
     const remaining = () => deadline-this.clock.now().getTime();
     if (!(remaining() > 0)) throw new SecretFailure("timeout");
@@ -92,13 +206,17 @@ export class AwsCredentialActionWorker {
       if (active.aborted) throw new SecretFailure(controller.signal.aborted ? "timeout" : "access-denied");
       if (!(remaining() > 0)) throw new SecretFailure("timeout");
     }
-    let key: string | undefined;
+    const keysUsed = new Set<string>();
+    const counts = sdk && this.observe ? toolCounts() : undefined;
+    let outcome = "completed";
     let unconfirmedIssue = false;
     try {
-      const authority = effects.credentialAction(this.lifecycle,tool,capability,{ resourceId: scope.providerResourceId,region: scope.region },
-        { connectorId: action.connectorId,resourceId: scope.providerResourceId,region: scope.region });
+      const authority = effects.credentialAction(this.lifecycle,tool,capability,operation.args,
+        { connectorId: action.connectorId,resourceId: resource.resourceId,region: resource.region,
+          ...(sdk && { sdk: { observedAt: sdk.observedAt,members: sdk.members } }) });
       const current = async (phase: "resolve" | "issue" | "continue", active: AbortSignal): Promise<ApprovedSelection> => {
         check(active);
+        if (counts) counts.authorityChecks++;
         const row = await interruptible(authority.current(action,phase,{ signal: active,
           remainingMS: () => active.aborted ? 0 : budget.remainingMS(),
           ...(phase === "issue" && { onCommitDispatch: () => { unconfirmedIssue = true; } })
@@ -106,7 +224,7 @@ export class AwsCredentialActionWorker {
         if (phase === "issue") unconfirmedIssue = false;
         check(active);
         if (!row.aws || !row.authorityPin || row.credential.connectorId !== action.connectorId ||
-          row.use.purpose !== "interactive" || row.use.region !== scope.region || row.use.providerResourceId !== scope.providerResourceId ||
+          row.use.purpose !== "interactive" || row.use.region !== resource.region || row.use.providerResourceId !== resource.resourceId ||
           row.use.capability !== capability || row.aws.workloadRoleId !== this.config.workloadRoleId ||
           row.aws.workloadPrincipal !== this.config.workloadPrincipal || this.clock.now().getTime() >= row.validUntil) {
           throw new SecretFailure("access-denied");
@@ -114,7 +232,7 @@ export class AwsCredentialActionWorker {
         return { ...row,aws: row.aws,authorityPin: row.authorityPin };
       };
       const initial = await current("resolve",signal), admitted = initial.authorityPin;
-      const policy = configurationPolicy(initial.aws.accountId,scope);
+      if (initial.aws.accountId !== resource.accountId) throw new SecretFailure("access-denied");
       const issued = await current("issue",signal);
       if (issued.authorityPin !== admitted) throw new SecretFailure("access-denied");
 
@@ -122,38 +240,78 @@ export class AwsCredentialActionWorker {
         try {
           if ((await current("continue",active)).authorityPin !== admitted) throw new SecretFailure("access-denied");
         } catch (error) {
-          if (key && !active.aborted) this.cache.invalidate(key);
+          if (!active.aborted) for (const key of keysUsed) this.cache.invalidate(key);
           throw error;
         }
       };
       const installation = fingerprint([action.organisationId,initial.aws.originId]);
-      const cacheKey = fingerprint([this.config.deployment,this.config.namespace,action.organisationId,action.workspaceId,
-        action.principalId,action.sessionId,action.operation,action.version,admitted,policy]);
-      key = cacheKey;
       const checkCustody = async () => {
-        try { await interruptible(this.readExternalId(initial,authorityCheck,signal),signal); }
+        try { await interruptible(this.readExternalId(initial,authorityCheck,signal,counts),signal); }
         catch (error) {
-          if (!signal.aborted) this.cache.invalidate(cacheKey);
+          if (!signal.aborted) for (const key of keysUsed) this.cache.invalidate(key);
           throw error;
         }
       };
-      const keys = await this.cache.get(cacheKey,installation,signal,active => this.acquire(initial,scope,policy,authorityCheck,active));
+      let requests = 0;
+      const dispatch: Request = async <R>(region: LambdaResource["region"],task: (keys: SessionKeys,signal: AbortSignal) => Promise<R>,
+        preflight?: "configuration"): Promise<R> => {
+        check(signal);
+        if (++requests > maximumToolRequests) throw new AwsToolFailure("response-limit");
+        const exact = region === resource.region ? resource : sdk?.members?.map(member => lambdaResource(member.id,member.region))
+          .find(member => member?.region === region);
+        if (!exact) throw new SecretFailure("access-denied");
+        if (preflight && sdk?.operation !== "logs") throw new SecretFailure("access-denied");
+        const command = preflight ?? sdk?.operation ?? "configuration";
+        const policy = awsToolPolicy(command,initial.aws.accountId,exact);
+        const boundCommand = sdk ? lambdaToolContracts[command] : tool;
+        if (sdk && !initial.awsCacheAuthority) throw new SecretFailure("access-denied");
+        const key = fingerprint([this.config.deployment,this.config.namespace,action.organisationId,action.workspaceId,
+          action.principalId,action.sessionId,boundCommand.id,boundCommand.version,initial.awsCacheAuthority ?? admitted,policy,
+          ...(sdk ? [exact.resourceId,command === "inventory" ? sdk.members : null] : [])]);
+        keysUsed.add(key);
+        const keys = await this.cache.get(key,installation,signal,active => this.acquire(initial,region,policy,authorityCheck,active,counts),
+          counts && (state => { counts.cache[state]++; }));
+        await checkCustody();
+        check(signal);
+        validateKeys(keys,this.clock.now().getTime());
+        if (sdk && this.sdkRequestsInFlight >= maximumToolActions) throw new AwsToolFailure("throttled");
+        if (sdk) this.sdkRequestsInFlight++;
+        if (counts) counts.sdkRequests++;
+        let pending: Promise<R>;
+        try { pending = task({ ...keys,expiration: new Date(keys.expiration) },signal); }
+        catch (error) { pending = Promise.reject(error); }
+        if (sdk) pending = pending.finally(() => { this.sdkRequestsInFlight--; });
+        try {
+          return await interruptible(pending,signal);
+        } catch (error) {
+          if (!sdk) throw error;
+          const failure = providerFailure(error);
+          if (failure.code === "expired-session" || failure.code === "access-denied") this.cache.invalidate(key);
+          throw failure;
+        }
+      };
+      const result = await perform(dispatch,initial);
       await checkCustody();
       check(signal);
-      validateKeys(keys,this.clock.now().getTime());
-      const arn = await interruptible(this.fixture({ ...keys,expiration: new Date(keys.expiration) },scope,signal),signal);
-      if (arn !== scope.providerResourceId) throw new SecretFailure("access-denied");
-      await checkCustody();
-      check(signal);
-      return AwsCredentialResult.parse({ providerResourceId: scope.providerResourceId,region: scope.region,status: "verified" });
+      return result;
     } catch (error) {
-      if (unconfirmedIssue && signal.aborted) throw new SecretFailure("unknown-outcome");
-      if (controller.signal.aborted || !(remaining() > 0)) throw new SecretFailure("timeout");
-      throw safeFailure(error);
-    } finally { clearTimeout(timer); }
+      const failure = unconfirmedIssue && signal.aborted ? new SecretFailure("unknown-outcome") :
+        controller.signal.aborted || !(remaining() > 0) ? new SecretFailure("timeout") :
+        sdk && cancellation?.aborted ? new AwsToolFailure("cancelled") :
+        sdk && error instanceof AwsToolFailure ? error :
+        sdk && error instanceof z.ZodError ? new AwsToolFailure("invalid-response") : safeFailure(error);
+      outcome = failure.code;
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+      if (sdk && counts) {
+        try { this.observe?.({ ...counts,operation: sdk.operation,region: resource.region,outcome }); }
+        catch { /* Diagnostic delivery does not control the protected action. */ }
+      }
+    }
   }
 
-  private async readExternalId(current: ApprovedSelection,fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal) {
+  private async readExternalId(current: ApprovedSelection,fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal,counts?: ToolCounts) {
     const { aws,reference } = current;
     await fence(signal);
     signal.throwIfAborted();
@@ -162,6 +320,7 @@ export class AwsCredentialActionWorker {
     try {
       await fence(signal);
       signal.throwIfAborted();
+      if (counts) counts.protectedReads++;
       const material = await reader.readExact(reference,"managed-role",signal);
       if (material.authentication !== "managed-role" || !AwsSetupParameters.shape.externalId.safeParse(material.externalId).success ||
         !matchesResubmissionProof(this.config.receiptKey,reference,material,aws.proof)) throw new SecretFailure("access-denied");
@@ -171,16 +330,18 @@ export class AwsCredentialActionWorker {
     return externalId;
   }
 
-  private async acquire(current: ApprovedSelection,scope: Target,policy: string,
-    fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal) {
+  private async acquire(current: ApprovedSelection,region: LambdaResource["region"],policy: string,
+    fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal,counts?: ToolCounts) {
     const { aws } = current;
-    const externalId = await this.readExternalId(current,fence,signal);
+    const externalId = await this.readExternalId(current,fence,signal,counts);
     signal.throwIfAborted();
+    if (counts) counts.workloadReads++;
     const workload = await this.transport.workload(signal);
     await fence(signal);
     validateKeys(workload,this.clock.now().getTime());
     signal.throwIfAborted();
-    const identity = await this.transport.caller(workload,scope.region,signal);
+    if (counts) counts.callerIdentity++;
+    const identity = await this.transport.caller(workload,region,signal);
     if (observedRole(identity,aws.workloadPrincipal.split(":")[4]!,aws.workloadPrincipal.split("/").at(-1)!) !== aws.workloadRoleId)
       throw new SecretFailure("access-denied");
     await fence(signal);
@@ -189,7 +350,8 @@ export class AwsCredentialActionWorker {
     let assumed: Awaited<ReturnType<StsTransport["assume"]>>;
     signal.throwIfAborted();
     try {
-      assumed = await this.transport.assume(workload,{ role: aws.roleArn,externalId,policy,session },scope.region,signal);
+      if (counts) counts.stsAssume++;
+      assumed = await this.transport.assume(workload,{ role: aws.roleArn,externalId,policy,session },region,signal);
     } catch (error) {
       const failure = classifyAwsFailure(error);
       if (failure === "throttled") throw new SecretFailure("throttled");
@@ -203,7 +365,8 @@ export class AwsCredentialActionWorker {
     await fence(signal);
     validateKeys(assumed.keys,this.clock.now().getTime());
     signal.throwIfAborted();
-    const customer = await this.transport.caller(assumed.keys,scope.region,signal);
+    if (counts) counts.callerIdentity++;
+    const customer = await this.transport.caller(assumed.keys,region,signal);
     if (observedRole(customer,aws.accountId,aws.roleName,session) !== aws.customerRoleId ||
       customer.arn !== assumed.arn || customer.userId !== assumed.userId) throw new SecretFailure("access-denied");
     await fence(signal);
