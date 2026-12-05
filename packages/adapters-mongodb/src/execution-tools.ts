@@ -182,12 +182,14 @@ export class MongoExecutionTools implements DurableToolEffects {
     args: ModelJsonObject, scoped?: { connectorId: string; resourceId: string; region: string }) {
     const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args), scope = scoped && structuredClone(scoped);
     let continuation: { proof: string; revision: number } | undefined;
+    let resolvedAuthority: string | undefined;
     return { current: async (identity: ActionIdentity,phase: "resolve" | "issue" | "continue",budget?: TransactionBudget) => {
       const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
         identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
         fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
       const argumentsHash = await sha256(canonicalJson(actualArgs));
+      const resolutionBinding = (authorityPin: string,revision: number) => fingerprint([receipt,revision,authorityPin]);
       const proof = phase === "issue" ? issueSecret() : null;
       const issued = continuation;
       if (phase === "continue" && (!scope || !issued)) fail("not_found");
@@ -213,6 +215,10 @@ export class MongoExecutionTools implements DurableToolEffects {
           if (!credential) fail("not_found");
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
             capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
+          const { aws,reference,credential: active,policy,use } = selected;
+          const authorityPin = scope && aws ? fingerprint([aws,reference,active,policy,use,await policyEpoch(u.tx,u.scope)]) : undefined;
+          if (scope && (!authorityPin || (phase !== "resolve" && resolvedAuthority !== resolutionBinding(authorityPin,r.revision))))
+            fail("conflict");
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
           const identity = [credential.credentialId,selected.revision,selected.reference.versionId];
           const pin = fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
@@ -236,10 +242,15 @@ export class MongoExecutionTools implements DurableToolEffects {
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
-          return { ...selected,invocationRevision: r.revision,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+          return { ...selected,authorityPin,invocationRevision: r.revision,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
             approval ? Date.parse(approval.expiresAt) : Infinity) };
         });
       },budget);
+      if (phase === "resolve" && result.authorityPin) {
+        const binding = resolutionBinding(result.authorityPin,result.invocationRevision);
+        resolvedAuthority ??= binding;
+        if (resolvedAuthority !== binding) fail("conflict");
+      }
       if (proof) {
         this.#issued.set(receipt.attemptId,proof);
         continuation = { proof,revision: result.invocationRevision };

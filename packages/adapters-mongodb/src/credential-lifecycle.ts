@@ -73,7 +73,7 @@ export class MongoCredentialLifecycle {
   private async transaction<T>(who: Attribution, input: CredentialBinding, intent: Intent, work: (ctx: {
     tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding; key: { organisationId: string; credentialId: string };
     credential: Credential | null; policy: OrganisationConnectorPolicy; workspace: Row<"workspace_modes">; authorityRevision: number;
-    targets: ConnectorTarget[]; projection: string; validUntil: number;
+    targets: ConnectorTarget[]; shareTargets: ConnectorTarget[] | undefined; projection: string; validUntil: number;
   }) => Promise<T>, existing?: TransactionContext, budget?: TransactionBudget) {
     const actor = actorOf(who), binding = parse(credentialBinding,input);
     if (binding.organisationId !== actor.organisationId || (binding.workspaceId !== null && binding.workspaceId !== actor.workspaceId)) fail("not_found");
@@ -91,6 +91,7 @@ export class MongoCredentialLifecycle {
       const managed = binding.workspaceId === null;
       let targets: ConnectorTarget[] = [];
       const share = managed && intent !== "recover" ? await state.one("connector_shares",{ ...tenantOf(actor),connectorId: binding.connectorId,status: "active" }) : null;
+      const shareTargets = share?.targets;
       const projection = fingerprint([workspace.mode,connector,share]);
       if (intent !== "recover") {
         if (!connector || (workspace.mode === "managed") !== managed ||
@@ -98,11 +99,12 @@ export class MongoCredentialLifecycle {
           (managed && !share)) fail("not_found");
         targets = connector.resources.filter(r => r.member.provider === binding.provider).flatMap(r =>
           r.capabilities.map(capability => ({ providerResourceId: r.member.providerResourceId,region: r.member.region,capability })));
-        if (binding.provider === "aws" && share?.targets) targets = targets.filter(t => includesAwsTargets(share.targets!,[t]));
+        // A managed AWS target needs the same resource, region and capability in this snapshot’s share.
+        if (binding.provider === "aws" && shareTargets) targets = targets.filter(t => includesAwsTargets(shareTargets,[t]));
         if (!targets.length || credentialStatus(asAuthority(binding,1,this.clock.now().getTime(),null,targets),policy,false,this.clock.now().getTime()) !== "active") fail("not_found");
       }
       assertLive(this.clock.now().getTime(),validUntil);
-      const result = await work({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision: org.revision,targets,projection,validUntil });
+      const result = await work({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision: org.revision,targets,shareTargets,projection,validUntil });
       assertLive(this.clock.now().getTime(),validUntil);
       return result;
     };
@@ -374,23 +376,25 @@ export class MongoCredentialLifecycle {
       return status;
     },pending);
   }
-  private async awsAuthority(state: IamState,binding: CredentialBinding,op: Operation) {
+  private async awsAuthority(state: IamState,binding: CredentialBinding,op: Operation,shareTargets: ConnectorTarget[] | undefined) {
     if (binding.provider !== "aws" || binding.workspaceId !== null) return null;
     const setup = await state.one("aws_connector_setups",{ id: binding.connectorId,originId: binding.originId });
     if (!setup) {
       requireMatch(!op.awsEnrollment);
       return null;
     }
-    requireMatch(fingerprint(awsSetupBinding(setup)) === fingerprint(binding));
+    requireMatch(shareTargets?.length && fingerprint(awsSetupBinding(setup)) === fingerprint(binding));
+    const storagePin = await state.tx.collection<{ _id: string; store: string }>("schema_control").findOne({ _id: "credential-storage" });
+    requireMatch(!storagePin || storagePin.store === op.ref.store);
     return currentAwsEnrollment(this.receiptKey,setup,op);
   }
 
   async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier,
     budget?: TransactionBudget) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
-    const current = () => this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace,policy,targets,validUntil,projection }) => {
+    const current = () => this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace,policy,targets,shareTargets,validUntil,projection }) => {
       const op = await this.operation(state,binding,operationId);
-      const aws = await this.awsAuthority(state,binding,op);
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
       if (aws) requireMatch(aws.workspaceId === actor.workspaceId);
       const staleVerification = aws && op.state === "verified" &&
         (op.authorityRevision !== authorityRevision || op.dependencyRevision !== workspace.dependencyRevision ||
@@ -424,9 +428,9 @@ export class MongoCredentialLifecycle {
     requireMatch(fingerprint(evidence.challenge) === fingerprint(challenge) && evidence.scope === (binding.workspaceId === null ? "installation" : "workspace"));
     const verified = parse(verifiedTargets,evidence.targets);
     requireMatch(new Set(verified.map(t => fingerprint(t))).size === verified.length);
-    await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,authorityRevision,workspace,projection }) => {
+    await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,shareTargets,authorityRevision,workspace,projection }) => {
       const op = await this.operation(state,binding,operationId);
-      const aws = await this.awsAuthority(state,binding,op);
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
       requireMatch((!aws || challenge.aws && fingerprint(aws) === fingerprint(challenge.aws) &&
           includesAwsTargets(verified,aws.targets) && includesAwsTargets(aws.targets,verified)) &&
         op.state === admitted.state && op.verifiedAt === admitted.observedAt && op.proof === admitted.proof &&
@@ -446,10 +450,10 @@ export class MongoCredentialLifecycle {
     budget?.signal.throwIfAborted();
     const pending = this.materialAuthority();
     const vault = await (budget ? interruptible(pending,budget.signal) : pending);
-    return this.transaction(actorSnapshot,bindingSnapshot,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,projection }) => {
+    return this.transaction(actorSnapshot,bindingSnapshot,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,shareTargets,projection }) => {
       const op = await this.operation(state,binding,operationId);
       await vault?.fence(tx,{ ref: op.ref,authentication: binding.authentication });
-      await this.awsAuthority(state,binding,op);
+      await this.awsAuthority(state,binding,op,shareTargets);
       requireMatch(credential?.revokedAt === null);
       if (op.state === "activated" && credential.activeVersion === op.ref.versionId) {
         requireMatch((binding.workspaceId !== null || op.verifiedProjection?.scope === "installation") &&
@@ -633,7 +637,7 @@ export class MongoCredentialLifecycle {
   /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */
   active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext) {
     const use = structuredClone(requested);
-    return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,policy,validUntil,authorityRevision,workspace,projection }) => {
+    return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,shareTargets,policy,validUntil,authorityRevision,workspace,projection }) => {
       if (!credential?.activeVersion || credential.revokedAt !== null || use.purpose === "background" ||
         use.credentialVersion !== credential.revision) fail("not_found");
       const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
@@ -641,12 +645,7 @@ export class MongoCredentialLifecycle {
       const op = await this.operation(state,binding,version.operationId);
       requireMatch(op.state === "activated" && op.targets && fingerprint(op.ref) === fingerprint(version.ref) &&
         (binding.workspaceId !== null || op.verifiedProjection?.scope === "installation"));
-      const aws = await this.awsAuthority(state,binding,op);
-      if (aws) {
-        const share = await state.one("connector_shares",{ workspaceId: actor.workspaceId,
-          connectorId: binding.connectorId,status: "active" });
-        requireMatch(share?.targets?.length);
-      }
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
       const eligible = op.targets.filter(t => targets.some(r => sameConnectorTarget(t,r)) && (!aws || includesAwsTargets(aws.targets,[t])));
       const authority = asAuthority(binding,credential.revision,version.createdAt,version.expiresAt,eligible);
       const matches = await state.tx.collection("connector_credential_grants").list({ ...key,workspaceId: actor.workspaceId,
@@ -658,7 +657,7 @@ export class MongoCredentialLifecycle {
       return { credential: authority,reference: version.ref,revision: credential.revision,use,grants: delegated,policy,
         validUntil: Math.min(validUntil,evidence.deadline),
         ...(aws && { aws: { ...aws,originId: binding.originId,proof: op.proof,operationId: op.operationId,
-          authorityRevision,dependencyRevision: workspace.dependencyRevision,projection } }) };
+          authorityRevision,workspaceAuthorityRevision: workspace.authorityRevision,dependencyRevision: workspace.dependencyRevision,projection } }) };
     },existing);
   }
 }

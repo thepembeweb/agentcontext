@@ -18,7 +18,7 @@ export const AwsCredentialResult = target.pick({ providerResourceId: true,region
 export type AwsCredentialActionInput = z.input<typeof AwsCredentialAction>;
 type Target = z.infer<typeof target>;
 type Selection = Awaited<ReturnType<ReturnType<MongoExecutionTools["credentialAction"]>["current"]>>;
-type ApprovedSelection = Selection & { aws: NonNullable<Selection["aws"]> };
+type ApprovedSelection = Selection & { aws: NonNullable<Selection["aws"]>; authorityPin: string };
 type StsTransport = Pick<VerificationTransport,"workload" | "caller" | "assume">;
 
 export function configurationPolicy(account: string, scope: Target) {
@@ -105,38 +105,45 @@ export class AwsCredentialActionWorker {
         }),active);
         if (phase === "issue") unconfirmedIssue = false;
         check(active);
-        if (!row.aws || row.credential.connectorId !== action.connectorId ||
+        if (!row.aws || !row.authorityPin || row.credential.connectorId !== action.connectorId ||
           row.use.purpose !== "interactive" || row.use.region !== scope.region || row.use.providerResourceId !== scope.providerResourceId ||
           row.use.capability !== capability || row.aws.workloadRoleId !== this.config.workloadRoleId ||
           row.aws.workloadPrincipal !== this.config.workloadPrincipal || this.clock.now().getTime() >= row.validUntil) {
           throw new SecretFailure("access-denied");
         }
-        return { ...row,aws: row.aws };
+        return { ...row,aws: row.aws,authorityPin: row.authorityPin };
       };
-      const pin = (row: ApprovedSelection) => fingerprint([row.aws,row.reference,row.credential,row.policy,row.use]);
-      const initial = await current("resolve",signal), admitted = pin(initial);
+      const initial = await current("resolve",signal), admitted = initial.authorityPin;
       const policy = configurationPolicy(initial.aws.accountId,scope);
       const issued = await current("issue",signal);
-      if (pin(issued) !== admitted) throw new SecretFailure("access-denied");
+      if (issued.authorityPin !== admitted) throw new SecretFailure("access-denied");
 
       const authorityCheck = async (active: AbortSignal) => {
         try {
-          if (pin(await current("continue",active)) !== admitted) throw new SecretFailure("access-denied");
+          if ((await current("continue",active)).authorityPin !== admitted) throw new SecretFailure("access-denied");
         } catch (error) {
           if (key && !active.aborted) this.cache.invalidate(key);
           throw error;
         }
       };
       const installation = fingerprint([action.organisationId,initial.aws.originId]);
-      key = fingerprint([this.config.deployment,this.config.namespace,action.organisationId,action.workspaceId,
+      const cacheKey = fingerprint([this.config.deployment,this.config.namespace,action.organisationId,action.workspaceId,
         action.principalId,action.sessionId,action.operation,action.version,admitted,policy]);
-      const keys = await this.cache.get(key,installation,signal,active => this.acquire(initial,scope,policy,authorityCheck,active));
-      await authorityCheck(signal);
+      key = cacheKey;
+      const checkCustody = async () => {
+        try { await interruptible(this.readExternalId(initial,authorityCheck,signal),signal); }
+        catch (error) {
+          if (!signal.aborted) this.cache.invalidate(cacheKey);
+          throw error;
+        }
+      };
+      const keys = await this.cache.get(cacheKey,installation,signal,active => this.acquire(initial,scope,policy,authorityCheck,active));
+      await checkCustody();
       check(signal);
       validateKeys(keys,this.clock.now().getTime());
       const arn = await interruptible(this.fixture({ ...keys,expiration: new Date(keys.expiration) },scope,signal),signal);
       if (arn !== scope.providerResourceId) throw new SecretFailure("access-denied");
-      await authorityCheck(signal);
+      await checkCustody();
       check(signal);
       return AwsCredentialResult.parse({ providerResourceId: scope.providerResourceId,region: scope.region,status: "verified" });
     } catch (error) {
@@ -146,8 +153,7 @@ export class AwsCredentialActionWorker {
     } finally { clearTimeout(timer); }
   }
 
-  private async acquire(current: ApprovedSelection,scope: Target,policy: string,
-    fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal) {
+  private async readExternalId(current: ApprovedSelection,fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal) {
     const { aws,reference } = current;
     await fence(signal);
     signal.throwIfAborted();
@@ -162,6 +168,13 @@ export class AwsCredentialActionWorker {
       externalId = material.externalId;
     } finally { reader.close(); }
     await fence(signal);
+    return externalId;
+  }
+
+  private async acquire(current: ApprovedSelection,scope: Target,policy: string,
+    fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal) {
+    const { aws } = current;
+    const externalId = await this.readExternalId(current,fence,signal);
     signal.throwIfAborted();
     const workload = await this.transport.workload(signal);
     await fence(signal);
