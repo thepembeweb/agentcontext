@@ -14,8 +14,6 @@ on:
         description: Exact 40-character PR head SHA
         required: false
         type: string
-  schedule:
-    - cron: '23 0 * * 0'
 
 run-name: Full validation (${{ github.event_name == 'pull_request' && format('comparison PR {0} {1}', github.event.number, github.event.pull_request.head.sha) || inputs.candidate_sha || github.sha }})
 
