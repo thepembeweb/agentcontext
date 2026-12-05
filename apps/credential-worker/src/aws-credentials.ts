@@ -253,6 +253,7 @@ export class AwsCredentialActionWorker {
         }
       };
       let requests = 0;
+      let metricSession: SessionKeys | undefined;
       const dispatch: Request = async <R>(region: LambdaResource["region"],task: (keys: SessionKeys,signal: AbortSignal) => Promise<R>,
         preflight?: "configuration"): Promise<R> => {
         check(signal);
@@ -269,9 +270,15 @@ export class AwsCredentialActionWorker {
           action.principalId,action.sessionId,boundCommand.id,boundCommand.version,initial.awsCacheAuthority ?? admitted,policy,
           ...(sdk ? [exact.resourceId,command === "inventory" ? sdk.members : null] : [])]);
         keysUsed.add(key);
-        const keys = await this.cache.get(key,installation,signal,active => this.acquire(initial,region,policy,authorityCheck,active,counts),
-          counts && (state => { counts.cache[state]++; }));
-        await checkCustody();
+        const keys = metricSession ?? await this.cache.get(key,installation,signal,
+          active => this.acquire(initial,region,policy,authorityCheck,active,counts), counts && (state => { counts.cache[state]++; }));
+        if (metricSession) await authorityCheck(signal);
+        else {
+          await checkCustody();
+          // The bounded metric sequence holds one exact session. Every query rechecks durable
+          // authority and expiry. Final custody must still succeed before any result is returned.
+          if (sdk?.operation === "metrics") metricSession = keys;
+        }
         check(signal);
         validateKeys(keys,this.clock.now().getTime());
         if (sdk && this.sdkRequestsInFlight >= maximumToolActions) throw new AwsToolFailure("throttled");

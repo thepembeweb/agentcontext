@@ -250,6 +250,10 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
     expect(new Set(report.evidence.map(item => item.tool.id))).toEqual(new Set(["lambda-list","lambda-config","lambda-metrics","lambda-logs"]));
     expect(report.evidence.every(item => item.dataset === "aws-sdk-lambda-v1")).toBe(true);
     expect(observations.find(item => item.operation === "logs")).toMatchObject({ cache: { hit: 1,miss: 1 },sdkRequests: 2 });
+    expect(observations.filter(item => item.operation === "metrics")).toMatchObject([
+      { protectedReads: 3,sdkRequests: 4,stsAssume: 1,cache: { miss: 1 },outcome: "completed" },
+      { protectedReads: 2,sdkRequests: 4,stsAssume: 0,cache: { hit: 1 },outcome: "completed" }
+    ]);
     if (process.env.M68D_BENCHMARK === "1") console.info({ provider: testProvider,graphMs: performance.now() - started,
       payloadBytes: Buffer.byteLength(JSON.stringify(report)),requests: observations });
     await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
