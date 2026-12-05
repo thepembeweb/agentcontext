@@ -135,7 +135,7 @@ export function TaskDetails({ link, back, ...props }: Props & { link: Extract<Ta
     {task.data && version ? <>
       <TaskPanel client={client} ws={ws} mode={mode} agentName={agentName(version.composition.agentProfileId)}
         task={task.data} version={version} current={task.isCurrent} refresh={refresh} options={options.data} optionsCurrent={options.isCurrent}
-        consent={props.consent} openRun={id => { window.location.hash = taskHref({ kind: "execution", ws, id, generation }); }}
+        readTask={task.readLatest} readOptions={options.readLatest} consent={props.consent} openRun={id => { window.location.hash = taskHref({ kind: "execution", ws, id, generation }); }}
         management={{ selectedRun: link.run }} />
       {!link.run && <section className="card stack" aria-label="Task versions">
         <h3>Immutable versions</h3>

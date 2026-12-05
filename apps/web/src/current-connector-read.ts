@@ -36,7 +36,14 @@ export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal
     const state = cache.getQueryState(queryKey);
     return enabled && !!query.data && !state?.error && state?.data === query.data && performance.now() < query.data.deadline;
   };
-  return { ...query, isCurrent, data: isCurrent() ? query.data?.value : undefined };
+  // Action handlers that revalidate the operation can read a successful refresh before React renders it.
+  const readLatest = () => {
+    const state = cache.getQueryState<{ value: T; deadline: number }>(queryKey);
+    const snapshot = state?.data;
+    return enabled && state?.status === "success" && !state.isInvalidated && snapshot &&
+      performance.now() < snapshot.deadline ? snapshot.value : undefined;
+  };
+  return { ...query, isCurrent, readLatest, data: isCurrent() ? query.data?.value : undefined };
 }
 
 export const useCurrentConnectorRead = useCurrentRead;
