@@ -301,7 +301,10 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
         setNoteIds((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id));
       }} />{item.title}</label>)}</fieldset>}
     {(type === "confluence" || type === "jira" || type === "git") && <label>Connector<select required value={connectorId}
-      onChange={(event) => setConnectorId(event.target.value)}><option value="">Select connector</option>
+      onChange={(event) => {
+        setConnectorId(event.target.value);
+        if (type === "git") setRepository("");
+      }}><option value="">Select connector</option>
       {options.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
     {((managed && (type === "confluence" || type === "jira")) || repositoryPicker) &&
       <label>{type === "git" && !managed ? "Repository" : "Shared resource"}<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
@@ -323,6 +326,7 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
       <label>Issue type<input value={issueType} onChange={(event) => setIssueType(event.target.value)} /></label></>}
     {type === "git" && <>{!repositoryPicker && <label>Repository<input required value={repository} onChange={(event) => setRepository(event.target.value)} /></label>}
       <label>Branch, tag or commit<input required value={branch} onChange={(event) => setBranch(event.target.value)} /></label>
+      <p>Use <code>refs/tags/</code> before a tag name.</p>
       <label>Directory<input value={directory} onChange={(event) => setDirectory(event.target.value)} /></label>
       <label>File paths, comma-separated<input value={files} onChange={(event) => setFiles(event.target.value)} /></label>
       <label>Extensions, comma-separated<input value={extensions} onChange={(event) => setExtensions(event.target.value)} /></label>
@@ -415,6 +419,8 @@ function SnapshotHistory({ client, workspaceId, sourceId }: { client: AgentConte
   return <section><h5>Accessible snapshot history</h5>
     {result.data?.length === 0 && <p>No snapshots yet.</p>}
     {result.data?.map((snapshot) => <article key={snapshot.id}><h6>{snapshot.title}</h6>
-      <p>{snapshot.sourceLocator} · {snapshot.capturedAt} · {snapshot.contentHash}</p><pre>{snapshot.content}</pre></article>)}
+      <p>{snapshot.sourceLocator} · {snapshot.capturedAt} · {snapshot.contentHash}</p>
+      {snapshot.externalRevision && <p>Source revision <code>{snapshot.externalRevision}</code></p>}
+      <pre>{snapshot.content}</pre></article>)}
   </section>;
 }

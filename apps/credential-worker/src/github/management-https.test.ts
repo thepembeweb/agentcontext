@@ -36,10 +36,11 @@ it("accepts protected PAT admission over TLS and rejects unsafe requests before 
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Fixture did not bind");
   const path = apiContract.submitGitHubPat.path.replace(":connectorId", connectorId) + "?workspaceId=" + workspaceId;
+  const fixtureClient = { ...tls, pskCallback: () => ({ identity: "fixture", psk }) };
   type Headers = Record<string, string>;
   const call = (url: string, body?: string, headers: Headers = {}) => new Promise<{ status: number | undefined; body: string; location?: string }>(
     (resolve, reject) => {
-      const req = request({ host: "127.0.0.1", port: address.port, ...tls, pskCallback: () => ({ identity: "fixture", psk }),
+      const req = request({ host: "127.0.0.1", port: address.port, ...fixtureClient,
         // This loopback peer is authenticated by the ephemeral PSK instead of an X.509 certificate.
         checkServerIdentity: () => undefined,
         method: body === undefined ? "GET" : "POST", path: url, agent: false,
