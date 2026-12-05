@@ -1,8 +1,8 @@
 import type { ProtectedToolGateway } from "@agentcontext/application/execution";
 import { currentExecutionPolicy, PersistenceError, type Attribution, type MongoExecutionStore, type MongoExecutionTools,
   type ToolCheck, type TransactionContext } from "@agentcontext/adapters-mongodb";
-import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
-import type { CompositionSnapshot, ToolDefinition } from "@agentcontext/domain";
+import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
+import type { ToolDefinition } from "@agentcontext/domain";
 import type { ExecutionFence, ExecutionRecord } from "@agentcontext/domain/execution";
 import type { CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
 import { durableToolLedger } from "./durable-tool-ledger";
@@ -16,11 +16,6 @@ export interface DurableAwsControls {
 }
 
 const deny = (): never => { throw new PersistenceError("not_found"); };
-export function isProtectedAwsInvestigation(snapshot: CompositionSnapshot) {
-  return snapshot.graph.id === "graph-investigator" && snapshot.graph.version === 2 && snapshot.tools.length > 0 &&
-    snapshot.connectorBindings.length === 1 && snapshot.connectorBindings[0]?.mode === "managed" &&
-    snapshot.tools.every(({ tool,connectorId }) => !!lambdaToolOperation(tool) && connectorId === snapshot.connectorBindings[0]?.connectorId);
-}
 export function isProtectedAwsDefinition(definition: ToolDefinition) {
   const op = lambdaToolOperation(definition);
   return !!op && definition.status === "active" && definition.sideEffect === "read-only" &&

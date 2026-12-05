@@ -1,5 +1,6 @@
 import { durableApprovals, jiraAuthority, matchesJiraInstallation, jiraDisclosure, workerJira, type DurableJiraControls, type JiraAuthorityControls } from "./durable-jira";
-import { isProtectedAwsDefinition, isProtectedAwsInvestigation, workerAws, type DurableAwsControls } from "./durable-aws";
+import { isProtectedAwsDefinition, workerAws, type DurableAwsControls } from "./durable-aws";
+import { isProtectedAwsInvestigation } from "@agentcontext/contracts/lambda-tools";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, PersistenceError, fingerprint, verifyFoundation,
   type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";

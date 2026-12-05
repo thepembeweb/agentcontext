@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   awsSetupRegions, lambdaDataset, lambdaSdkDataset, lambdaEventKinds, lambdaMetrics, lambdaMinuteMs, lambdaResource, lambdaResourcePattern,
-  lambdaStatisticAllowed, lambdaStatistics, maxLambdaDatapoints, maxLambdaLogEvents, maxLambdaWindowMinutes
+  lambdaStatisticAllowed, lambdaStatistics, maxLambdaDatapoints, maxLambdaLogEvents, maxLambdaWindowMinutes, type CompositionSnapshot
 } from "@agentcontext/domain";
 import { maxInventoryScope } from "@agentcontext/domain/execution";
 import { VersionedReferenceDto } from "./agent-composition";
@@ -157,6 +157,12 @@ export const lambdaToolContracts = {
   metrics: { id: "lambda-metrics", version: 2, capability: "cloudwatch:metrics", input: LambdaMetricsV2InputDto, output: LambdaMetricsV2OutputDto },
   logs: { id: "lambda-logs", version: 1, capability: "cloudwatch:logs", input: LambdaLogsInputDto, output: LambdaLogsOutputDto }
 } as const;
+
+export function isProtectedAwsInvestigation(snapshot: CompositionSnapshot) {
+  return snapshot.graph.id === "graph-investigator" && snapshot.graph.version === 2 && snapshot.tools.length > 0 &&
+    snapshot.connectorBindings.length === 1 && snapshot.connectorBindings[0]?.mode === "managed" &&
+    snapshot.tools.every(({ tool,connectorId }) => !!lambdaToolOperation(tool) && connectorId === snapshot.connectorBindings[0]?.connectorId);
+}
 
 export function lambdaToolOperation(tool: { id: string; version: number }): keyof typeof lambdaToolContracts | undefined {
   return (Object.keys(lambdaToolContracts) as (keyof typeof lambdaToolContracts)[]).find(key => {
