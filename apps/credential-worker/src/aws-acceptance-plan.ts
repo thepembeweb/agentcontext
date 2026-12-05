@@ -72,20 +72,36 @@ export const acceptancePlan = z.object({
   }
 });
 
+export const acceptancePhases = ["bootstrap","provider","onboarding","management","runtime","revocation","cleanup"] as const;
+export type AcceptancePhase = typeof acceptancePhases[number];
+const budgets = z.number().int().min(0).max(250);
+const runName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+const phases: Record<AcceptancePhase,readonly typeof acceptanceCategories[number][]> = {
+  bootstrap: ["deployment"],provider: ["read-only"],onboarding: ["read-only"],management: ["read-only","deployment"],
+  runtime: ["read-only"],revocation: ["read-only","trust-change","session-revocation"],cleanup: ["cleanup"]
+};
+const observation = z.object({
+  id: reference,operatorAction: reference,
+  mechanism: z.enum(["trust-withdrawal","session-revocation","natural-expiry"]),
+  maximumAttempts: z.number().int().min(1).max(12),intervalSeconds: z.number().int().min(5).max(60)
+}).strict();
 const entry = z.object({
+  approvalId: reference, runId: runName,phase: z.enum(acceptancePhases),
   category: z.enum(acceptanceCategories),operator: reference,reference,
-  approvedAt: utc,expiresAt: utc
+  maximumProviderRequests: budgets,maximumDurationSeconds: z.number().int().min(1).max(3600),
+  approvedAt: utc,expiresAt: utc,observation: observation.optional()
 }).strict();
 const liveApproval = z.object({
-  schemaVersion: z.literal(1),
-  scopeDigest: digest,
+  schemaVersion: z.literal(2),campaignId: reference,
+  scopeDigest: digest,candidateSha: sha,deploymentId: label,selectedProvider: provider,
+  deploymentDigest: digest,
   enrollmentDigest: digest.optional(),
-  evidence: z.object({
-    selectedProvider: digest,
-    physicalIsolation: digest.optional()
-  }).strict(),
-  approvals: z.array(entry).min(1).max(acceptanceCategories.length)
+  approvals: z.array(entry).min(1).max(24)
 }).strict();
+export type AcceptanceAuthorization = Omit<z.output<typeof entry>,"approvedAt" | "expiresAt"> & {
+  approvedAt: number; expiresAt: number; campaignId: string; deploymentId: string;
+  deploymentDigest: string; scopeDigest: string; allocationDigest: string; enrollmentDigest?: string | undefined;
+};
 const evidenceRecord = z.object({
   schemaVersion: z.literal(1),
   scopeDigest: digest,
@@ -114,21 +130,42 @@ export function planDigest(plan: AcceptancePlan) {
   return createHash("sha256").update(JSON.stringify(parsed)).digest("hex");
 }
 
-export function validateScopedApproval(raw: unknown, plan: AcceptancePlan, category: AcceptanceCategory, now: number) {
-  const grant = liveApproval.parse(raw);
-  const selected = grant.approvals.find(entry => entry.category === category);
-  if (!selected || grant.scopeDigest !== planDigest(plan) ||
-      new Set(grant.approvals.map(entry => entry.category)).size !== grant.approvals.length ||
-      !Number.isFinite(now) || Date.parse(selected.approvedAt) > now || Date.parse(selected.expiresAt) <= now ||
-      Date.parse(selected.expiresAt) - Date.parse(selected.approvedAt) > maxDeploymentMs ||
-      Date.parse(selected.approvedAt) + plan.maximumDurationSeconds * 1000 <= now) throw new Error("Invalid operator approval");
-  if (category === "read-only" && !grant.evidence.physicalIsolation) throw new Error("Missing physical isolation evidence");
-  return { enrollmentDigest: grant.enrollmentDigest,
-    expiresAt: Math.min(Date.parse(selected.expiresAt),Date.parse(selected.approvedAt) + plan.maximumDurationSeconds * 1000) };
+export function validateScopedApproval(raw: unknown,plan: AcceptancePlan,phase: AcceptancePhase,category: AcceptanceCategory,
+  runId: string,now: number): AcceptanceAuthorization {
+  const grant = liveApproval.parse(raw), entries = grant.approvals;
+  const selected = entries.find(item => item.runId === runId && item.phase === phase && item.category === category);
+  const validEntry = (item: typeof entries[number]) => {
+    const duration = Date.parse(item.expiresAt) - Date.parse(item.approvedAt);
+    const details = item.observation;
+    return phases[item.phase].includes(item.category) && duration > 0 && duration <= maxDeploymentMs &&
+      item.maximumDurationSeconds <= plan.maximumDurationSeconds &&
+      (item.phase === "bootstrap" ? item.maximumProviderRequests === 0 : item.maximumProviderRequests > 0) &&
+      (!details ? item.phase !== "revocation" : item.phase === "revocation" &&
+        item.category === (details.mechanism === "trust-withdrawal" ? "trust-change" :
+          details.mechanism === "session-revocation" ? "session-revocation" : "read-only") &&
+        details.maximumAttempts <= plan.maximumObservationAttempts && details.intervalSeconds >= plan.observationIntervalSeconds &&
+        details.maximumAttempts * details.intervalSeconds <= item.maximumDurationSeconds);
+  };
+  if (!selected || grant.scopeDigest !== planDigest(plan) || grant.candidateSha !== plan.candidateSha ||
+      grant.deploymentId !== plan.deploymentId || JSON.stringify(grant.selectedProvider) !== JSON.stringify(plan.provider) ||
+      new Set(entries.map(item => item.approvalId)).size !== entries.length ||
+      new Set(entries.map(item => item.runId)).size !== entries.length || !entries.every(validEntry) ||
+      entries.reduce((sum,item) => sum + item.maximumProviderRequests,0) > plan.maximumProviderRequests) throw new Error("Invalid campaign approval");
+  const approvedAt = Date.parse(selected.approvedAt);
+  const expiresAt = Math.min(Date.parse(selected.expiresAt),approvedAt + selected.maximumDurationSeconds * 1000);
+  if (!(approvedAt <= now && now < expiresAt)) throw new Error("Invalid authorization window");
+  // Sorted, complete allocation table. Runtime evidence and enrollment can be attached later,
+  // but the deployment, scope and approved allocations cannot be edited in place.
+  const allocationDigest = createHash("sha256").update(JSON.stringify([
+    grant.campaignId,grant.deploymentId,grant.deploymentDigest,grant.scopeDigest,
+    [...entries].sort((a,b) => a.approvalId.localeCompare(b.approvalId))
+  ])).digest("hex");
+  return { ...selected,approvedAt,expiresAt,campaignId: grant.campaignId,enrollmentDigest: grant.enrollmentDigest,
+    deploymentId: grant.deploymentId,deploymentDigest: grant.deploymentDigest,scopeDigest: grant.scopeDigest,allocationDigest };
 }
 
-export function validateLiveApproval(raw: unknown, plan: AcceptancePlan, category: AcceptanceCategory, now: number) {
-  const grant = validateScopedApproval(raw,plan,category,now);
+export function validateLiveApproval(raw: unknown,plan: AcceptancePlan,phase: AcceptancePhase,category: AcceptanceCategory,runId: string,now: number) {
+  const grant = validateScopedApproval(raw,plan,phase,category,runId,now);
   if (!grant.enrollmentDigest) throw new Error("Missing approved enrollment receipt");
   return { ...grant,enrollmentDigest: grant.enrollmentDigest };
 }
@@ -147,6 +184,7 @@ export function describePlan(plan: AcceptancePlan) {
       maximumProviderRequests: plan.maximumProviderRequests
     },
     approvalCategories: acceptanceCategories,
+    phases: acceptancePhases,
     gates: acceptanceGates.map(id => ({ id,status: id === "offline-plan" ? "passed" : "not-run" }))
   };
 }

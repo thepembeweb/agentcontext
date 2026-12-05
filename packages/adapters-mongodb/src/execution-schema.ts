@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { awsProjectionSeal } from "./aws-projection";
 import { ArchetypeDefinitionDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { ExecutionEventDto, TraceEventDto, ApprovalBindingDto, ApprovalSummaryDto, ApprovalSuspensionDto, ResolveApprovalDto, WorkspaceMembershipDto, ToolPermissionPolicyDto, ToolPolicyRetirementDto } from "@agentcontext/contracts";
 import { ModelCallIdDto, ModelAttemptMetadataDto, ModelJsonDto, ModelResultDto } from "@agentcontext/contracts/model-gateway";
@@ -59,7 +60,7 @@ export const executionSchemas = {
     issueDigest: digest.optional(), issueBinding: digest.optional(),
     protectedProjection: z.object({ digest,expiresAt: z.number().int().positive().safe() }).strict().optional(), outcome: ToolAttemptOutcomeDto.nullable(), reconciliation: ToolAttemptOutcomeDto.nullable(), late: ToolOutcomeEvidenceDto.nullable() }).refine(r =>
       (r.issuedAt === null) === (r.issueDigest === undefined) && (r.issuedAt === null) === (r.issueBinding === undefined)),
-  exec_evidence: scoped.extend({ invocationId: id, attemptId: id, ref: z.string().max(256), argumentHash: digest, value: checkedJson }),
+  exec_evidence: scoped.extend({ invocationId: id, attemptId: id, ref: z.string().max(256), argumentHash: digest, value: checkedJson, awsProjection: awsProjectionSeal.optional() }),
   exec_approvals: scoped.extend({ value: ApprovalSummaryDto.extend({ binding: ApprovalBindingDto, epoch: count,
     minimumRole: WorkspaceMembershipDto.shape.role, resolution: ResolveApprovalDto.extend({ actorId: id, at: time }).nullable(),
     consumption: z.object({ receipt: ToolAttemptReceiptDto, at: time }).strict().nullable() }).refine(validApprovalRecord) })

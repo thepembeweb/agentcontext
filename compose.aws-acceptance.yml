@@ -19,7 +19,10 @@ services:
       AWS_ACCEPTANCE_PLAN_FILE: /run/plan/scope.json
       AWS_ACCEPTANCE_CHANNEL_FILE: /run/channel/token
       AWS_ACCEPTANCE_APPROVAL_FILE: /run/worker/approval.json
-      AWS_ACCEPTANCE_BUDGET_FILE: /var/lib/acceptance/${AWS_ACCEPTANCE_RUN_ID:?required}.claim
+      AWS_ACCEPTANCE_MANIFEST_FILE: /run/plan/deployment.json
+      AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID: ${AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID:?required}
+      AWS_ACCEPTANCE_RUN_ID: ${AWS_ACCEPTANCE_RUN_ID:?required}
+    networks: [authority, provider_egress]
     tmpfs:
       - /tmp
     volumes:
@@ -61,6 +64,10 @@ services:
       AWS_ACCEPTANCE_CHANNEL_FILE: /run/channel/token
       AWS_ACCEPTANCE_APPROVAL_FILE: /run/ordinary/approval.json
       AWS_ACCEPTANCE_SESSION_FILE: /run/ordinary/session.json
+      AWS_ACCEPTANCE_MANIFEST_FILE: /run/plan/deployment.json
+      AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID: ${AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID:?required}
+      AWS_ACCEPTANCE_RUN_ID: ${AWS_ACCEPTANCE_RUN_ID:?required}
+    networks: [authority]
     tmpfs:
       - /tmp
     volumes:
@@ -80,3 +87,10 @@ services:
         source: ${AWS_ACCEPTANCE_ORDINARY_DIR:?required}
         target: /run/ordinary
         read_only: true
+networks:
+  authority:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  provider_egress: {}

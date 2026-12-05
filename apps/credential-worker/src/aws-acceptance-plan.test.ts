@@ -40,16 +40,27 @@ describe("controlled AWS acceptance plan",() => {
   it("does not elevate a read-only approval to an IAM change or accept stale and mismatched approvals",() => {
     const plan = acceptancePlan.parse(raw);
     const approvedAt = "2026-08-13T10:00:00Z", expiresAt = "2026-08-13T10:25:00Z";
-    const grant = { schemaVersion: 1,scopeDigest: planDigest(plan),enrollmentDigest: hash("a"),
-      evidence: { selectedProvider: hash("b"),physicalIsolation: hash("c") },
-      approvals: [{ category: "read-only",operator: "operator",reference: "approval-12",approvedAt,expiresAt }] };
+    const allocation = { approvalId: "read-approval",runId: "graph-run",phase: "runtime",category: "read-only",operator: "operator",
+      reference: "approval-12",approvedAt,expiresAt,maximumProviderRequests: 60,maximumDurationSeconds: 1200 };
+    const grant = { schemaVersion: 2,campaignId: "test-campaign",scopeDigest: planDigest(plan),candidateSha: plan.candidateSha,
+      deploymentId: plan.deploymentId,selectedProvider: plan.provider,deploymentDigest: hash("b"),enrollmentDigest: hash("a"),
+      approvals: [allocation] };
     const now = Date.parse(approvedAt) + 1;
-    expect(validateLiveApproval(grant,plan,"read-only",now).expiresAt).toBe(Date.parse(approvedAt) + 1_200_000);
-    expect(() => validateLiveApproval(undefined,plan,"read-only",now)).toThrow();
-    expect(() => validateLiveApproval(grant,plan,"trust-change",now)).toThrow();
-    expect(() => validateLiveApproval(grant,plan,"read-only",Date.parse(expiresAt))).toThrow();
-    expect(() => validateLiveApproval({ ...grant,scopeDigest: hash("0") },plan,"read-only",now)).toThrow();
-    expect(() => validateLiveApproval({ ...grant,evidence: { selectedProvider: hash("b") } },plan,"read-only",now)).toThrow();
+    const read = (rawApproval: unknown,time = now,runId = "graph-run") =>
+      validateLiveApproval(rawApproval,plan,"runtime","read-only",runId,time);
+    expect(read(grant).expiresAt).toBe(Date.parse(approvedAt) + 1_200_000);
+    for (const invalid of [undefined,{ ...grant,campaignId: undefined },{ ...grant,enrollmentDigest: undefined },
+      { ...grant,candidateSha: "0".repeat(40) },{ ...grant,deploymentId: "other" },{ ...grant,scopeDigest: hash("0") },
+      { ...grant,selectedProvider: { type: "mongodb",deployment: "other" } },
+      { ...grant,approvals: [{ ...allocation,approvalId: undefined }] },
+      { ...grant,approvals: [{ ...allocation,phase: "provider" }] },
+      { ...grant,approvals: [{ ...allocation,category: "trust-change" }] },
+      { ...grant,approvals: [allocation,{ ...allocation,approvalId: "onboard",phase: "onboarding",runId: "onboard" }] }]) {
+      expect(() => read(invalid)).toThrow();
+    }
+    expect(() => read(grant,now,"wrong-run")).toThrow();
+    expect(() => read(grant,Date.parse(expiresAt))).toThrow();
+    expect(() => read(grant,Date.parse(approvedAt)-1)).toThrow();
   });
   it("binds evidence to the exact plan and retains the independent evidence requirement",() => {
     const plan = acceptancePlan.parse(raw);

@@ -1,6 +1,6 @@
-import { MongoCredentialLifecycle, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { MongoCredentialLifecycle, type AwsProjectionTrust, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { secretResolution } from "@agentcontext/adapters-secrets-manager";
-import { SecretFailure } from "@agentcontext/credential-management";
+import { SecretFailure, versionReference } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { AcceptancePlan } from "./aws-acceptance-plan";
 import { AwsCredentialActionWorker, type AwsToolObservation } from "./aws-credentials";
@@ -9,15 +9,48 @@ import { observedRole, type SessionKeys } from "./aws-verification";
 import { verificationSdk } from "./aws-verification-sdk";
 import { credentialPermission } from "./permission";
 import type { ScopedRevocationObservation } from "./aws-revocation-observation";
-export { observeRevocation, revocationRequest, type ScopedRevocationObservation } from "./aws-revocation-observation";
+export { authorizeRevocation, observeRevocation, scopedRevocationRequest, type ScopedRevocationObservation } from "./aws-revocation-observation";
 import { composeStorage } from "./provider";
 
 export { acceptancePlan, readAcceptanceFile, planDigest, validateLiveApproval } from "./aws-acceptance-plan";
 
+export async function controlledProviderCanary(runtime: MongoInfrastructure,plan: AcceptancePlan,clock: Clock,
+  env: NodeJS.ProcessEnv,scopeDigest: string,reserve: () => void) {
+  const provider = plan.provider;
+  if (env.SECRET_MANAGEMENT_PROVIDER !== provider.type || env.CREDENTIAL_PROVIDER_MODE !== "live" ||
+      env.CREDENTIAL_NAMESPACE !== plan.namespace || runtime.db.databaseName !== plan.database ||
+      !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u) ||
+      (provider.type === "mongodb" ? env.SECRET_DEPLOYMENT_ID !== provider.deployment :
+        env.CREDENTIAL_REGION !== provider.region || env.CREDENTIAL_AWS_ACCOUNT !== provider.account ||
+        (env.CREDENTIAL_KMS_KEY || undefined) !== provider.kmsKeyArn)) throw new SecretFailure("invalid-configuration");
+  const signal = AbortSignal.timeout(5_000);
+  const explicit = provider.type === "aws-secrets-manager" ? await (async () => {
+    const sts = verificationSdk(env.AWS_VERIFICATION_CREDENTIAL_FILE ?? "",true);
+    const keys = await sts.workload(signal);
+    if (clock.now().getTime() >= keys.expiration.getTime()) throw new SecretFailure("access-denied");
+    reserve();
+    const caller = await sts.caller(keys,provider.region,signal);
+    if (observedRole(caller,provider.account,plan.workloadPrincipal.split("/").at(-1)!) !== plan.workloadRoleId)
+      throw new SecretFailure("access-denied");
+    return { session: keys,reserve() { reserve(); return () => {}; } };
+  })() : undefined;
+  const storage = await composeStorage(runtime,env,clock,Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex"),explicit);
+  const binding = { organisationId: plan.organisationId,workspaceId: null,ownerId: null,
+    connectorId: "m68e-provider-canary",originId: "m68e-provider-canary",provider: "aws",authentication: "managed-role" } as const;
+  const ref = versionReference(binding,scopeDigest,provider.type);
+  const reader = await storage.reader();
+  try {
+    const material = await reader.readExact(ref,"managed-role",signal);
+    if (material.authentication !== "managed-role" || material.externalId !== "agentcontext-provider-canary-"+scopeDigest)
+      throw new SecretFailure("access-denied");
+  } finally { reader.close(); }
+}
+
 export async function composeControlledAwsReads(runtime: MongoInfrastructure,plan: AcceptancePlan,
   enrollmentDigest: string, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,
   reserve: () => void,observe?: (observation: AwsToolObservation) => void,
-  revocation?: { functionArn: string; capture(observation: ScopedRevocationObservation): void }) {
+  revocation?: { functionArn: string; capture(observation: ScopedRevocationObservation): void },
+  projectionTrust?: AwsProjectionTrust) {
   const invalid = (): never => { throw new SecretFailure("invalid-configuration"); };
   if (env.CREDENTIAL_PROVIDER_MODE !== "live" || env.CREDENTIAL_NAMESPACE !== plan.namespace ||
       env.MONGODB_DATABASE !== plan.database || env.SECRET_MANAGEMENT_PROVIDER !== plan.provider.type ||
@@ -72,5 +105,5 @@ export async function composeControlledAwsReads(runtime: MongoInfrastructure,pla
     configuration(...args) { reserve(); return sdk.configuration(...args); },
     metrics(...args) { reserve(); return sdk.metrics(...args); },
     logs(...args) { reserve(); return sdk.logs(...args); }
-  },observe,revocation);
+  },observe,revocation,projectionTrust);
 }

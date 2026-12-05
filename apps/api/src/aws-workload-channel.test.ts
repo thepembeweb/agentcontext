@@ -7,6 +7,8 @@ import { PersistenceError } from "@agentcontext/adapters-mongodb";
 import { lambdaResource, lambdaSdkDataset } from "@agentcontext/domain";
 import type { ProtectedReadRequest } from "@agentcontext/ports/execution";
 import { protectedAwsClient, protectedAwsServer } from "./aws-workload-channel";
+import { probeBootstrapChannel } from "./aws-acceptance-isolation";
+import { acceptancePlan } from "@agentcontext/credential-worker/aws-acceptance-plan";
 
 const root = process.platform === "win32" ? "\\\\.\\pipe\\" : tmpdir() + "/";
 const clock = { now: () => new Date() };
@@ -21,7 +23,8 @@ const input: ProtectedReadRequest = {
   args: { resourceId: target,region },resource: { id: target,region },connectorId: "connector",
   observedAt: "2026-08-13T10:00:00.000Z",timeoutMs: 1_000
 };
-const success = { issueProof: "a".repeat(64),value: {
+const success = { issueProof: "a".repeat(64),seal: { schemaVersion: 1,revision: 2,issuedAt: 10,expiresAt: 100,
+  signature: "a".repeat(86) },value: {
   synthetic: false,dataset: lambdaSdkDataset,tool: input.tool,observedAt: input.observedAt,resource: lambdaResource(target,region),
   configuration: { architecture: null,runtime: null,memoryMb: 128,timeoutSeconds: 10,ephemeralStorageMb: null,
     lastModified: null,functionVersion: "$LATEST",reservedConcurrency: null }
@@ -31,15 +34,40 @@ afterEach(async () => {
   if (server) await new Promise<void>((resolve,reject) => server!.close(error => error ? reject(error) : resolve()));
   server = undefined;
 });
-async function start(dispatch = vi.fn(async (..._args: Parameters<Parameters<typeof protectedAwsServer>[2]>) => success)) {
+async function start(dispatch = vi.fn(async (..._args: Parameters<Parameters<typeof protectedAwsServer>[2]>) => success),
+  deployment?: Parameters<typeof protectedAwsServer>[3]) {
   const socketPath = process.platform === "win32" ? root + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
   const settings = { socketPath,scopeDigest: "1".repeat(64),token: "2".repeat(64) };
-  server = protectedAwsServer(settings,clock,dispatch);
+  server = protectedAwsServer(settings,clock,dispatch,deployment);
   await new Promise<void>((resolve,reject) => { server!.once("error",reject); server!.listen(socketPath,resolve); });
   return { settings,dispatch,client: protectedAwsClient(settings,clock,actor) };
 }
 
 describe("private AWS workload channel",() => {
+  it("probes real bootstrap denials and dispatches only while enabled",async () => {
+    let stage: "bootstrap" | "enabled" | "withdrawn" = "bootstrap";
+    const plan = acceptancePlan.parse({ schemaVersion: 1,baselineSha: "a".repeat(40),candidateSha: "b".repeat(40),
+      deploymentId: "test",namespace: "test",database: "ac_m68e_test",organisationId: actor.organisationId,workspaceId: actor.workspaceId,
+      connectorId: input.connectorId,account: "123456789012",partition: "aws",dedicatedNonProduction: true,region,
+      workloadPrincipal: "arn:aws:iam::987654321098:role/test",workloadRoleId: "AROA"+"A".repeat(17),
+      customerRoleArn: "arn:aws:iam::123456789012:role/agentcontext/AgentContext-"+"c".repeat(40),customerRoleId: "AROA"+"B".repeat(17),
+      provider: { type: "mongodb",deployment: "test" },approvedFunctions: [target],excludedFunction: target+"-excluded",
+      maximumProviderRequests: 100,maximumCostUsdMicros: 5000,maximumDurationSeconds: 100,maximumObservationAttempts: 2,
+      observationIntervalSeconds: 5 });
+    const deploymentDigest = "3".repeat(64), bootNonce = "4".repeat(64);
+    const f = await start(undefined,{ health: () => ({ deploymentDigest,bootNonce,stage }),
+      inScope: (who,read) => who.organisationId === actor.organisationId && who.workspaceId === actor.workspaceId &&
+        read.connectorId === input.connectorId && read.resource.id === target });
+    const evidence = await probeBootstrapChannel(f.settings,plan,deploymentDigest,Date.now());
+    expect(evidence).toMatchObject({ stage: "bootstrap",bootNonce });
+    expect(Object.values(evidence.active)).toEqual(Array(12).fill("denied"));
+    expect(f.dispatch).not.toHaveBeenCalled();
+    stage = "enabled";
+    await expect(f.client(input,new AbortController().signal)).resolves.toEqual(success);
+    stage = "withdrawn";
+    await expect(f.client(input,new AbortController().signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(f.dispatch).toHaveBeenCalledOnce();
+  });
   it("delivers an exact bounded projection to an authenticated client",async () => {
     const f = await start();
     await expect(f.client(input,new AbortController().signal)).resolves.toEqual(success);

@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, request as send, type IncomingMessage, type ServerResponse } from "node:http";
-import { attributionSchema, PersistenceError, type Attribution } from "@agentcontext/adapters-mongodb";
+import { attributionSchema, awsProjectionSeal, PersistenceError, type Attribution } from "@agentcontext/adapters-mongodb";
 import { CheckpointJsonDto, ToolAttemptReceiptDto, ToolInvocationInputDto } from "@agentcontext/contracts/execution";
 import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
 import { guardrailLimits, lambdaSdkDataset } from "@agentcontext/domain";
@@ -10,6 +10,7 @@ import type { ProtectedReadRequest } from "@agentcontext/ports/execution";
 import { z } from "zod";
 
 const path = "/internal/aws/read";
+export const awsHealthPath = "/internal/aws/health";
 const maxReadBytes = 32_768;
 const maxReplyBytes = guardrailLimits.providerBytes + 1_024;
 const maxTimeMs = 30_000;
@@ -30,7 +31,7 @@ const envelope = z.object({
 }).strict();
 const failure = z.enum(["TOOL_PERMISSION","TOOL_TIMEOUT","TOOL_CANCELLED","INVALID_ARGUMENTS","INVALID_OUTPUT","UNKNOWN_OUTCOME"]);
 const rejected = z.object({ failure }).strict();
-const projected = z.object({ issueProof: hex,value: z.unknown() }).strict();
+const projected = z.object({ issueProof: hex,value: z.unknown(),seal: awsProjectionSeal }).strict();
 const invalid = () => new ToolGatewayError("INVALID_OUTPUT");
 type Envelope = z.output<typeof envelope>;
 
@@ -72,7 +73,7 @@ function parseProjection(request: ProtectedReadRequest, input: unknown) {
   if (!value.success || value.data.synthetic || value.data.dataset !== lambdaSdkDataset ||
       value.data.tool.id !== request.tool.id || value.data.tool.version !== request.tool.version ||
       value.data.observedAt !== request.observedAt) throw invalid();
-  return { issueProof: wrapper.data.issueProof,value: CheckpointJsonDto.parse(value.data) };
+  return { issueProof: wrapper.data.issueProof,value: CheckpointJsonDto.parse(value.data),seal: wrapper.data.seal };
 }
 
 function response(reply: ServerResponse, status: number, body: unknown) {
@@ -90,13 +91,23 @@ function rejection(error: unknown) {
 }
 
 export function protectedAwsServer(settings: AwsChannelSettings,clock: Clock,
-  dispatch: (actor: Attribution, request: ProtectedReadRequest,deadline: number,signal: AbortSignal) => Promise<unknown>) {
+  dispatch: (actor: Attribution, request: ProtectedReadRequest,deadline: number,signal: AbortSignal) => Promise<unknown>,
+  deployment?: {
+    health: () => { deploymentDigest: string; bootNonce: string; stage: "bootstrap" | "enabled" | "withdrawn" };
+    inScope: (actor: Attribution,request: ProtectedReadRequest) => boolean;
+  }) {
   const config = channel(settings);
   const server = createServer({ requestTimeout: maxTimeMs,headersTimeout: 5_000,keepAliveTimeout: 1_000,maxHeaderSize: 4096 },
     async (incoming,reply) => {
-      if (incoming.method !== "POST" || incoming.url !== path || incoming.headers.origin !== undefined ||
-          incoming.headers["sec-fetch-site"] !== undefined || incoming.headers.cookie !== undefined ||
-          !authorised(incoming.headers.authorization,config.token)) {
+      const browser = incoming.headers.origin !== undefined || incoming.headers["sec-fetch-site"] !== undefined ||
+        incoming.headers.cookie !== undefined;
+      const authorized = !browser && authorised(incoming.headers.authorization,config.token);
+      if (deployment && authorized && incoming.method === "GET" && incoming.url === awsHealthPath &&
+          incoming.headers["x-acceptance-scope"] === config.scopeDigest) {
+        response(reply,200,{ scopeDigest: config.scopeDigest,...deployment.health() });
+        return;
+      }
+      if (incoming.method !== "POST" || incoming.url !== path || !authorized) {
         response(reply,404,{ failure: "TOOL_PERMISSION" });
         return;
       }
@@ -115,6 +126,10 @@ export function protectedAwsServer(settings: AwsChannelSettings,clock: Clock,
           return;
         }
         const { actor,request,deadline } = body.data;
+        if (deployment && (!deployment.inScope(actor,request) || deployment.health().stage !== "enabled")) {
+          response(reply,403,{ failure: "TOOL_PERMISSION" });
+          return;
+        }
         const duration = deadline - clock.now().getTime();
         if (duration < 1 || duration > request.timeoutMs) throw new ToolGatewayError("TOOL_TIMEOUT");
         const signal = AbortSignal.any([cancellation.signal,AbortSignal.timeout(duration)]);

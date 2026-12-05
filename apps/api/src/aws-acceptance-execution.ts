@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { IamState, MongoInfrastructure, PersistenceError, fingerprint, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { awsProjectionTrust, IamState, MongoInfrastructure, PersistenceError, fingerprint, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { ExecutionQueueMessageDto } from "@agentcontext/contracts/execution";
 import { InvestigationInputDto, InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
@@ -10,7 +10,8 @@ import { z } from "zod";
 import { controlledLambdaProfile, openControlledLambdaGraph } from "./aws-controlled-graph";
 import { fenceCurrentPermission } from "./current-iam";
 import { credentialActor, credentialSessionProof } from "@agentcontext/credential-worker/session";
-import { probeOrdinaryAwsIsolation } from "./aws-acceptance-isolation";
+import { awsChannelHealth, probeBootstrapChannel, probeOrdinaryAwsIsolation } from "./aws-acceptance-isolation";
+import { checkDeployment, deploymentDigest } from "@agentcontext/credential-worker/aws-acceptance-deployment";
 
 const clock = { now: () => new Date() };
 const ids = { next: (kind: string) => kind + "-" + randomUUID() };
@@ -19,25 +20,40 @@ const denied = (): never => { throw new PersistenceError("not_found"); };
 async function main() {
   const [mode,input,...extra] = process.argv.slice(2);
   const { AWS_ACCEPTANCE_PLAN_FILE, AWS_ACCEPTANCE_APPROVAL_FILE, AWS_ACCEPTANCE_CHANNEL_FILE,
-    AWS_ACCEPTANCE_SOCKET, AWS_ACCEPTANCE_SESSION_FILE, AWS_ACCEPTANCE_CANDIDATE_SHA,MONGODB_URI } = process.env;
-  if (!mode || !["isolation","prepare","preflight","execute","resume","report"].includes(mode) || extra.length ||
+    AWS_ACCEPTANCE_SOCKET, AWS_ACCEPTANCE_SESSION_FILE, AWS_ACCEPTANCE_CANDIDATE_SHA,MONGODB_URI,
+    AWS_ACCEPTANCE_MANIFEST_FILE, AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID, AWS_ACCEPTANCE_RUN_ID } = process.env;
+  if (!mode || !["isolation","active-isolation","prepare","preflight","execute","resume","report"].includes(mode) || extra.length ||
       !AWS_ACCEPTANCE_PLAN_FILE || !AWS_ACCEPTANCE_APPROVAL_FILE || !AWS_ACCEPTANCE_CHANNEL_FILE ||
-      !AWS_ACCEPTANCE_SOCKET || !MONGODB_URI) return denied();
+      !AWS_ACCEPTANCE_SOCKET || !MONGODB_URI || !AWS_ACCEPTANCE_MANIFEST_FILE ||
+      !AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID || !AWS_ACCEPTANCE_RUN_ID) return denied();
   const plan = acceptancePlan.parse(await readAcceptanceFile(AWS_ACCEPTANCE_PLAN_FILE));
   const approval = await readAcceptanceFile(AWS_ACCEPTANCE_APPROVAL_FILE);
   if (AWS_ACCEPTANCE_CANDIDATE_SHA !== plan.candidateSha) return denied();
   const scopeDigest = planDigest(plan);
   const uri = authenticatedMongoUri(MONGODB_URI);
+  const token = (await readFile(AWS_ACCEPTANCE_CHANNEL_FILE,"utf8")).trim();
+  if (!/^[a-f0-9]{64}$/u.test(token)) return denied();
+  const channel = { token,scopeDigest,socketPath: AWS_ACCEPTANCE_SOCKET };
+  const now = clock.now().getTime();
+  const deploymentPhase = ["isolation","active-isolation","prepare"].includes(mode);
+  const grant = deploymentPhase ? validateScopedApproval(approval,plan,"bootstrap","deployment",AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID,now) :
+    validateLiveApproval(approval,plan,"runtime","read-only",AWS_ACCEPTANCE_RUN_ID,now);
+  const manifest = checkDeployment(await readAcceptanceFile(AWS_ACCEPTANCE_MANIFEST_FILE),plan,grant,token);
+  const actualDeploymentDigest = deploymentDigest(manifest);
+  if (mode === "active-isolation") {
+    if (input) return denied();
+    return probeBootstrapChannel(channel,plan,actualDeploymentDigest,now);
+  }
   if (mode === "isolation") {
-    validateScopedApproval(approval,plan,"deployment",clock.now().getTime());
     if (input) return denied();
     const runtime = await MongoInfrastructure.open({ uri,database: plan.database,environment: "production" });
-    try { return { scopeDigest,...await probeOrdinaryAwsIsolation(runtime,AWS_ACCEPTANCE_SOCKET) }; }
+    try { return { scopeDigest,deploymentDigest: actualDeploymentDigest,candidate: plan.candidateSha,observedAt: clock.now().toISOString(),
+      ordinaryImage: manifest.ordinaryImage,protectedImage: manifest.protectedImage,
+      ...await probeOrdinaryAwsIsolation(runtime,AWS_ACCEPTANCE_SOCKET) }; }
     finally { await runtime.close(); }
   }
-  const grant = validateLiveApproval(approval,plan,mode === "prepare" ? "deployment" : "read-only",clock.now().getTime());
-  const token = (await readFile(AWS_ACCEPTANCE_CHANNEL_FILE,"utf8")).trim();
-  if (!/^[a-f0-9]{64}$/u.test(token) || !AWS_ACCEPTANCE_SESSION_FILE) return denied();
+  if (!AWS_ACCEPTANCE_SESSION_FILE || !grant.enrollmentDigest) return denied();
+  if (mode !== "prepare" && mode !== "report" && (await awsChannelHealth(channel,actualDeploymentDigest)).stage !== "enabled") return denied();
   const session = credentialSessionProof.parse(await readAcceptanceFile(AWS_ACCEPTANCE_SESSION_FILE));
   const runtime = await MongoInfrastructure.open({ uri,database: plan.database,environment: "production" });
   try {
@@ -87,8 +103,10 @@ async function main() {
       return { mode,scopeDigest,deploymentId: plan.deploymentId,generation,candidate: plan.candidateSha };
     }
     if (!input) return denied();
+    const trust = awsProjectionTrust({ deploymentDigest: actualDeploymentDigest,scopeDigest },
+      await readFile("/run/plan/projection.pub","utf8"),manifest.projectionKey);
     const host = await openControlledLambdaGraph(runtime,plan,actor,generation,
-      { scopeDigest,socketPath: AWS_ACCEPTANCE_SOCKET,token },grant.enrollmentDigest,clock,ids);
+      channel,grant.enrollmentDigest,clock,ids,trust);
     const started = performance.now();
     let executionId: string;
     if (mode === "execute") {

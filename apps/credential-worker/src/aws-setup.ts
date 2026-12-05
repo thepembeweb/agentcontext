@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
-import { acceptancePlan, authenticatedMongoUri, readAcceptanceFile, validateScopedApproval, type AcceptanceCategory } from "./aws-acceptance-plan";
+import { acceptancePlan, authenticatedMongoUri, readAcceptanceFile, validateScopedApproval,
+  type AcceptanceCategory, type AcceptancePhase } from "./aws-acceptance-plan";
+import { acceptanceSnapshot, checkDeployment } from "./aws-acceptance-deployment";
+import { claimAcceptanceBudget } from "./aws-acceptance-budget";
+import { readFile } from "node:fs/promises";
 import { MongoAwsSetup, MongoCredentialLifecycle, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { SecretFailure } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
@@ -10,7 +12,8 @@ import { composeStorage } from "./provider";
 import { observedRole, onboardingProvider } from "./aws-verification";
 import { verificationSdk } from "./aws-verification-sdk";
 
-export async function composeAwsSetup(runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,category: AcceptanceCategory = "read-only") {
+export async function composeAwsSetup(runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,
+  category: AcceptanceCategory = "read-only",phase: AcceptancePhase = "onboarding") {
   const principal = env.AWS_SETUP_ACTION_ROLE_ARN;
   if (!principal || !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
   const enabled = env.AWS_ONBOARDING_VERIFICATION;
@@ -19,11 +22,13 @@ export async function composeAwsSetup(runtime: MongoInfrastructure, clock: Clock
   const transport = enabled === "enabled" ? verificationSdk(env.AWS_VERIFICATION_CREDENTIAL_FILE ?? "") : undefined;
   const controlled = env.AWS_ACCEPTANCE_MODE === "controlled-live" && transport ? await (async () => {
     const { AWS_ACCEPTANCE_PLAN_FILE: scopeFile,AWS_ACCEPTANCE_APPROVAL_FILE: approvalFile,
-      AWS_ACCEPTANCE_BUDGET_FILE: budgetFile } = env;
-    if (!scopeFile || !approvalFile || !budgetFile || !isAbsolute(budgetFile)) throw new SecretFailure("invalid-configuration");
+      AWS_ACCEPTANCE_RUN_ID: runId,AWS_ACCEPTANCE_MANIFEST_FILE: manifestFile,AWS_ACCEPTANCE_CHANNEL_FILE: channelFile } = env;
+    if (!scopeFile || !approvalFile || !runId || !manifestFile || !channelFile) throw new SecretFailure("invalid-configuration");
     authenticatedMongoUri(env.MONGODB_URI ?? "");
     const plan = acceptancePlan.parse(await readAcceptanceFile(scopeFile));
-    const grant = validateScopedApproval(await readAcceptanceFile(approvalFile),plan,category,clock.now().getTime());
+    const approval = acceptanceSnapshot(approvalFile),manifest = acceptanceSnapshot(manifestFile);
+    const grant = validateScopedApproval(approval.value,plan,phase,category,runId,clock.now().getTime());
+    checkDeployment(manifest.value,plan,grant,(await readFile(channelFile,"utf8")).trim());
     if (env.AWS_ACCEPTANCE_CANDIDATE_SHA !== plan.candidateSha || runtime.db.databaseName !== plan.database ||
         plan.workloadPrincipal !== principal || plan.workloadRoleId !== roleId ||
         env.CREDENTIAL_PROVIDER_MODE !== "live" || env.CREDENTIAL_NAMESPACE !== plan.namespace ||
@@ -32,12 +37,9 @@ export async function composeAwsSetup(runtime: MongoInfrastructure, clock: Clock
         (plan.provider.type === "aws-secrets-manager" && (env.CREDENTIAL_REGION !== plan.provider.region ||
           env.CREDENTIAL_AWS_ACCOUNT !== plan.provider.account || (env.CREDENTIAL_KMS_KEY || undefined) !== plan.provider.kmsKeyArn)))
       throw new SecretFailure("invalid-configuration");
-    const budget = await open(budgetFile,"wx",0o600);
-    await budget.close();
-    let count = 0;
+    const budget = await claimAcceptanceBudget(grant,clock,() => approval.current() && manifest.current());
     const reserve = () => {
-      if (clock.now().getTime() >= grant.expiresAt || count >= plan.maximumProviderRequests) throw new SecretFailure("access-denied");
-      count++;
+      try { budget.reserve(); } catch { throw new SecretFailure("access-denied"); }
     };
     return { ...plan,installationId: plan.connectorId,reserve };
   })() : undefined;

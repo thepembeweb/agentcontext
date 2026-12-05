@@ -32,6 +32,7 @@ export type { TransactionContext } from "./transaction";
 export { MongoExecutionStore, type ExecutionAuthority } from "./execution-store";
 export { MongoGraphState } from "./execution-graph";
 export { MongoExecutionTools, currentAwsToolDisclosure, type ToolCheck } from "./execution-tools";
+export { awsProjectionSeal, awsProjectionKeyDigest, awsProjectionTrust, awsProjectionSigner, type AwsProjectionTrust } from "./aws-projection";
 export { githubDisclosureBasis, githubDisclosureRequestDigest, type GitHubDisclosureChannel } from "./github-execution-disclosure";
 export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies } from "./execution-governance";
 export { KnowledgeRequest } from "./knowledge-state";

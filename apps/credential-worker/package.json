@@ -9,6 +9,8 @@
     "./aws-credentials": "./src/aws-credentials.ts",
     "./aws-controlled-worker": { "node": "./src/aws-controlled-worker.ts" },
     "./aws-acceptance-plan": { "node": "./src/aws-acceptance-plan.ts" },
+    "./aws-acceptance-deployment": { "node": "./src/aws-acceptance-deployment.ts" },
+    "./aws-acceptance-budget": { "node": "./src/aws-acceptance-budget.ts" },
     "./permission": { "node": "./src/permission.ts" },
     "./session": { "node": "./src/session.ts" }
   },

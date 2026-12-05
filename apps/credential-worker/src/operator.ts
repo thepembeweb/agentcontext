@@ -55,7 +55,8 @@ async function run() {
       { sessionToken: c.sessionToken,csrfToken: c.csrfToken });
     if ("connectorId" in c && "workspaceId" in c) {
       const service = await composeAwsSetup(runtime,clock,{ next: () => randomUUID() },env,
-        c.action === "aws-retire-installation" ? "cleanup" : c.action === "aws-prepare-replacement" ? "deployment" : "read-only");
+        c.action === "aws-retire-installation" ? "cleanup" : c.action === "aws-prepare-replacement" ? "deployment" : "read-only",
+        c.action === "aws-retire-installation" ? "cleanup" : "management");
       switch (c.action) {
         case "aws-workspace-enroll": return await service.enrollWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });
         case "aws-workspace-restrict": return await service.restrictWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });

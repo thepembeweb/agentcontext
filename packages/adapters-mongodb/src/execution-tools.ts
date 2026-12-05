@@ -4,6 +4,7 @@ import type { MongoCredentialLifecycle } from "./credential-lifecycle";
 import { IamState } from "./iam-state";
 import { CheckpointJsonDto, ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
+import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
@@ -20,6 +21,7 @@ import { decode, fingerprint, parse, type Attribution } from "./schema";
 import type { TransactionBudget, TransactionContext } from "./transaction";
 import type { DurableToolEffects, ProtectedReadDispatch, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 import { protectedGitHubRead } from "./github-execution-disclosure";
+import { authenticAwsProjection, type AwsProjectionSeal, type AwsProjectionSigner, type AwsProjectionTrust } from "./aws-projection";
 
 type ProtectedActionScope = { provider: "aws"; connectorId: string; resourceId: string; region: string;
   sdk?: { observedAt: string; members: ToolInvocationResource["members"] } } |
@@ -131,9 +133,35 @@ function awsResultPin(r: ToolInvocationRecord, epoch: number, approvalId: string
     r.tool,r.connectorId,r.resource,r.argumentsHash]);
 }
 
+type ProjectionAttempt = ReturnType<typeof decode<"exec_attempts">>;
+function projectionIdentity(u: Pick<ExecutionUnit,"scope" | "row">, r: ToolInvocationRecord,
+  attempt: ProjectionAttempt, credentialPin: string | undefined, approvalId: string | null, value: unknown) {
+  const { invocationId,attemptId,ordinal,fence } = attempt.value;
+  if (!credentialPin || !attempt.issuedAt || !attempt.issueDigest ||
+      attempt.issueBinding !== issueBinding(r,attempt.value,approvalId)) fail("not_found");
+  return [u.scope,u.row.principalId,u.row.sessionId,{ invocationId,attemptId,ordinal,fence },
+    r.tool,r.argumentsHash,r.connectorId,r.resource,credentialPin,approvalId,
+    attempt.issuedAt,attempt.issueDigest,attempt.issueBinding,fingerprint(value)];
+}
+
+async function verifyStoredAwsProjection(u: Pick<ExecutionUnit,"tx" | "scope" | "row" | "now">, r: ToolInvocationRecord,
+  credentialPin: string | undefined, approvalId: string | null, entry: ReturnType<typeof decode<"exec_evidence">>,
+  trust?: AwsProjectionTrust) {
+  const seal = entry.awsProjection;
+  if (!seal && !trust) return;
+  if (!seal || !trust || seal.revision !== r.revision - 1 || seal.issuedAt > u.now) fail("not_found");
+  const attempt = await new IamState(u.tx,u.scope.organisationId).one("exec_attempts",{
+    ...u.scope,"value.invocationId": r.invocationId,"value.attemptId": entry.attemptId
+  });
+  if (!attempt || attempt.outcome?.effect !== "completed" || attempt.outcome.resultRef !== entry.ref ||
+      !attempt.value.completedAt || Date.parse(attempt.value.completedAt) < seal.issuedAt ||
+      Date.parse(attempt.value.completedAt) >= seal.expiresAt ||
+      !authenticAwsProjection(trust,projectionIdentity(u,r,attempt,credentialPin,approvalId,entry.value),seal)) fail("not_found");
+}
+
 /** Historical graph reports depend on every original scoped read retained in their execution. */
 export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,
-  credentials: MongoCredentialLifecycle,now: number) {
+  credentials: MongoCredentialLifecycle,now: number,trust?: AwsProjectionTrust) {
   const scope = executionScope(execution);
   const row = await new IamState(tx,actor.organisationId).one("exec_records",scope);
   if (!row || row.principalId !== actor.principalId || execution.trigger) fail("not_found");
@@ -142,6 +170,7 @@ export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Att
   if (invocations.length > limit) fail("invalid_record");
   const epoch = await policyEpoch(tx,scope);
   let until = Number.MAX_SAFE_INTEGER;
+  const refs = new Map<string,ToolInvocationRecord["tool"]>();
   for (const raw of invocations) {
     const { value: r,credentialPin } = decode("exec_invocations",raw);
     const op = lambdaToolOperation(r.tool);
@@ -150,7 +179,21 @@ export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Att
       "value.status": "consumed" });
     const selected = await selectExecutionCredential({ tx,row },actor,credentials,{ ...r,attempts: [] },lambdaToolContracts[op].capability);
     if (!credentialPin || credentialPin !== awsResultPin({ ...r,attempts: [] },epoch,approval?.value.id ?? null,selected)) fail("not_found");
+    if (trust) {
+      const history = await tx.collection("exec_evidence").page({ ...scope,invocationId: r.invocationId },{ attemptId: 1 },2);
+      if (history.length !== 1) fail("not_found");
+      const entry = decode("exec_evidence",history[0]);
+      if (entry.argumentHash !== r.argumentsHash || entry.ref !== "tool:"+entry.attemptId) fail("not_found");
+      await verifyStoredAwsProjection({ tx,scope,row,now },{ ...r,attempts: [] },credentialPin,approval?.value.id ?? null,entry,trust);
+      refs.set(entry.ref,r.tool);
+    }
     until = Math.min(until,selected.validUntil);
+  }
+  if (trust && execution.status === "succeeded") {
+    const result = await new IamState(tx,actor.organisationId).one("exec_content",{ ...scope,kind: "result",epoch: row.epoch });
+    const report = InvestigationReportDto.safeParse(result?.value);
+    if (!report.success || !refs.size || !report.data.evidence.length || report.data.evidence.some(item =>
+      item.dataset !== lambdaSdkDataset || fingerprint(refs.get(item.resultRef) ?? null) !== fingerprint(item.tool))) fail("not_found");
   }
   if (now >= until) fail("not_found");
   return until;
@@ -159,55 +202,63 @@ export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Att
 /** The trusted gateway resolves schemas and resource selection. Recheck policy and connector authority at issue and publication. */
 export class MongoExecutionTools implements DurableToolEffects {
   readonly #issued = new Map<string,string>();
-  readonly #protectedResults = new Map<string,{ digest: string; expiresAt: number; remote: boolean }>();
+  readonly #protectedResults = new Map<string,{ digest: string; expiresAt: number; seal?: AwsProjectionSeal }>();
   readonly readProtected?: ProtectedReadDispatch | undefined;
   readonly #fence: ExecutionFence;
   private get fence() { return this.#fence; }
   constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck,
     private readonly awsCredentials?: MongoCredentialLifecycle,readProtected?: ProtectedReadDispatch,
     private readonly githubResult?: { lifecycle: MongoCredentialLifecycle; configurationPin: string },
-    remoteProtected?: (request: Parameters<ProtectedReadDispatch>[0],signal: AbortSignal) => Promise<{ value: ModelJson; issueProof: string }>) {
-    if (readProtected && remoteProtected) fail("invalid_input");
+    remoteProtected?: (request: Parameters<ProtectedReadDispatch>[0],signal: AbortSignal) =>
+      Promise<{ value: ModelJson; issueProof: string; seal: AwsProjectionSeal }>,
+    private readonly projectionTrust?: AwsProjectionTrust,
+    private readonly authorizeRemotePublication?: () => Promise<void>) {
+    if (remoteProtected && (readProtected || !projectionTrust)) fail("invalid_input");
     this.#fence = captureFence(fence);
     this.readProtected = (readProtected || remoteProtected) && (async (request,signal) => {
       const { attemptId,fence } = request.receipt;
       const expiresAt = this.store.clock.now().getTime() + Math.min(request.timeoutMs,30_000);
       if (fingerprint(fence) !== fingerprint(this.fence)) fail("conflict");
-      let value: unknown;
+      let value: unknown, seal: AwsProjectionSeal | undefined;
       if (remoteProtected) {
         const result = await remoteProtected(request,signal);
         signal.throwIfAborted();
         this.#issued.set(attemptId,result.issueProof);
         value = result.value;
+        seal = result.seal;
       } else value = await readProtected!(request,signal);
       signal.throwIfAborted();
       if (!this.#issued.has(attemptId) || this.store.clock.now().getTime() >= expiresAt) fail("timeout");
-      this.#protectedResults.set(attemptId,{ digest: fingerprint(value),expiresAt,remote: !!remoteProtected });
+      this.#protectedResults.set(attemptId,{ digest: fingerprint(value),expiresAt,...(seal && { seal }) });
       return value;
     });
   }
 
-  /** Relay the attempt proof only with the exact local worker projection. */
-  async protectedProjection(receipt: ToolAttemptReceipt,value: unknown,budget: TransactionBudget) {
+  /** Sign only the exact value returned by the protected provider dispatch. */
+  async protectedProjection(receipt: ToolAttemptReceipt,value: unknown,budget: TransactionBudget,sign: AwsProjectionSigner) {
     const issueProof = this.#issued.get(receipt.attemptId), projection = this.#protectedResults.get(receipt.attemptId);
-    if (fingerprint(receipt.fence) !== fingerprint(this.fence) || !issueProof || !projection || projection.remote ||
+    if (fingerprint(receipt.fence) !== fingerprint(this.fence) || !issueProof || !projection || projection.seal ||
         projection.digest !== fingerprint(value) || this.store.clock.now().getTime() >= projection.expiresAt) fail("conflict");
-    await this.work(async u => {
+    const seal = await this.work(async u => {
       const admitted = await readInvocation(u,receipt.invocationId);
       const r = admitted?.record, attempt = r?.attempts.at(-1);
       if (!admitted || !r || !attempt || !protectedAwsOperation(u,admitted) || r.status !== "running" ||
           !sameToolAttemptReceipt(attempt,receipt) || u.now >= projection.expiresAt) fail("conflict");
-      await this.guarded(u,r,"result",async required => {
+      return this.guarded(u,r,"result",async (required,policyUntil) => {
         const approved = required ? await this.approved(u,r,receipt,true) : null;
-        await this.validateAwsResult(u,admitted,parse(CheckpointJsonDto,value),approved?.id ?? null);
-        const { matchedCount } = await u.tx.collection("exec_attempts").updateOne({
-          ...u.scope,"value.attemptId": receipt.attemptId,outcome: null,issueDigest: fingerprint(issueProof),
-          issueBinding: issueBinding(r,receipt,approved?.id ?? null),protectedProjection: { $exists: false }
-        },{ $set: { protectedProjection: { digest: projection.digest,expiresAt: projection.expiresAt } } });
-        if (matchedCount !== 1 || this.store.clock.now().getTime() >= projection.expiresAt) fail("conflict");
+        const parsed = parse(CheckpointJsonDto,value);
+        await this.validateAwsResult(u,admitted,parsed,approved?.id ?? null);
+        const issued = await new IamState(u.tx,u.scope.organisationId).one("exec_attempts",{
+          ...u.scope,"value.attemptId": receipt.attemptId,outcome: null,issueDigest: fingerprint(issueProof)
+        });
+        const issuedAt = this.store.clock.now().getTime();
+        const expiresAt = Math.min(projection.expiresAt,policyUntil,approved ? Date.parse(approved.expiresAt) : Infinity);
+        if (!issued || !sameToolAttemptReceipt(issued.value,receipt) || issuedAt >= expiresAt) fail("conflict");
+        return sign(projectionIdentity(u,r,issued,admitted.credentialPin,approved?.id ?? null,parsed),
+          { schemaVersion: 1,revision: r.revision,issuedAt,expiresAt });
       });
     },budget);
-    return { issueProof,value };
+    return { issueProof,value,seal };
   }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>,budget?: TransactionBudget) {
     return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence,undefined,budget);
@@ -340,6 +391,24 @@ export class MongoExecutionTools implements DurableToolEffects {
     const selection = await selectExecutionCredential(u,this.store.actor,this.awsCredentials,r,contract.capability);
     const pin = awsResultPin(r,await policyEpoch(u.tx,u.scope),approvalId,selection);
     if (credentialPin !== pin || this.store.clock.now().getTime() >= selection.validUntil) fail("not_found");
+  }
+  async verifyAwsObservation(receipt: ToolAttemptReceipt, authorityPin: string, budget: TransactionBudget) {
+    return this.store.withExecution(receipt.fence.executionId,"result",async u => {
+      const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record, latest = r?.attempts.at(-1);
+      if (!admitted || !r || !latest || !this.projectionTrust || u.row.sessionId !== this.store.actor.sessionId ||
+          u.row.value.cancellationRequestedAt || ["failed","cancelled"].includes(u.row.value.status) ||
+          r.status !== "succeeded" || admitted.credentialPin !== authorityPin ||
+          protectedAwsOperation(u,admitted) !== "configuration" || !sameToolAttemptReceipt(latest,receipt)) fail("not_found");
+      await this.guarded(u,r,"result",async required => {
+        const approval = required ? await this.approved(u,r,receipt,true) : null;
+        const evidence = await new IamState(u.tx,u.scope.organisationId).one("exec_evidence",{
+          ...u.scope,invocationId: r.invocationId,attemptId: receipt.attemptId,ref: "tool:"+receipt.attemptId,argumentHash: r.argumentsHash
+        });
+        if (!evidence) fail("not_found");
+        await verifyStoredAwsProjection(u,r,admitted.credentialPin,approval?.id ?? null,evidence,this.projectionTrust);
+        await this.validateAwsResult(u,admitted,evidence.value,approval?.id ?? null);
+      });
+    },undefined,undefined,budget);
   }
   private actionAuthority(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
     args: ModelJsonObject, scoped?: ProtectedActionScope) {
@@ -535,6 +604,8 @@ export class MongoExecutionTools implements DurableToolEffects {
         if (!doc) fail("invalid_record");
         const entry = decode("exec_evidence",doc);
         if (r.argumentsHash !== entry.argumentHash) fail("invalid_record");
+        if (protectedAwsOperation(u,admitted))
+          await verifyStoredAwsProjection(u,r,admitted.credentialPin,approvalId ?? null,entry,this.projectionTrust);
         await this.validateAwsResult(u,admitted,entry.value,approvalId ?? null);
         return { ...(approvalId && { approvalId }), argumentHash: r.argumentsHash, tool: r.tool, connectorId: r.connectorId,
           resource: r.resource, attemptId: attempt.attemptId, value: entry.value };
@@ -577,9 +648,12 @@ export class MongoExecutionTools implements DurableToolEffects {
         const stored = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId: r.invocationId,
           attemptId: receipt.attemptId,argumentHash: r.argumentsHash,ref: outcome.resultRef });
         if (!stored) fail("conflict");
-        const { value } = decode("exec_evidence",stored);
-        if (data !== undefined && fingerprint(value) !== fingerprint(data)) fail("conflict");
-        if (aws) await this.validateAwsResult(u,admitted,value,approvalId);
+        const entry = decode("exec_evidence",stored);
+        if (data !== undefined && fingerprint(entry.value) !== fingerprint(data)) fail("conflict");
+        if (aws) {
+          await verifyStoredAwsProjection(u,r,admitted.credentialPin,approvalId,entry,this.projectionTrust);
+          await this.validateAwsResult(u,admitted,entry.value,approvalId);
+        }
       }
       return "unchanged" as const;
     }
@@ -588,19 +662,23 @@ export class MongoExecutionTools implements DurableToolEffects {
     if (githubPublication && !(this.store.clock.now().getTime() < githubPublication.validUntil)) fail("timeout");
     if (completed && data === undefined || attempt.issuedAt && outcome.effect === "not-executed") fail("conflict");
     if (revision !== r.revision || r.status !== "running" || r.attempts.at(-1)?.ordinal !== receipt.ordinal) fail("conflict");
-    let expiresAt = Infinity;
+    let expiresAt = Infinity, seal: AwsProjectionSeal | undefined;
     if (aws) {
       const proof = this.#issued.get(receipt.attemptId), projection = this.#protectedResults.get(receipt.attemptId);
       if (data === undefined || !proof || attempt.issueDigest !== fingerprint(proof) ||
-        !projection || projection.digest !== fingerprint(data) ||
-        (projection.remote || attempt.protectedProjection !== undefined) && attempt.protectedProjection?.digest !== projection.digest) fail("conflict");
-      expiresAt = Math.min(projection.expiresAt,attempt.protectedProjection?.expiresAt ?? Infinity,
+        !projection || projection.digest !== fingerprint(data)) fail("conflict");
+      seal = projection.seal;
+      if (this.projectionTrust && (!seal || seal.revision !== r.revision || seal.issuedAt > u.now ||
+          !authenticAwsProjection(this.projectionTrust,projectionIdentity(u,r,attempt,admitted.credentialPin,approvalId,data),seal)))
+        fail("conflict");
+      expiresAt = Math.min(projection.expiresAt,seal?.expiresAt ?? Infinity,
         publicationApproval ? Date.parse(publicationApproval.expiresAt) : Infinity);
       if (!(this.store.clock.now().getTime() < expiresAt)) fail("timeout");
+      await this.authorizeRemotePublication?.();
       await this.validateAwsResult(u,admitted,data,approvalId);
     }
     if (completed) await u.tx.collection("exec_evidence").insertOne(decode("exec_evidence",{ ...u.scope,schemaVersion: 1,invocationId: r.invocationId,
-      attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data }));
+      attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data,...(seal && { awsProjection: seal }) }));
     const operational = completed ? { effect: outcome.effect,...(outcome.externalRef && { externalRef: outcome.externalRef }) } : outcome;
     await u.tx.collection("exec_attempts").replaceOne({ ...filter,outcome: null },decode("exec_attempts",{ ...attempt,outcome,
       ...(githubPublication && { githubReadPin: { authorityPin: githubPublication.authorityPin,
@@ -641,6 +719,7 @@ export class MongoExecutionTools implements DurableToolEffects {
           const aws = protectedAwsOperation(u,admitted);
           const approval = aws && required ? await this.approved(u,r,last,false) : undefined;
           if (protectedResult.argumentHash !== r.argumentsHash || protectedResult.ref !== "tool:"+last.attemptId) fail("invalid_record");
+          if (aws) await verifyStoredAwsProjection(u,r,admitted.credentialPin,approval?.id ?? null,protectedResult,this.projectionTrust);
           await this.validateAwsResult(u,admitted,protectedResult.value,approval?.id ?? null);
           return { status: "replay" as const,record: r,resultRef: protectedResult.ref,value: protectedResult.value };
         });

@@ -1,8 +1,8 @@
-import { createHash,randomUUID } from "node:crypto";
+import { createHash,generateKeyPairSync,randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect,it,vi } from "vitest";
-import { IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
+import { awsProjectionKeyDigest,awsProjectionSigner,awsProjectionTrust,fingerprint,IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
 import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
@@ -27,6 +27,12 @@ import { clock,openChild,openFixture,testProvider } from "./fixture";
 import { principal,verificationFixture,workloadId } from "./verification-fixture";
 
 const ids = { next: () => randomUUID() };
+function projectionKeys(scopeDigest: string) {
+  const { publicKey,privateKey } = generateKeyPairSync("ed25519");
+  const trust = awsProjectionTrust({ scopeDigest,deploymentDigest: "d".repeat(64) },
+    publicKey.export({ format: "pem",type: "spki" }).toString(),awsProjectionKeyDigest(publicKey));
+  return { trust,sign: awsProjectionSigner(trust,privateKey.export({ format: "pem",type: "pkcs8" }).toString()) };
+}
 async function installation(logFunctions: string[] = []) {
   const f = await openFixture(), peer = await openChild(f.database);
   let externalId = "", verifications = 0;
@@ -190,17 +196,26 @@ it("M6.8e binds an authenticated remote projection and denies a replay or substi
     const authority = { check: async () => ({ role: "owner" as const,revision: 1,validUntil }) };
     const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
     const settings = { socketPath,scopeDigest: "8".repeat(64),token: "9".repeat(64) };
+    const { sign,trust } = projectionKeys(settings.scopeDigest);
     const server = protectedAwsServer(settings,clock,async (actor,request,deadline,signal) => {
       const store = new MongoExecutionStore(f.peer,actor,1,authority,clock,ids,signal);
       const effects = worker.toolEffects(store,request.receipt.fence,check);
       const value = await effects.readProtected!(request,signal);
-      return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() });
+      return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() },sign);
     });
     sockets.push(server);
     await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
     const dispatch = protectedAwsClient(settings,clock,f.actor);
+    let projected: Awaited<ReturnType<typeof dispatch>> | undefined;
+    let substitute = true;
+    const transport: typeof dispatch = async (...input) => {
+      projected ??= await dispatch(...input);
+      if (!substitute) return projected;
+      const value = LambdaConfigOutputDto.parse(projected.value);
+      return { ...projected,value: { ...value,configuration: { ...value.configuration,memoryMb: 256 } } };
+    };
     const control = { ...aws,effects: (store: MongoExecutionStore,fence: Parameters<typeof aws.effects>[1],
-      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,undefined,dispatch) };
+      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,undefined,transport,trust) };
     const admitted = await admit(f,{ operation: "configuration",worker,aws: { control,catalog } });
     const { args,tool,resource,gateway,argumentHash,observedAt } = admitted;
     const { connectorId,receipt } = admitted.input;
@@ -214,13 +229,34 @@ it("M6.8e binds an authenticated remote projection and denies a replay or substi
     await expect(dispatch({ ...request,receipt: { ...receipt,fence: { ...receipt.fence,executionId: "different" } } },signal))
       .rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
     expect(configuration).not.toHaveBeenCalled();
-    const value = LambdaConfigOutputDto.parse(await gateway.readProtected!(request,signal));
+    const substituted = LambdaConfigOutputDto.parse(await gateway.readProtected!(request,signal));
     const outcome = { effect: "completed" as const,resultRef: "tool:"+receipt.attemptId };
-    const result = { tool,connectorId,resource,attemptId: receipt.attemptId,argumentHash,value };
-    await expect(gateway.publish(receipt,outcome,{ ...result,value: { ...value,configuration: { ...value.configuration,memoryMb: 256 } } }))
-      .rejects.toMatchObject({ code: "conflict" });
+    const resultBinding = { tool,connectorId,resource,attemptId: receipt.attemptId,argumentHash };
+    const resultRef = { executionId: receipt.fence.executionId,"value.attemptId": receipt.attemptId };
+    await f.db.collection("exec_attempts").updateOne(resultRef,{ $set: { protectedProjection: {
+      digest: fingerprint(substituted),expiresAt: clock.now().getTime()+10_000
+    } } });
+    await expect(gateway.publish(receipt,outcome,{ ...resultBinding,value: substituted })).rejects.toMatchObject({ code: "conflict" });
+    await expectUnpublished(f,receipt);
+    substitute = false;
+    const value = LambdaConfigOutputDto.parse(await gateway.readProtected!(request,signal));
+    const result = { ...resultBinding,value };
     await gateway.publish(receipt,outcome,result);
-    await expect(gateway.retrieve(receipt.invocationId,outcome.resultRef)).resolves.toMatchObject({ value });
+    const reopened = admitted.reopen();
+    await expect(reopened.retrieve(receipt.invocationId,outcome.resultRef)).resolves.toMatchObject({ value });
+    await expect(reopened.recover(receipt.invocationId)).resolves.toMatchObject({ status: "replay",value });
+    const evidence = f.db.collection("exec_evidence"), key = { executionId: receipt.fence.executionId,attemptId: receipt.attemptId };
+    const persisted = await evidence.findOne(key);
+    expect(persisted?.awsProjection).toMatchObject({ revision: expect.any(Number),signature: expect.any(String) });
+    await evidence.updateOne(key,{ $set: { "value.configuration.memoryMb": 256 } });
+    await expect(reopened.retrieve(receipt.invocationId,outcome.resultRef)).rejects.toMatchObject({ code: "not_found" });
+    await expect(reopened.recover(receipt.invocationId)).rejects.toMatchObject({ code: "not_found" });
+    await expect(reopened.publish(receipt,outcome,result)).rejects.toMatchObject({ code: "conflict" });
+    await evidence.updateOne(key,{ $set: { value } });
+    await evidence.updateOne(key,{ $inc: { "awsProjection.expiresAt": 1 } });
+    await expect(reopened.retrieve(receipt.invocationId,outcome.resultRef)).rejects.toMatchObject({ code: "not_found" });
+    await evidence.updateOne(key,{ $set: { awsProjection: persisted!.awsProjection } });
+    await expect(reopened.retrieve(receipt.invocationId,outcome.resultRef)).resolves.toMatchObject({ value });
     await expect(dispatch(request,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
     expect(configuration).toHaveBeenCalledOnce();
   } finally {
@@ -639,6 +675,7 @@ it.each(["M6.8d local","M6.8e socket"])("%s runs the existing Lambda Insights gr
         maximumDurationSeconds: 1200,maximumObservationAttempts: 4,observationIntervalSeconds: 10 });
       const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
       const settings = { socketPath,scopeDigest: planDigest(plan),token: "9".repeat(64) };
+      const { trust,sign } = projectionKeys(settings.scopeDigest);
       const { version } = controlledLambdaProfile(plan,f.actor,clock);
       const authority = executionAuthority({ clock,ids,ceilings: version.executionLimits,
         providerId: version.modelConfiguration.providerId,modelId: version.modelConfiguration.modelId,
@@ -648,11 +685,11 @@ it.each(["M6.8d local","M6.8e socket"])("%s runs the existing Lambda Insights gr
         const store = new MongoExecutionStore(f.peer,actor,fence.simulationGeneration,authority,clock,ids,signal);
         const effects = worker.toolEffects(store,fence,awsToolCheck(false));
         const value = await effects.readProtected!(request,signal);
-        return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() });
-      });
+        return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() },sign);
+      },{ inScope: () => true,health: () => ({ deploymentDigest: trust.deploymentDigest,bootNonce: "f".repeat(64),stage: "enabled" }) });
       listener = server;
       await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
-      return openControlledLambdaGraph(f.runtime,plan,f.actor,1,settings,enrollment.enrollmentDigest,clock,ids);
+      return openControlledLambdaGraph(f.runtime,plan,f.actor,1,settings,enrollment.enrollmentDigest,clock,ids,trust);
     })();
     const { profile } = fixture;
     const execution = await host.admit({ agentProfileId: profile.id,investigation: {
@@ -683,6 +720,13 @@ it.each(["M6.8d local","M6.8e socket"])("%s runs the existing Lambda Insights gr
     expect(JSON.stringify(report)).toContain("The runtime was java21");
     expect(JSON.stringify(report)).not.toMatch(/fixture-init|fixture-timeout|INIT_START|timed out after/u);
     expect(logEvidence.id).toBe("logs0");
+    if (mode === "M6.8e socket") {
+      const key = { executionId: execution.id,ref: logEvidence.resultRef };
+      await f.db.collection("exec_evidence").updateOne(key,{ $unset: { awsProjection: "" } });
+      await expect(host.store.content(execution.id,"result")).rejects.toMatchObject({ code: "not_found" });
+      await f.db.collection("exec_evidence").updateOne(key,{ $set: { awsProjection: stored!.awsProjection } });
+      await expect(host.store.content(execution.id,"result")).resolves.toMatchObject({ mode: report.mode });
+    }
     expect(logsMs).toBeGreaterThan(0);
     expect(logsMs).toBeLessThan(5000);
     expect(observations.find(item => item.operation === "logs")).toMatchObject({
