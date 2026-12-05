@@ -184,6 +184,9 @@ for (const { directory, manifest } of workspacePackages.values()) {
         );
       }
 
+      if (specifier === "@agentcontext/credential-worker/aws-credentials" && manifest.name !== "@agentcontext/credential-worker") {
+        errors.push(`${path.relative(root,file)} imports runtime AWS credentials outside the protected worker.`);
+      }
       if (specifier === "@agentcontext/adapters-mongodb/github-onboarding" && manifest.name !== "@agentcontext/credential-worker") {
         errors.push(`${path.relative(root, file)} imports pending GitHub enrollment outside the credential workload.`);
       }

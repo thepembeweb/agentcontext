@@ -1,6 +1,6 @@
 import { materialRecord } from "./secret-format";
 import { vaultConfiguration,vaultFenceRecord } from "./vault-format";
-import { credentialSchemas } from "./credential-schema";
+import { credentialSchemas, verifiedTargets } from "./credential-schema";
 import { fingerprint } from "./fingerprint";
 export { fingerprint } from "./fingerprint";
 import { AuditEventDto, GroupMemberDto, KnowledgeSourceDto, MigrationPlanDto, OrganisationDto, ResourceGrantDto,
@@ -37,7 +37,7 @@ const connector = fields.extend({ mode, originId: id, status: z.enum(["active","
   resources: z.array(resource).min(1).max(groupLimits.choices) }).refine(c =>
     c.resources.every(r => r.member.connectorId === c.id) &&
     new Set(c.resources.map(r => fingerprint(r.member))).size === c.resources.length);
-const share = fields.extend({ connectorId: id, status: z.enum(["active","staged","revoked"]) });
+const share = fields.extend({ connectorId: id, status: z.enum(["active","staged","revoked"]), targets: verifiedTargets.optional() });
 const binding = fields.extend({ value: KnowledgeSourceDto }).refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
 const stamp = z.object({ id, revision }).strict();
 const stamps = z.array(stamp).max(groupLimits.choices).refine(a => new Set(a.map(x=>x.id)).size === a.length);

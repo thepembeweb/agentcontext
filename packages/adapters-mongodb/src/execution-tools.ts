@@ -1,4 +1,4 @@
-import type { ActionAuthority } from "@agentcontext/credential-management";
+import type { ActionIdentity } from "@agentcontext/credential-management";
 import type { VersionedReference } from "@agentcontext/domain";
 import type { MongoCredentialLifecycle } from "./credential-lifecycle";
 import { IamState } from "./iam-state";
@@ -14,6 +14,7 @@ import { appendAudit } from "./records";
 import type { MongoExecutionStore } from "./execution-store";
 import { captureFence,issueSecret,originalExecution,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse } from "./schema";
+import type { TransactionBudget } from "./transaction";
 import type { DurableToolEffects, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 
 function budget(u: ExecutionUnit): ToolInvocationBudget {
@@ -74,7 +75,9 @@ export class MongoExecutionTools implements DurableToolEffects {
   constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck) {
     this.#fence = captureFence(fence);
   }
-  private work<T>(fn: (u: ExecutionUnit) => Promise<T>) { return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence); }
+  private work<T>(fn: (u: ExecutionUnit) => Promise<T>,budget?: TransactionBudget) {
+    return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence,undefined,budget);
+  }
   private async guarded<T>(u: ExecutionUnit,r: ToolInvocationIntent,stage: Parameters<ToolCheck>[2],fn: (requiresApproval: boolean,policyUntil: number) => Promise<T>) {
     const { validUntil,approvalRequired } = await this.check(u,r,stage);
     const value = await fn(approvalRequired,validUntil);
@@ -176,21 +179,26 @@ export class MongoExecutionTools implements DurableToolEffects {
   }
   /** Composition inside the action workload. Every lookup uses the persisted invocation and current M6.4 fence. */
   credentialAction(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
-    args: ModelJsonObject): ActionAuthority {
-    const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args);
-    return { current: async (identity,phase) => {
+    args: ModelJsonObject, scoped?: { connectorId: string; resourceId: string; region: string }) {
+    const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args), scope = scoped && structuredClone(scoped);
+    let continuation: { proof: string; revision: number } | undefined;
+    return { current: async (identity: ActionIdentity,phase: "resolve" | "issue" | "continue",budget?: TransactionBudget) => {
       const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
         identity.sessionId !== actor.sessionId || identity.principalId !== actor.principalId ||
         fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
       const argumentsHash = await sha256(canonicalJson(actualArgs));
       const proof = phase === "issue" ? issueSecret() : null;
+      const issued = continuation;
+      if (phase === "continue" && (!scope || !issued)) fail("not_found");
       const result = await this.work(async u => {
         const r = await invocation(u,receipt.invocationId), attempt = r?.attempts.at(-1);
         if (!r || !attempt || r.principalId !== actor.principalId || !sameToolAttemptReceipt(attempt,receipt) ||
           r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
           r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
         const connectorId = r.connectorId, resource = r.resource;
+        if (scope && (r.effect !== "read-only" || scope.connectorId !== connectorId ||
+          scope.resourceId !== resource.id || scope.region !== resource.region || u.row.value.trigger)) fail("not_found");
         const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
         if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
           (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
@@ -209,7 +217,13 @@ export class MongoExecutionTools implements DurableToolEffects {
           const identity = [credential.credentialId,selected.revision,selected.reference.versionId];
           const pin = fingerprint(selected.reference.store === "secrets-manager" ? identity : [...identity,selected.reference.store]);
           const invocationKey = { ...u.scope,"value.invocationId": r.invocationId,"value.revision": r.revision };
-          if (proof) {
+          if (phase === "continue") {
+            const current = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,
+              issuedAt: { $ne: null },outcome: null,issueDigest: fingerprint(issued!.proof),
+              issueBinding: issueBinding(r,receipt,approval?.id ?? null) });
+            if (!current || issued!.revision !== r.revision ||
+              !await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
+          } else if (proof) {
             if (!await u.tx.collection("exec_invocations").findOne({ ...invocationKey,credentialPin: pin })) fail("conflict");
             if (!await this.recordIssue(u,r,receipt,approval?.id ?? null,proof)) fail("conflict");
           } else {
@@ -222,11 +236,14 @@ export class MongoExecutionTools implements DurableToolEffects {
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");
-          return { ...selected,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
+          return { ...selected,invocationRevision: r.revision,validUntil: Math.min(selected.validUntil,u.dispatchUntil!,policyUntil,
             approval ? Date.parse(approval.expiresAt) : Infinity) };
         });
-      });
-      if (proof) this.#issued.set(receipt.attemptId,proof);
+      },budget);
+      if (proof) {
+        this.#issued.set(receipt.attemptId,proof);
+        continuation = { proof,revision: result.invocationRevision };
+      }
       return result;
     } };
   }

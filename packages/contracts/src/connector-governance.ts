@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { authenticationCategories, awsReadCapabilities, connectorPurposes, credentialStatuses, grantStatuses, governanceProviders } from "@agentcontext/domain";
+import { authenticationCategories, awsReadCapabilities, awsSetupRegions, connectorPurposes, credentialStatuses, grantStatuses, governanceProviders } from "@agentcontext/domain";
 
 export { authenticationCategories, defaultConnectorRestrictions, governanceProviders } from "@agentcontext/domain";
 
@@ -16,7 +16,7 @@ export const ConnectorRestrictionsDto = z.object({
 }).strict();
 export const ConnectorGrantTargetDto = z.object({
   providerResourceId: id, capability: z.enum(["read", "jira:issue:create", ...awsReadCapabilities]),
-  region: z.enum(["eu-west-1", "us-east-1", "us-west-2"]).nullable()
+  region: z.enum(awsSetupRegions).nullable()
 }).strict();
 const authorisation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("delegation"), purposes: z.array(z.enum(connectorPurposes)).min(1).max(3).refine(distinct) }).strict(),

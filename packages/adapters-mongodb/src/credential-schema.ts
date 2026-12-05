@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AwsSetupCreate, ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
+import { AwsCustomerIdentity, AwsSetupCreate, AwsSetupPrincipal, ConnectorGrantDto, CreateConnectorGrantInput } from "@agentcontext/contracts";
 import { credentialBinding, digest, failureCodes, internalId, reference, storageCommand } from "@agentcontext/credential-management";
 
 const time = z.number().int().nonnegative().safe();
@@ -23,6 +23,10 @@ export const credentialSchemas = {
     setupVerification: z.object({ attemptId: internalId, configurationRevision: time, accessRevision: time,
       observationProof: digest.optional(), acknowledgedAt: time.optional(), confirmationAdmittedAt: time.optional(),
       targets: z.array(CreateConnectorGrantInput.shape.target.extend({ region: AwsSetupCreate.shape.stackRegion })).min(1).max(128)
+    }).strict().optional(),
+    awsEnrollment: z.object({ workspaceId: internalId, attemptId: internalId, approval: digest,
+      configurationRevision: time, accessRevision: time, workloadPrincipal: AwsSetupPrincipal,
+      workloadRoleId: AwsCustomerIdentity.shape.roleId, customerRoleId: AwsCustomerIdentity.shape.roleId, desired: verifiedTargets
     }).strict().optional(),
     authorityRevision: time.nullable(), dependencyRevision: time.nullable()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)

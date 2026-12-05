@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { awsRegions, ConnectorAccessModes, groupLimits, groupUpstreamIdPattern, isExactGroupMember, migrationBlockers, validGroupMembership } from "@agentcontext/domain";
+import { awsSetupRegions, ConnectorAccessModes, groupLimits, groupUpstreamIdPattern, isExactGroupMember, migrationBlockers, validGroupMembership } from "@agentcontext/domain";
 
 const id = z.string().min(1).max(200);
 const upstream = z.string().min(1).max(200).regex(groupUpstreamIdPattern);
 const base = z.object({ connectorId: id, providerResourceId: upstream }).strict();
 export const GroupMemberDto = z.discriminatedUnion("provider", [
-  base.extend({ provider: z.literal("aws"), kind: z.literal("lambda-function"), region: z.enum(awsRegions) }),
+  base.extend({ provider: z.literal("aws"), kind: z.literal("lambda-function"), region: z.enum(awsSetupRegions) }),
   base.extend({ provider: z.literal("github"), kind: z.literal("repository"), region: z.null() }),
   base.extend({ provider: z.literal("jira"), kind: z.literal("project"), region: z.null() }),
   base.extend({ provider: z.literal("confluence"), kind: z.enum(["space","page","page-tree"]), region: z.null() })
