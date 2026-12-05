@@ -24,6 +24,8 @@ export interface ReadToolAdapter {
   readonly capability: string;
   /** Preparation may await local work. Only the returned operation may issue the protected effect. */
   prepare(request: ToolAdapterRequest, signal: AbortSignal): Promise<(timeoutMs: number, signal: AbortSignal) => Promise<unknown>>;
+  /** The isolated workload consumes the durable receipt and publishes the validated output. */
+  executeAdmitted?(request: ToolAdapterRequest,receipt: ToolAttemptReceipt,timeoutMs: number,signal: AbortSignal): Promise<unknown>;
 }
 export interface ProviderWriteAdapter {
   readonly kind: "write";

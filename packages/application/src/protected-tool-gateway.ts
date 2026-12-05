@@ -80,6 +80,10 @@ export class ProtectedToolGateway implements ToolGateway {
   supports(definition: ToolDefinition) {
     try { if (this.deps.registry.internal(definition)) return true; this.deps.registry.resolve(definition); return true; } catch { return false; }
   }
+
+  forDurableReadExecution(execution: ExecutionRecord, approvals?: import("@agentcontext/ports").RuntimeApprovals) {
+    return new ProtectedToolGateway({ ...this.deps,execution: () => execution,...(approvals && { approvals: () => approvals }) });
+  }
   private shape(entry: ExecutableTool, args: ModelJsonObject) {
     return typeof entry.resource === "function" ? entry.resource(args) : { kind: "single" as const, target: entry.resource };
   }
@@ -162,10 +166,12 @@ export class ProtectedToolGateway implements ToolGateway {
         current: (time: number) => version === this.deps.catalog.toolAccessRevision() && valid(time) && proofs.every(p => this.deps.proofCurrent(p,time)) };
     }
     proofs.push(await getProof("connector:read", "connector", binding.connectorId!));
+    const { adapter } = this.deps.registry.resolve(def);
     const protectedAws = this.protectedRead?.(def) ?? false;
     if (this.protectedRead && def.connectorRequirement?.providerId === "aws" && !protectedAws)
       throw new ToolGatewayError("UNREGISTERED_TOOL");
-    const resolved = await toolResourceScope(e, def, this.deps, protectedAws);
+    const protectedGitHub = def.connectorRequirement?.providerId === "github" && adapter.kind !== "write" && !!adapter.executeAdmitted;
+    const resolved = await toolResourceScope(e,def,this.deps,protectedAws ? "aws" : protectedGitHub ? "github" : undefined);
     return { ...resolved, role, current: (time: number) => resolved.current() &&
       version === this.deps.catalog.toolAccessRevision() && proofs.every(p => this.deps.proofCurrent(p, time)) };
   }
@@ -382,6 +388,22 @@ export class ProtectedToolGateway implements ToolGateway {
         return timer.check();
       };
       verify("preparation");
+      if (def.connectorRequirement?.providerId === "github" && external && external.adapter.kind !== "write" && external.adapter.executeAdmitted) {
+        const adapter = external.adapter;
+        if (!context.effects || !adapterRequest || e.trigger) throw new ToolGatewayError("TOOL_PERMISSION");
+        await timer.run(() => this.audit(e,"tool:dispatch","success",tool,"ALLOWED",receipt,"preparation",decision));
+        if (approvalId) {
+          const use = await timer.run(() => this.deps.approvals().consume(context.access,approvalId,receipt,args));
+          if (use.kind !== "recorded") throw new ToolGatewayError("INVALID_RECEIPT");
+        }
+        const timeoutMS = verify("issue");
+        issued = true;
+        const outcome = await timer.run(() => adapter.executeAdmitted!(adapterRequest,receipt,timeoutMS,timer.signal));
+        flushIssue();
+        if (!outcome || typeof outcome !== "object" || !("effect" in outcome) || outcome.effect !== "completed" ||
+          !("resultRef" in outcome) || outcome.resultRef !== "tool:"+receipt.attemptId) throw new ToolGatewayError("INVALID_OUTPUT");
+        return { effect: "completed",resultRef: outcome.resultRef };
+      }
       const protectedRead = this.protectedRead?.(tool);
       const protectedDispatch = context.effects?.readProtected;
       if (protectedRead && (!protectedDispatch || !external || !adapterRequest || external.adapter.kind === "write" || e.trigger))

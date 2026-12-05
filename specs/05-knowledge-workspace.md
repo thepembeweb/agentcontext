@@ -139,6 +139,13 @@ an explicit failed job and can be recovered by choosing another connector. The
 Git fixture contains `README.md` and `docs/checkout.md`; selecting other paths
 reports simulated failures. Partial imports retain successful snapshots and a
 failed job, and a corrected selection queues the retained snapshots on retry.
+
+The protected GitHub source pilot uses the same saved Git configuration and source
+sync lifecycle. Foreground acquisition resolves one immutable commit, reads the
+configured root under current connector authority and publishes source snapshots
+with immutable file locators. Later ingestion processes the saved bytes under the
+existing source and job permissions. [M6.9d runbook](../docs/milestone-6/m6.09d-authorized-github-reads.md)
+
 Sync is started explicitly after creating the source. Demo records are in-memory
 and reset discards snapshots and jobs. Queued jobs can be explicitly run,
 cancelled, or retried. Deterministic extraction produces unverified candidate

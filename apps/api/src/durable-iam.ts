@@ -86,7 +86,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
   const clock = options.clock ?? { now: () => new Date() }, ids = options.ids ?? { next: (p: string) => p+"-"+randomUUID() };
   const hasher = options.hasher ?? new ScryptPasswordHasher(), dummy = await hasher.hash(randomUUID());
   const runtime = await MongoInfrastructure.open(config), org = options.organisationId;
-  const knowledgeOptions = options.knowledge && { ...options.knowledge,managedSources: structuredClone(options.knowledge.managedSources ?? []) };
+  const knowledgeOptions = options.knowledge && { ...options.knowledge,managedSources: structuredClone(options.knowledge.managedSources ?? []),
+    ...(options.knowledge.githubSources && { githubSources: options.knowledge.githubSources.map(channel => ({ ...channel })) }) };
   try {
     await verifyFoundation(runtime.db);
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");

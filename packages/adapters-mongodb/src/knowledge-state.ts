@@ -7,7 +7,7 @@ import { fail, PersistenceError } from "./errors";
 import { IamState } from "./iam-state";
 import { actorOf, appendAudit, tenantOf } from "./records";
 import { decode, fingerprint, type Attribution, type CollectionName, type Row, type Scope } from "./schema";
-import type { TransactionContext } from "./transaction";
+import type { TransactionBudget, TransactionContext } from "./transaction";
 
 export const same = (a: unknown, b: unknown) => fingerprint(a) === fingerprint(b);
 export const digestText = (s: string) => createHash("sha256").update(s,"utf8").digest("hex");
@@ -112,13 +112,13 @@ export class KnowledgeRequest {
     requireState(result.modifiedCount && Number.isSafeInteger(this.dependency+Number(advance)));
     this.live();
   }
-  async retrievalTransaction<T>(operation: string, body: (rows: KnowledgeRows) => Promise<T>) {
+  async retrievalTransaction<T>(operation: string, body: (rows: KnowledgeRows) => Promise<T>, budget?: TransactionBudget) {
     return this.runtime.transaction(operation,async tx => {
       await this.fence(tx,false);
       const result = await body(new KnowledgeRows(tx,this.scope));
       this.live();
       return result;
-    });
+    },"snapshot",budget);
   }
   async disclose() {
     await this.runtime.transaction("knowledge-disclosure",tx => this.fence(tx,false));

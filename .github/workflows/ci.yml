@@ -46,6 +46,7 @@ jobs:
       - run: pnpm test:contract
       - run: pnpm test:aws:verify
       - run: pnpm test:aws:credentials
+      - run: pnpm test:aws:tools
       - run: pnpm test:aws:verify:live plan
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
@@ -150,12 +151,18 @@ jobs:
       - name: Start fresh credential services for GitHub credentials
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:github:credentials
+      - name: Start fresh credential services for GitHub reads
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:github:reads:providers
       - name: Start fresh credential services for AWS verification
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:aws:verify:providers
       - name: Start fresh credential services for AWS STS sessions
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:aws:credentials:providers
+      - name: Start fresh credential services for AWS SDK tools
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:aws:tools:providers
       - run: pnpm test:secrets:isolation
       - name: Collect credential service diagnostics
         if: failure()

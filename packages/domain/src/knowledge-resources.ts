@@ -146,6 +146,37 @@ export interface SourceSnapshot {
   metadata: Record<string, string>;
 }
 
+export type SourceSnapshotItem = Omit<SourceSnapshot, "id" | "workspaceId" | "sourceId" | "capturedAt">;
+export type RepositoryAcquisition = { acquisitionId: string; items: SourceSnapshotItem[]; failures: string[] };
+
+export function sourceSnapshotItem({ id: _id, workspaceId: _workspace, sourceId: _source, capturedAt: _time, ...item }: SourceSnapshot): SourceSnapshotItem {
+  return item;
+}
+
+export function reusableSourceSnapshot(history: readonly SourceSnapshot[], item: SourceSnapshotItem) {
+  const last = history.filter(snapshot => snapshot.externalResourceId === item.externalResourceId).at(-1);
+  return last && last.contentHash === item.contentHash && last.content === item.content && last.title === item.title &&
+    last.sourceLocator === item.sourceLocator && last.externalRevision === item.externalRevision &&
+    last.sourceUpdatedAt === item.sourceUpdatedAt && JSON.stringify(last.metadata) === JSON.stringify(item.metadata) ? last : undefined;
+}
+
+export function sourceSyncOutcome(previous: KnowledgeSource, snapshotIds: string[], additions: number, failures: readonly string[], now: string) {
+  const failed = failures.length > 0;
+  const queued = additions > 0 || (previous.syncStatus === "failed" && snapshotIds.length > 0);
+  const job: Omit<IngestionJob, "id"> | null = failed || queued ? {
+    workspaceId: previous.workspaceId, sourceId: previous.id, snapshotIds, status: failed ? "failed" : "queued",
+    currentStage: failed ? "failed" : "queued", attempt: 1, progress: 0,
+    error: failed ? { code: snapshotIds.length ? "PARTIAL_IMPORT" : "IMPORT_FAILED", message: failures.join("; ").slice(0, 1000) } : null,
+    createdAt: now, startedAt: failed ? now : null, completedAt: failed ? now : null
+  } : null;
+  const updated: KnowledgeSource = { ...previous, syncStatus: failed ? "failed" : "succeeded", lastSyncedAt: now,
+    lastSuccessfulSyncAt: failed ? previous.lastSuccessfulSyncAt : now,
+    currentSnapshotIds: failed ? [...previous.currentSnapshotIds] : snapshotIds, updatedAt: now };
+  const outcome = failed ? (snapshotIds.length ? "partial" as const : "failed" as const)
+    : additions ? "created" as const : queued ? "recovered" as const : "unchanged" as const;
+  return { updated, job, outcome };
+}
+
 export const interruptedIngestionError = Object.freeze({
   code: "EXECUTION_INTERRUPTED", message: "Execution stopped; check access and retry."
 });
