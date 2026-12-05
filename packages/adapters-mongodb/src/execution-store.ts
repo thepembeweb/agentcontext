@@ -15,7 +15,7 @@ import { insertIntent, currentIntent } from "./outbox";
 import { closeRunningAttempts, invocation } from "./execution-tools";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, id, parse, type Attribution } from "./schema";
-import type { TransactionContext } from "./transaction";
+import type { TransactionBudget, TransactionContext } from "./transaction";
 
 import { captureFence,executionScope,next,unit,policyEpoch,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
 export type ExecutionOperation = "admit" | "observe" | "result" | "trace" | "cancel" | "work" | "tool" | "review" | "policy";
@@ -74,11 +74,11 @@ export class MongoExecutionStore {
     if (!found) fail("not_found");
     return decode("exec_records",found);
   }
-  withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>) {
-    return this.executeUnit(executionId,purpose,body,fence,afterCommit);
+  withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>, budget?: TransactionBudget) {
+    return this.executeUnit(executionId,purpose,body,fence,afterCommit,undefined,budget);
   }
   private executeUnit<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence,
-    afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release") {
+    afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release",budget?: TransactionBudget) {
     fence = fence && captureFence(fence);
     // Heartbeats share the next database turn without waiting on a committed checkpoint callback.
     const transaction = () => sequenced(this.transactions,executionId,() => this.runtime.transaction("execution-"+purpose,async tx => {
@@ -110,7 +110,7 @@ export class MongoExecutionStore {
       const requiresOriginalLease = fence !== undefined || (leaseOperation === "renew" && result !== null);
       if (requiresOriginalLease && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
       return result;
-    }));
+    },"snapshot",budget));
     if (leaseOperation) return transaction();
     return sequenced(this.pending,executionId,async () => {
       const result = await transaction();

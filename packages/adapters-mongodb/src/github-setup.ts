@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubSelection, githubSetupCreate, githubSetupVersion,
   githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
-import { internalId, resubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
+import { internalId, matchesResubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
@@ -13,6 +13,7 @@ import { githubSetupBinding, type GitHubSetup, type GitHubAuthorityBinding } fro
 import { IamState } from "./iam-state";
 import { actorOf, advanceWorkspaceRevision, appendAudit } from "./records";
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
+import type { TransactionBudget } from "./transaction";
 
 type Version = z.infer<typeof githubSetupVersion>;
 type Callback = z.infer<typeof githubCallback>;
@@ -114,7 +115,7 @@ export class MongoGitHubSetup {
   }
 
   private async run<T>(who: Attribution, id: string, work: (state: IamState, actor: Attribution, row: GitHubSetup, authority: GitHubAuthorityBinding) => Promise<T>,
-    terminal: boolean | "status" | "enrolled" = false) {
+    terminal: boolean | "status" | "enrolled" = false, budget?: TransactionBudget) {
     const actor = actorOf(who), key = parse(internalId,id);
     const result = await this.runtime.transaction("github-onboarding", async tx => {
       const state = new IamState(tx, actor.organisationId), row = await state.one("github_connector_setups", { id: key });
@@ -126,7 +127,7 @@ export class MongoGitHubSetup {
       const value = await work(state, actor, row, authority);
       if (!(this.clock.now().getTime() < deadline)) fail("not_found");
       return { value, deadline };
-    });
+    },"snapshot",budget);
     if (!(this.clock.now().getTime() < result.deadline)) fail("not_found");
     return result.value;
   }
@@ -299,7 +300,8 @@ export class MongoGitHubSetup {
     },"enrolled");
   }
 
-  candidate(who: Attribution, raw: z.input<typeof githubCredentialCandidate>, retiring = false) {
+  candidate(who: Attribution, raw: z.input<typeof githubCredentialCandidate>, { retiring = false,budget }:
+    { retiring?: boolean; budget?: TransactionBudget } = {}) {
     const input = parse(githubCredentialCandidate,raw);
     return this.run(who,input.id,async (state,actor,row) => {
       const binding = githubSetupBinding(row), managed = binding.workspaceId === null;
@@ -322,7 +324,7 @@ export class MongoGitHubSetup {
           evidence.admissionDigest !== admissionDigest(row,initial.proof))) fail("conflict");
       return { binding, targets, initialOperation: row.command.operationId, expectedProof: initial?.proof,
         pin: { configurationPin: this.enrollment.configurationPin, namespacePin, enrollment } };
-    },retiring ? true : "enrolled");
+    },retiring ? true : "enrolled",budget);
   }
 
   /** Release only a terminal, canonically cleaned Managed installation for fresh onboarding. */
@@ -390,7 +392,7 @@ export class MongoGitHubSetup {
     return this.run(actor,observed.id,async (state,_actor,row) => {
       this.exact(row,observed.data);
       const op = await this.stored(state,row);
-      if (!sameProof(op.proof,resubmissionProof(receiptKey,row.ref,material))) fail("conflict");
+      if (!matchesResubmissionProof(receiptKey,row.ref,material,op.proof)) fail("conflict");
       return row.data;
     });
   }
@@ -453,7 +455,7 @@ export class MongoGitHubSetup {
   }
 
   checkMaterial(context: VerificationContext, receiptKey: Uint8Array, material: SecretMaterial) {
-    if (!sameProof(context.proof,resubmissionProof(receiptKey,context.row.ref,material))) fail("conflict");
+    if (!matchesResubmissionProof(receiptKey,context.row.ref,material,context.proof)) fail("conflict");
   }
 
   private current<T>(context: VerificationContext, work: (state: IamState, row: GitHubSetup) => Promise<T>) {

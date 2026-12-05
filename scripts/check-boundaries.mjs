@@ -184,6 +184,9 @@ for (const { directory, manifest } of workspacePackages.values()) {
         );
       }
 
+      if (specifier === "@agentcontext/credential-worker/aws-credentials" && manifest.name !== "@agentcontext/credential-worker") {
+        errors.push(`${path.relative(root,file)} imports runtime AWS credentials outside the protected worker.`);
+      }
       if (importsProtectedGitHubWorkload(manifest.name,specifier)) {
         errors.push(`${path.relative(root, file)} imports the protected GitHub workload outside the credential worker.`);
       }

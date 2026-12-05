@@ -1,7 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
 import type { z } from "zod";
 import { CreateConnectorGrantInput } from "@agentcontext/contracts";
-import { credentialBinding, credentialIdentity, internalId, resubmissionProof, SecretFailure, storageCommand,
+import { credentialBinding, credentialIdentity, internalId, interruptible, matchesResubmissionProof, resubmissionProof, SecretFailure, storageCommand,
   storeFor, type StorageProvider, validateMaterial, versionReference, type CredentialBinding, type SecretInspector, type SecretReference,
   type SecretRetirement, type SecretReader, type SecretMaterial, type SecretWriter, type StorageCommand } from "@agentcontext/credential-management";
 import { defaultConnectorRestrictions, connectorAuthorityEvidence, credentialExpiry, credentialStatus, permitsCredential, sameConnectorTarget,
@@ -13,7 +12,8 @@ import { fail } from "./errors";
 import { IamState } from "./iam-state";
 import { actorOf, advanceWorkspaceRevision, appendAudit, tenantOf } from "./records";
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
-import type { TransactionContext } from "./transaction";
+import type { TransactionBudget, TransactionContext } from "./transaction";
+import { currentAwsEnrollment, includesAwsTargets } from "./aws-runtime-record";
 import type { VaultAccess } from "./secret-vault";
 import { githubSetupBinding, githubSetupSchemas, type GitHubSetup } from "./github-setup-schema";
 import { assertGitHubConfiguration, fenceGitHubSetup } from "./github-setup-authority";
@@ -41,12 +41,13 @@ export interface CredentialVerifier {
   verify(challenge: VerificationChallenge, material: SecretMaterial, assertCurrent: () => Promise<void>): Promise<{ challenge: VerificationChallenge; scope: "installation" | "workspace"; targets: ConnectorTarget[] }>;
 }
 type GitHubPin = NonNullable<NonNullable<Operation["verifiedProjection"]>["github"]>;
-type GitHubVerification = { pin: GitHubPin; targets: ConnectorTarget[]; signal: AbortSignal; expectedProof?: string };
+type GitHubVerification = { pin: GitHubPin; targets: ConnectorTarget[]; expectedProof?: string };
 export interface VerificationChallenge {
   binding: CredentialBinding; ref: SecretReference; operationId: string; revision: number; expiresAt: number | null;
   authorityRevision: number; dependencyRevision: number; verificationWorkspace: string; projection: string;
   workspaceAuthorityRevision?: number;
   github?: GitHubPin;
+  aws?: ReturnType<typeof currentAwsEnrollment>;
 }
 function requireMatch(condition: unknown): asserts condition { if (!condition) fail("conflict"); }
 function attribution(actor: Attribution) {
@@ -76,8 +77,9 @@ export class MongoCredentialLifecycle {
   private async transaction<T>(who: Attribution, input: CredentialBinding, intent: Intent, work: (ctx: {
     tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding; key: { organisationId: string; credentialId: string };
     credential: Credential | null; policy: OrganisationConnectorPolicy; workspace: Row<"workspace_modes">; authorityRevision: number;
-    targets: ConnectorTarget[]; projection: string; validUntil: number; githubEnrollment: string | undefined;
-  }) => Promise<T>, existing?: TransactionContext) {
+    targets: ConnectorTarget[]; shareTargets: ConnectorTarget[] | undefined; projection: string; validUntil: number;
+    githubEnrollment: string | undefined;
+  }) => Promise<T>, existing?: TransactionContext, budget?: TransactionBudget) {
     const actor = actorOf(who), binding = parse(credentialBinding,input);
     if (binding.organisationId !== actor.organisationId || (binding.workspaceId !== null && binding.workspaceId !== actor.workspaceId)) fail("not_found");
     const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
@@ -94,6 +96,7 @@ export class MongoCredentialLifecycle {
       const managed = binding.workspaceId === null;
       let targets: ConnectorTarget[] = [];
       const share = managed && intent !== "recover" ? await state.one("connector_shares",{ ...tenantOf(actor),connectorId: binding.connectorId,status: "active" }) : null;
+      const shareTargets = share?.targets;
       const projection = fingerprint([workspace.mode,connector,share]);
       if (intent !== "recover") {
         if (!connector || (workspace.mode === "managed") !== managed ||
@@ -106,15 +109,17 @@ export class MongoCredentialLifecycle {
           if (!shared) fail("not_found");
           targets = targets.filter(t => shared.some(id => String(id) === t.providerResourceId));
         }
+        // A managed AWS target needs the same resource, region and capability in this snapshot’s share.
+        if (binding.provider === "aws" && shareTargets) targets = targets.filter(t => includesAwsTargets(shareTargets,[t]));
         if (!targets.length || credentialStatus(asAuthority(binding,1,this.clock.now().getTime(),null,targets),policy,false,this.clock.now().getTime()) !== "active") fail("not_found");
       }
       assertLive(this.clock.now().getTime(),validUntil);
-      const result = await work({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision: org.revision,targets,projection,validUntil,
-        githubEnrollment: connector?.githubEnrollment });
+      const result = await work({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision: org.revision,
+        targets,shareTargets,projection,validUntil,githubEnrollment: connector?.githubEnrollment });
       assertLive(this.clock.now().getTime(),validUntil);
       return result;
     };
-    return existing ? run(existing) : this.runtime.transaction("credential-"+intent,run);
+    return existing ? run(existing) : this.runtime.transaction("credential-"+intent,run,"snapshot",budget);
   }
   private async audit(tx: TransactionContext, actor: Attribution, credentialId: string, action: string, operationId: string,organisationScoped = false) {
     await appendAudit(tx,{ id: this.ids.next("credential-audit"),...tenantOf(actor),workspaceId: organisationScoped ? null : actor.workspaceId,actorId: actor.principalId,resourceId: credentialId,
@@ -152,7 +157,7 @@ export class MongoCredentialLifecycle {
         credential.cleanup !== "none" || fingerprint(credential.binding) !== fingerprint(binding) ||
         op.original.principalId !== setup.data.createdBy || op.original.sessionId !== setup.creatorSessionId ||
         op.original.workspaceId !== setup.organisationId || op.verifiedProjection || op.verifiedAt !== null ||
-        op.targets !== null || op.authorityRevision !== null || op.dependencyRevision !== null ||
+        op.targets !== null || op.authorityRevision !== null || op.dependencyRevision !== null || op.awsEnrollment ||
         op.state !== "stored" || op.failure !== null || fingerprint(op.command) !== fingerprint(setup.command) ||
         !version || version.createdBy !== setup.data.createdBy || fingerprint(version.ref) !== fingerprint(ref) || version.expiresAt !== null) fail("not_found");
     return op;
@@ -168,7 +173,7 @@ export class MongoCredentialLifecycle {
     const latest = await current();
     signal.throwIfAborted();
     if (material.authentication !== "managed-role" || !this.receiptKey ||
-        latest.proof !== op.proof || resubmissionProof(this.receiptKey,setup.ref,material) !== op.proof) fail("not_found");
+        latest.proof !== op.proof || !matchesResubmissionProof(this.receiptKey,setup.ref,material,op.proof)) fail("not_found");
     return observe(material.externalId);
   }
 
@@ -384,21 +389,41 @@ export class MongoCredentialLifecycle {
   }
   assertGitHubMaterial(ref: SecretReference, proof: string, material: SecretMaterial) {
     if (!this.receiptKey || ref.store !== storeFor(this.storageProvider) ||
-      !timingSafeEqual(Buffer.from(proof,"hex"),Buffer.from(resubmissionProof(this.receiptKey,ref,material),"hex"))) fail("conflict");
+      !matchesResubmissionProof(this.receiptKey,ref,material,proof)) fail("conflict");
   }
-  async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier, protection?: GitHubVerification) {
+
+  private async awsAuthority(state: IamState,binding: CredentialBinding,op: Operation,shareTargets: ConnectorTarget[] | undefined) {
+    if (binding.provider !== "aws" || binding.workspaceId !== null) return null;
+    const setup = await state.one("aws_connector_setups",{ id: binding.connectorId,originId: binding.originId });
+    if (!setup) {
+      requireMatch(!op.awsEnrollment);
+      return null;
+    }
+    requireMatch(shareTargets?.length && fingerprint(awsSetupBinding(setup)) === fingerprint(binding));
+    const storagePin = await state.tx.collection<{ _id: string; store: string }>("schema_control").findOne({ _id: "credential-storage" });
+    requireMatch(!storagePin || storagePin.store === op.ref.store);
+    return currentAwsEnrollment(this.receiptKey,setup,op);
+  }
+
+  async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier,
+    { budget,github: protection }: { budget?: TransactionBudget; github?: GitHubVerification } = {}) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
     const github = protection && { pin: structuredClone(protection.pin), targets: parse(verifiedTargets,protection.targets),
-      signal: protection.signal, expectedProof: protection.expectedProof };
+      expectedProof: protection.expectedProof };
     const checkEnrollment = (enrollment: string | undefined) => {
-      github?.signal.throwIfAborted();
+      budget?.signal.throwIfAborted();
       requireMatch(enrollment === github?.pin.enrollment && (!github || binding.provider === "github"));
     };
-    const verifiable = (op: Operation) => op.state === "stored" || (!!github && op.state === "verified");
-    const current = () => this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace,policy,targets,validUntil,projection,githubEnrollment }) => {
+    const current = () => this.transaction(actor,binding,"manage",async ({ state,credential,authorityRevision,workspace,policy,targets,shareTargets,validUntil,projection,githubEnrollment }) => {
       checkEnrollment(githubEnrollment);
       const op = await this.operation(state,binding,operationId);
-      requireMatch(verifiable(op) && credential?.revokedAt === null && credential.revision === op.command.expectedRevision);
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
+      if (aws) requireMatch(aws.workspaceId === actor.workspaceId);
+      const staleVerification = aws && op.state === "verified" &&
+        (op.authorityRevision !== authorityRevision || op.dependencyRevision !== workspace.dependencyRevision ||
+          op.verifiedProjection?.digest !== projection);
+      requireMatch((op.state === "stored" || staleVerification || (github && op.state === "verified")) && credential?.revokedAt === null &&
+        credential.revision === op.command.expectedRevision);
       if (github) {
         await assertGitHubConfiguration(state,op.credentialId,credential.activeVersion,github.pin.configurationPin);
         requireMatch(github.expectedProof === undefined || github.expectedProof === op.proof);
@@ -410,32 +435,44 @@ export class MongoCredentialLifecycle {
       const candidate = asAuthority(binding,credential.revision+1,op.createdAt,op.command.expiresAt,targets);
       return { challenge: { binding,ref: op.ref,operationId,revision: credential.revision,expiresAt: op.command.expiresAt,
         authorityRevision,dependencyRevision: workspace.dependencyRevision,verificationWorkspace: actor.workspaceId,projection,
-        ...(github && { workspaceAuthorityRevision: workspace.authorityRevision, github: github.pin }) }, proof: op.proof,
+        ...(aws && { aws }),...(github && { workspaceAuthorityRevision: workspace.authorityRevision, github: github.pin }) },
+        proof: op.proof,state: op.state,observedAt: op.verifiedAt,
         until: Math.min(validUntil,credentialExpiry(candidate,policy)) };
-    });
-    const initial = await current(), { challenge } = initial;
-    github?.signal.throwIfAborted();
-    const material = await reader.readExact(challenge.ref,binding.authentication,github?.signal);
-    const until = Math.min(initial.until,material.authentication === "temporary-session" ? material.expiresAt : Infinity);
-    requireMatch(Number.isFinite(until));
-    const assertCurrent = async () => {
-      github?.signal.throwIfAborted();
-      const final = await current();
-      requireMatch(material.authentication === binding.authentication && fingerprint(final.challenge) === fingerprint(challenge) && final.proof === initial.proof);
-      assertLive(this.clock.now().getTime(),Math.min(until,final.until));
+    },undefined,budget);
+    const admitted = await current(), { challenge } = admitted;
+    budget?.signal.throwIfAborted();
+    const pending = reader.readExact(challenge.ref,binding.authentication,budget?.signal);
+    const material = await (budget ? interruptible(pending,budget.signal) : pending);
+    const recheck = async () => {
+      const latest = await current();
+      requireMatch(fingerprint(latest.challenge) === fingerprint(challenge) &&
+        latest.state === admitted.state && latest.observedAt === admitted.observedAt && latest.proof === admitted.proof);
+      return latest;
     };
-    if (github) this.assertGitHubMaterial(challenge.ref,initial.proof,material);
-    await assertCurrent();
-    const observation = verifier.verify(structuredClone(challenge),material,assertCurrent);
+    const final = await recheck();
+    requireMatch(material.authentication === binding.authentication && (!challenge.aws || this.receiptKey &&
+      matchesResubmissionProof(this.receiptKey,challenge.ref,material,admitted.proof)));
+    if (github) this.assertGitHubMaterial(challenge.ref,admitted.proof,material);
+    const until = Math.min(final.until,material.authentication === "temporary-session" ? material.expiresAt : Infinity);
+    requireMatch(Number.isFinite(until));
+    assertLive(this.clock.now().getTime(),until);
+    const observation = verifier.verify(structuredClone(challenge),material,async () => {
+      const current = await recheck();
+      if (github) assertLive(this.clock.now().getTime(),Math.min(until,current.until));
+    });
     const evidence = await (github ? observation : observation.catch(() => fail("unavailable")));
     requireMatch(fingerprint(evidence.challenge) === fingerprint(challenge) && evidence.scope === (binding.workspaceId === null ? "installation" : "workspace"));
     const verified = parse(verifiedTargets,evidence.targets);
     requireMatch(new Set(verified.map(t => fingerprint(t))).size === verified.length);
     if (github) requireMatch(verified.length === github.targets.length && verified.every(t => github.targets.some(r => sameConnectorTarget(t,r))));
-    await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,authorityRevision,workspace,projection,githubEnrollment }) => {
+    await this.transaction(actor,binding,"manage",async ({ tx,state,credential,targets,shareTargets,authorityRevision,workspace,projection,githubEnrollment }) => {
       checkEnrollment(githubEnrollment);
       const op = await this.operation(state,binding,operationId);
-      requireMatch(verifiable(op) && credential?.revokedAt === null && credential.revision === challenge.revision && initial.proof === op.proof &&
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
+      requireMatch((!aws || challenge.aws && fingerprint(aws) === fingerprint(challenge.aws) &&
+          includesAwsTargets(verified,aws.targets) && includesAwsTargets(aws.targets,verified)) &&
+        op.state === admitted.state && op.verifiedAt === admitted.observedAt && op.proof === admitted.proof &&
+        credential?.revokedAt === null && credential.revision === challenge.revision &&
         (!github || workspace.authorityRevision === challenge.workspaceAuthorityRevision) &&
         authorityRevision === challenge.authorityRevision && workspace.dependencyRevision === challenge.dependencyRevision &&
         challenge.projection === projection && (binding.workspaceId === null || verified.every(t => targets.some(r => sameConnectorTarget(t,r)))));
@@ -448,17 +485,20 @@ export class MongoCredentialLifecycle {
         verifiedAt: this.clock.now().getTime(),authorityRevision,dependencyRevision: workspace.dependencyRevision });
       await this.audit(tx,actor,op.credentialId,"verified",operationId);
       assertLive(this.clock.now().getTime(),until);
-      github?.signal.throwIfAborted();
-    });
+    },undefined,budget);
   }
-  async activate(who: Attribution,input: CredentialBinding,operationId: string,githubPin?: GitHubPin) {
+  async activate(who: Attribution,input: CredentialBinding,operationId: string,
+    { budget,githubPin }: { budget?: TransactionBudget; githubPin?: GitHubPin } = {}) {
     const actorSnapshot = actorOf(who), bindingSnapshot = parse(credentialBinding,input);
-    const vault = await this.materialAuthority();
-    return this.transaction(actorSnapshot,bindingSnapshot,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,projection,githubEnrollment }) => {
+    budget?.signal.throwIfAborted();
+    const pending = this.materialAuthority();
+    const vault = await (budget ? interruptible(pending,budget.signal) : pending);
+    return this.transaction(actorSnapshot,bindingSnapshot,"manage",async ({ tx,state,actor,binding,key,credential,policy,workspace,authorityRevision,targets,shareTargets,projection,githubEnrollment }) => {
       const op = await this.operation(state,binding,operationId);
       requireMatch(githubEnrollment === githubPin?.enrollment &&
         fingerprint(op.verifiedProjection?.github ?? null) === fingerprint(githubPin ?? null));
       await vault?.fence(tx,{ ref: op.ref,authentication: binding.authentication });
+      await this.awsAuthority(state,binding,op,shareTargets);
       requireMatch(credential?.revokedAt === null);
       if (githubPin) await assertGitHubConfiguration(state,op.credentialId,credential.activeVersion,githubPin.configurationPin);
       if (op.state === "activated" && credential.activeVersion === op.ref.versionId) {
@@ -490,9 +530,9 @@ export class MongoCredentialLifecycle {
       await this.audit(tx,actor,key.credentialId,credential.activeVersion ? "rotated" : "activated",operationId);
       requireMatch(credentialStatus(asAuthority(binding,credential.revision+1,version.createdAt,version.expiresAt,op.targets),policy,false,
         this.clock.now().getTime()) === "active");
-    });
+    },undefined,budget);
   }
-  revoke(who: Attribution,input: CredentialBinding,expectedRevision: number,requestId: string) {
+  revoke(who: Attribution,input: CredentialBinding,expectedRevision: number,requestId: string,existing?: TransactionContext) {
     parse(internalId,requestId);
     return this.transaction(who,input,"recover",async ({ tx,actor,key,credential,workspace }) => {
       requireMatch(credential && credential.revision === expectedRevision && credential.revokedAt === null);
@@ -500,7 +540,7 @@ export class MongoCredentialLifecycle {
         { $inc: { revision: 1 },$set: { activeVersion: null,revokedAt: this.clock.now().getTime(),cleanup: "due" } })).modifiedCount);
       await advanceWorkspaceRevision(tx,workspace,"dependencyRevision",workspace.dependencyRevision);
       await this.audit(tx,actor,key.credentialId,"revoked",requestId);
-    });
+    },existing);
   }
   async delegate(who: Attribution,input: CredentialBinding,grantInput: z.input<typeof CreateConnectorGrantInput>) {
     const grant = parse(CreateConnectorGrantInput,grantInput);
@@ -667,7 +707,7 @@ export class MongoCredentialLifecycle {
   /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */
   active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext) {
     const use = structuredClone(requested);
-    return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,policy,validUntil,projection,workspace,authorityRevision,githubEnrollment }) => {
+    return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,shareTargets,policy,validUntil,authorityRevision,workspace,projection,githubEnrollment }) => {
       if (!credential?.activeVersion || credential.revokedAt !== null || use.purpose === "background" ||
         use.credentialVersion !== credential.revision) fail("not_found");
       const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
@@ -678,7 +718,8 @@ export class MongoCredentialLifecycle {
       requireMatch(op.state === "activated" && op.githubRetiredAt === undefined && op.targets && fingerprint(op.ref) === fingerprint(version.ref) &&
         (!github || (op.command.expiresAt === version.expiresAt && op.createdAt === version.createdAt && op.original.principalId === version.createdBy)) &&
         (binding.workspaceId !== null || op.verifiedProjection?.scope === "installation"));
-      const eligible = op.targets.filter(t => targets.some(r => sameConnectorTarget(t,r)));
+      const aws = await this.awsAuthority(state,binding,op,shareTargets);
+      const eligible = op.targets.filter(t => targets.some(r => sameConnectorTarget(t,r)) && (!aws || includesAwsTargets(aws.targets,[t])));
       const authority = asAuthority(binding,credential.revision,version.createdAt,version.expiresAt,eligible);
       const matches = await state.tx.collection("connector_credential_grants").list({ ...key,workspaceId: actor.workspaceId,
         principalId: actor.principalId,credentialVersion: credential.revision,revokedAt: null },65);
@@ -688,7 +729,9 @@ export class MongoCredentialLifecycle {
       if (!evidence) fail("not_found");
       return { credential: authority,reference: version.ref,revision: credential.revision,use,grants: delegated,policy,originId: binding.originId,
         github: github && { ...github,proof: op.proof,authority: fingerprint([authorityRevision,workspace.authorityRevision,workspace.dependencyRevision,projection]) },
-        validUntil: Math.min(validUntil,evidence.deadline) };
+        validUntil: Math.min(validUntil,evidence.deadline),
+        ...(aws && { aws: { ...aws,originId: binding.originId,proof: op.proof,operationId: op.operationId,
+           authorityRevision,workspaceAuthorityRevision: workspace.authorityRevision,dependencyRevision: workspace.dependencyRevision,projection } }) };
     },existing);
   }
 }

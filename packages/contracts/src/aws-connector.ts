@@ -77,6 +77,13 @@ export const AwsVerificationFinding = z.enum(["verified", "access_denied", "regi
   "resource_absent", "throttled", "temporary_failure", "indeterminate", "identity_mismatch", "role_mismatch",
   "external_id", "workload_identity", "expired", "invalid_response", "timeout", "cancelled", "incomplete",
   "stale", "authority_denied", "protected_storage"]);
+const runtimeResource = AwsResourceScopeDto.extend({ region: setupRegion });
+const enrollmentResources = z.array(runtimeResource).min(1).max(32)
+  .refine(rows => distinct(rows.map(row => JSON.stringify([row.region,row.providerResourceId]))));
+export const AwsWorkspaceEnrollment = z.object({ workspaceId: setupId, expectedRevision: revision,
+  resources: enrollmentResources,desiredResources: enrollmentResources.optional() }).strict();
+export const AwsWorkspaceRestriction = z.object({ workspaceId: setupId, expectedShareRevision: revision,
+  resources: enrollmentResources.or(z.tuple([])) }).strict();
 const observedResource = resource.extend({ region: setupRegion });
 export const AwsVerificationRegion = z.object({
   region: setupRegion, observedAt: timestamp, discovery: z.enum(["complete", "incomplete", "unavailable"]),
@@ -114,6 +121,7 @@ export const AwsSetupStatus = AwsSetupSettings.extend({
   templateVersion: z.literal(awsSetupTemplateVersion),
   configurationRevision: revision, accessRevision: revision, setupRevision: revision,
   stackRegionLocked: z.boolean(),
+  runtimeStatus: z.enum(["enrolled", "active", "revoked", "unavailable"]).optional(),
   status: z.enum(["pending_setup", "disabled"]), progress: z.enum(["preparing", "storage_unavailable", "template_ready", "awaiting_verification", "disabled"]),
   acknowledgedAt: timestamp.nullable(), createdBy: id, createdAt: timestamp, updatedAt: timestamp
 });

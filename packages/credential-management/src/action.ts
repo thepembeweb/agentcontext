@@ -5,9 +5,9 @@ import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import type { Clock } from "@agentcontext/ports";
 import { internalId, reference, SecretFailure, type SecretMaterial, type SecretReader, type SecretReference } from "./storage";
 
-export const actionIdentity = z.object({ organisationId: internalId, workspaceId: internalId, sessionId: internalId,
+export const ActionIdentityDto = z.object({ organisationId: internalId, workspaceId: internalId, sessionId: internalId,
   principalId: internalId, receipt: ToolAttemptReceiptDto, credentialRevision: z.number().int().positive().safe() }).strict();
-export type ActionIdentity = z.infer<typeof actionIdentity>;
+export type ActionIdentity = z.infer<typeof ActionIdentityDto>;
 export interface VerifiedAction {
   credential: CredentialAuthority;
   reference: SecretReference;
@@ -50,7 +50,7 @@ export class ActionBoundary {
     catch { throw new SecretFailure("unknown-outcome"); }
   }
   private async authorize(input: ActionIdentity) {
-    const parsed = actionIdentity.safeParse(input);
+    const parsed = ActionIdentityDto.safeParse(input);
     if (!parsed.success) throw new SecretFailure("invalid-request");
     Object.freeze(parsed.data.receipt.fence);
     Object.freeze(parsed.data.receipt);

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fenceAwsSetupAuthority, MongoCredentialLifecycle, MongoInfrastructure, PersistenceError, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { workerDatabase } from "./worker-settings";
+import { AwsSetupCreate, AwsWorkspaceEnrollment, AwsWorkspaceRestriction } from "@agentcontext/contracts";
+import { composeAwsSetup } from "./aws-setup";
 import { composeStorage } from "./provider";
 import { credentialBinding, internalId, materialSchema, SecretFailure, storageCommand } from "@agentcontext/credential-management";
 import { canManageAwsSetup, credentialPermission } from "./permission";
@@ -9,6 +11,7 @@ import { canManageAwsSetup, credentialPermission } from "./permission";
 import { credentialActor, credentialSessionProof as proof } from "./session";
 const common = proof.extend({ binding: credentialBinding, workspaceId: internalId });
 const op = common.extend({ operationId: internalId });
+const awsRuntime = proof.extend({ organisationId: internalId,workspaceId: internalId,connectorId: internalId });
 const input = z.discriminatedUnion("action",[
   common.extend({ action: z.literal("submit"),command: storageCommand,material: materialSchema }),
   common.extend({ action: z.literal("provider-status") }),common.extend({ action: z.literal("metrics") }),op.extend({ action: z.literal("inspect") }),op.extend({ action: z.literal("reconcile") }),
@@ -16,6 +19,13 @@ const input = z.discriminatedUnion("action",[
   op.extend({ action: z.literal("revoke"),expectedRevision: z.number().int().nonnegative() }),
   op.extend({ action: z.literal("retire-orphan"),expectedRevision: z.number().int().positive() }),
   op.extend({ action: z.literal("cleanup"),expectedRevision: z.number().int().positive() }),
+  awsRuntime.extend({ action: z.literal("aws-workspace-enroll"),selection: AwsWorkspaceEnrollment.omit({ workspaceId: true }) }),
+  awsRuntime.extend({ action: z.literal("aws-workspace-restrict"),selection: AwsWorkspaceRestriction.omit({ workspaceId: true }) }),
+  awsRuntime.extend({ action: z.literal("aws-activate-enrollment") }),
+  awsRuntime.extend({ action: z.literal("aws-prepare-replacement"),setup: AwsSetupCreate }),
+  awsRuntime.extend({ action: z.literal("aws-retire-installation"),expectedCredentialRevision: z.number().int().positive().safe() }),
+  awsRuntime.extend({ action: z.literal("aws-withdraw-installation"),expectedSetupRevision: z.number().int().positive().safe(),
+    expectedCredentialRevision: z.number().int().nonnegative().safe(),operationId: internalId }),
   proof.extend({ action: z.enum(["aws-setup-inspect","aws-setup-reconcile","aws-setup-cleanup"]),
     organisationId: internalId,connectorId: internalId,expectedSetupRevision: z.number().int().positive().safe() })
 ]);
@@ -42,6 +52,22 @@ async function run() {
     const organisationId = "organisationId" in c ? c.organisationId : c.binding.organisationId;
     const actor = await credentialActor(runtime,clock,organisationId,"workspaceId" in c ? c.workspaceId : organisationId,
       { sessionToken: c.sessionToken,csrfToken: c.csrfToken });
+    if ("connectorId" in c && "workspaceId" in c) {
+      const service = await composeAwsSetup(runtime,clock,{ next: () => randomUUID() },env);
+      switch (c.action) {
+        case "aws-workspace-enroll": return await service.enrollWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });
+        case "aws-workspace-restrict": return await service.restrictWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });
+        case "aws-activate-enrollment": return await service.activateEnrollment(actor,c.connectorId);
+        case "aws-prepare-replacement": return await service.create(actor,c.setup,c.connectorId);
+        case "aws-retire-installation": {
+          const retirement = (await composeStorage(runtime,env,clock,Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex"))).retirement();
+          try { return await service.retireInstallation(actor,c.connectorId,c.expectedCredentialRevision,retirement); }
+          finally { retirement.close(); }
+        }
+        case "aws-withdraw-installation":
+          return await service.withdrawInstallation(actor,c.connectorId,c.expectedSetupRevision,c.expectedCredentialRevision,c.operationId);
+      }
+    }
     const key = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
     const storage = await composeStorage(runtime,env,clock,key);
     const service = new MongoCredentialLifecycle(runtime,clock,{ next: () => randomUUID() },credentialPermission(clock),key,storage.provider,storage.loadVault);

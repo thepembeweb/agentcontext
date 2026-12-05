@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
+import { githubOperationBudget } from "./action";
 import { GitHubTokenCache, githubTokenCacheLimits } from "./token-cache";
+import { GitHubTransport, type GitHubFetch } from "./transport";
 import type { InstallationSession } from "./verification";
 
 const signal = () => new AbortController().signal;
@@ -143,4 +146,42 @@ it("accounts for detached acquisitions until they settle across distinct and rep
   await new Promise(resolve => setImmediate(resolve));
   await expect(cache.acquire("a","same-installation",signal(),issue)).resolves.toEqual(token("new"));
   b.reject(Error("late failure"));
+});
+
+it.each(["late response","late rejection"])("holds a physical POST slot after caller deadline and handles %s",async outcome => {
+  const clock = { now: () => new Date(0) };
+  const cache = new GitHubTokenCache(clock,{ ...limited,concurrent: 1 });
+  const budget = githubOperationBudget(clock,{ deadline: 30 });
+  let arrived!: () => void, resolve!: (response: Response) => void, reject!: (error: Error) => void;
+  const entered = new Promise<void>(done => { arrived = done; });
+  const fetch: GitHubFetch = async () => {
+    arrived();
+    return new Promise((received,failed) => { resolve = received; reject = failed; });
+  };
+  const transport = new GitHubTransport(fetch,clock);
+  const running = cache.acquire("original","installation",budget.signal,async trackTransport => {
+    await transport.request(z.object({}),{
+      path: "/app/installations/30/access_tokens",token: "fixture",missing: "installation-inaccessible",
+      body: {},unknownIssuance: true
+    },{ signal: budget.signal,trackTransport,assertCurrent: async () => {} });
+    return token("obsolete");
+  });
+  const failed = expect(running).rejects.toMatchObject({ code: "unknown-issuance" });
+  await entered;
+  // Keep the test alive for the unref'd caller timer while the synthetic fetch remains unresolved.
+  const deadline = new Promise<void>(done => { setTimeout(done,30); });
+  await Promise.all([deadline,failed]);
+
+  const issue = vi.fn(async () => token("current"));
+  for (let n=0;n<4;n++) {
+    cache.invalidate("original");
+    await expect(cache.acquire("other","another-installation",signal(),issue)).rejects.toMatchObject({ code: "busy" });
+  }
+  const cancel = vi.fn();
+  if (outcome === "late response") resolve(new Response(new ReadableStream({ cancel })));
+  else reject(Error("simulated physical failure"));
+  await new Promise(done => setImmediate(done));
+  expect(cancel).toHaveBeenCalledTimes(outcome === "late response" ? 1 : 0);
+  await expect(cache.acquire("original","installation",signal(),issue)).resolves.toEqual(token("current"));
+  expect(issue).toHaveBeenCalledOnce();
 });

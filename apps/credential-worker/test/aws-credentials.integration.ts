@@ -1,0 +1,629 @@
+import { createHash,randomUUID } from "node:crypto";
+import { expect,it,vi } from "vitest";
+import { IamPlatform,IamState,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
+import { canonicalJson,jiraCreate,sha256,type ConnectorTarget } from "@agentcontext/domain";
+import { mongoResolution,keyring } from "@agentcontext/adapters-mongodb/secrets";
+import { SecretFailure } from "@agentcontext/credential-management";
+import { toolOperationKey } from "@agentcontext/domain/execution";
+import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
+import { AwsCredentialActionWorker,type AwsCredentialActionInput } from "../src/aws-credentials";
+import { onboardingProvider } from "../src/aws-verification";
+import { awsSetupInput,awsSetupService } from "./aws-setup-fixture";
+import { deferred } from "./deferred";
+import { clock,openChild,openFixture,testProvider } from "./fixture";
+import { principal,verificationFixture,workloadId } from "./verification-fixture";
+
+const ids = { next: () => randomUUID() };
+async function installation() {
+  const f = await openFixture(), peer = await openChild(f.database);
+  let externalId = "", verifications = 0;
+  try {
+    const key = createHash("sha256").update("offline-setup-test/"+f.database).digest();
+    const verifier = { workloadRoleId: workloadId,verify: async (...args: Parameters<ReturnType<typeof onboardingProvider>["verify"]>) => {
+      verifications++;
+      externalId = args[1];
+      const provider = onboardingProvider(verificationFixture(args[0],externalId,clock).transport,clock,principal,workloadId);
+      return provider.verify(...args);
+    } };
+    const primary = await awsSetupService(f.runtime,undefined,undefined,key,verifier);
+    const other = await awsSetupService(peer,undefined,undefined,key,verifier);
+    const initial = await primary.setup.create(f.actor,awsSetupInput);
+    await primary.setup.template(f.actor,initial.id,initial.setupRevision);
+    const ack = await primary.setup.change(f.actor,initial.id,{ operation: "acknowledge",expectedRevision: initial.setupRevision });
+    const verified = await primary.setup.change(f.actor,initial.id,{ operation: "verify",expectedRevision: ack.setupRevision,operationId: "verified" });
+    const resource = { providerResourceId: `arn:aws:lambda:af-south-1:${verified.accountId}:function:checkout`,region: "af-south-1" } as const;
+    const capability = "lambda:configuration" as const;
+    const selection = { workspaceId: f.actor.workspaceId,expectedRevision: verified.setupRevision,
+      resources: [{ ...resource,capabilities: [capability] }] };
+    const request = { ...resource,capability };
+    const fixture = verificationFixture(verified,externalId,clock);
+    Object.assign(fixture.source,{ accessKeyId: "ASIA"+"A".repeat(16),secretAccessKey: "S".repeat(40),sessionToken: "workload-opaque" });
+    Object.assign(fixture.customer,{ accessKeyId: "ASIA"+"B".repeat(16),secretAccessKey: "T".repeat(40),sessionToken: "customer-opaque" });
+    const binding = (await f.db.collection("connector_credentials").findOne({ "binding.connectorId": initial.id }))?.binding;
+    if (!binding) throw Error("missing credential");
+    const use = { ...request,credentialVersion: 1,purpose: "interactive" as const };
+    const config = { deployment: "test",namespace: "test",workloadPrincipal: principal,workloadRoleId: workloadId,receiptKey: key };
+    return { ...f,primary,other,peer,initial,verified,selection,binding,use,request,fixture,config,
+      calls: () => verifications,close: async () => { await peer.close(); await f.close(); } };
+  } catch (error) { await peer.close(); await f.close(); throw error; }
+}
+
+async function admit(f: Awaited<ReturnType<typeof installation>>) {
+  const { actor,request } = f, tool = { id: "aws-lambda-configuration-fixture",version: 1 };
+  const tenant = { organisationId: actor.organisationId,workspaceId: actor.workspaceId };
+  const base = executionFixture(), connectorId = f.initial.id, timestamp = clock.now().toISOString();
+  const resource = { id: request.providerResourceId,region: request.region }, args = { resourceId: resource.id,region: resource.region };
+  const snapshot = { ...base.compositionSnapshot,...tenant,tools: [{ tool,connectorId }],
+    connectorBindings: [{ connectorId,mode: "managed" as const,resourceIds: [resource.id],
+      regions: [resource.region],requiredCapabilities: [request.capability] }] };
+  const execution = { ...base,...tenant,id: "execution-"+randomUUID(),principalId: actor.principalId,compositionSnapshot: snapshot };
+  const validUntil = clock.now().getTime()+120_000;
+  const store = new MongoExecutionStore(f.runtime,actor,1,{ check: async () => ({ role: "owner",revision: 1,validUntil }) },clock,ids);
+  await f.db.collection("exec_definitions").updateOne({ ...tenant,kind: "tool","value.id": tool.id,"value.version": tool.version },
+    { $setOnInsert: { ...tenant,schemaVersion: 1,kind: "tool",value: { ...tool,createdBy: actor.principalId,
+      createdAt: timestamp,name: "Lambda configuration fixture",description: "",status: "active",inputSchema: jiraCreate.inputSchema,
+      outputSchema: jiraCreate.outputSchema,capabilities: ["external-read"],sideEffect: "read-only",timeoutMs: 1000,maxAttempts: 1 } } },{ upsert: true });
+  expect(await store.create(execution)).toBe("created");
+  const lease = await store.acquireLease(execution.id,"worker",30_000);
+  if (lease.status !== "acquired") throw Error("lease missing");
+  await store.transition(lease.lease,1,"running",null);
+  const graph = snapshot.graph, call = { id: "proposal",modelCallId: "turn-1",tool,arguments: args };
+  await new MongoGraphState(store,lease.lease).persistCheckpoint({ id: "parent",parentId: null,namespace: "",graph,formatVersion: 1,pendingWrites: [],
+    state: { format: 1,checkpoint: { v: 4,id: "parent",ts: timestamp,channel_versions: {},versions_seen: {},channel_values: {
+      data: { format: 1,graph: { ...graph },executionId: execution.id,steps: 2,turn: 1,messages: [],outcome: { kind: "tool-calls",calls: [call] },edge: null,finished: false }
+    } },metadata: { source: "loop",step: 2,parents: {} },newVersions: {} } });
+  const occurrence = { namespace: "",nodeId: "tools",occurrence: "turn-1",ordinal: 0 };
+  const invocationId = await sha256(JSON.stringify(["agentcontext-invocation-v1",tenant.organisationId,tenant.workspaceId,
+    execution.id,1,graph.id,graph.version,"","tools","turn-1",0]));
+  const argumentsHash = await sha256(canonicalJson(args));
+  const gateway = new MongoExecutionTools(store,lease.lease,async () => ({ validUntil,approvalRequired: false }));
+  await gateway.ensureIntent({ tool,connectorId,resource,invocationId,idempotencyKey: await toolOperationKey(invocationId,tool,connectorId,resource,argumentsHash),
+    argumentsHash,occurrence,effect: "read-only",argumentHashAlgorithm: "sha256-json-v1",checkpointId: "parent",maxAttempts: 1 });
+  const claim = await gateway.claim(invocationId,1);
+  if (claim.status !== "admitted") throw Error("attempt missing");
+  const input: AwsCredentialActionInput = { ...actor,receipt: claim.receipt,credentialRevision: 1,connectorId,
+    operation: "aws-lambda-configuration-fixture",version: 1,target: request,deadline: new Date(validUntil).toISOString() };
+  return { gateway,input };
+}
+
+type Installation = Awaited<ReturnType<typeof installation>>;
+async function activateFixture(f: Installation) {
+  await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,f.selection);
+  await f.primary.setup.activateEnrollment(f.actor,f.initial.id);
+  return f.primary.lifecycle.active(f.actor,f.binding,f.use);
+}
+
+async function invoke(f: Installation,worker: AwsCredentialActionWorker) {
+  const { input,gateway } = await admit(f);
+  return worker.execute(input,gateway);
+}
+
+it("reconciles Cape Town onboarding, atomically enrolls explicit coverage, and recovers a lost canonical activation acknowledgement",async () => {
+  const f = await installation();
+  const { initial:{ id },selection,primary,other,actor } = f;
+  try {
+    const evidence = await primary.setup.resolveEligibility(actor,id);
+    expect(evidence?.targets).toContainEqual(f.request);
+    await expect(primary.lifecycle.active(actor,f.binding,f.use)).rejects.toThrow();
+    await expect(primary.setup.enrollWorkspace(actor,id,{ ...selection,workspaceId: "missing" })).rejects.toThrow("not_found");
+    await expect(primary.setup.enrollWorkspace(actor,id,{ ...selection,resources: [
+      { ...selection.resources[0]!,providerResourceId: f.request.providerResourceId+"-absent" }
+    ] })).rejects.toThrow("not_found");
+    const history = await f.db.collection("iam_receipts").findOne({ resourceId: id,operation: "managed-aws-verification" });
+    const outcomes = await Promise.all([primary.setup.enrollWorkspace(actor,id,selection),other.setup.enrollWorkspace(actor,id,selection)]);
+    expect(outcomes[0]).toEqual(outcomes[1]);
+    expect(await f.db.collection("connector_shares").countDocuments({ connectorId: id })).toBe(1);
+    expect(await f.db.collection("connector_credentials").findOne({ "binding.connectorId": id })).toMatchObject({ activeVersion: null,revision: 0 });
+    expect(await other.setup.resolveEligibility(actor,id)).toBeNull();
+    expect((await other.setup.inspect(actor,id)).runtimeStatus).toBe("enrolled");
+    const activate = primary.lifecycle.activate.bind(primary.lifecycle);
+    vi.spyOn(primary.lifecycle,"activate").mockImplementationOnce(async (...args) => {
+      await activate(...args);
+      throw new PersistenceError("unknown_outcome");
+    });
+    await expect(primary.setup.activateEnrollment(actor,id)).rejects.toThrow("unknown_outcome");
+    await expect(other.setup.activateEnrollment(actor,id)).resolves.toMatchObject({ status: "active" });
+    expect(f.calls()).toBe(2);
+    const selected = await primary.lifecycle.active(actor,f.binding,f.use);
+    expect(selected.reference.versionId).toBe(evidence?.credentialVersion);
+    expect(selected.aws).toMatchObject({ accountId: f.verified.accountId,customerRoleId: "AROACUSTOMER123456789" });
+    const secondWorkspace = { ...actor,workspaceId: "second-workspace" };
+    await f.runtime.transaction("test-second-workspace",async tx => {
+      const state = new IamState(tx,actor.organisationId);
+      const workspace = await state.one("iam_workspaces",{ id: actor.workspaceId });
+      const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId });
+      const membership = await state.one("iam_memberships",{ workspaceId: actor.workspaceId,userId: actor.principalId });
+      if (!workspace || !mode || !membership) throw Error("missing workspace fixture");
+      await state.insert("iam_workspaces",{ ...workspace,id: secondWorkspace.workspaceId,name: "Second workspace",nameKey: "second workspace" });
+      await state.insert("workspace_modes",{ ...mode,workspaceId: secondWorkspace.workspaceId,revision: 1,dependencyRevision: 1 });
+      await state.insert("iam_memberships",{ ...membership,id: "second-membership",workspaceId: secondWorkspace.workspaceId });
+    });
+    await expect(other.lifecycle.active(secondWorkspace,f.binding,f.use)).rejects.toThrow();
+    await primary.setup.enrollWorkspace(actor,id,{ ...selection,workspaceId: secondWorkspace.workspaceId });
+    await expect(other.lifecycle.active(secondWorkspace,f.binding,f.use)).resolves.toMatchObject({ revision: 1 });
+    expect((await other.setup.inspect(actor,id)).runtimeStatus).toBe("active");
+    expect(await f.db.collection("iam_receipts").findOne({ resourceId: id,operation: "managed-aws-verification" })).toEqual(history);
+    await primary.setup.restrictWorkspace(actor,id,{ workspaceId: actor.workspaceId,expectedShareRevision: 1,resources: [] });
+    await expect(other.lifecycle.active(actor,f.binding,f.use)).rejects.toThrow();
+    await expect(other.lifecycle.active(secondWorkspace,f.binding,f.use)).resolves.toMatchObject({ revision: 1 });
+    const canonical = await f.db.collection("connector_credential_operations").findOne({ "command.connectorId": id });
+    expect(canonical?.targets).toEqual(evidence?.targets);
+  } finally { await f.close(); }
+},45_000);
+
+it("uses a single canonical issue per attempt, caches only scoped sessions, and withholds late output after cross-worker withdrawal",async () => {
+  const f = await installation();
+  const { initial:{ id },actor,primary,other } = f;
+  try {
+    await primary.setup.enrollWorkspace(actor,id,f.selection);
+    await primary.setup.activateEnrollment(actor,id);
+    const read = vi.fn(async (): Promise<string> => f.request.providerResourceId);
+    const worker = new AwsCredentialActionWorker(clock,ids,f.config,primary.lifecycle,primary.storage,f.fixture.transport,read);
+    const first = await admit(f);
+    await expect(worker.execute({ ...first.input,target: { ...first.input.target,providerResourceId: f.request.providerResourceId+"-bad" } },first.gateway))
+      .rejects.toThrow("access-denied");
+    expect(f.fixture.inputs).toHaveLength(0);
+    const result = await worker.execute(first.input,first.gateway);
+    expect(result).toEqual({ providerResourceId: f.request.providerResourceId,region: f.request.region,status: "verified" });
+    await expect(worker.execute(first.input,first.gateway)).rejects.toThrow("access-denied");
+    const second = await admit(f);
+    await expect(worker.execute(second.input,second.gateway)).resolves.toEqual(result);
+    expect(f.fixture.inputs).toHaveLength(1);
+    expect(f.fixture.inputs[0]).toMatchObject({ role: f.initial.expectedRoleArn,session: /^acr-[a-f0-9]{32}$/u });
+    const next = await admit(f), dispatched = deferred<void>(), pending = deferred<string>();
+    read.mockImplementationOnce(() => { dispatched.resolve(); return pending.promise; });
+    const outcome = worker.execute(next.input,next.gateway);
+    const denied = expect(outcome).rejects.toThrow("access-denied");
+    await dispatched.promise;
+    await other.setup.withdrawInstallation(actor,id,f.verified.setupRevision,1,"withdraw-installation");
+    pending.resolve(f.request.providerResourceId);
+    await denied;
+    const stale = await admit(f);
+    await expect(worker.execute(stale.input,stale.gateway)).rejects.toThrow("access-denied");
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(f.fixture.inputs).toHaveLength(1);
+    const ledgers = await f.db.collection("exec_attempts").find({}).toArray();
+    expect(JSON.stringify(ledgers)).not.toContain("customer-opaque");
+    expect(JSON.stringify(result)).not.toContain("customer-opaque");
+  } finally { await f.close(); }
+},45_000);
+
+it("rejects substituted External IDs, workload identity mismatch, recreated roles and ambiguous issuance without a retry",async () => {
+  const f = await installation();
+  const { initial:{ id },actor,primary,fixture } = f;
+  try {
+    await primary.setup.enrollWorkspace(actor,id,f.selection);
+    await primary.setup.activateEnrollment(actor,id);
+    const dispatch = vi.fn(async () => f.request.providerResourceId);
+    const substituted = { reader: async () => {
+      const reader = await primary.storage.reader();
+      return { ...reader, readExact: async () => ({ authentication: "managed-role" as const,externalId: "f".repeat(64) }) };
+    } };
+    const worker = (ports = primary.storage) => new AwsCredentialActionWorker(clock,ids,f.config,primary.lifecycle,
+      ports,fixture.transport,dispatch);
+    const badExternalId = new AwsCredentialActionWorker(clock,ids,f.config,primary.lifecycle,substituted,fixture.transport,dispatch);
+    const call = async (action = worker()) => {
+      const { input,gateway } = await admit(f);
+      return action.execute(input,gateway);
+    };
+    await expect(call(badExternalId)).rejects.toThrow("access-denied");
+    vi.spyOn(fixture.transport,"caller").mockResolvedValueOnce({ account: "123456789012",
+      arn: "arn:aws:sts::123456789012:assumed-role/controlled-fixture/worker",userId: "AROANOTTHEWORKER1234:worker" });
+    await expect(call()).rejects.toThrow("access-denied");
+    expect(fixture.inputs).toHaveLength(0);
+    const original = fixture.transport.assume.bind(fixture.transport);
+    const assume = vi.spyOn(fixture.transport,"assume").mockImplementationOnce(async (...args) =>
+      ({ ...await original(...args),userId: "AROARECREATED1234567:"+args[1].session }));
+    await expect(call()).rejects.toThrow("access-denied");
+    assume.mockRejectedValueOnce(Error("private provider error"));
+    await expect(call()).rejects.toThrow("unknown-outcome");
+    expect(assume).toHaveBeenCalledTimes(2);
+    const late = deferred<Awaited<ReturnType<typeof primary.storage.reader>>>(), opened = deferred<void>();
+    const close = vi.fn(), cancellation = new AbortController(), { input,gateway } = await admit(f);
+    const delayed = new AwsCredentialActionWorker(clock,ids,f.config,primary.lifecycle,{ reader: () => {
+      opened.resolve();
+      return late.promise;
+    } },fixture.transport,dispatch);
+    const cancelled = expect(delayed.execute(input,gateway,cancellation.signal)).rejects.toThrow("access-denied");
+    await opened.promise;
+    cancellation.abort();
+    await cancelled;
+    const readExact = vi.fn();
+    late.resolve({ readExact,close });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(close).toHaveBeenCalledOnce();
+    expect(readExact).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+},45_000);
+
+it("checks warm custody through both providers, clears denied sessions and blocks an already dispatched result after material loss",async () => {
+  const f = await installation();
+  try {
+    const selected = await activateFixture(f), reader = vi.fn(f.primary.storage.reader);
+    const fixture = vi.fn(async (): Promise<string> => f.request.providerResourceId);
+    const worker = new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,{ reader },f.fixture.transport,fixture);
+    await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+    expect(reader).toHaveBeenCalledTimes(3);
+    await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+    expect([reader.mock.calls.length,f.fixture.inputs.length]).toEqual([5,1]);
+
+    reader.mockImplementationOnce(async () => {
+      const actual = await f.primary.storage.reader();
+      return { ...actual,readExact: async () => ({ authentication: "managed-role",externalId: "f".repeat(64) }) };
+    });
+    await expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    expect(fixture).toHaveBeenCalledTimes(2);
+
+    reader.mockRejectedValueOnce(new SecretFailure("unavailable"));
+    await expect(invoke(f,worker)).rejects.toThrow("unavailable");
+    expect(f.fixture.inputs).toHaveLength(1);
+    await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+    expect(f.fixture.inputs).toHaveLength(2);
+    reader.mockRejectedValueOnce(new SecretFailure("unavailable"));
+    await expect(invoke(f,worker)).rejects.toThrow("unavailable");
+    expect(fixture).toHaveBeenCalledTimes(3);
+    await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+    expect(f.fixture.inputs).toHaveLength(3);
+
+    if (testProvider === "mongodb") {
+      const exact = { ...selected.reference,deployment: "test" };
+      const material = await f.db.collection("secret_material").findOne(exact);
+      if (!material) throw Error("missing synthetic envelope");
+      const retirement = f.other.storage.retirement();
+      try { await retirement.retire(selected.reference); } finally { retirement.close(); }
+      await expect(invoke(f,worker)).rejects.toBeInstanceOf(SecretFailure);
+      await f.db.collection("secret_material").replaceOne(exact,material);
+      await invoke(f,worker);
+    }
+    const ready = { dispatches: fixture.mock.calls.length,assumptions: f.fixture.inputs.length };
+    const operation = { credentialId: selected.reference.credentialId,operationId: selected.aws?.operationId };
+    const proof = selected.aws?.proof;
+    expect(proof).toMatch(/^[a-f0-9]{64}$/u);
+    await f.peer.db.collection("connector_credential_operations").updateOne(operation,{ $set: { proof: "f".repeat(64) } });
+    await expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    await f.peer.db.collection("connector_credential_operations").updateOne(operation,{ $set: { proof } });
+    const pins = f.peer.db.collection<{ _id: string; store: string }>("schema_control");
+    const storagePin = { _id: "credential-storage" },originalPin = await pins.findOne(storagePin);
+    await pins.updateOne(storagePin,{ $set: { store: selected.reference.store === "mongodb" ? "secrets-manager" : "mongodb" } },{ upsert: true });
+    await expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    if (originalPin) await pins.replaceOne(storagePin,originalPin);
+    else await pins.deleteOne(storagePin);
+
+    const arrived = deferred<void>(), resume = deferred<string>();
+    fixture.mockImplementationOnce(() => { arrived.resolve(); return resume.promise; });
+    const pending = invoke(f,worker);
+    const denied = expect(pending).rejects.toBeInstanceOf(SecretFailure);
+    await arrived.promise;
+    if (testProvider === "mongodb") {
+      // Deliberately bypass lifecycle in this disposable database. Active metadata and revision survive.
+      await f.peer.db.collection("secret_material").deleteOne({ ...selected.reference,deployment: "test" });
+    } else {
+      const retirement = f.other.storage.retirement();
+      try { await retirement.scheduleDeletion(selected.reference); } finally { retirement.close(); }
+    }
+    resume.resolve(f.request.providerResourceId);
+    await denied;
+    await expect(invoke(f,worker)).rejects.toBeInstanceOf(SecretFailure);
+    expect(fixture).toHaveBeenCalledTimes(ready.dispatches+1);
+    expect(f.fixture.inputs).toHaveLength(ready.assumptions);
+    expect(await f.db.collection("connector_credentials").findOne({ credentialId: selected.reference.credentialId }))
+      .toMatchObject({ revision: 1,revokedAt: null });
+  } finally { await f.close(); }
+},70_000);
+
+it.runIf(testProvider === "mongodb")("denies a warm session when its vault key is withdrawn or its deployment changes",async () => {
+  const f = await installation();
+  try {
+    const selected = await activateFixture(f);
+    const read = vi.fn(f.primary.storage.reader);
+    const fixture = vi.fn(async () => f.request.providerResourceId);
+    const worker = new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,{ reader: read },f.fixture.transport,fixture);
+    await invoke(f,worker);
+    read.mockImplementationOnce(async () => ({ ...mongoResolution(f.db,"other-deployment",
+      keyring("fixture-v1",new Map([["fixture-v1",Buffer.alloc(32,7)]]))),close() {} }));
+    await expect(invoke(f,worker)).rejects.toThrow("invalid-configuration");
+    expect(fixture).toHaveBeenCalledTimes(1);
+    await invoke(f,worker);
+    const old = await f.db.collection("secret_material").findOne({ ...selected.reference,deployment: "test" });
+    expect(old).not.toBeNull();
+    // The canonical key operator refuses to retire a key with live dependencies. Simulate an unsupported withdrawal.
+    const vault = f.peer.db.collection("secret_vault");
+    const config = await vault.findOne({ deployment: "test" });
+    if (!config) throw Error("missing synthetic vault");
+    const oldKey = config.keys[0];
+    await vault.updateOne({ _id: config._id },{ $set: { keys: [
+      { ...oldKey,state: "retired" },{ ...oldKey,id: "replacement-kek",state: "active" }
+    ] } });
+    await expect(invoke(f,worker)).rejects.toBeInstanceOf(SecretFailure);
+    expect(fixture).toHaveBeenCalledTimes(2);
+    expect(f.fixture.inputs).toHaveLength(2);
+  } finally { await f.close(); }
+},45_000);
+
+it("reconciles exact current projection, share, activated and desired tuples independently",async () => {
+  const f = await installation();
+  try {
+    const { request,actor,primary,initial } = f, id = initial.id;
+    const selected = await activateFixture(f);
+    const { workspaceId,organisationId } = actor;
+    const shares = f.db.collection("connector_shares"), projections = f.db.collection("connector_activations");
+    const filter = { organisationId,workspaceId,connectorId: id }, projectionFilter = { organisationId,workspaceId,id };
+    const share = await shares.findOne(filter), projection = await projections.findOne(projectionFilter);
+    if (!share || !projection) throw Error("missing enrollment");
+    const east = selected.aws?.targets.find(t => t.region === "us-east-1" && t.capability === request.capability);
+    if (!east) throw Error("missing east test target");
+    const read = (target: ConnectorTarget) => primary.lifecycle.active(actor,f.binding,{ ...f.use,...target });
+
+    await expect(read(request)).resolves.toMatchObject({ revision: 1 });
+    for (const targets of [[east],[{ ...request,region: "us-east-1" }],[{ ...request,capability: "lambda:inventory" }],[]]) {
+      await shares.updateOne(filter,{ $set: { targets } });
+      await expect(read(request)).rejects.toThrow();
+    }
+    await shares.updateOne(filter,{ $unset: { targets: "" } });
+    await expect(read(request)).rejects.toThrow();
+    await shares.updateOne(filter,{ $set: { targets: [request,east] } });
+    await expect(read(request)).resolves.toMatchObject({ revision: 1 });
+    await expect(read(east)).rejects.toThrow(); // Broader share and installation still need the local projection.
+    const eastMember = { member: { ...projection.resources[0].member,providerResourceId: east.providerResourceId,region: east.region },
+      capabilities: [east.capability] };
+    await projections.updateOne(projectionFilter,{ $set: { resources: [...projection.resources,eastMember] } });
+    await shares.updateOne(filter,{ $set: { targets: [request] } });
+    await expect(read(east)).rejects.toThrow(); // Stale projection cannot replace a narrower share.
+    await shares.updateOne(filter,{ $set: { targets: [request,east] } });
+    await expect(read(east)).resolves.toMatchObject({ revision: 1 });
+    const opFilter = { "command.connectorId": id };
+    const operations = f.db.collection("connector_credential_operations");
+    await operations.updateOne(opFilter,{ $set: { targets: [request] } });
+    await expect(read(east)).rejects.toThrow(); // Current projection and share cannot replace verified active coverage.
+    await expect(read(request)).resolves.toMatchObject({ revision: 1 });
+    await shares.updateOne(filter,{ $set: { status: "revoked" } });
+    await expect(read(request)).rejects.toThrow();
+    await shares.updateOne(filter,{ $set: { status: "active",workspaceId: "other-workspace" } });
+    await expect(read(request)).rejects.toThrow();
+    await shares.updateOne({ ...filter,workspaceId: "other-workspace" },{ $set: { workspaceId,organisationId: "other-organisation" } });
+    await expect(read(request)).rejects.toThrow();
+  } finally { await f.close(); }
+},45_000);
+
+it.each(["before issue","material read","workload acquisition","STS issuance","warm dispatch","disclosure"])(
+  "fences a workspace-only revision change at %s and gives restored authority a fresh cache entry",async phase => {
+    const f = await installation();
+    try {
+      await activateFixture(f);
+      const reached = deferred<void>(), resume = deferred<void>();
+      async function hold() { reached.resolve(); await resume.promise; }
+      const reader = vi.fn(f.primary.storage.reader), workload = vi.spyOn(f.fixture.transport,"workload");
+      const assume = vi.spyOn(f.fixture.transport,"assume"), dispatch = vi.fn(async () => f.request.providerResourceId);
+      const worker = new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,{ reader },f.fixture.transport,dispatch);
+      if (phase.startsWith("warm") || phase === "disclosure") await invoke(f,worker);
+      const { input,gateway } = await admit(f);
+      if (phase === "before issue") {
+        const action = gateway.credentialAction.bind(gateway);
+        vi.spyOn(gateway,"credentialAction").mockImplementationOnce((...args) => {
+          const port = action(...args);
+          return { ...port,async current(...request) {
+            if (request[1] === "issue") await hold();
+            return port.current(...request);
+          } };
+        });
+      } else if (phase === "material read") {
+        reader.mockImplementationOnce(async () => {
+          const opened = await f.primary.storage.reader();
+          return { ...opened,async readExact(...args) { await hold(); return opened.readExact(...args); } };
+        });
+      } else if (phase === "workload acquisition") {
+        workload.mockImplementationOnce(async () => { await hold(); return f.fixture.source; });
+      } else if (phase === "STS issuance") {
+        const original = f.fixture.transport.assume.bind(f.fixture.transport);
+        assume.mockImplementationOnce(async (...args) => { const result = await original(...args); await hold(); return result; });
+      } else if (phase === "warm dispatch") {
+        dispatch.mockImplementationOnce(async () => { await hold(); return f.request.providerResourceId; });
+      } else {
+        reader.mockImplementationOnce(f.primary.storage.reader).mockImplementationOnce(async () => {
+          const opened = await f.primary.storage.reader();
+          return { ...opened,async readExact(...args) { const material = await opened.readExact(...args); await hold(); return material; } };
+        });
+      }
+      const denied = expect(worker.execute(input,gateway)).rejects.toThrow("access-denied");
+      try {
+        await reached.promise;
+        const { organisationId,workspaceId } = f.actor;
+        const prior = await f.db.collection("workspace_modes").findOne({ organisationId,workspaceId });
+        // Only the canonical workspace-authority counter changes. A renewed permission check still allows the actor.
+        await f.peer.transaction("restore-workspace-authority",async tx => {
+          const result = await tx.collection("workspace_modes").updateOne({ organisationId,workspaceId,authorityRevision: prior?.authorityRevision },
+            { $inc: { authorityRevision: 2 } });
+          expect(result.modifiedCount).toBe(1);
+        });
+        expect(await f.db.collection("workspace_modes").findOne({ organisationId,workspaceId })).toMatchObject({
+          authorityRevision: prior!.authorityRevision+2,dependencyRevision: prior!.dependencyRevision });
+      } finally { resume.resolve(); }
+      await denied;
+      if (phase === "before issue") expect(await f.db.collection("exec_attempts").findOne({ "value.attemptId": input.receipt.attemptId }))
+        .toMatchObject({ issuedAt: null });
+      const previous = f.fixture.inputs.length;
+      await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+      expect(f.fixture.inputs.length).toBe(previous+1);
+    } finally { await f.close(); }
+  },60_000
+);
+
+it.each(["STS issuance","warm provider request"])("denies a share restriction during %s across workers",async stage => {
+  const f = await installation();
+  try {
+    await activateFixture(f);
+    const reached = deferred<void>(), resume = deferred<void>();
+    const dispatch = vi.fn(async () => f.request.providerResourceId);
+    const worker = new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,f.primary.storage,f.fixture.transport,dispatch);
+    if (stage === "warm provider request") {
+      await invoke(f,worker);
+      dispatch.mockImplementationOnce(async () => { reached.resolve(); await resume.promise; return f.request.providerResourceId; });
+    } else {
+      const assume = f.fixture.transport.assume.bind(f.fixture.transport);
+      vi.spyOn(f.fixture.transport,"assume").mockImplementationOnce(async (...args) => {
+        const result = await assume(...args);
+        reached.resolve();
+        await resume.promise;
+        return result;
+      });
+    }
+    const denied = expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    try {
+      await reached.promise;
+      await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
+    } finally { resume.resolve(); }
+    await denied;
+    await expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    expect(dispatch).toHaveBeenCalledTimes(stage === "warm provider request" ? 2 : 0);
+    expect(f.fixture.inputs).toHaveLength(1);
+  } finally { await f.close(); }
+},45_000);
+
+it("rejects a membership removed and restored through canonical IAM during a warm provider call",async () => {
+  const f = await installation();
+  try {
+    await activateFixture(f);
+    const hold = deferred<void>(), resume = deferred<void>();
+    const dispatch = vi.fn(async () => f.request.providerResourceId);
+    const worker = new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,f.primary.storage,f.fixture.transport,dispatch);
+    await invoke(f,worker);
+    dispatch.mockImplementationOnce(async () => { hold.resolve(); await resume.promise; return f.request.providerResourceId; });
+    const denied = expect(invoke(f,worker)).rejects.toThrow("access-denied");
+    try {
+      await hold.promise;
+      const { workspaceId,organisationId } = f.actor;
+      const mutate = <T>(work: (iam: IamPlatform,state: IamState) => Promise<T>) =>
+        f.peer.transaction("restore-actor-membership",tx => {
+          const state = new IamState(tx,organisationId);
+          return work(new IamPlatform(state),state);
+        });
+      const membership = await mutate(async iam => iam.memberships.findByWorkspaceAndUser(workspaceId,f.actor.principalId));
+      if (!membership) throw Error("missing membership");
+      const audit = (action: string) => ({ id: ids.next(),organisationId,workspaceId,actorId: f.second.principalId,
+        requestId: ids.next(),resourceType: "membership",resourceId: membership.id,action,outcome: "success" as const,
+        timestamp: clock.now().toISOString(),metadata: {} });
+      expect(await mutate(async (iam,state) => iam.removeMember(workspaceId,membership.id,clock.now(),audit("membership:remove"),await state.revision())))
+        .toBe("updated");
+      expect(await mutate(async (iam,state) => iam.addMember(membership,null,[audit("membership:add")],await state.revision()))).toBe("created");
+    } finally { resume.resolve(); }
+    await denied;
+    await expect(invoke(f,worker)).resolves.toMatchObject({ status: "verified" });
+    expect(f.fixture.inputs).toHaveLength(2);
+  } finally { await f.close(); }
+},50_000);
+
+it.runIf(process.env.M68C_REVIEW_BENCHMARK === "1")("measures protected fixture custody overhead",async () => {
+  const f = await installation();
+  try {
+    await activateFixture(f);
+    let reads = 0, authorityChecks = 0;
+    let authorityQueue = Promise.resolve();
+    const storage = { reader: async () => {
+      const reader = await f.primary.storage.reader();
+      return { ...reader,async readExact(...args: Parameters<typeof reader.readExact>) {
+        reads++;
+        return reader.readExact(...args);
+      } };
+    } };
+    const worker = () => new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,storage,f.fixture.transport,
+      async () => f.request.providerResourceId);
+    async function prepare(issued?: () => void) {
+      const { input,gateway } = await admit(f);
+      const action = gateway.credentialAction.bind(gateway);
+      vi.spyOn(gateway,"credentialAction").mockImplementationOnce((...args) => {
+        const port = action(...args);
+        return { ...port,current(...request) {
+          // Keep measured cache overlap independent of MongoDB write contention on the shared IAM fence.
+          const pending = authorityQueue.then(async () => {
+            authorityChecks++;
+            const result = await port.current(...request);
+            if (request[1] === "issue") issued?.();
+            return result;
+          });
+          authorityQueue = pending.then(() => {},() => {});
+          return pending;
+        } };
+      });
+      return (active: AwsCredentialActionWorker) => active.execute(input,gateway);
+    }
+    function meter() {
+      const start = performance.now(), previousReads = reads,previousAuthority = authorityChecks,previousSts = f.fixture.inputs.length;
+      return () => ({ milliseconds: Number((performance.now()-start).toFixed(2)),reads: reads-previousReads,
+        authorityChecks: authorityChecks-previousAuthority,assumes: f.fixture.inputs.length-previousSts });
+    }
+    const warmed = worker();
+    const first = await prepare(), coldEnd = meter();
+    await first(warmed);
+    const cold = coldEnd();
+    const warm = [];
+    for (let n=0;n<10;n++) {
+      const action = await prepare(), end = meter();
+      await action(warmed);
+      warm.push(end());
+    }
+
+    const parallel = worker(), unhold = deferred<void>();
+    const original = f.fixture.transport.assume.bind(f.fixture.transport);
+    const assume = vi.spyOn(f.fixture.transport,"assume").mockImplementationOnce(async (...args) => {
+      await unhold.promise;
+      return original(...args);
+    });
+    const issued = Array.from({ length: 10 },() => deferred<void>());
+    const actions = [];
+    for (const barrier of issued) actions.push(await prepare(() => barrier.resolve()));
+    const pending: Promise<unknown>[] = [];
+    const groupEnd = meter();
+    try {
+      for (const [n,action] of actions.entries()) {
+        const running = action(parallel);
+        pending.push(running);
+        await Promise.race([issued[n]!.promise,running]);
+      }
+    } finally {
+      unhold.resolve();
+      await Promise.allSettled(pending);
+      assume.mockRestore();
+    }
+    await Promise.all(pending);
+    const concurrent = groupEnd();
+    expect(cold.assumes).toBe(1);
+    expect(warm.every(action => action.assumes === 0)).toBe(true);
+    expect(concurrent.assumes).toBe(1);
+    console.log("M68C_CUSTODY_METRICS "+JSON.stringify({ provider: testProvider,cold,warm,concurrent }));
+  } finally { await f.close(); }
+},120_000);
+
+it("prepares new trust before withdrawal, requires fresh exact-version activation, and preserves restricted workspace coverage",async () => {
+  const f = await installation();
+  const { initial:{ id },actor,primary,other } = f;
+  try {
+    const longer = { ...f.selection,resources: [{ ...f.selection.resources[0]!,capabilities: ["lambda:configuration","lambda:inventory"] as const }] };
+    await primary.setup.enrollWorkspace(actor,id,{ ...longer,resources: [{ ...longer.resources[0]!,capabilities: [...longer.resources[0]!.capabilities] }] });
+    await primary.setup.activateEnrollment(actor,id);
+    await primary.setup.restrictWorkspace(actor,id,{ workspaceId: actor.workspaceId,expectedShareRevision: 1,resources: f.selection.resources });
+    const old = await primary.lifecycle.active(actor,f.binding,f.use);
+    const replacement = await other.setup.create(actor,{ ...awsSetupInput,operationId: "replacement-storage" },id);
+    await other.setup.template(actor,replacement.id,replacement.setupRevision);
+    const ack = await other.setup.change(actor,replacement.id,{ operation: "acknowledge",expectedRevision: replacement.setupRevision });
+    const verified = await other.setup.change(actor,replacement.id,{ operation: "verify",expectedRevision: ack.setupRevision,operationId: "replacement-proof" });
+    const selected = { ...f.selection,expectedRevision: verified.setupRevision,desiredResources: f.selection.resources };
+    await expect(other.setup.enrollWorkspace(actor,replacement.id,selected)).rejects.toThrow();
+    await expect(primary.lifecycle.active(actor,f.binding,f.use)).resolves.toMatchObject({ revision: 1 });
+    await primary.setup.withdrawInstallation(actor,id,f.verified.setupRevision,1,"replacement-cutover");
+    await expect(primary.lifecycle.active(actor,f.binding,f.use)).rejects.toThrow();
+    await expect(other.setup.enrollWorkspace(actor,replacement.id,{ ...selected,resources: [{ ...f.selection.resources[0]!,
+      capabilities: ["lambda:configuration","lambda:inventory"] }] })).rejects.toThrow();
+    await other.setup.enrollWorkspace(actor,replacement.id,selected);
+    await other.setup.activateEnrollment(actor,replacement.id);
+    const next = await f.db.collection("connector_credential_versions").findOne({ credentialId: (await f.db.collection("connector_credentials")
+      .findOne({ "binding.connectorId": replacement.id }))?.credentialId });
+    expect(next?.ref.versionId).toMatch(/^[a-f0-9]{64}$/u);
+    expect(next?.ref.versionId).not.toBe(old.reference.versionId);
+    const retirement = primary.storage.retirement();
+    try { await expect(primary.setup.retireInstallation(actor,id,2,retirement)).resolves.toMatchObject({ status: "retirement-scheduled" }); }
+    finally { retirement.close(); }
+    expect(await f.db.collection("connector_credentials").findOne({ "binding.connectorId": id }))
+      .toMatchObject({ activeVersion: null,cleanup: "scheduled",revision: 2 });
+  } finally { await f.close(); }
+},45_000);

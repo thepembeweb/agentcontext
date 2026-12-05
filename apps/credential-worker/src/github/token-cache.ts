@@ -4,6 +4,9 @@ import { z } from "zod";
 import { GitHubFailure } from "./transport";
 import type { InstallationSession } from "./verification";
 
+export type TrackGitHubAcquisition = (work: Promise<unknown>) => void;
+export type IssueInstallationToken = (track: TrackGitHubAcquisition, invalidated: AbortSignal) => Promise<InstallationSession>;
+
 const cacheLimits = z.object({
   entries: z.coerce.number().int().min(1).max(256).default(64),
   perInstallation: z.coerce.number().int().min(1).max(32).default(8),
@@ -48,7 +51,7 @@ export class GitHubTokenCache {
     };
   }
 
-  async acquire(key: string, partition: string, signal: AbortSignal, issue: () => Promise<InstallationSession>) {
+  async acquire(key: string, partition: string, signal: AbortSignal, issue: IssueInstallationToken) {
     signal.throwIfAborted();
     for (const [id, entry] of this.entries) if (!this.usable(entry.token)) this.entries.delete(id);
     const hit = this.entries.get(key);
@@ -63,10 +66,15 @@ export class GitHubTokenCache {
       if (this.acquisitions >= this.limits.concurrent) throw new GitHubFailure("busy");
       this.acquisitions++;
       const invalidation = new AbortController();
+      const outstanding = new Set<Promise<void>>();
+      const track: TrackGitHubAcquisition = work => {
+        const settlement = work.then(() => {},() => {}).finally(() => { outstanding.delete(settlement); });
+        outstanding.add(settlement);
+      };
       const result = Promise.resolve().then(async () => {
         invalidation.signal.throwIfAborted();
         signal.throwIfAborted();
-        const token = await issue();
+        const token = await issue(track,invalidation.signal);
         invalidation.signal.throwIfAborted();
         signal.throwIfAborted();
         if (!this.usable(token)) throw new GitHubFailure("invalid-credential");
@@ -79,8 +87,9 @@ export class GitHubTokenCache {
         return token;
       }).finally(() => {
         if (this.pending.get(key)?.invalidation === invalidation) this.pending.delete(key);
-        // A detached acquisition still owns its slot until the bounded transport settles.
-        this.acquisitions--;
+        // The caller can leave before fetch or response disposal settles.
+        if (outstanding.size) void Promise.all(outstanding).then(() => { this.acquisitions--; });
+        else this.acquisitions--;
       });
       flight = { result,invalidation };
       this.pending.set(key,flight);

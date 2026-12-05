@@ -1,6 +1,7 @@
 import { githubRepositoryIds, githubPage as discoveryPage } from "@agentcontext/contracts/github-setup";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
+import type { IssueInstallationToken } from "./token-cache";
 import { z } from "zod";
 import { account, appJwt, githubId, validateConnection, type GitHubConnection, type GitHubMaterial } from "./authentication";
 import { GitHubFailure, GitHubTransport, requireCurrent, type GitHubFetch, type VerificationAuthority } from "./transport";
@@ -234,24 +235,25 @@ export class GitHubVerification {
 
   /** A single admitted identity observation. The cache receives only the scoped App token. */
   async checkRepository(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
-    acquire: (issue: () => Promise<InstallationSession>) => Promise<InstallationSession>) {
+    acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>) {
     const auth = validateConnection(connection,material);
     if (isApp(auth)) {
       const installation = await this.appInstallation(auth,authority);
       if (!installation.permissions.contents) throw new GitHubFailure("insufficient-permissions");
-      const session = await acquire(async () => {
+      const session = await acquire(async (trackTransport,invalidated) => {
+        const acquisition = { ...authority,signal: AbortSignal.any([authority.signal,invalidated]),trackTransport };
         const jwt = appJwt(auth.configuration,auth.material.privateKey,this.clock.now().getTime());
         const { data } = await this.transport.request(scopedInstallationAccess,{
           path: "/app/installations/" + installation.id + "/access_tokens",token: jwt,missing: "installation-inaccessible",
           body: { repository_ids: [id], permissions: { metadata: "read",contents: "read" } },unknownIssuance: true
-        },authority);
+        },acquisition);
         const now = this.clock.now().getTime(), validUntil = Date.parse(data.expires_at);
         if (!Number.isFinite(now) || validUntil <= now || validUntil > now + 3_600_000) throw new GitHubFailure("malformed-response");
         if (data.permissions.contents !== "read" || data.repository_selection === "all" ||
           (data.repositories && (data.repositories.length !== 1 || data.repositories[0]?.id !== id))) throw new GitHubFailure("insufficient-permissions");
         const token = { kind: "installation",token: data.token,validUntil } as const;
-        await this.singleRepository(token,auth.configuration.accountId,id,authority);
-        await requireCurrent(authority);
+        await this.singleRepository(token,auth.configuration.accountId,id,acquisition);
+        await requireCurrent(acquisition);
         return token;
       });
       await this.singleRepository(session,auth.configuration.accountId,id,authority);

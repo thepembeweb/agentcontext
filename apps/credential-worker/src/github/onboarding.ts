@@ -74,10 +74,10 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
     if (!fixtureMode) throw new GitHubFailure("authority-denied");
   };
   const workspaceActor = (actor: Attribution, workspaceId: string) => ({ ...actor,workspaceId });
-  const probe = (actor: Attribution, raw: Candidate, retiring = false) => {
+  const probe = (actor: Attribution, raw: Candidate, options?: Parameters<MongoGitHubSetup["candidate"]>[2]) => {
     const input = inputOf(githubCredentialCandidate,raw);
     const who = workspaceActor(actor,input.workspaceId);
-    return repo.candidate(who,input,retiring).then(candidate => ({ who,input,...candidate }));
+    return repo.candidate(who,input,options).then(candidate => ({ who,input,...candidate }));
   };
   const recover = <T>(call: () => Promise<T>) => call().catch(error => {
     if (error instanceof PersistenceError && error.code === "unknown_outcome") return call();
@@ -194,10 +194,11 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
       async verifyCandidate(raw: Candidate, control: GitHubOperationControl) {
         assertFixtureMode();
         const budget = githubOperationBudget(clock,control);
-        const { who,input,binding,pin,targets,expectedProof } = await budget.run(() => probe(actor,raw));
+        budget.check();
+        const { who,input,binding,pin,targets,expectedProof } = await probe(actor,raw,{ budget });
         const repositoryIds = targets.map(target => Number(target.providerResourceId)).sort((a,b) => a-b);
         const observation = fingerprint({ operation: "verify-repositories",connection: trusted.connection,repositoryIds });
-        return withGitHubReader(storage.reader,budget,reader => budget.run(() =>
+        return withGitHubReader(storage.reader,budget,reader =>
           lifecycle.verify(who,binding,input.operationId,{
             readExact: (ref,authentication,signal) => budget.run(() => reader.readExact(ref,authentication,signal))
           },{
@@ -210,12 +211,14 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
               });
               return { challenge,scope: binding.workspaceId === null ? "installation" : "workspace",targets: evidence };
             }
-          },{ pin,targets,signal: budget.signal,...(expectedProof !== undefined && { expectedProof }) })));
+          },{ budget,github: { pin,targets,...(expectedProof !== undefined && { expectedProof }) } }));
       },
-      async activateCandidate(raw: Candidate) {
+      async activateCandidate(raw: Candidate, control: GitHubOperationControl = { deadline: clock.now().getTime()+30_000 }) {
         assertFixtureMode();
-        const { who,input,binding,pin } = await probe(actor,raw);
-        await recover(() => lifecycle.activate(who,binding,input.operationId,pin));
+        const budget = githubOperationBudget(clock,control);
+        budget.check();
+        const { who,input,binding,pin } = await probe(actor,raw,{ budget });
+        await recover(() => lifecycle.activate(who,binding,input.operationId,{ githubPin: pin,budget }));
       },
       async submitRotation(raw: z.input<typeof githubCredentialRotation>, submitted?: unknown) {
         assertFixtureMode();
@@ -237,13 +240,13 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
         } finally { writer.close(); }
       },
       async reconcileCandidate(raw: Candidate) {
-        const { who,input,binding } = await probe(actor,raw,true);
+        const { who,input,binding } = await probe(actor,raw,{ retiring: true });
         const inspector = storage.inspector();
         try { return await lifecycle.reconcile(who,binding,input.operationId,inspector); }
         finally { inspector.close(); }
       },
       async revokeCredential(raw: Candidate, expectedRevision: number) {
-        const { who,input,binding,initialOperation } = await probe(actor,raw,true);
+        const { who,input,binding,initialOperation } = await probe(actor,raw,{ retiring: true });
         try { await recover(() => lifecycle.revoke(who,binding,expectedRevision,input.operationId)); }
         catch (error) {
           if (!(error instanceof PersistenceError) || error.code !== "conflict") throw error;
@@ -252,13 +255,13 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
         }
       },
       async cleanupCredential(raw: Candidate, expectedRevision: number) {
-        const { who,binding } = await probe(actor,raw,true);
+        const { who,binding } = await probe(actor,raw,{ retiring: true });
         const retirement = storage.retirement();
         try { await lifecycle.cleanup(who,binding,expectedRevision,retirement); }
         finally { retirement.close(); }
       },
       async retireVersion(raw: Candidate, expectedRevision: number) {
-        const { who,input,binding } = await probe(actor,raw,true);
+        const { who,input,binding } = await probe(actor,raw,{ retiring: true });
         const retirement = storage.retirement();
         try { return await lifecycle.retireGitHubVersion(who,binding,input.operationId,expectedRevision,retirement); }
         finally { retirement.close(); }

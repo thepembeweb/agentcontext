@@ -6,24 +6,30 @@ import { GetFunctionConfigurationCommand, LambdaClient, ListFunctionsCommand } f
 import { CloudWatchClient, GetMetricStatisticsCommand } from "@aws-sdk/client-cloudwatch";
 import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import { z } from "zod";
+import { awsSetupRegions } from "@agentcontext/domain";
 import { interruptible, materialSchema } from "@agentcontext/credential-management";
 import { interruption, VerificationFailure, type SessionKeys, type VerificationTransport } from "./aws-verification";
 
 const bootstrap = materialSchema.options[2].pick({ accessKeyId: true,secretAccessKey: true,sessionToken: true })
   .extend({ expiration: z.string().datetime() });
-export function verificationSdk(file: string): VerificationTransport {
+export function verificationSdk(file: string, awaitSettlement = false): VerificationTransport {
   if (!isAbsolute(file)) throw new VerificationFailure("workload_identity");
   function config(credentials: SessionKeys, region: string, service: string) {
+    if (!awsSetupRegions.some(approved => approved === region)) throw new VerificationFailure("region_unavailable");
     return { credentials, region, defaultsMode: "standard" as const, maxAttempts: 1, endpoint: `https://${service}.${region}.amazonaws.com` };
   }
   async function use<T extends { destroy(): void },R>(client: T, signal: AbortSignal, send: (client: T) => Promise<R>) {
+    let closed = false;
+    const destroy = () => { if (!closed) { closed = true; client.destroy(); } };
+    signal.addEventListener("abort",destroy,{ once: true });
     try {
       signal.throwIfAborted();
-      return await interruptible(send(client),signal);
+      const pending = send(client);
+      return await (awaitSettlement ? pending : interruptible(pending,signal));
     } catch (error) {
       if (signal.aborted) throw new VerificationFailure(interruption(signal));
       throw error;
-    } finally { client.destroy(); }
+    } finally { signal.removeEventListener("abort",destroy); destroy(); }
   }
   async function readWorkload(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -52,7 +58,10 @@ export function verificationSdk(file: string): VerificationTransport {
   }
   return {
     async workload(signal) {
-      try { return await interruptible(readWorkload(signal),signal); }
+      try {
+        const pending = readWorkload(signal);
+        return await (awaitSettlement ? pending : interruptible(pending,signal));
+      }
       catch (error) {
         if (signal.aborted) throw new VerificationFailure(interruption(signal));
         throw error;

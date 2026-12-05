@@ -15,7 +15,7 @@ import { applyMigrations } from "../src/migrations";
 
 const image = "mongo:8.0.16", namespace = "ac-vault-"+randomUUID(),dbName = "synthetic";
 const directory = await mkdtemp(join(tmpdir(),namespace)),password = randomBytes(32).toString("hex");
-const keyFile = join(directory,"fixture-v1");
+const keyFile = join(directory,"fixture-v1"),workloadFile = join(directory,"workload-fixture");
 const clients: MongoClient[] = [];
 const runtimes: MongoInfrastructure[] = [];
 const actionUid = process.getuid?.() || 10001;
@@ -26,7 +26,8 @@ async function probe(role: "action" | "orchestration" | "recovery",userPassword:
   const action = role === "action";
   const args = ["run","--rm","-i","--network",namespace,"--cap-drop","ALL","--security-opt","no-new-privileges",
     "--user",action ? actionUid+":"+actionUid : orchestrationUid+":"+orchestrationUid,"--env","HOME=/tmp","--env","MONGOSH_DISABLE_TELEMETRY=1",
-    ...(action ? ["--mount","type=bind,src="+keyFile+",dst=/run/vault/fixture-v1,readonly"] : []),
+    ...(action ? ["--mount","type=bind,src="+keyFile+",dst=/run/vault/fixture-v1,readonly",
+      "--mount","type=bind,src="+workloadFile+",dst=/run/aws/workload-fixture,readonly"] : []),
     "--entrypoint","mongosh",image,"--nodb","--quiet","--file","/dev/stdin"];
   const proc = spawn("docker",args,{ stdio: ["pipe","pipe","pipe"],windowsHide: true });
   let result = "";
@@ -36,10 +37,10 @@ async function probe(role: "action" | "orchestration" | "recovery",userPassword:
   // Each process receives just its own SCRAM credentials. Never echo the script or connection string.
   const uri = "mongodb://"+role+":"+userPassword+"@"+namespace+":27017/"+dbName;
   proc.stdin.end(`const fs=require("fs"); const d=connect(${JSON.stringify(uri)});
-    const key="/run/vault/fixture-v1"; const filter=${JSON.stringify(ref)};
+    const key="/run/vault/fixture-v1"; const workload="/run/aws/workload-fixture"; const filter=${JSON.stringify(ref)};
     if (fs.existsSync("/var/run/docker.sock") || Object.keys(process.env).some(k=>/KEY_DIRECTORY|RECEIPT_KEY|MONGO_INITDB/.test(k))) quit(10);
-    ${action ? 'if (fs.readFileSync(key).length!==32 || !d.secret_material.findOne(filter)) quit(11);' :
-      `if(fs.existsSync(key)) quit(12); if(!${role === "recovery" ? "d.secret_material_metadata.findOne(filter)" : "d.workspace_modes.findOne({})"}) quit(13);
+    ${action ? 'if (fs.readFileSync(key).length!==32 || fs.readFileSync(workload).length!==32 || !d.secret_material.findOne(filter)) quit(11);' :
+      `if(fs.existsSync(key) || fs.existsSync(workload)) quit(12); if(!${role === "recovery" ? "d.secret_material_metadata.findOne(filter)" : "d.workspace_modes.findOne({})"}) quit(13);
       try { d.secret_material.findOne(filter); quit(14); } catch(e) { if(e.code!==13) quit(15); }`}
     print("scope-check-passed");`);
   assert.equal(await closed,0,role+" workload probe");
@@ -47,6 +48,7 @@ async function probe(role: "action" | "orchestration" | "recovery",userPassword:
 }
 try {
   await writeFile(keyFile,randomBytes(32),{ flag: "wx",mode: 0o400 });
+  await writeFile(workloadFile,randomBytes(32),{ flag: "wx",mode: 0o400 });
   stage = "network";
   docker("network","create",namespace); network = true;
   stage = "server";
@@ -137,7 +139,10 @@ try {
   await assert.rejects(scoped("recovery").collection("secret_material").findOne(ref),{ code: 13 });
   await assert.rejects(scoped("action").collection("secret_material").updateOne(ref,{ $set: { retired: true } }),{ code: 13 });
   // Linux bind mounts preserve file ownership and mode. Docker Desktop mediates the Windows filesystem.
-  if (process.getuid?.() === 0) await chown(keyFile,actionUid,actionUid);
+  if (process.getuid?.() === 0) {
+    await chown(keyFile,actionUid,actionUid);
+    await chown(workloadFile,actionUid,actionUid);
+  }
   stage = "trusted-container";
   await probe("action",passwords.get("action")!,ref);
   stage = "orchestration-container";
@@ -160,7 +165,7 @@ try {
   };
   runChild("seed",adminUri);
   runChild("recover","mongodb://recovery:"+passwords.get("recovery")+"@127.0.0.1:"+port+"/?directConnection=true&authSource="+dbName);
-  console.log("Authenticated replica set: scoped write/read, keyless IAM-authorised reconciliation, action mutation denial and maintenance-only configuration changes passed. Separate non-root containers: trusted mount readable, orchestration mount absent and collection read denied (13).");
+  console.log("Authenticated replica set: scoped write/read, keyless IAM-authorised reconciliation, action mutation denial and maintenance-only configuration changes passed. Separate non-root containers: trusted vault and workload mounts readable, orchestration mounts absent and collection read denied (13).");
 } catch (error) {
   // Shell/driver errors can include inputs. Report only a whitelisted stage or numeric failure.
   console.error("Isolation failure",stage,error instanceof Error ? error.name : "unknown",error instanceof Error && "code" in error && typeof error.code === "number" ? error.code : "");
@@ -173,6 +178,7 @@ finally {
   finally {
     if (network) docker("network","rm",namespace);
     await chmod(keyFile,0o600); await unlink(keyFile);
+    await chmod(workloadFile,0o600); await unlink(workloadFile);
     await rmdir(directory);
   }
 }

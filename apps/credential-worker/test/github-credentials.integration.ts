@@ -4,11 +4,15 @@ import { once } from "node:events";
 import { expect, it, vi } from "vitest";
 import { IamState, MongoExecutionStore, MongoExecutionTools, MongoGraphState, PersistenceError, validateRecords } from "@agentcontext/adapters-mongodb";
 import { githubRepositoryCheckTool, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
+import { SecretFailure } from "@agentcontext/credential-management";
 import { canonicalJson, sha256 } from "@agentcontext/domain";
 import { toolOperationKey } from "@agentcontext/domain/execution";
+import type { Clock } from "@agentcontext/ports";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { composeGitHubCredentialWorkload } from "../src/github/onboarding";
+import { GitHubTokenCache } from "../src/github/token-cache";
 import type { GitHubFetch } from "../src/github/transport";
+import * as storageModule from "../src/provider";
 import { clock,openChild,openFixture,testProvider } from "./fixture";
 
 type Fixture = Awaited<ReturnType<typeof openFixture>>;
@@ -88,16 +92,26 @@ function githubFixture() {
     intercept: (work: typeof intercept) => { intercept = work; } };
 }
 
-async function workload(f: Fixture, send: GitHubFetch, personal = false, privateKey = oldKey, runtime = f.runtime) {
+type Storage = Awaited<ReturnType<typeof storageModule.composeStorage>>;
+
+async function workload(f: Fixture, send: GitHubFetch, personal = false, privateKey = oldKey, runtime = f.runtime,
+  options: { reader?: (read: Storage["reader"]) => Storage["reader"]; env?: NodeJS.ProcessEnv; clock?: Clock } = {}) {
   const env = { ...process.env,SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_PROVIDER_MODE: "local-test",
     CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test",
-    CREDENTIAL_RECEIPT_KEY: receiptKey(f.database) };
-  const worker = await composeGitHubCredentialWorkload(runtime,clock,{ next: () => randomUUID() },env,{
-    organisationId: f.database,workspaceId: personal ? f.actor.workspaceId : null,ownerId: personal ? f.actor.principalId : null,
-    configurationId: "approved",connection: personal ? pat : app,signingKeySha256: personal ? null : keyHash(privateKey)
-  },async () => privateKey,send);
-  const manage = await worker.authenticate({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
-  return { ...worker,manage };
+    CREDENTIAL_RECEIPT_KEY: receiptKey(f.database),...options.env };
+  const original = storageModule.composeStorage, wrap = options.reader;
+  const spy = wrap && vi.spyOn(storageModule,"composeStorage").mockImplementationOnce(async (...args) => {
+    const storage = await original(...args);
+    return { ...storage,reader: wrap(storage.reader) };
+  });
+  try {
+    const worker = await composeGitHubCredentialWorkload(runtime,options.clock ?? clock,{ next: () => randomUUID() },env,{
+      organisationId: f.database,workspaceId: personal ? f.actor.workspaceId : null,ownerId: personal ? f.actor.principalId : null,
+      configurationId: "approved",connection: personal ? pat : app,signingKeySha256: personal ? null : keyHash(privateKey)
+    },async () => privateKey,send);
+    const manage = await worker.authenticate({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
+    return { ...worker,manage };
+  } finally { spy?.mockRestore(); }
 }
 
 type Management = Awaited<ReturnType<typeof workload>>["manage"];
@@ -111,6 +125,16 @@ async function pending(manage: Management, personal: boolean, repositoryIds = pe
   }
   const selected = await manage.select({ ...version(ready),repositoryIds });
   return manage.verify(version(selected));
+}
+
+async function activeConnector(f: Fixture, manage: Management, personal = false) {
+  if (personal) await f.db.collection("workspace_modes").updateOne({ workspaceId: f.actor.workspaceId },{ $set: { mode: "independent" } });
+  const status = await pending(manage,personal);
+  const { operationId,workspaceId } = await manage.enrollWorkspace({ ...version(status),workspaceId: f.actor.workspaceId,repositoryIds: [60] });
+  const candidate = { id: status.id,workspaceId,operationId };
+  await manage.verifyCandidate(candidate,apiDeadline);
+  await manage.activateCandidate(candidate);
+  return candidate;
 }
 
 async function addManagedWorkspace(f: Fixture, workspaceId: string) {
@@ -334,7 +358,7 @@ it.each([false,true])("rotates exact versions and fences revocation from another
 it("rejects altered receipt proof and bounds a cancellation-insensitive token request",async () => {
   const f = await openFixture(), provider = githubFixture();
   try {
-    const worker = await workload(f,provider.send), { manage } = worker;
+    const worker = await workload(f,provider.send,false,oldKey,f.runtime,{ env: { GITHUB_TOKEN_CACHE_CONCURRENT: "1" } }), { manage } = worker;
     const status = await pending(manage,false);
     const { operationId } = await manage.enrollWorkspace({ ...version(status),workspaceId: f.actor.workspaceId,repositoryIds: [60] });
     const candidate = { id: status.id,workspaceId: f.actor.workspaceId,operationId };
@@ -348,21 +372,395 @@ it("rejects altered receipt proof and bounds a cancellation-insensitive token re
     await manage.verifyCandidate(candidate,apiDeadline);
     await manage.activateCandidate(candidate);
     const first = await admitted(f,status.id);
+    const afterSetup = provider.requests.length;
     const entered = barrier(), release = barrier();
     const interception = vi.fn(async path => { if (path.endsWith("access_tokens")) { entered.release(); await release.wait; } });
     provider.intercept(interception);
     const controller = new AbortController();
     const action = worker.execute(first.gateway,first.input,{ ...apiDeadline,cancellation: controller.signal });
-    const failed = expect(action).rejects.toMatchObject({ code: expect.stringMatching(/cancelled|unknown-issuance/u) });
-    await entered.wait;
-    controller.abort(new Error("private caller cancellation"));
-    await failed;
+    const failed = expect(action).rejects.toMatchObject({ code: "unknown-issuance" });
+    try {
+      await entered.wait;
+      controller.abort(new Error("private caller cancellation"));
+      await failed;
+      for (let n=0;n<2;n++) {
+        const next = await admitted(f,status.id);
+        await expect(worker.execute(next.gateway,next.input,apiDeadline)).rejects.toMatchObject({ code: "busy" });
+      }
+      expect(provider.requests.slice(afterSetup).filter(path => path.endsWith("access_tokens"))).toHaveLength(1);
+    } finally { release.release(); }
     const stoppedAt = provider.requests.length;
-    release.release();
     await new Promise(resolve => setImmediate(resolve));
     expect(provider.requests).toHaveLength(stoppedAt);
+    const replacement = await admitted(f,status.id);
+    await expect(worker.execute(replacement.gateway,replacement.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
   } finally { await f.close(); }
 },40_000);
+
+it.each([false,true])("observes exact protected custody at dispatch and disclosure (personal=%s)",async personal => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    let reads = 0;
+    let substituteAt = 0, failureAt = 0, unavailable = false;
+    const substitute = personal ? patMaterial("b") : { authentication: app.authentication,privateKey: newKey };
+    const worker = await workload(f,provider.send,personal,oldKey,f.runtime,{ reader: open => async () => {
+      const reader = await open();
+      return { ...reader,async readExact(...args) {
+        const stage = ++reads;
+        if (unavailable) throw new SecretFailure("unavailable");
+        if (stage === failureAt) throw new SecretFailure("missing-version");
+        if (stage === substituteAt) return substitute;
+        return reader.readExact(...args);
+      } };
+    } });
+    const candidate = await activeConnector(f,worker.manage,personal);
+    const execute = async () => {
+      reads = 0;
+      const request = await admitted(f,candidate.id,60,1,personal);
+      return worker.execute(request.gateway,request.input,apiDeadline);
+    };
+    const expectAllowed = async () => {
+      await expect(execute()).resolves.toEqual({ repositoryId: 60,verified: true });
+      expect(reads).toBe(3);
+    };
+    const deniedWithoutDispatch = async () => {
+      const requests = provider.requests.length;
+      await expect(execute()).rejects.toMatchObject({ code: "authority-denied",message: "authority-denied" });
+      expect(provider.requests).toHaveLength(requests);
+    };
+    await expectAllowed();
+    const afterCold = provider.posts.length;
+    await expectAllowed();
+    expect(provider.posts).toHaveLength(afterCold);
+    substituteAt = 1;
+    await deniedWithoutDispatch();
+    substituteAt = 2;
+    await deniedWithoutDispatch();
+    substituteAt = 0;
+    failureAt = 2;
+    await deniedWithoutDispatch();
+    failureAt = 0;
+    await expectAllowed();
+
+    let requests = provider.requests.length;
+    substituteAt = 3;
+    await expect(execute()).rejects.toMatchObject({ code: "authority-denied",message: "authority-denied" });
+    expect(reads).toBe(3);
+    expect(provider.requests.length).toBeGreaterThan(requests);
+    substituteAt = 0;
+    await expectAllowed();
+    unavailable = true;
+    await deniedWithoutDispatch(); // Warm entry fails closed and is invalidated.
+    await deniedWithoutDispatch(); // A cold retry cannot dispatch either.
+    unavailable = false;
+    await expectAllowed();
+    requests = provider.requests.length;
+    provider.intercept(async () => { unavailable = true; });
+    await expect(execute()).rejects.toMatchObject({ code: "authority-denied",message: "authority-denied" });
+    expect(reads).toBe(3);
+    expect(provider.requests.length).toBeGreaterThan(requests);
+    provider.intercept(async () => {});
+    unavailable = false;
+    await expectAllowed();
+    const op = { operationId: candidate.operationId };
+    const operations = f.db.collection("connector_credential_operations");
+    await operations.updateOne(op,{ $set: { "verifiedProjection.github.namespacePin": "0".repeat(64) } });
+    await deniedWithoutDispatch();
+    expect(reads).toBe(0);
+  } finally { await f.close(); }
+},90_000);
+
+it.runIf(testProvider === "mongodb")("denies an independently warm token after vault key withdrawal",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const worker = await workload(f,provider.send);
+    const candidate = await activeConnector(f,worker.manage);
+    const cold = await admitted(f,candidate.id);
+    await expect(worker.execute(cold.gateway,cold.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+    const op = await f.db.collection("connector_credential_operations").findOne({ operationId: candidate.operationId });
+    if (!op) throw Error("missing synthetic operation");
+    const material = f.db.collection("secret_material");
+    const envelope = await material.findOne({ ...op.ref,deployment: "test" });
+    if (!envelope) throw Error("missing synthetic vault envelope");
+    await material.deleteOne({ _id: envelope._id });
+    const missing = await admitted(f,candidate.id), duringDeletion = provider.requests.length;
+    await expect(worker.execute(missing.gateway,missing.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(duringDeletion);
+    await material.insertOne(envelope);
+    const restored = await admitted(f,candidate.id);
+    await expect(worker.execute(restored.gateway,restored.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+    const requests = provider.requests.length;
+    const vault = f.db.collection("secret_vault"), config = await vault.findOne({ deployment: "test" });
+    if (!config) throw Error("missing synthetic vault");
+    const old = config.keys[0];
+    await vault.updateOne({ _id: config._id },{ $set: { keys: [{ ...old,state: "retired" },{ ...old,id: "replacement-kek",state: "active" }] } });
+    const warm = await admitted(f,candidate.id);
+    await expect(worker.execute(warm.gateway,warm.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(requests);
+  } finally { await f.close(); }
+},45_000);
+
+it.each(["rotation","revocation"])("fences %s during a protected custody read",async transition => {
+  const f = await openFixture(), peer = await openChild(f.database), provider = githubFixture();
+  const entered = barrier(), release = barrier();
+  try {
+    let reads = 0, holdAt = 0;
+    const worker = await workload(f,provider.send,false,oldKey,f.runtime,{ reader: open => async () => {
+      const reader = await open();
+      return { ...reader,async readExact(...args) {
+        const material = await reader.readExact(...args);
+        if (++reads === holdAt) { entered.release(); await release.wait; }
+        return material;
+      } };
+    } });
+    const candidate = await activeConnector(f,worker.manage);
+    const other = await workload(f,provider.send,false,newKey,peer);
+    const command = { ...candidate,operationId: "custody-"+transition };
+    if (transition === "rotation") {
+      provider.approveNewKey();
+      await other.manage.submitRotation({ ...command,expectedRevision: 1,expiresAt: null });
+      await other.manage.verifyCandidate(command,apiDeadline);
+    }
+    reads = 0;
+    holdAt = transition === "rotation" ? 2 : 3;
+    const input = await admitted(f,candidate.id), requests = provider.requests.length;
+    const result = worker.execute(input.gateway,input.input,apiDeadline);
+    const denied = expect(result).rejects.toMatchObject({ code: "authority-denied" });
+    await Promise.race([entered.wait,result]);
+    const beforeChange = provider.requests.length;
+    if (transition === "rotation") await other.manage.activateCandidate(command);
+    else await other.manage.revokeCredential(command,1);
+    release.release();
+    await denied;
+    if (transition === "rotation") expect(beforeChange).toBe(requests);
+    expect(provider.requests).toHaveLength(beforeChange);
+  } finally { release.release(); await peer.close(); await f.close(); }
+},55_000);
+
+it("fences restored workspace authority and live policy changes across the original issue receipt",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const worker = await workload(f,provider.send);
+    const candidate = await activeConnector(f,worker.manage);
+    const scope = { organisationId: f.database,workspaceId: f.actor.workspaceId };
+    for (const phase of ["resolve","issue","dispatch"] as const) {
+      const entered = barrier(), release = barrier(), request = await admitted(f,candidate.id);
+      const action = request.gateway.githubCredentialAction.bind(request.gateway);
+      let held = false;
+      if (phase === "dispatch") provider.intercept(async () => {
+        if (held) return;
+        held = true;
+        entered.release();
+        await release.wait;
+      });
+      else vi.spyOn(request.gateway,"githubCredentialAction").mockImplementationOnce((...args) => {
+        const port = action(...args);
+        return { ...port,async current(...input) {
+          const result = await port.current(...input);
+          if (input[1] === phase) {
+            entered.release();
+            await release.wait;
+          }
+          return result;
+        } };
+      });
+      const before = provider.requests.length;
+      const denied = expect(worker.execute(request.gateway,request.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+      try {
+        await entered.wait;
+        if (phase === "resolve") {
+          // Restoring permission leaves the same actor authorized, but changes the historical authority revision.
+          const memberships = f.db.collection("iam_memberships"), filter = { ...scope,userId: f.actor.principalId };
+          await memberships.updateOne(filter,{ $set: { role: "viewer" } });
+          await f.db.collection("workspace_modes").updateOne(scope,{ $inc: { authorityRevision: 1 } });
+          await memberships.updateOne(filter,{ $set: { role: "owner" } });
+          await f.db.collection("workspace_modes").updateOne(scope,{ $inc: { authorityRevision: 1 } });
+        } else if (phase === "issue") {
+          await f.db.collection("exec_policies").insertOne({ ...scope,schemaVersion: 1,epoch: 1,
+            value: { id: "retired-fixture-policy",status: "retired",revision: 1 } });
+        } else {
+          await f.db.collection("iam_organisations").updateOne({ id: f.database },{ $inc: { revision: 1 } });
+        }
+      } finally { release.release(); }
+      await denied;
+      expect(provider.requests.length-before).toBe(phase === "dispatch" ? 1 : 0);
+      expect(await f.db.collection("exec_attempts").findOne({ "value.attemptId": request.input.receipt.attemptId }))
+        .toMatchObject({ issuedAt: phase === "resolve" ? null : expect.any(String) });
+      provider.intercept(async () => {});
+    }
+    const success = await admitted(f,candidate.id);
+    await expect(worker.execute(success.gateway,success.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+  } finally { await f.close(); }
+},60_000);
+
+it("denies GitHub use when a share carries AWS tuples or mismatched repository IDs",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const worker = await workload(f,provider.send), candidate = await activeConnector(f,worker.manage);
+    const filter = { workspaceId: f.actor.workspaceId,connectorId: candidate.id };
+    const shares = f.db.collection("connector_shares"), requests = provider.requests.length;
+    const awsTargets = [{ providerResourceId: "60",region: "us-east-1",capability: "read" }];
+    await shares.updateOne(filter,{ $set: { githubRepositoryIds: [61] } });
+    const denied = async () => {
+      const action = await admitted(f,candidate.id);
+      await expect(worker.execute(action.gateway,action.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+      expect(provider.requests).toHaveLength(requests);
+    };
+    await denied();
+    await shares.updateOne(filter,{ $unset: { githubRepositoryIds: "" },$set: { targets: awsTargets } });
+    await denied();
+    await shares.updateOne(filter,{ $set: { githubRepositoryIds: [60] } });
+    await denied();
+    await shares.updateOne(filter,{ $unset: { targets: "" } });
+    const action = await admitted(f,candidate.id);
+    await expect(worker.execute(action.gateway,action.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+  } finally { await f.close(); }
+},45_000);
+
+it("bounds stalled issue admission and withholds dispatch after an interrupted issue acknowledgement",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    let instant = now;
+    const worker = await workload(f,provider.send,false,oldKey,f.runtime,{ clock: { now: () => new Date(instant) } });
+    const candidate = await activeConnector(f,worker.manage);
+    for (const stage of ["resolve","issue","acknowledgement"] as const) {
+      const entered = barrier(), release = barrier(), exited = barrier();
+      const controller = new AbortController();
+      const request = await admitted(f,candidate.id);
+      const action = request.gateway.githubCredentialAction.bind(request.gateway);
+      vi.spyOn(request.gateway,"githubCredentialAction").mockImplementationOnce((...args) => {
+        const port = action(...args);
+        return { ...port,async current(...input) {
+          if (input[1] !== (stage === "acknowledgement" ? "issue" : stage)) return port.current(...input);
+          try {
+            if (stage === "acknowledgement") {
+              const issued = await port.current(...input);
+              entered.release();
+              await release.wait;
+              return issued;
+            }
+            entered.release();
+            await release.wait;
+            return await port.current(...input);
+          } finally { exited.release(); }
+        } };
+      });
+      const count = provider.requests.length;
+      const denied = expect(worker.execute(request.gateway,request.input,{ ...apiDeadline,cancellation: controller.signal }))
+        .rejects.toMatchObject({ code: stage === "acknowledgement" ? "unknown-issue" : "cancelled" });
+      try {
+        await entered.wait;
+        controller.abort();
+        await denied;
+      } finally { release.release(); }
+      await exited.wait;
+      expect(provider.requests).toHaveLength(count);
+      const inspection = fork(new URL("./github-credential-issue-child.ts",import.meta.url),[],{
+        execArgv: ["--import","tsx"],stdio: ["ignore","ignore","inherit","ipc"]
+      });
+      const outcome = once(inspection,"message"), closed = once(inspection,"exit");
+      inspection.send({ database: f.database,attemptId: request.input.receipt.attemptId });
+      expect((await outcome)[0]).toEqual({ attempts: 1,issues: stage === "acknowledgement" ? 1 : 0 });
+      expect((await closed)[0]).toBe(0);
+      if (stage === "acknowledgement") {
+        await expect(worker.execute(request.gateway,request.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+        expect(provider.requests).toHaveLength(count);
+      }
+    }
+    const deadline = await admitted(f,candidate.id), before = provider.requests.length;
+    const action = deadline.gateway.githubCredentialAction.bind(deadline.gateway);
+    vi.spyOn(deadline.gateway,"githubCredentialAction").mockImplementationOnce((...args) => {
+      const port = action(...args);
+      return { ...port,current(...input) {
+        if (input[1] === "issue") instant = apiDeadline.deadline;
+        return port.current(...input);
+      } };
+    });
+    await expect(worker.execute(deadline.gateway,deadline.input,apiDeadline)).rejects.toMatchObject({ code: "timeout" });
+    expect(provider.requests).toHaveLength(before);
+    expect(await f.db.collection("exec_attempts").findOne({ "value.attemptId": deadline.input.receipt.attemptId }))
+      .toMatchObject({ issuedAt: null });
+  } finally { await f.close(); }
+},60_000);
+
+it.runIf(process.env.M69C_R01_BENCHMARK === "1")("measures GitHub custody and acquisition with local fixtures",async () => {
+  const f = await openFixture(), personal = await openFixture(), provider = githubFixture(), patProvider = githubFixture();
+  try {
+    let reads = 0, authorityChecks = 0;
+    let authorityQueue = Promise.resolve();
+    const reader = (open: Storage["reader"]): Storage["reader"] => async () => {
+      const reader = await open();
+      return { ...reader,async readExact(...args) {
+        reads++;
+        return reader.readExact(...args);
+      } };
+    };
+    const worker = await workload(f,provider.send,false,oldKey,f.runtime,{ reader });
+    const uncached = await workload(f,provider.send,false,oldKey,f.runtime,{ reader });
+    const patWorker = await workload(personal,patProvider.send,true,oldKey,personal.runtime,{ reader });
+    const appCandidate = await activeConnector(f,worker.manage);
+    const patCandidate = await activeConnector(personal,patWorker.manage,true);
+    async function prepare(fixture: Fixture,connectorId: string,isPersonal = false) {
+      const request = await admitted(fixture,connectorId,60,1,isPersonal);
+      const authority = request.gateway.githubCredentialAction.bind(request.gateway);
+      vi.spyOn(request.gateway,"githubCredentialAction").mockImplementationOnce((...args) => {
+        const source = authority(...args);
+        return { ...source,current(...input) {
+          const pending = authorityQueue.then(() => { authorityChecks++; return source.current(...input); });
+          authorityQueue = pending.then(() => {},() => {});
+          return pending;
+        } };
+      });
+      return (selected: typeof worker) => selected.execute(request.gateway,request.input,apiDeadline);
+    }
+    function meter() {
+      const start = performance.now(), initialReads = reads,initialChecks = authorityChecks,posts = provider.posts.length;
+      return () => ({ milliseconds: Number((performance.now()-start).toFixed(2)),reads: reads-initialReads,
+        authorityChecks: authorityChecks-initialChecks,issuanceCalls: provider.posts.length-posts });
+    }
+    const first = await prepare(f,appCandidate.id), coldEnd = meter();
+    await first(worker);
+    const cold = coldEnd();
+    const warm = [], pats = [];
+    for (let n=0;n<5;n++) {
+      const repeat = await prepare(f,appCandidate.id), warmEnd = meter();
+      await repeat(worker);
+      warm.push(warmEnd());
+      const personalRun = await prepare(personal,patCandidate.id,true), patEnd = meter();
+      await personalRun(patWorker);
+      pats.push(patEnd());
+    }
+    const entered = barrier(), release = barrier(), joined = barrier();
+    provider.intercept(async path => {
+      if (path.endsWith("access_tokens")) { entered.release(); await release.wait; }
+    });
+    const acquire = GitHubTokenCache.prototype.acquire;
+    let cacheCalls = 0;
+    const spy = vi.spyOn(GitHubTokenCache.prototype,"acquire").mockImplementation(function(this: GitHubTokenCache,...args) {
+      const result = acquire.apply(this,args);
+      if (++cacheCalls === 2) joined.release();
+      return result;
+    });
+    const lead = await prepare(f,appCandidate.id), follow = await prepare(f,appCandidate.id), concurrentEnd = meter();
+    const measured = [lead(uncached)];
+    try {
+      await Promise.race([entered.wait,measured[0]]);
+      measured.push(follow(uncached));
+      await Promise.race([joined.wait,measured[1]]);
+    } finally {
+      release.release();
+      await Promise.allSettled(measured);
+      spy.mockRestore();
+    }
+    await Promise.all(measured);
+    const concurrent = concurrentEnd();
+    expect(cold.issuanceCalls).toBe(1);
+    expect(warm.every(sample => sample.issuanceCalls === 0 && sample.reads === 3)).toBe(true);
+    expect(pats.every(sample => sample.issuanceCalls === 0 && sample.reads === 3)).toBe(true);
+    expect(concurrent).toMatchObject({ reads: 6,issuanceCalls: 1 });
+    console.log("M69C_R01_CUSTODY_METRICS "+JSON.stringify({ provider: testProvider,cold,warm,pat: pats,concurrent }));
+  } finally { await personal.close(); await f.close(); }
+},120_000);
 
 it("rejects a warm token after another operating-system process revokes the durable credential",async () => {
   const f = await openFixture(), provider = githubFixture();
