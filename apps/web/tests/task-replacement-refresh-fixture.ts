@@ -16,15 +16,19 @@ export function watchTaskReads() {
   if (cache) return Promise.resolve();
   return new Promise<void>(resolve => {
     const notify = QueryCache.prototype.notify;
-    QueryCache.prototype.notify = function (event) {
-      notify.call(this, event);
-      const task = this.find({ queryKey: taskKey, exact: false });
-      const options = this.find({ queryKey: optionsKey, exact: false });
+    function capture(observedCache: QueryCache) {
+      const task = observedCache.find({ queryKey: taskKey, exact: false });
+      const options = observedCache.find({ queryKey: optionsKey, exact: false });
       if (task?.isActive() && options?.isActive() && task.state.status === "success" && options.state.status === "success") {
-        cache = this;
+        cache = observedCache;
         QueryCache.prototype.notify = notify;
         resolve();
       }
+    }
+
+    QueryCache.prototype.notify = function (event) {
+      notify.call(this, event);
+      capture(this);
     };
   });
 }
