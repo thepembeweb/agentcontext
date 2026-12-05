@@ -65,9 +65,13 @@ export class MongoCredentialLifecycle {
   private readonly receiptKey: Uint8Array | undefined;
   constructor(private readonly runtime: MongoInfrastructure, private readonly clock: Clock, private readonly ids: IdGenerator,
     private readonly permission: CredentialPermission, receiptKey?: Uint8Array, private readonly storageProvider: StorageProvider = "mongodb",
-    private readonly loadVault?: () => Promise<VaultAccess>) {
-    if (receiptKey && receiptKey.byteLength !== 32) fail("invalid_input");
+    private readonly loadVault?: () => Promise<VaultAccess>,private readonly approvedAwsEnrollment?: string) {
+    if (receiptKey && receiptKey.byteLength !== 32 ||
+        approvedAwsEnrollment !== undefined && !/^[a-f0-9]{64}$/u.test(approvedAwsEnrollment)) fail("invalid_input");
     this.receiptKey = receiptKey && Uint8Array.from(receiptKey);
+  }
+  assertCanIssueAws() {
+    if (!this.receiptKey) fail("not_found");
   }
   private async materialAuthority() {
     if (this.storageProvider !== "mongodb") return undefined;
@@ -402,7 +406,7 @@ export class MongoCredentialLifecycle {
     requireMatch(shareTargets?.length && fingerprint(awsSetupBinding(setup)) === fingerprint(binding));
     const storagePin = await state.tx.collection<{ _id: string; store: string }>("schema_control").findOne({ _id: "credential-storage" });
     requireMatch(!storagePin || storagePin.store === op.ref.store);
-    return currentAwsEnrollment(this.receiptKey,setup,op);
+    return currentAwsEnrollment(this.receiptKey,setup,op,this.approvedAwsEnrollment);
   }
 
   async verify(who: Attribution, input: CredentialBinding, id: string, reader: SecretReader, verifier: CredentialVerifier,

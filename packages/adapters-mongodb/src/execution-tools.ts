@@ -2,7 +2,7 @@ import type { ActionIdentity } from "@agentcontext/credential-management";
 import type { VersionedReference } from "@agentcontext/domain";
 import type { MongoCredentialLifecycle } from "./credential-lifecycle";
 import { IamState } from "./iam-state";
-import { ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
+import { CheckpointJsonDto, ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
@@ -156,22 +156,54 @@ export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Att
 /** The trusted gateway resolves schemas and resource selection. Recheck policy and connector authority at issue and publication. */
 export class MongoExecutionTools implements DurableToolEffects {
   readonly #issued = new Map<string,string>();
-  readonly #protectedResults = new Map<string,{ digest: string; expiresAt: number }>();
+  readonly #protectedResults = new Map<string,{ digest: string; expiresAt: number; remote: boolean }>();
   readonly readProtected?: ProtectedReadDispatch | undefined;
   readonly #fence: ExecutionFence;
   private get fence() { return this.#fence; }
   constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck,
-    private readonly awsCredentials?: MongoCredentialLifecycle,readProtected?: ProtectedReadDispatch) {
+    private readonly awsCredentials?: MongoCredentialLifecycle,readProtected?: ProtectedReadDispatch,
+    remoteProtected?: (request: Parameters<ProtectedReadDispatch>[0],signal: AbortSignal) => Promise<{ value: ModelJson; issueProof: string }>) {
+    if (readProtected && remoteProtected) fail("invalid_input");
     this.#fence = captureFence(fence);
-    this.readProtected = readProtected && (async (request,signal) => {
-      const attemptId = request.receipt.attemptId;
+    this.readProtected = (readProtected || remoteProtected) && (async (request,signal) => {
+      const { attemptId,fence } = request.receipt;
       const expiresAt = this.store.clock.now().getTime() + Math.min(request.timeoutMs,30_000);
-      const value = await readProtected(request,signal);
+      if (fingerprint(fence) !== fingerprint(this.fence)) fail("conflict");
+      let value: unknown;
+      if (remoteProtected) {
+        const result = await remoteProtected(request,signal);
+        signal.throwIfAborted();
+        this.#issued.set(attemptId,result.issueProof);
+        value = result.value;
+      } else value = await readProtected!(request,signal);
       signal.throwIfAborted();
-      if (!this.#issued.has(attemptId)) fail("conflict");
-      this.#protectedResults.set(attemptId,{ digest: fingerprint(value),expiresAt });
+      if (!this.#issued.has(attemptId) || this.store.clock.now().getTime() >= expiresAt) fail("timeout");
+      this.#protectedResults.set(attemptId,{ digest: fingerprint(value),expiresAt,remote: !!remoteProtected });
       return value;
     });
+  }
+
+  /** Relay the attempt proof only with the exact local worker projection. */
+  async protectedProjection(receipt: ToolAttemptReceipt,value: unknown,budget: TransactionBudget) {
+    const issueProof = this.#issued.get(receipt.attemptId), projection = this.#protectedResults.get(receipt.attemptId);
+    if (fingerprint(receipt.fence) !== fingerprint(this.fence) || !issueProof || !projection || projection.remote ||
+        projection.digest !== fingerprint(value) || this.store.clock.now().getTime() >= projection.expiresAt) fail("conflict");
+    await this.work(async u => {
+      const admitted = await readInvocation(u,receipt.invocationId);
+      const r = admitted?.record, attempt = r?.attempts.at(-1);
+      if (!admitted || !r || !attempt || !protectedAwsOperation(u,admitted) || r.status !== "running" ||
+          !sameToolAttemptReceipt(attempt,receipt) || u.now >= projection.expiresAt) fail("conflict");
+      await this.guarded(u,r,"result",async required => {
+        const approved = required ? await this.approved(u,r,receipt,true) : null;
+        await this.validateAwsResult(u,admitted,parse(CheckpointJsonDto,value),approved?.id ?? null);
+        const { matchedCount } = await u.tx.collection("exec_attempts").updateOne({
+          ...u.scope,"value.attemptId": receipt.attemptId,outcome: null,issueDigest: fingerprint(issueProof),
+          issueBinding: issueBinding(r,receipt,approved?.id ?? null),protectedProjection: { $exists: false }
+        },{ $set: { protectedProjection: { digest: projection.digest,expiresAt: projection.expiresAt } } });
+        if (matchedCount !== 1 || this.store.clock.now().getTime() >= projection.expiresAt) fail("conflict");
+      });
+    },budget);
+    return { issueProof,value };
   }
   private work<T>(fn: (u: ExecutionUnit) => Promise<T>,budget?: TransactionBudget) {
     return this.store.withExecution(this.fence.executionId,"tool",fn,this.fence,undefined,budget);
@@ -309,6 +341,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("not_found");
       const sdk = scope?.provider === "aws" ? scope.sdk : undefined;
       if (requestedRevision === undefined && !sdk) fail("not_found");
+      if (sdk) credentials.assertCanIssueAws();
       const argumentsHash = await sha256(canonicalJson(actualArgs));
       const resolutionBinding = (authorityPin: string,revision: number) => fingerprint([receipt,revision,authorityPin]);
       const proof = phase === "issue" ? issueSecret() : null;
@@ -491,8 +524,10 @@ export class MongoExecutionTools implements DurableToolEffects {
     if (aws) {
       const proof = this.#issued.get(receipt.attemptId), projection = this.#protectedResults.get(receipt.attemptId);
       if (data === undefined || !proof || attempt.issueDigest !== fingerprint(proof) ||
-        !projection || projection.digest !== fingerprint(data)) fail("conflict");
-      expiresAt = Math.min(projection.expiresAt,publicationApproval ? Date.parse(publicationApproval.expiresAt) : Infinity);
+        !projection || projection.digest !== fingerprint(data) ||
+        (projection.remote || attempt.protectedProjection !== undefined) && attempt.protectedProjection?.digest !== projection.digest) fail("conflict");
+      expiresAt = Math.min(projection.expiresAt,attempt.protectedProjection?.expiresAt ?? Infinity,
+        publicationApproval ? Date.parse(publicationApproval.expiresAt) : Infinity);
       if (!(this.store.clock.now().getTime() < expiresAt)) fail("timeout");
       await this.validateAwsResult(u,admitted,data,approvalId);
     }

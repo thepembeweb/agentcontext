@@ -50,12 +50,23 @@ export function observedRole(caller: Caller, account: string, name: string, sess
       !id || !isRoleId(id) || attribution !== match[3] || extra !== undefined) reject("role_mismatch");
   return id;
 }
-function sessionPolicy(setup: AwsSetupView) {
+export interface ControlledVerificationScope {
+  installationId: string;
+  account: string;
+  region: Region;
+  customerRoleArn: string;
+  customerRoleId: string;
+  approvedFunctions: readonly string[];
+  excludedFunction: string;
+  reserve(): void;
+}
+
+function sessionPolicy(setup: AwsSetupView,scope?: ControlledVerificationScope) {
   const condition = { StringEquals: { "aws:RequestedRegion": setup.enabledRegions } };
   const statements = [
     { Effect: "Allow", Action: ["lambda:ListFunctions","cloudwatch:GetMetricStatistics"], Resource: ["*"], Condition: condition },
     { Effect: "Allow", Action: ["lambda:GetFunctionConfiguration"],
-      Resource: setup.enabledRegions.map(r => `arn:aws:lambda:${r}:${setup.accountId}:function:*`), Condition: condition }
+      Resource: scope ? [...scope.approvedFunctions] : setup.enabledRegions.map(r => `arn:aws:lambda:${r}:${setup.accountId}:function:*`), Condition: condition }
   ];
   if (setup.logFunctions.length) statements.push({ Effect: "Allow", Action: ["logs:FilterLogEvents"],
     Resource: setup.logFunctions.map(n => `arn:aws:logs:*:${setup.accountId}:log-group:/aws/lambda/${n}:*`), Condition: condition });
@@ -64,7 +75,7 @@ function sessionPolicy(setup: AwsSetupView) {
 
 type Dispatch = <T>(keys: SessionKeys, read: boolean, request: () => Promise<T>) => Promise<T>;
 async function observeRegion(transport: VerificationTransport, setup: AwsSetupView, region: Region, keys: SessionKeys,
-  signal: AbortSignal, clock: Clock, dispatch: Dispatch): Promise<Scope> {
+  signal: AbortSignal, clock: Clock, dispatch: Dispatch, controlled?: ControlledVerificationScope): Promise<Scope> {
   const scope: Scope = { region, observedAt: clock.now().toISOString(), discovery: "unavailable", probes: [], resources: [], metricsWithData: [] };
   const results = new Map<Scope["probes"][number]["capability"], AwsFinding>();
   function note(capability: Scope["probes"][number]["capability"], finding: AwsFinding) {
@@ -88,13 +99,18 @@ async function observeRegion(transport: VerificationTransport, setup: AwsSetupVi
       for (const f of list.functions) {
         if (!f.name || !/^[a-zA-Z0-9_-]{1,64}$/u.test(f.name) ||
             f.arn !== awsLambdaId(setup.accountId,region,f.name) || seen.has(f.arn)) reject("invalid_response");
+        if (controlled && f.arn !== controlled.excludedFunction && !controlled.approvedFunctions.includes(f.arn))
+          reject("access_denied");
         seen.add(f.arn);
+        if (controlled && f.arn === controlled.excludedFunction) continue;
         scope.resources.push({ connectorId: setup.id, accountId: setup.accountId, providerResourceId: f.arn, kind: "lambda-function",
           provider: "aws", name: f.name, region, inventoryRevision: setup.accessRevision, capabilities: ["lambda:inventory"] });
       }
       marker = list.next;
       if (!marker) break;
     }
+    if (controlled && (marker || !seen.has(controlled.excludedFunction) || controlled.approvedFunctions.some(arn => !seen.has(arn))))
+      reject("access_denied");
     scope.discovery = marker ? "incomplete" : "complete";
     note("lambda:inventory",marker ? "incomplete" : "verified");
   } catch (error) {
@@ -132,7 +148,8 @@ async function observeRegion(transport: VerificationTransport, setup: AwsSetupVi
   return scope;
 }
 
-export function onboardingProvider(transport: VerificationTransport, clock: Clock, principal: string, workloadRoleId: string) {
+export function onboardingProvider(transport: VerificationTransport, clock: Clock, principal: string, workloadRoleId: string,
+  controlled?: ControlledVerificationScope) {
   if (!AwsSetupPrincipal.safeParse(principal).success || !isRoleId(workloadRoleId)) reject("workload_identity");
   return { workloadRoleId,async verify(setup: AwsSetupView, externalId: string, attemptId: string, current: () => Promise<void>, signal: AbortSignal) {
     const evidence: AwsOnboardingEvidence = { finding: "indeterminate", identity: null, regions: [] };
@@ -146,7 +163,7 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
         await wait(current);
         if (signal.aborted) reject(interruption(signal));
         if (!(clock.now().getTime() < keys.expiration.getTime())) reject("expired");
-        try { return await wait(request); }
+        try { controlled?.reserve(); return await wait(request); }
         catch (error) {
           const finding = signal.aborted ? interruption(signal) : classifyAwsFailure(error);
           if (!read || attempt || !["temporary_failure","throttled"].includes(finding)) reject(finding);
@@ -155,7 +172,11 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
     };
     try {
       if (setup.mode !== "live" || setup.status !== "pending_setup" || setup.progress !== "awaiting_verification" ||
-          setup.expectedRoleArn !== awsRoleArn(setup.accountId,setup.expectedRoleName) || !/^[a-f0-9]{64}$/u.test(externalId)) reject("role_mismatch");
+          setup.expectedRoleArn !== awsRoleArn(setup.accountId,setup.expectedRoleName) || !/^[a-f0-9]{64}$/u.test(externalId) ||
+          controlled && (setup.id !== controlled.installationId || setup.accountId !== controlled.account ||
+            setup.expectedRoleArn !== controlled.customerRoleArn || setup.enabledRegions.length !== 1 || setup.enabledRegions[0] !== controlled.region ||
+            setup.logFunctions.some(name => !controlled.approvedFunctions.includes(awsLambdaId(setup.accountId,controlled.region,name)))))
+        reject("role_mismatch");
       await wait(current);
       const source = await wait(() => transport.workload(signal).catch(() => reject("workload_identity")));
       const region = setup.enabledRegions[0] ?? reject("invalid_response");
@@ -167,13 +188,13 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
         throw error;
       }
       const session = awsVerificationSession(attemptId);
-      const input = { role: setup.expectedRoleArn, session, policy: sessionPolicy(setup) };
+      const input = { role: setup.expectedRoleArn, session, policy: sessionPolicy(setup,controlled) };
       const issuedAt = clock.now().getTime();
       const assumed = await dispatch(source,false,() => transport.assume(source,{ ...input,externalId },region,signal));
       if (!(assumed.keys.expiration.getTime() > issuedAt && assumed.keys.expiration.getTime() <= clock.now().getTime()+900_000)) reject("expired");
       const customer = await dispatch(assumed.keys,true,() => transport.caller(assumed.keys,region,signal));
       const roleId = observedRole(customer,setup.accountId,setup.expectedRoleName,session);
-      if (customer.arn !== assumed.arn || customer.userId !== assumed.userId) reject("role_mismatch");
+      if (customer.arn !== assumed.arn || customer.userId !== assumed.userId || controlled && roleId !== controlled.customerRoleId) reject("role_mismatch");
       evidence.identity = { roleId, accountId: setup.accountId, assumedRoleArn: assumed.arn, expiresAt: assumed.keys.expiration.toISOString(),
         missingExternalIdDenied: false, incorrectExternalIdDenied: false };
       const wrong = (externalId[0] === "0" ? "1" : "0") + externalId.slice(1);
@@ -187,7 +208,7 @@ export function onboardingProvider(transport: VerificationTransport, clock: Cloc
         }
         reject("external_id");
       }
-      for (const selected of setup.enabledRegions) evidence.regions.push(await observeRegion(transport,setup,selected,assumed.keys,signal,clock,dispatch));
+      for (const selected of setup.enabledRegions) evidence.regions.push(await observeRegion(transport,setup,selected,assumed.keys,signal,clock,dispatch,controlled));
       evidence.finding = evidence.regions.flatMap(r => r.probes).find(p => p.finding !== "verified")?.finding ?? "verified";
       if (assumed.keys.expiration.getTime() <= clock.now().getTime()) reject("expired");
     } catch (error) {

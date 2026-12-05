@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./agent-composition": "./src/agent-composition.ts",
-    "./model-gateway": "./src/model-gateway.ts"
+    "./model-gateway": "./src/model-gateway.ts",
+    "./lambda-tools": "./src/lambda-tools.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

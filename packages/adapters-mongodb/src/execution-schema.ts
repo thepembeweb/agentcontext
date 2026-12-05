@@ -55,7 +55,8 @@ export const executionSchemas = {
   exec_invocations: scoped.extend({ credentialPin: digest.optional(),value: ToolInvocationRecordDto.omit({ attempts: true }) }).refine(r =>
     r.value.executionId === r.executionId && r.value.organisationId === r.organisationId && r.value.workspaceId === r.workspaceId && r.value.simulationGeneration === r.simulationGeneration),
   exec_attempts: scoped.extend({ value: ToolInvocationRecordDto.shape.attempts.element, issuedAt: time.nullable(),
-    issueDigest: digest.optional(), issueBinding: digest.optional(), outcome: ToolAttemptOutcomeDto.nullable(), reconciliation: ToolAttemptOutcomeDto.nullable(), late: ToolOutcomeEvidenceDto.nullable() }).refine(r =>
+    issueDigest: digest.optional(), issueBinding: digest.optional(),
+    protectedProjection: z.object({ digest,expiresAt: z.number().int().positive().safe() }).strict().optional(), outcome: ToolAttemptOutcomeDto.nullable(), reconciliation: ToolAttemptOutcomeDto.nullable(), late: ToolOutcomeEvidenceDto.nullable() }).refine(r =>
       (r.issuedAt === null) === (r.issueDigest === undefined) && (r.issuedAt === null) === (r.issueBinding === undefined)),
   exec_evidence: scoped.extend({ invocationId: id, attemptId: id, ref: z.string().max(256), argumentHash: digest, value: checkedJson }),
   exec_approvals: scoped.extend({ value: ApprovalSummaryDto.extend({ binding: ApprovalBindingDto, epoch: count,

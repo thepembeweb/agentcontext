@@ -8,7 +8,7 @@ export function mountSettings(env: NodeJS.ProcessEnv) {
   return { directory: env.SECRET_KEY_DIRECTORY,active: env.SECRET_ACTIVE_KEY_ID,
     retained: env.SECRET_RETAINED_KEY_IDS?.split(",") ?? [] };
 }
-export async function composeStorage(runtime: MongoInfrastructure,env: NodeJS.ProcessEnv,clock: Clock,receiptKey?: Uint8Array) {
+export async function composeStorage(runtime: MongoInfrastructure,env: NodeJS.ProcessEnv,clock: Clock,receiptKey?: Uint8Array,explicit?: aws.PilotTransport) {
   const provider = configuredProvider(env.SECRET_MANAGEMENT_PROVIDER);
   if (provider === "aws-secrets-manager") {
     const settings: aws.Settings = { region: env.CREDENTIAL_REGION as aws.Settings["region"],account: env.CREDENTIAL_AWS_ACCOUNT ?? "",
@@ -16,9 +16,10 @@ export async function composeStorage(runtime: MongoInfrastructure,env: NodeJS.Pr
       ...(env.CREDENTIAL_KMS_KEY && { kmsKeyArn: env.CREDENTIAL_KMS_KEY }) };
     await verifyProviderCompatibility(runtime.db,provider);
     // Construction validates the namespace and endpoint. It sends no provider request.
-    aws.secretInspection(settings).close();
-    return { provider,loadVault: undefined,writer: async () => aws.secretAdministration(settings),reader: async () => aws.secretResolution(settings),
-      inspector: () => aws.secretInspection(settings),retirement: () => aws.secretRetirement(settings),
+    aws.secretInspection(settings,undefined,explicit).close();
+    return { provider,loadVault: undefined,writer: async () => aws.secretAdministration(settings,undefined,explicit),
+      reader: async () => aws.secretResolution(settings,undefined,explicit),
+      inspector: () => aws.secretInspection(settings,undefined,explicit),retirement: () => aws.secretRetirement(settings,undefined,explicit),
       status: async () => ({ provider,configuration: "ready",availability: "unprobed",liveServiceAcceptance: "deferred",
         deployedIsolation: "unverified",upstreamVerification: "connector-specific" }) };
   }

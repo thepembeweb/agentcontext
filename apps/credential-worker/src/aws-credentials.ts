@@ -10,6 +10,7 @@ import { maxInventoryScope, type ToolInvocationResource } from "@agentcontext/do
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { ProtectedReadRequest } from "@agentcontext/ports/execution";
+import type { ScopedRevocationObservation } from "./aws-revocation-observation";
 import { AwsSessionCache } from "./aws-session-cache";
 import { AwsToolFailure, awsToolPolicy, type AwsToolOperation } from "./aws-tools-policy";
 import type { AwsToolTransport } from "./aws-tools-sdk";
@@ -56,6 +57,7 @@ interface Configuration {
   workloadPrincipal: string;
   workloadRoleId: string;
   receiptKey: Uint8Array;
+  customerBinding?: { roleArn: string; roleId: string };
 }
 type Fixture = (keys: SessionKeys, scope: Target, signal: AbortSignal) => Promise<string>;
 type Identity = z.infer<typeof sdkIdentity> & { credentialRevision?: number };
@@ -73,7 +75,7 @@ function toolCounts() {
     cache: { hit: 0,miss: 0,shared: 0 } };
 }
 type ToolCounts = ReturnType<typeof toolCounts>;
-export type AwsToolObservation = ToolCounts & { operation: AwsToolOperation; region: LambdaResource["region"]; outcome: string };
+export type AwsToolObservation = ToolCounts & { operation: AwsToolOperation; region: LambdaResource["region"]; outcome: string; durationMs: number };
 
 function providerFailure(error: unknown): AwsToolFailure {
   if (error instanceof AwsToolFailure) return error;
@@ -100,11 +102,12 @@ export class AwsCredentialActionWorker {
   constructor(private readonly clock: Clock,private readonly ids: IdGenerator,configuration: Configuration,
     private readonly lifecycle: MongoCredentialLifecycle,private readonly storage: { reader(): Promise<Reader> },
     private readonly transport: StsTransport,private readonly fixture: Fixture,private readonly sdk?: AwsToolTransport,
-    private readonly observe?: (observation: AwsToolObservation) => void) {
+    private readonly observe?: (observation: AwsToolObservation) => void,
+    private readonly revocation?: { functionArn: string; capture(observation: ScopedRevocationObservation): void }) {
     if (!configuration.deployment || !configuration.namespace || configuration.receiptKey.byteLength !== 32 ||
       !AwsSetupPrincipal.safeParse(configuration.workloadPrincipal).success ||
       !AwsCustomerIdentity.shape.roleId.safeParse(configuration.workloadRoleId).success) throw new SecretFailure("invalid-configuration");
-    this.config = { ...configuration,receiptKey: Uint8Array.from(configuration.receiptKey) };
+    this.config = { ...structuredClone(configuration),receiptKey: Uint8Array.from(configuration.receiptKey) };
     this.cache = new AwsSessionCache(clock);
   }
 
@@ -208,6 +211,7 @@ export class AwsCredentialActionWorker {
     }
     const keysUsed = new Set<string>();
     const counts = sdk && this.observe ? toolCounts() : undefined;
+    const observedStart = counts ? performance.now() : 0;
     let outcome = "completed";
     let unconfirmedIssue = false;
     try {
@@ -232,7 +236,10 @@ export class AwsCredentialActionWorker {
         return { ...row,aws: row.aws,authorityPin: row.authorityPin };
       };
       const initial = await current("resolve",signal), admitted = initial.authorityPin;
-      if (initial.aws.accountId !== resource.accountId) throw new SecretFailure("access-denied");
+      const expected = this.config.customerBinding;
+      if (initial.aws.accountId !== resource.accountId ||
+          expected && (initial.aws.roleArn !== expected.roleArn || initial.aws.customerRoleId !== expected.roleId))
+        throw new SecretFailure("access-denied");
       const issued = await current("issue",signal);
       if (issued.authorityPin !== admitted) throw new SecretFailure("access-denied");
 
@@ -254,6 +261,7 @@ export class AwsCredentialActionWorker {
       };
       let requests = 0;
       let metricSession: SessionKeys | undefined;
+      let observedConfigurationSession: SessionKeys | undefined;
       const dispatch: Request = async <R>(region: LambdaResource["region"],task: (keys: SessionKeys,signal: AbortSignal) => Promise<R>,
         preflight?: "configuration"): Promise<R> => {
         check(signal);
@@ -289,7 +297,10 @@ export class AwsCredentialActionWorker {
         catch (error) { pending = Promise.reject(error); }
         if (sdk) pending = pending.finally(() => { this.sdkRequestsInFlight--; });
         try {
-          return await interruptible(pending,signal);
+          const value = await interruptible(pending,signal);
+          if (sdk?.operation === "configuration" && this.revocation?.functionArn === resource.resourceId)
+            observedConfigurationSession = keys;
+          return value;
         } catch (error) {
           if (!sdk) throw error;
           const failure = providerFailure(error);
@@ -300,6 +311,10 @@ export class AwsCredentialActionWorker {
       const result = await perform(dispatch,initial);
       await checkCustody();
       check(signal);
+      if (observedConfigurationSession && this.revocation) {
+        try { this.revocation.capture(this.revocationObservation(action,initial,resource,observedConfigurationSession)); }
+        catch { /* Observation cannot alter the governed tool result. */ }
+      }
       return result;
     } catch (error) {
       const failure = unconfirmedIssue && signal.aborted ? new SecretFailure("unknown-outcome") :
@@ -312,10 +327,71 @@ export class AwsCredentialActionWorker {
     } finally {
       clearTimeout(timer);
       if (sdk && counts) {
-        try { this.observe?.({ ...counts,operation: sdk.operation,region: resource.region,outcome }); }
+        try { this.observe?.({ ...counts,operation: sdk.operation,region: resource.region,outcome,durationMs: Math.max(0,performance.now()-observedStart) }); }
         catch { /* Diagnostic delivery does not control the protected action. */ }
       }
     }
+  }
+
+  private revocationObservation(actor: Identity,initial: ApprovedSelection,resource: LambdaResource,keys: SessionKeys): ScopedRevocationObservation {
+    const expected = this.sdk!, { region,resourceId } = resource;
+    const { connectorId,ownerId,provider,authentication } = initial.credential;
+    const { organisationId } = actor, { originId } = initial.aws, workspaceId = null;
+    const binding = { organisationId,connectorId,originId,workspaceId,ownerId,provider,authentication };
+    const identity = { organisationId: actor.organisationId,workspaceId: actor.workspaceId,principalId: actor.principalId,sessionId: actor.sessionId };
+    const pin = ({ aws,reference,credential,policy,grants }: Pick<Selection,"aws" | "reference" | "credential" | "policy" | "grants">) =>
+      fingerprint([aws,reference,credential,policy,[...grants].sort((a,b) => a.id.localeCompare(b.id))]);
+    const original = pin(initial);
+    const current = async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      const selected = await this.lifecycle.active(identity,binding,initial.use);
+      if (pin(selected) !== original || this.clock.now().getTime() >= selected.validUntil) throw new SecretFailure("access-denied");
+      signal.throwIfAborted();
+    };
+    const classify = (error: unknown) => {
+      const code = providerFailure(error).code;
+      return code === "access-denied" || code === "expired-session" ? code : "inconclusive";
+    };
+    return {
+      expiresAt: keys.expiration.getTime(),expectedFunction: resourceId,
+      warm: async signal => {
+        try { await this.readExternalId(initial,current,signal); }
+        catch { return "local-denied"; }
+        if (this.sdkRequestsInFlight >= maximumToolActions) return "inconclusive";
+        this.sdkRequestsInFlight++;
+        try {
+          const observed = await expected.configuration(keys,region,resourceId,signal);
+          return observed.FunctionArn === resourceId ? "accepted" : "inconclusive";
+        } catch (error) { return classify(error); }
+        finally { this.sdkRequestsInFlight--; }
+      },
+      cold: async signal => {
+        try { await current(signal); }
+        catch { return "local-denied"; }
+        // Keep provider denials distinct from custody, expiry and ambiguous issuance.
+        if (this.sdkRequestsInFlight >= maximumToolActions) return "inconclusive";
+        const observeAssume = async () => {
+          const externalId = await this.readExternalId(initial,current,signal);
+          const workload = await this.transport.workload(signal);
+          validateKeys(workload,this.clock.now().getTime());
+          const observed = await this.transport.caller(workload,region,signal);
+          const { aws } = initial;
+          if (observedRole(observed,aws.workloadPrincipal.split(":")[4]!,aws.workloadPrincipal.split("/").at(-1)!) !== aws.workloadRoleId)
+            return "local-denied" as const;
+          await current(signal);
+          const session = "acr-"+createHash("sha256").update(this.ids.next("aws-revocation-session")).digest("hex").slice(0,32);
+          try {
+            const issued = await this.transport.assume(workload,{ role: aws.roleArn,externalId,session,
+              policy: awsToolPolicy("configuration",aws.accountId,resource) },region,signal);
+            validateKeys(issued.keys,this.clock.now().getTime(),this.clock.now().getTime()+900_000);
+            return observedRole({ account: aws.accountId,arn: issued.arn,userId: issued.userId },aws.accountId,aws.roleName,session) === aws.customerRoleId ?
+              "accepted" as const : "inconclusive" as const;
+          } catch (error) { return classify(error); }
+        };
+        try { return await observeAssume(); }
+        catch { return "local-denied"; }
+      }
+    };
   }
 
   private async readExternalId(current: ApprovedSelection,fence: (signal: AbortSignal) => Promise<void>,signal: AbortSignal,counts?: ToolCounts) {

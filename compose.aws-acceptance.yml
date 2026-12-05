@@ -1,0 +1,82 @@
+services:
+  protected:
+    build:
+      context: .
+      dockerfile: infra/aws-acceptance.Dockerfile
+      target: protected
+    image: agentcontext-aws-protected:${AWS_ACCEPTANCE_CANDIDATE_SHA:?required}
+    user: "10002:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - ${AWS_ACCEPTANCE_PROTECTED_ENV:?required}
+    environment:
+      AWS_ACCEPTANCE_MODE: controlled-live
+      AWS_ACCEPTANCE_CANDIDATE_SHA: ${AWS_ACCEPTANCE_CANDIDATE_SHA:?required}
+      AWS_ACCEPTANCE_SOCKET: /run/acceptance-socket/worker.sock
+      AWS_ACCEPTANCE_PLAN_FILE: /run/plan/scope.json
+      AWS_ACCEPTANCE_CHANNEL_FILE: /run/channel/token
+      AWS_ACCEPTANCE_APPROVAL_FILE: /run/worker/approval.json
+      AWS_ACCEPTANCE_BUDGET_FILE: /var/lib/acceptance/${AWS_ACCEPTANCE_RUN_ID:?required}.claim
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${AWS_ACCEPTANCE_PLAN_DIR:?required}
+        target: /run/plan
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_CHANNEL_DIR:?required}
+        target: /run/channel
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_SOCKET_DIR:?required}
+        target: /run/acceptance-socket
+      - type: bind
+        source: ${AWS_ACCEPTANCE_PROTECTED_DIR:?required}
+        target: /run/worker
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_LEDGER_DIR:?required}
+        target: /var/lib/acceptance
+  orchestration:
+    build:
+      context: .
+      dockerfile: infra/aws-acceptance.Dockerfile
+      target: orchestration
+    image: agentcontext-aws-orchestration:${AWS_ACCEPTANCE_CANDIDATE_SHA:?required}
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - ${AWS_ACCEPTANCE_ORDINARY_ENV:?required}
+    environment:
+      AWS_ACCEPTANCE_CANDIDATE_SHA: ${AWS_ACCEPTANCE_CANDIDATE_SHA:?required}
+      AWS_ACCEPTANCE_SOCKET: /run/acceptance-socket/worker.sock
+      AWS_ACCEPTANCE_PLAN_FILE: /run/plan/scope.json
+      AWS_ACCEPTANCE_CHANNEL_FILE: /run/channel/token
+      AWS_ACCEPTANCE_APPROVAL_FILE: /run/ordinary/approval.json
+      AWS_ACCEPTANCE_SESSION_FILE: /run/ordinary/session.json
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${AWS_ACCEPTANCE_PLAN_DIR:?required}
+        target: /run/plan
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_CHANNEL_DIR:?required}
+        target: /run/channel
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_SOCKET_DIR:?required}
+        target: /run/acceptance-socket
+        read_only: true
+      - type: bind
+        source: ${AWS_ACCEPTANCE_ORDINARY_DIR:?required}
+        target: /run/ordinary
+        read_only: true

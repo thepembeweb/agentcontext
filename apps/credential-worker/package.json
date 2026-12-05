@@ -6,7 +6,11 @@
   "exports": {
     "./github-onboarding": { "node": "./src/github/onboarding.ts" },
     "./aws-setup": "./src/aws-setup.ts",
-    "./aws-credentials": "./src/aws-credentials.ts"
+    "./aws-credentials": "./src/aws-credentials.ts",
+    "./aws-controlled-worker": { "node": "./src/aws-controlled-worker.ts" },
+    "./aws-acceptance-plan": { "node": "./src/aws-acceptance-plan.ts" },
+    "./permission": { "node": "./src/permission.ts" },
+    "./session": { "node": "./src/session.ts" }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

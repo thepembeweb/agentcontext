@@ -1,11 +1,18 @@
 import { createHash,randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect,it,vi } from "vitest";
-import { IamPlatform,IamState,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
+import { IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
 import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { openSdkInvestigation } from "./aws-tools-graph";
-import { workerAws } from "../../api/src/durable-aws";
+import { awsToolCheck, workerAws } from "../../api/src/durable-aws";
+import { executionAuthority } from "../../api/src/durable-execution";
+import { controlledLambdaProfile, openControlledLambdaGraph } from "../../api/src/aws-controlled-graph";
+import { acceptancePlan, planDigest } from "../src/aws-acceptance-plan";
+import { protectedAwsClient, protectedAwsServer } from "../../api/src/aws-workload-channel";
+import { credentialPermission } from "../src/permission";
 import { lambdaToolContracts, LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { AwsToolTransport } from "../src/aws-tools-sdk";
 import { mongoResolution,keyring } from "@agentcontext/adapters-mongodb/secrets";
@@ -166,6 +173,61 @@ async function expectUnpublished(f: Installation,receipt: Awaited<ReturnType<typ
   expect(await f.db.collection("exec_evidence").countDocuments({ ...scope,invocationId: receipt.invocationId })).toBe(0);
   expect(await f.db.collection("exec_events").countDocuments({ ...scope,"value.type": "tool-succeeded" })).toBe(0);
 }
+
+it("M6.8e binds an authenticated remote projection and denies a replay or substituted attempt over the private channel",async () => {
+  const f = await installation();
+  const sockets: ReturnType<typeof protectedAwsServer>[] = [];
+  try {
+    await activateFixture(f);
+    const configuration = vi.fn<AwsToolTransport["configuration"]>().mockResolvedValue({ $metadata: {},
+      FunctionArn: f.request.providerResourceId,FunctionName: "checkout",MemorySize: 512,Timeout: 8,Version: "$LATEST" });
+    const worker = sdkFixture(f,{ configuration });
+    const enrollment = await f.primary.setup.acceptanceEnrollmentDigest(f.actor,f.initial.id);
+    const metadata = new MongoCredentialLifecycle(f.runtime,clock,ids,credentialPermission(clock),undefined,testProvider,undefined,enrollment.enrollmentDigest);
+    const selected = await metadata.active(f.actor,f.binding,f.use);
+    const { aws,catalog } = await openSdkInvestigation(f,worker,selected,f.request.providerResourceId,f.request.region,ids);
+    const validUntil = clock.now().getTime() + 120_000, check = async () => ({ validUntil,approvalRequired: false });
+    const authority = { check: async () => ({ role: "owner" as const,revision: 1,validUntil }) };
+    const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
+    const settings = { socketPath,scopeDigest: "8".repeat(64),token: "9".repeat(64) };
+    const server = protectedAwsServer(settings,clock,async (actor,request,deadline,signal) => {
+      const store = new MongoExecutionStore(f.peer,actor,1,authority,clock,ids,signal);
+      const effects = worker.toolEffects(store,request.receipt.fence,check);
+      const value = await effects.readProtected!(request,signal);
+      return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() });
+    });
+    sockets.push(server);
+    await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
+    const dispatch = protectedAwsClient(settings,clock,f.actor);
+    const control = { ...aws,effects: (store: MongoExecutionStore,fence: Parameters<typeof aws.effects>[1],
+      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,dispatch) };
+    const admitted = await admit(f,{ operation: "configuration",worker,aws: { control,catalog } });
+    const { args,tool,resource,gateway,argumentHash,observedAt } = admitted;
+    const { connectorId,receipt } = admitted.input;
+    const signal = new AbortController().signal;
+    const request = { args,tool,resource,connectorId,receipt,observedAt,timeoutMs: 10_000 };
+    const wrongSession = protectedAwsClient(settings,clock,{ ...f.actor,sessionId: "another-session" });
+    await expect(wrongSession(request,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    await expect(dispatch({ ...request,args: { ...args,resourceId: resource.id+"-other" } },signal))
+      .rejects.toMatchObject({ reason: "INVALID_ARGUMENTS" });
+    await expect(dispatch({ ...request,connectorId: connectorId+"-other" },signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    await expect(dispatch({ ...request,receipt: { ...receipt,fence: { ...receipt.fence,executionId: "different" } } },signal))
+      .rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(configuration).not.toHaveBeenCalled();
+    const value = LambdaConfigOutputDto.parse(await gateway.readProtected!(request,signal));
+    const outcome = { effect: "completed" as const,resultRef: "tool:"+receipt.attemptId };
+    const result = { tool,connectorId,resource,attemptId: receipt.attemptId,argumentHash,value };
+    await expect(gateway.publish(receipt,outcome,{ ...result,value: { ...value,configuration: { ...value.configuration,memoryMb: 256 } } }))
+      .rejects.toMatchObject({ code: "conflict" });
+    await gateway.publish(receipt,outcome,result);
+    await expect(gateway.retrieve(receipt.invocationId,outcome.resultRef)).resolves.toMatchObject({ value });
+    await expect(dispatch(request,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(configuration).toHaveBeenCalledOnce();
+  } finally {
+    for (const socket of sockets) await new Promise<void>(resolve => socket.close(() => resolve()));
+    await f.close();
+  }
+},60_000);
 
 it("M6.8d validates exact argument hashes, reuses scoped sessions and fences result publication and retrieval", async () => {
   const f = await installation();
@@ -519,8 +581,9 @@ async function invoke(f: Installation,worker: AwsCredentialActionWorker) {
   return worker.execute(input,gateway);
 }
 
-it("M6.8d runs the existing Lambda Insights graph through the protected SDK gateway",async () => {
+it.each(["M6.8d local","M6.8e socket"])("%s runs the existing Lambda Insights graph through the protected SDK gateway",async mode => {
   const f = await installation(["checkout"]);
+  let listener: ReturnType<typeof protectedAwsServer> | undefined;
   try {
     const capabilities = Object.values(lambdaToolContracts).map(contract => contract.capability);
     await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,{ ...f.selection,
@@ -559,7 +622,39 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
         if (args[1].tool.id === lambdaToolContracts.logs.id) logsMs = performance.now() - started;
       }
     });
-    const { host,profile } = await openSdkInvestigation(f,worker,selected,arn,region,ids);
+    const fixture = await openSdkInvestigation(f,worker,selected,arn,region,ids);
+    const host = await (async () => {
+      if (mode === "M6.8d local") return fixture.host;
+      const enrollment = await f.primary.setup.acceptanceEnrollmentDigest(f.actor,f.initial.id);
+      const { aws } = selected;
+      if (!aws) throw Error("expected enrolled fixture");
+      const plan = acceptancePlan.parse({ schemaVersion: 1,baselineSha: "a".repeat(40),candidateSha: "b".repeat(40),
+        deploymentId: "test",namespace: "test",database: "ac_m68e_fixture",dedicatedNonProduction: true,
+        organisationId: f.actor.organisationId,workspaceId: f.actor.workspaceId,connectorId: f.initial.id,
+        account: aws.accountId,partition: "aws",region,workloadPrincipal: aws.workloadPrincipal,workloadRoleId: aws.workloadRoleId,
+        customerRoleArn: aws.roleArn,customerRoleId: aws.customerRoleId,
+        provider: testProvider === "mongodb" ? { type: "mongodb",deployment: "test" } :
+          { type: "aws-secrets-manager",region: "eu-west-1",account: aws.workloadPrincipal.split(":")[4] },
+        approvedFunctions: [arn],excludedFunction: arn+"-excluded",maximumProviderRequests: 100,maximumCostUsdMicros: 100,
+        maximumDurationSeconds: 1200,maximumObservationAttempts: 4,observationIntervalSeconds: 10 });
+      const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
+      const settings = { socketPath,scopeDigest: planDigest(plan),token: "9".repeat(64) };
+      const { version } = controlledLambdaProfile(plan,f.actor,clock);
+      const authority = executionAuthority({ clock,ids,ceilings: version.executionLimits,
+        providerId: version.modelConfiguration.providerId,modelId: version.modelConfiguration.modelId,
+        aws: { checkDisclosure: worker.currentToolDisclosure.bind(worker) } });
+      const server = protectedAwsServer(settings,clock,async (actor,request,deadline,signal) => {
+        const { fence } = request.receipt;
+        const store = new MongoExecutionStore(f.peer,actor,fence.simulationGeneration,authority,clock,ids,signal);
+        const effects = worker.toolEffects(store,fence,awsToolCheck(false));
+        const value = await effects.readProtected!(request,signal);
+        return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() });
+      });
+      listener = server;
+      await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
+      return openControlledLambdaGraph(f.runtime,plan,f.actor,1,settings,enrollment.enrollmentDigest,clock,ids);
+    })();
+    const { profile } = fixture;
     const execution = await host.admit({ agentProfileId: profile.id,investigation: {
       question: "Why has checkout duration increased?",resource: arn,region,incident,baseline
     } });
@@ -606,8 +701,11 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
       payloadBytes: Buffer.byteLength(JSON.stringify(report)),requests: observations });
     await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
     await expect(host.store.content(execution.id,"result")).rejects.toThrow();
-  } finally { await f.close(); }
-},90_000);
+  } finally {
+    if (listener) await new Promise<void>(resolve => listener!.close(() => resolve()));
+    await f.close();
+  }
+},120_000);
 
 it("reconciles Cape Town onboarding, atomically enrolls explicit coverage, and recovers a lost canonical activation acknowledgement",async () => {
   const f = await installation();
