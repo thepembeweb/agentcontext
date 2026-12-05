@@ -181,7 +181,7 @@ async function admitted(f: Fixture, connectorId: string, repositoryId = 60, cred
     argumentsHash,occurrence,effect: "read-only",argumentHashAlgorithm: "sha256-json-v1",checkpointId: "parent",maxAttempts: 1 });
   const claim = await gateway.claim(invocationId,1);
   if (claim.status !== "admitted") throw Error("fixture attempt not admitted");
-  return { gateway,input: { ...actor,connectorId,arguments: args,receipt: claim.receipt,credentialRevision },store };
+  return { gateway,input: { ...actor,connectorId,arguments: args,receipt: claim.receipt,credentialRevision },store,policy };
 }
 
 it("enrolls current inactive coverage atomically and reuses the exact canonical receipt after restart",async () => {
@@ -543,11 +543,12 @@ it("fences restored workspace authority and live policy changes across the origi
     const worker = await workload(f,provider.send);
     const candidate = await activeConnector(f,worker.manage);
     const scope = { organisationId: f.database,workspaceId: f.actor.workspaceId };
-    for (const phase of ["resolve","issue","dispatch"] as const) {
+    for (const phase of ["resolve","issue","dispatch","approval"] as const) {
       const entered = barrier(), release = barrier(), request = await admitted(f,candidate.id);
       const action = request.gateway.githubCredentialAction.bind(request.gateway);
       let held = false;
-      if (phase === "dispatch") provider.intercept(async () => {
+      const heldProvider = phase === "dispatch" || phase === "approval";
+      if (heldProvider) provider.intercept(async () => {
         if (held) return;
         held = true;
         entered.release();
@@ -578,12 +579,14 @@ it("fences restored workspace authority and live policy changes across the origi
         } else if (phase === "issue") {
           await f.db.collection("exec_policies").insertOne({ ...scope,schemaVersion: 1,epoch: 1,
             value: { id: "retired-fixture-policy",status: "retired",revision: 1 } });
-        } else {
+        } else if (phase === "dispatch") {
           await f.db.collection("iam_organisations").updateOne({ id: f.database },{ $inc: { revision: 1 } });
+        } else {
+          request.policy.approvalRequired = true;
         }
       } finally { release.release(); }
       await denied;
-      expect(provider.requests.length-before).toBe(phase === "dispatch" ? 1 : 0);
+      expect(provider.requests.length-before).toBe(heldProvider ? 1 : 0);
       expect(await f.db.collection("exec_attempts").findOne({ "value.attemptId": request.input.receipt.attemptId }))
         .toMatchObject({ issuedAt: phase === "resolve" ? null : expect.any(String) });
       provider.intercept(async () => {});
@@ -592,6 +595,39 @@ it("fences restored workspace authority and live policy changes across the origi
     await expect(worker.execute(success.gateway,success.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
   } finally { await f.close(); }
 },60_000);
+
+it("rejects expired, settled and background receipts and incompatible provider action scope",async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const worker = await workload(f,provider.send), candidate = await activeConnector(f,worker.manage);
+    const requests = provider.requests.length;
+    for (const state of ["expired","completed","cancelled","background"] as const) {
+      const { gateway,input } = await admitted(f,candidate.id);
+      const { executionId } = input.receipt.fence;
+      if (state === "completed") {
+        await f.db.collection("exec_invocations").updateOne({ executionId,"value.invocationId": input.receipt.invocationId },
+          { $set: { "value.status": "succeeded" } });
+      } else {
+        const fields = {
+          expired: { "lease.expiresAt": clock.now().toISOString() },
+          cancelled: { "value.status": "cancelled" },
+          background: { "value.trigger": { triggerId: "fixture-trigger",version: 1,occurrenceId: "fixture-occurrence" } }
+        }[state];
+        await f.db.collection("exec_records").updateOne({ executionId },{ $set: fields });
+      }
+      await expect(worker.execute(gateway,input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+      expect(await f.db.collection("exec_attempts").findOne({ "value.attemptId": input.receipt.attemptId }))
+        .toMatchObject({ issuedAt: null });
+    }
+    const { gateway,input } = await admitted(f,candidate.id);
+    const aws = gateway.credentialAction(f.service,githubRepositoryCheckTool,"read",input.arguments,
+      { connectorId: candidate.id,resourceId: "60",region: "us-east-1" });
+    await expect(aws.current(input,"resolve")).rejects.toMatchObject({ code: "not_found" });
+    await expect(worker.execute(gateway,{ ...input,connectorId: "another-provider" },apiDeadline))
+      .rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(requests);
+  } finally { await f.close(); }
+},45_000);
 
 it("denies GitHub use when a share carries AWS tuples or mismatched repository IDs",async () => {
   const f = await openFixture(), provider = githubFixture();
