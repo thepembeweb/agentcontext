@@ -54,6 +54,9 @@ export function validateMaterial(input: unknown): SecretMaterial {
 function hash(parts: readonly unknown[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
+export function awsVerificationSession(attemptId: string) {
+  return "acv-"+createHash("sha256").update(internalId.parse(attemptId)).digest("hex").slice(0,32);
+}
 export function credentialIdentity(binding: CredentialBinding) {
   return hash(["credential-v1",binding.organisationId,binding.workspaceId,binding.connectorId,binding.originId]);
 }

@@ -27,14 +27,20 @@ jobs:
           node-version: 22.19.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
+      # Keep both workspace lint gates and bound concurrent TypeScript processes on the hosted runner.
+      - name: Lint workspace
+        run: |
+          pnpm exec turbo run lint --concurrency=2
+          pnpm exec eslint . --max-warnings=0
+      - run: pnpm typecheck --concurrency=2
+      - run: pnpm test --concurrency=2
       - run: pnpm test:contract
+      - run: pnpm test:aws:verify
+      - run: pnpm test:aws:verify:live plan
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
+      - run: pnpm build --concurrency=2
       - run: pnpm test:integration:tasks:live plan
-      - run: pnpm build
       - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e:mock
       - run: pnpm test:e2e:simulated
@@ -98,6 +104,7 @@ jobs:
     env:
       AGENTCONTEXT_MONGO_TEST: local-replica
       AGENTCONTEXT_TEST_STACK: m611a
+      COMPOSE_PROJECT_NAME: agentcontext-m611a
       MONGODB_URI: mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true
     steps:
       - uses: actions/checkout@v4
@@ -115,13 +122,42 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:secrets:conformance
       - run: pnpm test:integration:secrets:live plan
-      - run: docker compose -p agentcontext-m611a -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
+      - name: Start credential services
+        run: docker compose -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:secrets:mongodb
+      - name: Start fresh credential services for integration
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:secrets:integration
+      - name: Start fresh credential services for the MongoDB provider
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:secrets:provider
+      - name: Start fresh credential services for onboarding compatibility
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:github:onboarding
-      - run: pnpm test:github:credentials
       - run: pnpm test:aws:setup:providers
+      - name: Start fresh credential services for GitHub credentials
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:github:credentials
+      - name: Start fresh credential services for AWS verification
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:aws:verify:providers
       - run: pnpm test:secrets:isolation
+      - name: Collect credential service diagnostics
+        if: failure()
+        run: |
+          {
+            docker compose -f compose.secrets.yml ps --all
+            docker compose -f compose.secrets.yml ps --all --quiet |
+              xargs -r docker inspect --format '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}'
+            docker compose -f compose.secrets.yml logs --no-color --tail 150 mongodb secrets
+          } > credential-service-failure.log 2>&1
+      - name: Retain credential service diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: credential-service-failure-evidence
+          path: credential-service-failure.log
+          if-no-files-found: ignore
+          retention-days: 3
       - if: always()
-        run: docker compose -p agentcontext-m611a -f compose.secrets.yml down
+        run: docker compose -f compose.secrets.yml down

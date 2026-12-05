@@ -82241,6 +82241,343 @@
                                 },
                                 "maxItems": 8
                               },
+                              "verification": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                                  },
+                                  "setupRevision": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "configurationRevision": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "accessRevision": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "authorityRevision": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "credentialVersion": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  },
+                                  "startedAt": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  "deadline": {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  "completedAt": {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "nullable": true
+                                  },
+                                  "state": {
+                                    "type": "string",
+                                    "enum": [
+                                      "running",
+                                      "verified",
+                                      "failed",
+                                      "indeterminate",
+                                      "stale"
+                                    ]
+                                  },
+                                  "evidence": {
+                                    "type": "object",
+                                    "properties": {
+                                      "finding": {
+                                        "type": "string",
+                                        "enum": [
+                                          "verified",
+                                          "access_denied",
+                                          "region_unavailable",
+                                          "region_not_enabled",
+                                          "resource_absent",
+                                          "throttled",
+                                          "temporary_failure",
+                                          "indeterminate",
+                                          "identity_mismatch",
+                                          "role_mismatch",
+                                          "external_id",
+                                          "workload_identity",
+                                          "expired",
+                                          "invalid_response",
+                                          "timeout",
+                                          "cancelled",
+                                          "incomplete",
+                                          "stale",
+                                          "authority_denied",
+                                          "protected_storage"
+                                        ]
+                                      },
+                                      "identity": {
+                                        "type": "object",
+                                        "properties": {
+                                          "accountId": {
+                                            "type": "string",
+                                            "minLength": 12,
+                                            "maxLength": 12,
+                                            "pattern": "^[0-9]{12}$"
+                                          },
+                                          "roleId": {
+                                            "type": "string",
+                                            "pattern": "^AROA[A-Z0-9]{12,24}$"
+                                          },
+                                          "assumedRoleArn": {
+                                            "type": "string",
+                                            "maxLength": 256,
+                                            "pattern": "^arn:aws:sts::[0-9]{12}:assumed-role\\/AgentContext-[a-f0-9]{40}\\/acv-[a-f0-9]{32}$"
+                                          },
+                                          "expiresAt": {
+                                            "type": "string",
+                                            "format": "date-time"
+                                          },
+                                          "missingExternalIdDenied": {
+                                            "type": "boolean"
+                                          },
+                                          "incorrectExternalIdDenied": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "required": [
+                                          "accountId",
+                                          "roleId",
+                                          "assumedRoleArn",
+                                          "expiresAt",
+                                          "missingExternalIdDenied",
+                                          "incorrectExternalIdDenied"
+                                        ],
+                                        "additionalProperties": false,
+                                        "nullable": true
+                                      },
+                                      "regions": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "region": {
+                                              "type": "string",
+                                              "enum": [
+                                                "af-south-1",
+                                                "eu-west-1",
+                                                "us-east-1",
+                                                "us-west-2"
+                                              ]
+                                            },
+                                            "observedAt": {
+                                              "type": "string",
+                                              "format": "date-time"
+                                            },
+                                            "discovery": {
+                                              "type": "string",
+                                              "enum": [
+                                                "complete",
+                                                "incomplete",
+                                                "unavailable"
+                                              ]
+                                            },
+                                            "probes": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "capability": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "lambda:inventory",
+                                                      "lambda:configuration",
+                                                      "cloudwatch:metrics",
+                                                      "cloudwatch:logs"
+                                                    ]
+                                                  },
+                                                  "finding": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "verified",
+                                                      "access_denied",
+                                                      "region_unavailable",
+                                                      "region_not_enabled",
+                                                      "resource_absent",
+                                                      "throttled",
+                                                      "temporary_failure",
+                                                      "indeterminate",
+                                                      "identity_mismatch",
+                                                      "role_mismatch",
+                                                      "external_id",
+                                                      "workload_identity",
+                                                      "expired",
+                                                      "invalid_response",
+                                                      "timeout",
+                                                      "cancelled",
+                                                      "incomplete",
+                                                      "stale",
+                                                      "authority_denied",
+                                                      "protected_storage"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "capability",
+                                                  "finding"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              "maxItems": 4
+                                            },
+                                            "resources": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "providerResourceId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 200
+                                                  },
+                                                  "region": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "af-south-1",
+                                                      "eu-west-1",
+                                                      "us-east-1",
+                                                      "us-west-2"
+                                                    ]
+                                                  },
+                                                  "capabilities": {
+                                                    "type": "array",
+                                                    "items": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "lambda:inventory",
+                                                        "lambda:configuration",
+                                                        "cloudwatch:metrics",
+                                                        "cloudwatch:logs"
+                                                      ]
+                                                    },
+                                                    "minItems": 1,
+                                                    "maxItems": 4
+                                                  },
+                                                  "connectorId": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 200
+                                                  },
+                                                  "accountId": {
+                                                    "type": "string",
+                                                    "minLength": 12,
+                                                    "maxLength": 12,
+                                                    "pattern": "^[0-9]{12}$"
+                                                  },
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "lambda-function"
+                                                    ]
+                                                  },
+                                                  "provider": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "aws"
+                                                    ]
+                                                  },
+                                                  "name": {
+                                                    "type": "string",
+                                                    "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                                  },
+                                                  "inventoryRevision": {
+                                                    "type": "integer",
+                                                    "minimum": -9007199254740991,
+                                                    "exclusiveMinimum": 0,
+                                                    "maximum": 9007199254740991
+                                                  }
+                                                },
+                                                "required": [
+                                                  "providerResourceId",
+                                                  "region",
+                                                  "capabilities",
+                                                  "connectorId",
+                                                  "accountId",
+                                                  "kind",
+                                                  "provider",
+                                                  "name",
+                                                  "inventoryRevision"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              "maxItems": 8
+                                            },
+                                            "metricsWithData": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 200
+                                              },
+                                              "maxItems": 8
+                                            }
+                                          },
+                                          "required": [
+                                            "region",
+                                            "observedAt",
+                                            "discovery",
+                                            "probes",
+                                            "resources",
+                                            "metricsWithData"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 4
+                                      }
+                                    },
+                                    "required": [
+                                      "finding",
+                                      "identity",
+                                      "regions"
+                                    ],
+                                    "additionalProperties": false,
+                                    "nullable": true
+                                  },
+                                  "activationEligible": {
+                                    "type": "boolean"
+                                  },
+                                  "requiresReverification": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "setupRevision",
+                                  "configurationRevision",
+                                  "accessRevision",
+                                  "authorityRevision",
+                                  "credentialVersion",
+                                  "startedAt",
+                                  "deadline",
+                                  "completedAt",
+                                  "state",
+                                  "evidence",
+                                  "activationEligible",
+                                  "requiresReverification"
+                                ],
+                                "additionalProperties": false
+                              },
                               "id": {
                                 "type": "string",
                                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
@@ -82939,6 +83276,343 @@
                           },
                           "maxItems": 8
                         },
+                        "verification": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                            },
+                            "setupRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "configurationRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "accessRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "authorityRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "credentialVersion": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "startedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "deadline": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "completedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "running",
+                                "verified",
+                                "failed",
+                                "indeterminate",
+                                "stale"
+                              ]
+                            },
+                            "evidence": {
+                              "type": "object",
+                              "properties": {
+                                "finding": {
+                                  "type": "string",
+                                  "enum": [
+                                    "verified",
+                                    "access_denied",
+                                    "region_unavailable",
+                                    "region_not_enabled",
+                                    "resource_absent",
+                                    "throttled",
+                                    "temporary_failure",
+                                    "indeterminate",
+                                    "identity_mismatch",
+                                    "role_mismatch",
+                                    "external_id",
+                                    "workload_identity",
+                                    "expired",
+                                    "invalid_response",
+                                    "timeout",
+                                    "cancelled",
+                                    "incomplete",
+                                    "stale",
+                                    "authority_denied",
+                                    "protected_storage"
+                                  ]
+                                },
+                                "identity": {
+                                  "type": "object",
+                                  "properties": {
+                                    "accountId": {
+                                      "type": "string",
+                                      "minLength": 12,
+                                      "maxLength": 12,
+                                      "pattern": "^[0-9]{12}$"
+                                    },
+                                    "roleId": {
+                                      "type": "string",
+                                      "pattern": "^AROA[A-Z0-9]{12,24}$"
+                                    },
+                                    "assumedRoleArn": {
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^arn:aws:sts::[0-9]{12}:assumed-role\\/AgentContext-[a-f0-9]{40}\\/acv-[a-f0-9]{32}$"
+                                    },
+                                    "expiresAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "missingExternalIdDenied": {
+                                      "type": "boolean"
+                                    },
+                                    "incorrectExternalIdDenied": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "accountId",
+                                    "roleId",
+                                    "assumedRoleArn",
+                                    "expiresAt",
+                                    "missingExternalIdDenied",
+                                    "incorrectExternalIdDenied"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "regions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "region": {
+                                        "type": "string",
+                                        "enum": [
+                                          "af-south-1",
+                                          "eu-west-1",
+                                          "us-east-1",
+                                          "us-west-2"
+                                        ]
+                                      },
+                                      "observedAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      "discovery": {
+                                        "type": "string",
+                                        "enum": [
+                                          "complete",
+                                          "incomplete",
+                                          "unavailable"
+                                        ]
+                                      },
+                                      "probes": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "capability": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda:inventory",
+                                                "lambda:configuration",
+                                                "cloudwatch:metrics",
+                                                "cloudwatch:logs"
+                                              ]
+                                            },
+                                            "finding": {
+                                              "type": "string",
+                                              "enum": [
+                                                "verified",
+                                                "access_denied",
+                                                "region_unavailable",
+                                                "region_not_enabled",
+                                                "resource_absent",
+                                                "throttled",
+                                                "temporary_failure",
+                                                "indeterminate",
+                                                "identity_mismatch",
+                                                "role_mismatch",
+                                                "external_id",
+                                                "workload_identity",
+                                                "expired",
+                                                "invalid_response",
+                                                "timeout",
+                                                "cancelled",
+                                                "incomplete",
+                                                "stale",
+                                                "authority_denied",
+                                                "protected_storage"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "capability",
+                                            "finding"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 4
+                                      },
+                                      "resources": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "providerResourceId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "region": {
+                                              "type": "string",
+                                              "enum": [
+                                                "af-south-1",
+                                                "eu-west-1",
+                                                "us-east-1",
+                                                "us-west-2"
+                                              ]
+                                            },
+                                            "capabilities": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "lambda:inventory",
+                                                  "lambda:configuration",
+                                                  "cloudwatch:metrics",
+                                                  "cloudwatch:logs"
+                                                ]
+                                              },
+                                              "minItems": 1,
+                                              "maxItems": 4
+                                            },
+                                            "connectorId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "accountId": {
+                                              "type": "string",
+                                              "minLength": 12,
+                                              "maxLength": 12,
+                                              "pattern": "^[0-9]{12}$"
+                                            },
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda-function"
+                                              ]
+                                            },
+                                            "provider": {
+                                              "type": "string",
+                                              "enum": [
+                                                "aws"
+                                              ]
+                                            },
+                                            "name": {
+                                              "type": "string",
+                                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                            },
+                                            "inventoryRevision": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "exclusiveMinimum": 0,
+                                              "maximum": 9007199254740991
+                                            }
+                                          },
+                                          "required": [
+                                            "providerResourceId",
+                                            "region",
+                                            "capabilities",
+                                            "connectorId",
+                                            "accountId",
+                                            "kind",
+                                            "provider",
+                                            "name",
+                                            "inventoryRevision"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 8
+                                      },
+                                      "metricsWithData": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "maxItems": 8
+                                      }
+                                    },
+                                    "required": [
+                                      "region",
+                                      "observedAt",
+                                      "discovery",
+                                      "probes",
+                                      "resources",
+                                      "metricsWithData"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "finding",
+                                "identity",
+                                "regions"
+                              ],
+                              "additionalProperties": false,
+                              "nullable": true
+                            },
+                            "activationEligible": {
+                              "type": "boolean"
+                            },
+                            "requiresReverification": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "setupRevision",
+                            "configurationRevision",
+                            "accessRevision",
+                            "authorityRevision",
+                            "credentialVersion",
+                            "startedAt",
+                            "deadline",
+                            "completedAt",
+                            "state",
+                            "evidence",
+                            "activationEligible",
+                            "requiresReverification"
+                          ],
+                          "additionalProperties": false
+                        },
                         "id": {
                           "type": "string",
                           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
@@ -83556,6 +84230,343 @@
                           },
                           "maxItems": 8
                         },
+                        "verification": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                            },
+                            "setupRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "configurationRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "accessRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "authorityRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "credentialVersion": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "startedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "deadline": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "completedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "running",
+                                "verified",
+                                "failed",
+                                "indeterminate",
+                                "stale"
+                              ]
+                            },
+                            "evidence": {
+                              "type": "object",
+                              "properties": {
+                                "finding": {
+                                  "type": "string",
+                                  "enum": [
+                                    "verified",
+                                    "access_denied",
+                                    "region_unavailable",
+                                    "region_not_enabled",
+                                    "resource_absent",
+                                    "throttled",
+                                    "temporary_failure",
+                                    "indeterminate",
+                                    "identity_mismatch",
+                                    "role_mismatch",
+                                    "external_id",
+                                    "workload_identity",
+                                    "expired",
+                                    "invalid_response",
+                                    "timeout",
+                                    "cancelled",
+                                    "incomplete",
+                                    "stale",
+                                    "authority_denied",
+                                    "protected_storage"
+                                  ]
+                                },
+                                "identity": {
+                                  "type": "object",
+                                  "properties": {
+                                    "accountId": {
+                                      "type": "string",
+                                      "minLength": 12,
+                                      "maxLength": 12,
+                                      "pattern": "^[0-9]{12}$"
+                                    },
+                                    "roleId": {
+                                      "type": "string",
+                                      "pattern": "^AROA[A-Z0-9]{12,24}$"
+                                    },
+                                    "assumedRoleArn": {
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^arn:aws:sts::[0-9]{12}:assumed-role\\/AgentContext-[a-f0-9]{40}\\/acv-[a-f0-9]{32}$"
+                                    },
+                                    "expiresAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "missingExternalIdDenied": {
+                                      "type": "boolean"
+                                    },
+                                    "incorrectExternalIdDenied": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "accountId",
+                                    "roleId",
+                                    "assumedRoleArn",
+                                    "expiresAt",
+                                    "missingExternalIdDenied",
+                                    "incorrectExternalIdDenied"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "regions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "region": {
+                                        "type": "string",
+                                        "enum": [
+                                          "af-south-1",
+                                          "eu-west-1",
+                                          "us-east-1",
+                                          "us-west-2"
+                                        ]
+                                      },
+                                      "observedAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      "discovery": {
+                                        "type": "string",
+                                        "enum": [
+                                          "complete",
+                                          "incomplete",
+                                          "unavailable"
+                                        ]
+                                      },
+                                      "probes": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "capability": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda:inventory",
+                                                "lambda:configuration",
+                                                "cloudwatch:metrics",
+                                                "cloudwatch:logs"
+                                              ]
+                                            },
+                                            "finding": {
+                                              "type": "string",
+                                              "enum": [
+                                                "verified",
+                                                "access_denied",
+                                                "region_unavailable",
+                                                "region_not_enabled",
+                                                "resource_absent",
+                                                "throttled",
+                                                "temporary_failure",
+                                                "indeterminate",
+                                                "identity_mismatch",
+                                                "role_mismatch",
+                                                "external_id",
+                                                "workload_identity",
+                                                "expired",
+                                                "invalid_response",
+                                                "timeout",
+                                                "cancelled",
+                                                "incomplete",
+                                                "stale",
+                                                "authority_denied",
+                                                "protected_storage"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "capability",
+                                            "finding"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 4
+                                      },
+                                      "resources": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "providerResourceId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "region": {
+                                              "type": "string",
+                                              "enum": [
+                                                "af-south-1",
+                                                "eu-west-1",
+                                                "us-east-1",
+                                                "us-west-2"
+                                              ]
+                                            },
+                                            "capabilities": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "lambda:inventory",
+                                                  "lambda:configuration",
+                                                  "cloudwatch:metrics",
+                                                  "cloudwatch:logs"
+                                                ]
+                                              },
+                                              "minItems": 1,
+                                              "maxItems": 4
+                                            },
+                                            "connectorId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "accountId": {
+                                              "type": "string",
+                                              "minLength": 12,
+                                              "maxLength": 12,
+                                              "pattern": "^[0-9]{12}$"
+                                            },
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda-function"
+                                              ]
+                                            },
+                                            "provider": {
+                                              "type": "string",
+                                              "enum": [
+                                                "aws"
+                                              ]
+                                            },
+                                            "name": {
+                                              "type": "string",
+                                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                            },
+                                            "inventoryRevision": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "exclusiveMinimum": 0,
+                                              "maximum": 9007199254740991
+                                            }
+                                          },
+                                          "required": [
+                                            "providerResourceId",
+                                            "region",
+                                            "capabilities",
+                                            "connectorId",
+                                            "accountId",
+                                            "kind",
+                                            "provider",
+                                            "name",
+                                            "inventoryRevision"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 8
+                                      },
+                                      "metricsWithData": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "maxItems": 8
+                                      }
+                                    },
+                                    "required": [
+                                      "region",
+                                      "observedAt",
+                                      "discovery",
+                                      "probes",
+                                      "resources",
+                                      "metricsWithData"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "finding",
+                                "identity",
+                                "regions"
+                              ],
+                              "additionalProperties": false,
+                              "nullable": true
+                            },
+                            "activationEligible": {
+                              "type": "boolean"
+                            },
+                            "requiresReverification": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "setupRevision",
+                            "configurationRevision",
+                            "accessRevision",
+                            "authorityRevision",
+                            "credentialVersion",
+                            "startedAt",
+                            "deadline",
+                            "completedAt",
+                            "state",
+                            "evidence",
+                            "activationEligible",
+                            "requiresReverification"
+                          ],
+                          "additionalProperties": false
+                        },
                         "id": {
                           "type": "string",
                           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
@@ -84111,7 +85122,7 @@
     },
     "/api/v1/organisation/aws-setups/{connectorId}/operations": {
       "post": {
-        "summary": "Resume, edit, acknowledge or disable an exact pending setup",
+        "summary": "Resume, configure, acknowledge, verify or disable an exact AWS installation",
         "tags": [],
         "parameters": [
           {
@@ -84135,6 +85146,33 @@
                   "propertyName": "operation"
                 },
                 "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "expectedRevision": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "operation": {
+                        "type": "string",
+                        "enum": [
+                          "verify"
+                        ]
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "expectedRevision",
+                      "operation",
+                      "operationId"
+                    ],
+                    "additionalProperties": false
+                  },
                   {
                     "type": "object",
                     "properties": {
@@ -84281,6 +85319,343 @@
                             "pattern": "^[a-zA-Z0-9_-]{1,64}(?![\\s\\S])"
                           },
                           "maxItems": 8
+                        },
+                        "verification": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                            },
+                            "setupRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "configurationRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "accessRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "authorityRevision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "credentialVersion": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "startedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "deadline": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "completedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "running",
+                                "verified",
+                                "failed",
+                                "indeterminate",
+                                "stale"
+                              ]
+                            },
+                            "evidence": {
+                              "type": "object",
+                              "properties": {
+                                "finding": {
+                                  "type": "string",
+                                  "enum": [
+                                    "verified",
+                                    "access_denied",
+                                    "region_unavailable",
+                                    "region_not_enabled",
+                                    "resource_absent",
+                                    "throttled",
+                                    "temporary_failure",
+                                    "indeterminate",
+                                    "identity_mismatch",
+                                    "role_mismatch",
+                                    "external_id",
+                                    "workload_identity",
+                                    "expired",
+                                    "invalid_response",
+                                    "timeout",
+                                    "cancelled",
+                                    "incomplete",
+                                    "stale",
+                                    "authority_denied",
+                                    "protected_storage"
+                                  ]
+                                },
+                                "identity": {
+                                  "type": "object",
+                                  "properties": {
+                                    "accountId": {
+                                      "type": "string",
+                                      "minLength": 12,
+                                      "maxLength": 12,
+                                      "pattern": "^[0-9]{12}$"
+                                    },
+                                    "roleId": {
+                                      "type": "string",
+                                      "pattern": "^AROA[A-Z0-9]{12,24}$"
+                                    },
+                                    "assumedRoleArn": {
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^arn:aws:sts::[0-9]{12}:assumed-role\\/AgentContext-[a-f0-9]{40}\\/acv-[a-f0-9]{32}$"
+                                    },
+                                    "expiresAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "missingExternalIdDenied": {
+                                      "type": "boolean"
+                                    },
+                                    "incorrectExternalIdDenied": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "accountId",
+                                    "roleId",
+                                    "assumedRoleArn",
+                                    "expiresAt",
+                                    "missingExternalIdDenied",
+                                    "incorrectExternalIdDenied"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "regions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "region": {
+                                        "type": "string",
+                                        "enum": [
+                                          "af-south-1",
+                                          "eu-west-1",
+                                          "us-east-1",
+                                          "us-west-2"
+                                        ]
+                                      },
+                                      "observedAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      "discovery": {
+                                        "type": "string",
+                                        "enum": [
+                                          "complete",
+                                          "incomplete",
+                                          "unavailable"
+                                        ]
+                                      },
+                                      "probes": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "capability": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda:inventory",
+                                                "lambda:configuration",
+                                                "cloudwatch:metrics",
+                                                "cloudwatch:logs"
+                                              ]
+                                            },
+                                            "finding": {
+                                              "type": "string",
+                                              "enum": [
+                                                "verified",
+                                                "access_denied",
+                                                "region_unavailable",
+                                                "region_not_enabled",
+                                                "resource_absent",
+                                                "throttled",
+                                                "temporary_failure",
+                                                "indeterminate",
+                                                "identity_mismatch",
+                                                "role_mismatch",
+                                                "external_id",
+                                                "workload_identity",
+                                                "expired",
+                                                "invalid_response",
+                                                "timeout",
+                                                "cancelled",
+                                                "incomplete",
+                                                "stale",
+                                                "authority_denied",
+                                                "protected_storage"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "capability",
+                                            "finding"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 4
+                                      },
+                                      "resources": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "providerResourceId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "region": {
+                                              "type": "string",
+                                              "enum": [
+                                                "af-south-1",
+                                                "eu-west-1",
+                                                "us-east-1",
+                                                "us-west-2"
+                                              ]
+                                            },
+                                            "capabilities": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "lambda:inventory",
+                                                  "lambda:configuration",
+                                                  "cloudwatch:metrics",
+                                                  "cloudwatch:logs"
+                                                ]
+                                              },
+                                              "minItems": 1,
+                                              "maxItems": 4
+                                            },
+                                            "connectorId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200
+                                            },
+                                            "accountId": {
+                                              "type": "string",
+                                              "minLength": 12,
+                                              "maxLength": 12,
+                                              "pattern": "^[0-9]{12}$"
+                                            },
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "lambda-function"
+                                              ]
+                                            },
+                                            "provider": {
+                                              "type": "string",
+                                              "enum": [
+                                                "aws"
+                                              ]
+                                            },
+                                            "name": {
+                                              "type": "string",
+                                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                            },
+                                            "inventoryRevision": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "exclusiveMinimum": 0,
+                                              "maximum": 9007199254740991
+                                            }
+                                          },
+                                          "required": [
+                                            "providerResourceId",
+                                            "region",
+                                            "capabilities",
+                                            "connectorId",
+                                            "accountId",
+                                            "kind",
+                                            "provider",
+                                            "name",
+                                            "inventoryRevision"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 8
+                                      },
+                                      "metricsWithData": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200
+                                        },
+                                        "maxItems": 8
+                                      }
+                                    },
+                                    "required": [
+                                      "region",
+                                      "observedAt",
+                                      "discovery",
+                                      "probes",
+                                      "resources",
+                                      "metricsWithData"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "finding",
+                                "identity",
+                                "regions"
+                              ],
+                              "additionalProperties": false,
+                              "nullable": true
+                            },
+                            "activationEligible": {
+                              "type": "boolean"
+                            },
+                            "requiresReverification": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "setupRevision",
+                            "configurationRevision",
+                            "accessRevision",
+                            "authorityRevision",
+                            "credentialVersion",
+                            "startedAt",
+                            "deadline",
+                            "completedAt",
+                            "state",
+                            "evidence",
+                            "activationEligible",
+                            "requiresReverification"
+                          ],
+                          "additionalProperties": false
                         },
                         "id": {
                           "type": "string",
@@ -84790,6 +86165,50 @@
           },
           "500": {
             "description": "500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "BAD_REQUEST",
+                        "UNAUTHORIZED",
+                        "FORBIDDEN",
+                        "NOT_FOUND",
+                        "CONFLICT",
+                        "PAYLOAD_TOO_LARGE",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "TOO_MANY_REQUESTS",
+                        "INTERNAL"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503",
             "content": {
               "application/json": {
                 "schema": {
@@ -146423,6 +147842,11 @@
                                     "maximum": 9007199254740991,
                                     "exclusiveMinimum": 0
                                   },
+                                  "discoveredResourceCount": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
                                   "previousRegions": {
                                     "type": "string",
                                     "maxLength": 100
@@ -147315,6 +148739,11 @@
                               "minimum": 0,
                               "maximum": 9007199254740991,
                               "exclusiveMinimum": 0
+                            },
+                            "discoveredResourceCount": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
                             },
                             "previousRegions": {
                               "type": "string",

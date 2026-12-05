@@ -1,6 +1,6 @@
 import type { AwsSetupCreation, AwsSetupList, AwsSetupMutation, AwsSetupView as Status } from "@agentcontext/contracts";
 import { PlatformConflictError, PlatformNotFoundError, type RequestActor } from "@agentcontext/application";
-import { awsRoleArn, awsSetupConsoleUrl, awsSetupIdentity, awsSetupName, awsSetupPageSize, awsSetupRolePath, awsSetupScopeChanged, awsSetupTemplateVersion,
+import { awsLambdaId, awsRoleArn, awsSetupConsoleUrl, awsSetupIdentity, awsSetupName, awsSetupPageSize, awsSetupRolePath, awsSetupScopeChanged, awsSetupTemplateVersion,
   normalizeAwsSetupSettings, permitsCredential, renderAwsSetupTemplate } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, OrganisationRepository } from "@agentcontext/ports";
 const unavailable = () => new PlatformNotFoundError("AWS connector setup unavailable");
@@ -17,11 +17,12 @@ export function simulatedAwsSetup(deps: { iam: AuthorisationService; organisatio
   clock: Clock; ids: IdGenerator; current(proof: AuthorisationWriteProof): boolean }) {
   const statuses = new Map<string,Status>(), receipts = new Map<string,{ fingerprint: string; id: string }>();
   const installed = new Map<string,number>();
+  const attempts = new Map<string,{ id: string; expected: number; attempt: string }>();
   async function authority(actor: RequestActor,allowBlocked = false) {
     const proof = await deps.iam.requireForWrite({ ...actor,action: "organisation:connector:manage" });
     const org = await deps.organisations.findById(actor.organisationId);
     if (!org || (!allowBlocked && !permitsCredential(org.connectorPolicy,"aws","managed-role",false))) throw unavailable();
-    const guard = () => { if (!deps.current(proof)) throw changed(); };
+    const guard = () => { if (!deps.current(proof)) throw changed(); return proof.revision; };
     guard();
     return guard;
   }
@@ -31,6 +32,10 @@ export function simulatedAwsSetup(deps: { iam: AuthorisationService; organisatio
     if (expected !== undefined && data.setupRevision !== expected) throw changed();
     return data;
   }
+  function currentView(data: Status, revision: number): Status {
+    if (!data.verification || data.verification.authorityRevision === revision) return data;
+    return { ...data,verification: { ...data.verification,state: "stale",activationEligible: false,requiresReverification: true,evidence: null } };
+  }
   async function artifact(data: Status) {
     const { stackName,stackRegion,accountId,expectedRoleArn,templateVersion,setupRevision,mode } = data;
     const template = renderAwsSetupTemplate({ ...data,trustedPrincipal });
@@ -39,10 +44,10 @@ export function simulatedAwsSetup(deps: { iam: AuthorisationService; organisatio
   }
   return {
     async list(actor: RequestActor,query: AwsSetupList) {
-      await authority(actor,true);
+      const revision = (await authority(actor,true))();
       const rows = [...statuses.values()].filter(s => s.ownership.organisationId === actor.organisationId &&
         (!query.after || s.id > query.after)).sort((a,b) => a.id < b.id ? -1 : 1);
-      return { mode: "simulated" as const,items: rows.slice(0,awsSetupPageSize),next: rows.length > awsSetupPageSize ? rows[awsSetupPageSize-1]!.id : null };
+      return { mode: "simulated" as const,items: rows.slice(0,awsSetupPageSize).map(row => currentView(row,revision)),next: rows.length > awsSetupPageSize ? rows[awsSetupPageSize-1]!.id : null };
     },
     async create(actor: RequestActor,input: AwsSetupCreation) {
       const { accountId,partition,accessProfile,operationId } = input;
@@ -70,11 +75,48 @@ export function simulatedAwsSetup(deps: { iam: AuthorisationService; organisatio
       return data;
     },
     async inspect(actor: RequestActor,id: string) {
-      await authority(actor,true);
-      return find(actor,id);
+      const revision = (await authority(actor,true))();
+      return currentView(find(actor,id),revision);
     },
     async change(actor: RequestActor,id: string,command: AwsSetupMutation) {
-      await authority(actor,command.operation === "disable");
+      const guard = await authority(actor,command.operation === "disable");
+      if (command.operation === "verify") {
+        const key = JSON.stringify([actor.organisationId,actor.principalId,command.operationId]);
+        const prior = attempts.get(key);
+        if (prior) {
+          if (prior.id !== id || prior.expected !== command.expectedRevision) throw changed();
+          const current = find(actor,id);
+          if (current.verification?.id !== prior.attempt) throw changed();
+          return currentView(current,guard());
+        }
+        const setup = find(actor,id,command.expectedRevision);
+        if (setup.progress !== "awaiting_verification") throw changed();
+        const attempt = deps.ids.next("synthetic-verification"), session = (await hash(attempt)).slice(0,32);
+        const version = await hash("synthetic-version/"+id), now = deps.clock.now();
+        const name = "synthetic-checkout";
+        // The rehearsal directory has a single Lambda per selected region.
+        const missing = setup.logFunctions.some(fn => fn !== name);
+        const required = ["lambda:inventory","lambda:configuration","cloudwatch:metrics"] as const;
+        const capabilities = [...required,...(setup.logFunctions.includes(name) ? ["cloudwatch:logs" as const] : [])] as const;
+        const result: Status = { ...setup,setupRevision: setup.setupRevision+1,updatedAt: now.toISOString(),verification: {
+          id: attempt,state: missing ? "indeterminate" : "verified",setupRevision: setup.setupRevision,configurationRevision: setup.configurationRevision,
+          accessRevision: setup.accessRevision,authorityRevision: guard(),credentialVersion: version,startedAt: now.toISOString(),
+          completedAt: now.toISOString(),deadline: new Date(now.getTime()+60000).toISOString(),activationEligible: !missing,requiresReverification: false,
+          evidence: { finding: missing ? "resource_absent" : "verified",identity: { accountId: setup.accountId,roleId: "AROASYNTHETIC00000000",
+            assumedRoleArn: `arn:aws:sts::${setup.accountId}:assumed-role/${setup.expectedRoleName}/acv-${session}`,
+            expiresAt: new Date(now.getTime()+900000).toISOString(),missingExternalIdDenied: true,incorrectExternalIdDenied: true },
+            regions: setup.enabledRegions.map(region => ({ region,observedAt: now.toISOString(),discovery: "complete",metricsWithData: [],
+              probes: [...required.map(capability => ({ capability,finding: "verified" as const })),
+                ...(setup.logFunctions.length ? [{ capability: "cloudwatch:logs" as const,finding: missing ? "resource_absent" as const : "verified" as const }] : [])],
+              resources: [{ name,accountId: setup.accountId,connectorId: id,kind: "lambda-function",provider: "aws",
+                region,inventoryRevision: setup.accessRevision,capabilities: [...capabilities],
+                providerResourceId: awsLambdaId(setup.accountId,region,name) }] })) } } };
+        guard();
+        find(actor,id,command.expectedRevision);
+        attempts.set(key,{ id,expected: command.expectedRevision,attempt });
+        statuses.set(id,result);
+        return result;
+      }
       const data = find(actor,id,command.expectedRevision);
       if (data.status !== "pending_setup") throw unavailable();
       if (command.operation === "resume") return data;
@@ -94,8 +136,10 @@ export function simulatedAwsSetup(deps: { iam: AuthorisationService; organisatio
         Object.assign(patch,{ status: "disabled",progress: "disabled",acknowledgedAt: null,accessRevision: data.accessRevision+1 });
       }
       const next = { ...data,...patch,setupRevision: data.setupRevision+1,updatedAt: deps.clock.now().toISOString() };
+      if (next.verification && next.accessRevision !== data.accessRevision) next.verification = {
+        ...next.verification,state: "stale",activationEligible: false,requiresReverification: true,evidence: null };
       statuses.set(id,next);
-      return next;
+      return currentView(next,guard());
     },
     async template(actor: RequestActor,id: string,revision: number) {
       const guard = await authority(actor), data = find(actor,id,revision);

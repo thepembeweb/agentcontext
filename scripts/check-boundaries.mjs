@@ -190,6 +190,10 @@ for (const { directory, manifest } of workspacePackages.values()) {
       if (specifier === "@aws-sdk/client-secrets-manager" && manifest.name !== "@agentcontext/adapters-secrets-manager") {
         errors.push(`${path.relative(root, file)} imports the connector secret SDK outside its isolated adapter.`);
       }
+      if (["@aws-sdk/client-sts", "@aws-sdk/client-lambda", "@aws-sdk/client-cloudwatch", "@aws-sdk/client-cloudwatch-logs"].includes(specifier) &&
+          manifest.name !== "@agentcontext/credential-worker") {
+        errors.push(`${path.relative(root,file)} imports an onboarding SDK outside the protected worker.`);
+      }
       const moduleName = specifier.replace(/^node:/, "");
       if (!testFile &&
           (manifest.name === "@agentcontext/domain" || manifest.name === "@agentcontext/application") &&

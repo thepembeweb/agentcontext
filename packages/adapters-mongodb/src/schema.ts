@@ -14,8 +14,8 @@ import { knowledgeSchemas,validKnowledgeRecord } from "./knowledge-schema";
 import { retrievalSchemas } from "./retrieval-schema";
 import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
+import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 import { githubSetupSchemas } from "./github-setup-schema";
-import { awsSetupSchemas } from "./aws-setup-schema";
 import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
 
 export const id = z.string().min(1).max(200);
@@ -91,7 +91,8 @@ export const schemas = {
     grantEffect: z.enum(["allow","deny"]).nullable(), grantExpiresAt: iso.nullable(),
     connectorPolicyChange: z.object({ previous: OrganisationDto.shape.connectorPolicy, next: OrganisationDto.shape.connectorPolicy }).strict().optional() }).strict(),
   iam_receipts: z.object({ schemaVersion: version, organisationId: id, principalId: id, sessionId: id.nullable(), operationId: id,
-    operation: id, fingerprint: hash, resourceId: id, timestamp: iso }).strict(),
+    operation: id, fingerprint: hash, resourceId: id, timestamp: iso, awsVerification: awsAttemptRecord.optional() }).strict()
+    .refine(r => (r.operation === "managed-aws-verification") === !!r.awsVerification),
   workspace_modes: scope.extend({ schemaVersion: version, status: z.enum(["active","archived"]), mode, revision, dependencyRevision: revision,
     generation: z.number().int().nonnegative().safe(), authorityRevision: revision, fence: revision }),
   connector_activations: connector, connector_shares: share, source_bindings: binding,

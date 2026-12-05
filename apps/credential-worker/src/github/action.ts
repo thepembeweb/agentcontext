@@ -1,10 +1,10 @@
 import { githubRepositoryCheckArguments, githubRepositoryCheckResult, type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { fingerprint, type MongoCredentialLifecycle, type MongoExecutionTools } from "@agentcontext/adapters-mongodb";
-import { actionIdentity, internalId, type SecretMaterial, type SecretReader } from "@agentcontext/credential-management";
+import { actionIdentity, internalId, interruptible, type SecretMaterial, type SecretReader } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import { z } from "zod";
 import type { GitHubMaterial } from "./authentication";
-import { GitHubFailure, interruptible, requireCurrent, type VerificationAuthority } from "./transport";
+import { GitHubFailure, requireCurrent, type VerificationAuthority } from "./transport";
 import type { GitHubTokenCache } from "./token-cache";
 import type { GitHubVerification } from "./verification";
 

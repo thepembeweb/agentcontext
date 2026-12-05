@@ -140,6 +140,58 @@ export class MongoCredentialLifecycle {
     return this.submitMaterial(actor, awsSetupBinding(admitted), admitted.command, { authentication: "managed-role", externalId },
       writer, inspector, { setup: admitted, fence });
   }
+  async pendingAwsOperation(state: IamState, setup: AwsSetup) {
+    const binding = awsSetupBinding(setup), ref = versionReference(binding,setup.command.operationId,this.storageProvider);
+    const key = { credentialId: ref.credentialId };
+    const credential = await state.one("connector_credentials",key);
+    const op = await this.operation(state,binding,setup.command.operationId);
+    const version = await state.one("connector_credential_versions",{ ...key,operationId: op.operationId });
+    if (setup.data.status !== "pending_setup" || fingerprint(ref) !== fingerprint(setup.ref) ||
+        credential?.revokedAt !== null || credential.activeVersion !== null || credential.revision !== 0 ||
+        credential.initialOperation !== setup.command.operationId || credential.createdBy !== setup.data.createdBy ||
+        credential.cleanup !== "none" || fingerprint(credential.binding) !== fingerprint(binding) ||
+        op.original.principalId !== setup.data.createdBy || op.original.sessionId !== setup.creatorSessionId ||
+        op.original.workspaceId !== setup.organisationId || op.verifiedProjection || op.verifiedAt !== null ||
+        op.targets !== null || op.authorityRevision !== null || op.dependencyRevision !== null ||
+        op.state !== "stored" || op.failure !== null || fingerprint(op.command) !== fingerprint(setup.command) ||
+        !version || version.createdBy !== setup.data.createdBy || fingerprint(version.ref) !== fingerprint(ref) || version.expiresAt !== null) fail("not_found");
+    return op;
+  }
+
+  async verifyPendingAwsMaterial<T>(setup: AwsSetup, reader: SecretReader, current: () => Promise<Operation>,
+    observe: (externalId: string) => Promise<T>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const op = await current();
+    signal.throwIfAborted();
+    const material = await reader.readExact(op.ref,"managed-role",signal);
+    signal.throwIfAborted();
+    const latest = await current();
+    signal.throwIfAborted();
+    if (material.authentication !== "managed-role" || !this.receiptKey ||
+        latest.proof !== op.proof || resubmissionProof(this.receiptKey,setup.ref,material) !== op.proof) fail("not_found");
+    return observe(material.externalId);
+  }
+
+  async recordAwsEligibility(state: IamState, setup: AwsSetup, attemptId: string, targets: NonNullable<Operation["setupVerification"]>["targets"]) {
+    const op = await this.pendingAwsOperation(state,setup);
+    const vault = await this.materialAuthority();
+    await vault?.fence(state.tx,{ ref: op.ref,authentication: "managed-role" });
+    await this.update(state.tx,op,{ setupVerification: { attemptId,targets,configurationRevision: setup.data.configurationRevision,
+      accessRevision: setup.data.accessRevision } });
+  }
+
+  async confirmAwsEligibility(state: IamState, setup: AwsSetup, attemptId: string, acknowledgedAt: number,
+    confirmationAdmittedAt: number, observationProof: string) {
+    const result = await state.tx.collection("connector_credential_operations").updateOne({
+      organisationId: setup.organisationId,credentialId: setup.ref.credentialId,operationId: setup.command.operationId,
+      state: "stored","ref.versionId": setup.ref.versionId,"setupVerification.attemptId": attemptId,
+      "setupVerification.configurationRevision": setup.data.configurationRevision,"setupVerification.accessRevision": setup.data.accessRevision,
+      "setupVerification.acknowledgedAt": { $exists: false },"setupVerification.confirmationAdmittedAt": { $exists: false }
+    },{ $set: { "setupVerification.acknowledgedAt": acknowledgedAt,
+      "setupVerification.confirmationAdmittedAt": confirmationAdmittedAt,"setupVerification.observationProof": observationProof } });
+    requireMatch(result.matchedCount);
+  }
+
   private githubAdmission(actor: Attribution, raw: GitHubSetup, disabled = false): PendingSetupAdmission {
     const setup = parse(githubSetupSchemas.github_connector_setups, raw);
     return { setup, fence: async tx => (await fenceGitHubSetup(tx, actor, setup, this.permission, this.clock, disabled)).deadline,

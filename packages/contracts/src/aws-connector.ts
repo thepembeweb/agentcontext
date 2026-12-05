@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { awsAccessProfile, awsProbeOutcomes, awsReadCapabilities, awsRegions, awsStates, awsVerificationReasons,
-  awsSetupPageSize, awsSetupRolePath, awsSetupTemplateVersion } from "@agentcontext/domain";
+  awsSetupPageSize, awsSetupRegions, awsSetupRolePath, awsSetupTemplateVersion } from "@agentcontext/domain";
 import { connectorOwnership } from "./knowledge-resources";
 
 export { awsRegions, awsAccessProfile };
@@ -53,7 +53,7 @@ export const AwsIdentityObservationDto = z.discriminatedUnion("ok", [failure, z.
 export const AwsRegionalObservationDto = z.discriminatedUnion("ok", [failure, z.object({ ok: z.literal(true), value: regionalObservation }).strict()]);
 
 // Commercial regions reviewed for Lambda, CloudWatch and CloudFormation in setup template v1.
-export const awsSetupRegions = ["af-south-1", ...awsRegions] as const;
+export { awsSetupRegions };
 const setupRegion = z.enum(awsSetupRegions);
 const setupRegions = z.array(setupRegion).min(1).max(awsSetupRegions.length).refine(distinct);
 const setupId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\s\S])/u);
@@ -68,11 +68,44 @@ export const AwsSetupCreate = AwsSetupSettings.extend({
 });
 export const AwsSetupRevision = z.object({ expectedRevision: revision }).strict();
 export const AwsSetupChange = z.discriminatedUnion("operation", [
+  AwsSetupRevision.extend({ operation: z.literal("verify"), operationId: setupId }),
   AwsSetupRevision.extend({ operation: z.literal("configure"), settings: AwsSetupSettings }),
   AwsSetupRevision.extend({ operation: z.enum(["resume", "acknowledge", "disable"]) })
 ]);
 export const AwsSetupPrincipal = z.string().max(512).regex(/^arn:aws:iam::[0-9]{12}:role\/(?:[a-zA-Z0-9+=,.@_-]+\/)*[a-zA-Z0-9+=,.@_-]{1,64}(?![\s\S])/u);
+export const AwsVerificationFinding = z.enum(["verified", "access_denied", "region_unavailable", "region_not_enabled",
+  "resource_absent", "throttled", "temporary_failure", "indeterminate", "identity_mismatch", "role_mismatch",
+  "external_id", "workload_identity", "expired", "invalid_response", "timeout", "cancelled", "incomplete",
+  "stale", "authority_denied", "protected_storage"]);
+const observedResource = resource.extend({ region: setupRegion });
+export const AwsVerificationRegion = z.object({
+  region: setupRegion, observedAt: timestamp, discovery: z.enum(["complete", "incomplete", "unavailable"]),
+  probes: z.array(probe.pick({ capability: true }).extend({ finding: AwsVerificationFinding })).max(4),
+  resources: z.array(observedResource).max(8),
+  metricsWithData: z.array(observedResource.shape.providerResourceId).max(8)
+}).strict();
+export const AwsCustomerIdentity = z.object({
+  accountId, roleId: z.string().regex(/^AROA[A-Z0-9]{12,24}$/u),
+  assumedRoleArn: z.string().max(256).regex(/^arn:aws:sts::[0-9]{12}:assumed-role\/AgentContext-[a-f0-9]{40}\/acv-[a-f0-9]{32}$/u),
+  expiresAt: timestamp, missingExternalIdDenied: z.boolean(), incorrectExternalIdDenied: z.boolean()
+}).strict();
+export const AwsVerificationEvidence = z.object({
+  finding: AwsVerificationFinding, identity: AwsCustomerIdentity.nullable(),
+  regions: z.array(AwsVerificationRegion).max(awsSetupRegions.length)
+}).strict();
+export const AwsVerificationAttempt = z.object({
+  id: setupId, setupRevision: revision, configurationRevision: revision, accessRevision: revision,
+  authorityRevision: revision, credentialVersion: z.string().regex(/^[a-f0-9]{64}$/u),
+  startedAt: timestamp, deadline: timestamp, completedAt: timestamp.nullable(),
+  state: z.enum(["running", "verified", "failed", "indeterminate", "stale"]),
+  evidence: AwsVerificationEvidence.nullable()
+}).strict();
+export type AwsOnboardingEvidence = z.infer<typeof AwsVerificationEvidence>;
+export type AwsOnboardingAttempt = z.infer<typeof AwsVerificationAttempt>;
+export type AwsFinding = z.infer<typeof AwsVerificationFinding>;
+
 export const AwsSetupStatus = AwsSetupSettings.extend({
+  verification: AwsVerificationAttempt.extend({ activationEligible: z.boolean(), requiresReverification: z.boolean() }).optional(),
   id: setupId, ownership: connectorOwnership.options[1], accountId, partition: AwsSettingsDto.shape.partition,
   accessProfile: AwsSettingsDto.shape.accessProfile, profileVersion: z.literal(1), regionListVersion: z.literal(1),
   provider: z.literal("aws"), authentication: z.literal("managed-role"), mode: z.enum(["live", "simulated"]),

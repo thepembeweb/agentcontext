@@ -1,6 +1,7 @@
+import { interruptible } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import { z } from "zod";
-import { GitHubFailure, interruptible } from "./transport";
+import { GitHubFailure } from "./transport";
 import type { InstallationSession } from "./verification";
 
 const cacheLimits = z.object({
