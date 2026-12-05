@@ -360,14 +360,13 @@ export class MongoAwsSetup {
   }
 
   /** Current organisation-scoped observations only. Consumers must separately authorise the action they intend to take. */
-  resolveEligibility(who: Attribution, id: string, existing?: IamState) {
-    const actor = actorOf(who);
-    const resolve = async (state: IamState) => {
-      if (state.organisationId !== actor.organisationId) fail("not_found");
-      const row = await this.fetch(state,id);
-      return (await this.verificationState(state,row))?.eligibility ?? null;
-    };
-    return existing ? resolve(existing) : this.run(actor,resolve);
+  resolveEligibility(who: Attribution, id: string) {
+    return this.run(actorOf(who),state => this.resolveEligibilityIn(state,id));
+  }
+
+  private async resolveEligibilityIn(state: IamState,id: string) {
+    const row = await this.fetch(state,id);
+    return (await this.verificationState(state,row))?.eligibility ?? null;
   }
 
   /** Organisation authority, pending eligibility and both workspace records share one commit. */
@@ -410,7 +409,7 @@ export class MongoAwsSetup {
           op.state !== "activated" || !op.targets || !includesAwsTargets(op.targets,targets)) fail("conflict");
       } else {
         if (recover || share || projection) fail("conflict");
-        const eligibility = await this.resolveEligibility(actor,id,state);
+        const eligibility = await this.resolveEligibilityIn(state,id);
         if (!eligibility || eligibility.credentialVersion !== setup.ref.versionId) fail("not_found");
         const coverage = desired ?? eligibility.targets;
         if (!includesAwsTargets(eligibility.targets,coverage) || !includesAwsTargets(coverage,targets)) fail("not_found");
