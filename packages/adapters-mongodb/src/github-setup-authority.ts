@@ -7,6 +7,13 @@ import { IamState } from "./iam-state";
 import type { Attribution } from "./schema";
 import type { TransactionContext } from "./transaction";
 
+/** A finalized activation is durable approval of one configuration. A superseded pin stays historical. */
+export async function assertGitHubConfiguration(state: IamState, credentialId: string, activeVersion: string | null, configurationPin: string) {
+  const matching = { credentialId,state: "activated","verifiedProjection.github.configurationPin": configurationPin };
+  if (activeVersion && await state.one("connector_credential_operations",{ ...matching,"ref.versionId": activeVersion })) return;
+  if (await state.one("connector_credential_operations",matching)) fail("conflict");
+}
+
 export async function fenceGitHubSetup(tx: TransactionContext, actor: Attribution, setup: GitHubSetup,
   permission: CredentialPermission, clock: Clock, terminal = false, enrolled = false) {
   const state = new IamState(tx, actor.organisationId), binding = githubSetupBinding(setup);

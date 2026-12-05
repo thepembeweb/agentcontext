@@ -27,6 +27,7 @@ export const githubWorkspaceEnrollment = githubSelection.extend({
 export const githubWorkspaceScope = z.object({
   id, workspaceId: id, expectedRevision: revision, repositoryIds: githubRepositoryIds
 }).strict();
+export const githubInstallationRelease = githubSetupVersion.extend({ credentialRevision: revision });
 export const githubCredentialCandidate = z.object({ id, workspaceId: id, operationId: id }).strict();
 export const githubCredentialRotation = githubCredentialCandidate.extend({
   expectedRevision: revision, expiresAt: personalExpiry.nullable()

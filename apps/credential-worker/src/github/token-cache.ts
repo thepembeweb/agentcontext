@@ -18,8 +18,9 @@ export function githubTokenCacheLimits(env: NodeJS.ProcessEnv) {
 }
 
 export class GitHubTokenCache {
-  private readonly entries = new Map<string,{ partition: string; token: InstallationSession }>();
-  private readonly pending = new Map<string,Promise<InstallationSession>>();
+  private readonly entries = new Map<string,{ partition: string; token: InstallationSession; invalidation: AbortController }>();
+  private readonly pending = new Map<string,{ result: Promise<InstallationSession>; invalidation: AbortController }>();
+  private acquisitions = 0;
 
   constructor(private readonly clock: Clock, private readonly limits: z.output<typeof cacheLimits>) {}
 
@@ -27,7 +28,24 @@ export class GitHubTokenCache {
     return this.clock.now().getTime() < token.validUntil - this.limits.marginMs;
   }
 
-  invalidate(key: string) { this.entries.delete(key); }
+  private identity(key: string) {
+    return this.pending.get(key)?.invalidation ?? this.entries.get(key)?.invalidation;
+  }
+
+  invalidate(key: string) {
+    const identity = this.identity(key);
+    this.entries.delete(key);
+    this.pending.delete(key);
+    identity?.abort(new GitHubFailure("authority-denied"));
+  }
+
+  /** An obsolete action can discard its own acquisition without touching its successor. */
+  invalidator(key: string) {
+    const identity = this.identity(key);
+    return () => {
+      if (identity && identity === this.identity(key)) this.invalidate(key);
+    };
+  }
 
   async acquire(key: string, partition: string, signal: AbortSignal, issue: () => Promise<InstallationSession>) {
     signal.throwIfAborted();
@@ -41,10 +59,14 @@ export class GitHubTokenCache {
     let flight = this.pending.get(key);
     const leader = !flight;
     if (!flight) {
-      if (this.pending.size >= this.limits.concurrent) throw new GitHubFailure("busy");
-      flight = Promise.resolve().then(async () => {
+      if (this.acquisitions >= this.limits.concurrent) throw new GitHubFailure("busy");
+      this.acquisitions++;
+      const invalidation = new AbortController();
+      const result = Promise.resolve().then(async () => {
+        invalidation.signal.throwIfAborted();
         signal.throwIfAborted();
         const token = await issue();
+        invalidation.signal.throwIfAborted();
         signal.throwIfAborted();
         if (!this.usable(token)) throw new GitHubFailure("invalid-credential");
         const siblings = [...this.entries].filter(([,entry]) => entry.partition === partition);
@@ -52,13 +74,21 @@ export class GitHubTokenCache {
         if (siblings.length >= this.limits.perInstallation && oldest) this.entries.delete(oldest[0]);
         const first = this.entries.keys().next().value;
         if (this.entries.size >= this.limits.entries && first !== undefined) this.entries.delete(first);
-        this.entries.set(key,{ partition,token });
+        this.entries.set(key,{ partition,token,invalidation });
         return token;
-      }).finally(() => { this.pending.delete(key); });
+      }).finally(() => {
+        if (this.pending.get(key)?.invalidation === invalidation) this.pending.delete(key);
+        // A detached acquisition still owns its slot until the bounded transport settles.
+        this.acquisitions--;
+      });
+      flight = { result,invalidation };
       this.pending.set(key,flight);
     }
     // Transport bounds the leader's issue sequence and classifies ambiguous POSTs.
-    const token = await (leader ? flight : interruptible(flight,signal));
+    const invalidated = flight.invalidation.signal;
+    const waiting = leader ? invalidated : AbortSignal.any([signal,invalidated]);
+    const token = await interruptible(flight.result,waiting);
+    invalidated.throwIfAborted();
     signal.throwIfAborted();
     if (!this.usable(token)) throw new GitHubFailure("invalid-credential");
     return token;

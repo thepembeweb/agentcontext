@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { githubCallback, githubCredentialCandidate, githubSelection, githubSetupCreate, githubSetupVersion,
+import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubSelection, githubSetupCreate, githubSetupVersion,
   githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { internalId, resubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
 import type { ConnectorTarget } from "@agentcontext/domain";
@@ -8,7 +8,7 @@ import type { z } from "zod";
 import type { MongoInfrastructure } from "./connection";
 import type { CredentialPermission } from "./credential-lifecycle";
 import { fail, PersistenceError } from "./errors";
-import { fenceGitHubSetup } from "./github-setup-authority";
+import { assertGitHubConfiguration, fenceGitHubSetup } from "./github-setup-authority";
 import { githubSetupBinding, type GitHubSetup, type GitHubAuthorityBinding } from "./github-setup-schema";
 import { IamState } from "./iam-state";
 import { actorOf, advanceWorkspaceRevision, appendAudit } from "./records";
@@ -98,6 +98,8 @@ export class MongoGitHubSetup {
         if (old.commandHash !== commandHash) fail("conflict");
         await this.authorize(state, actor, old, false);
       } else {
+        if (managed && (await state.one("github_connector_setups",{ configurationPin,releasedCredentialRevision: { $exists: true } }) ||
+          await state.one("connector_credential_operations",{ state: "activated","verifiedProjection.github.configurationPin": configurationPin }))) fail("conflict");
         await state.insert("github_connector_setups", row);
         await this.audit(state, actor, row, "created");
       }
@@ -134,7 +136,7 @@ export class MongoGitHubSetup {
   }
 
   private async change(state: IamState, actor: Attribution, row: GitHubSetup, action: string,
-    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation">> = {},
+    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation"|"releasedCredentialRevision">> = {},
     updatedAt = this.clock.now().toISOString()) {
     const next = decode("github_connector_setups", { ...row, ...fields, data: { ...row.data, ...changes,
       setupRevision: row.data.setupRevision+1, updatedAt } });
@@ -309,6 +311,7 @@ export class MongoGitHubSetup {
       const active = retiring ? null : await this.activeReceipt(state,row);
       if (!retiring && (projection.status !== "active" || (!active && (row.configurationPin !== this.enrollment.configurationPin ||
         input.operationId !== row.command.operationId)))) fail("conflict");
+      if (!retiring && active) await assertGitHubConfiguration(state,row.ref.credentialId,active.ref.versionId,this.enrollment.configurationPin);
       const targets = managed ? evidence.targets : projection.resources.map(r => readTarget(Number(r.member.providerResourceId)));
       const initial = !retiring && input.operationId === row.command.operationId ?
         await state.one("connector_credential_operations",{ credentialId: row.ref.credentialId,operationId: input.operationId }) : null;
@@ -322,12 +325,49 @@ export class MongoGitHubSetup {
     },retiring ? true : "enrolled");
   }
 
+  /** Release only a terminal, canonically cleaned Managed installation for fresh onboarding. */
+  async releaseManagedInstallation(who: Attribution, raw: z.input<typeof githubInstallationRelease>) {
+    const input = parse(githubInstallationRelease,raw);
+    const release = () => this.run(who,input.id,async (state,actor,row) => {
+      if (row.connection.authentication !== "github-installation") fail("not_found");
+      if (row.releasedCredentialRevision === input.credentialRevision && row.data.setupRevision === input.setupRevision+1 &&
+        row.data.accessRevision === input.accessRevision+1) return row.data;
+      this.exact(row,input);
+      const evidence = await this.coverageRecord(state,row);
+      const credential = await state.one("connector_credentials",{ credentialId: row.ref.credentialId });
+      if (!credential || credential.revokedAt === null || credential.activeVersion !== null || credential.cleanup !== "scheduled" ||
+        credential.revision !== input.credentialRevision || credential.initialOperation !== row.command.operationId ||
+        fingerprint(credential.binding) !== fingerprint(githubSetupBinding(row)) ||
+        (await this.enrolledProjection(state,row))?.githubEnrollment !== fingerprint(evidence)) fail("conflict");
+      const projections = state.tx.collection("connector_activations"), shares = state.tx.collection("connector_shares");
+      const projection = { organisationId: row.organisationId,id: row.id,originId: row.originId,status: { $ne: "retired" },
+        githubEnrollment: fingerprint(evidence) };
+      const share = { organisationId: row.organisationId,connectorId: row.id,status: { $ne: "revoked" },githubRepositoryIds: { $exists: true } };
+      await projections.updateMany({ ...projection,revision: { $lt: Number.MAX_SAFE_INTEGER } },{ $set: { status: "retired" },$inc: { revision: 1 } });
+      await shares.updateMany({ ...share,revision: { $lt: Number.MAX_SAFE_INTEGER } },{ $set: { status: "revoked" },$inc: { revision: 1 } });
+      if (await projections.findOne(projection) || await shares.findOne(share)) fail("conflict");
+      const event = { id: this.ids.next("github-installation-release"),organisationId: row.organisationId,workspaceId: null,
+        actorId: actor.principalId,resourceId: row.id,resourceType: "connector" as const,action: "connector:disable" as const,
+        outcome: "success" as const,requestId: row.operationId,timestamp: this.clock.now().toISOString(),metadata: {} };
+      await state.change(event);
+      await appendAudit(state.tx,event);
+      return this.change(state,actor,row,"installation-released",{ progress: "disabled",accessRevision: row.data.accessRevision+1 },
+        { releasedCredentialRevision: input.credentialRevision,reservation: fingerprint(["disabled",row.organisationId,row.id]) });
+    },true);
+    try { return await release(); }
+    catch (error) {
+      if (!(error instanceof PersistenceError) || error.code !== "unknown_outcome") throw error;
+      return release();
+    }
+  }
+
   load(actor: Attribution, expected: Version, intent: "material"|"retire") {
     const key = parse(githubSetupVersion, expected);
     return this.run(actor, key.id, async (state,_actor,row) => {
       this.exact(row,key);
       if (intent === "retire") {
-        if (row.data.progress !== "disabled" || row.configurationPin !== this.enrollment.configurationPin) fail("not_found");
+        if (row.data.progress !== "disabled" || row.releasedCredentialRevision !== undefined ||
+          row.configurationPin !== this.enrollment.configurationPin) fail("not_found");
       } else if (row.data.progress !== "awaiting_material") fail("conflict");
       return row;
     }, intent === "retire");

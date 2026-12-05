@@ -16,7 +16,7 @@ import { decode, fingerprint, parse, type Attribution, type Row } from "./schema
 import type { TransactionContext } from "./transaction";
 import type { VaultAccess } from "./secret-vault";
 import { githubSetupBinding, githubSetupSchemas, type GitHubSetup } from "./github-setup-schema";
-import { fenceGitHubSetup } from "./github-setup-authority";
+import { assertGitHubConfiguration, fenceGitHubSetup } from "./github-setup-authority";
 import { awsSetupBinding, awsSetupSchemas } from "./aws-setup-schema";
 
 type Credential = Row<"connector_credentials">;
@@ -348,6 +348,7 @@ export class MongoCredentialLifecycle {
       const op = await this.operation(state,binding,operationId);
       requireMatch(verifiable(op) && credential?.revokedAt === null && credential.revision === op.command.expectedRevision);
       if (github) {
+        await assertGitHubConfiguration(state,op.credentialId,credential.activeVersion,github.pin.configurationPin);
         requireMatch(github.expectedProof === undefined || github.expectedProof === op.proof);
         const version = await state.one("connector_credential_versions",{ credentialId: op.credentialId,operationId,"ref.versionId": op.ref.versionId });
         requireMatch(version && fingerprint(version.ref) === fingerprint(op.ref) && version.expiresAt === op.command.expiresAt &&
@@ -386,6 +387,7 @@ export class MongoCredentialLifecycle {
         (!github || workspace.authorityRevision === challenge.workspaceAuthorityRevision) &&
         authorityRevision === challenge.authorityRevision && workspace.dependencyRevision === challenge.dependencyRevision &&
         challenge.projection === projection && (binding.workspaceId === null || verified.every(t => targets.some(r => sameConnectorTarget(t,r)))));
+      if (github) await assertGitHubConfiguration(state,op.credentialId,credential.activeVersion,github.pin.configurationPin);
       assertLive(this.clock.now().getTime(),until);
       assertLive(this.clock.now().getTime(),op.command.expiresAt);
       await this.update(tx,op,{ state: "verified",targets: verified,
@@ -406,6 +408,7 @@ export class MongoCredentialLifecycle {
         fingerprint(op.verifiedProjection?.github ?? null) === fingerprint(githubPin ?? null));
       await vault?.fence(tx,{ ref: op.ref,authentication: binding.authentication });
       requireMatch(credential?.revokedAt === null);
+      if (githubPin) await assertGitHubConfiguration(state,op.credentialId,credential.activeVersion,githubPin.configurationPin);
       if (op.state === "activated" && credential.activeVersion === op.ref.versionId) {
         requireMatch((binding.workspaceId !== null || op.verifiedProjection?.scope === "installation") &&
           op.targets && credentialStatus(asAuthority(binding,credential.revision,op.createdAt,op.command.expiresAt,op.targets),

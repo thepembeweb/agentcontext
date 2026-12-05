@@ -2,7 +2,7 @@ import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes 
 import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
 import { credentialActor, type credentialSessionProof } from "../session";
-import { githubCallback, githubConnection, githubCredentialCandidate, githubCredentialRotation, githubPage,
+import { githubCallback, githubConnection, githubCredentialCandidate, githubCredentialRotation, githubInstallationRelease, githubPage,
   githubSetupVersion, githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { digest, internalId, SecretFailure, validateMaterial } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
@@ -189,6 +189,8 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
       abandon: operations.abandon.bind(null,actor), retire: operations.retire.bind(null,actor),
       enrollWorkspace: (raw: z.input<typeof githubWorkspaceEnrollment>) => repo.enrollWorkspace(actor,inputOf(githubWorkspaceEnrollment,raw)),
       restrictWorkspace: (raw: z.input<typeof githubWorkspaceScope>) => repo.restrictWorkspace(actor,inputOf(githubWorkspaceScope,raw)),
+      releaseManagedInstallation: (raw: z.input<typeof githubInstallationRelease>) =>
+        repo.releaseManagedInstallation(actor,inputOf(githubInstallationRelease,raw)),
       async verifyCandidate(raw: Candidate, control: GitHubOperationControl) {
         assertFixtureMode();
         const budget = githubOperationBudget(clock,control);

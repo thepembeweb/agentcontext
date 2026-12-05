@@ -10,6 +10,13 @@ function fixture() {
   return { cache: new GitHubTokenCache({ now: () => new Date(now) },limited), advance: (ms: number) => { now += ms; } };
 }
 
+function acquisition() {
+  let resolve!: (value: InstallationSession) => void, reject!: (error: Error) => void, enter!: () => void;
+  const result = new Promise<InstallationSession>((done,fail) => { resolve = done; reject = fail; });
+  const entered = new Promise<void>(done => { enter = done; });
+  return { enter: entered, issue: () => { enter(); return result; }, resolve, reject };
+}
+
 it("evicts by installation and capacity, refreshes at the margin and starts empty after replacement",async () => {
   const { cache,advance } = fixture(), issue = vi.fn(async () => token("opaque"));
   await cache.acquire("credential-1","installation-a",signal(),issue);
@@ -58,7 +65,8 @@ it("cleans failed issuance and discards a cancelled leader's late token",async (
     complete = resolve;
     start();
   }));
-  const cancelled = expect(leader).rejects.toMatchObject({ name: "AbortError" });
+  const waiter = cache.acquire("a","installation",signal(),async () => token("unused"));
+  const cancelled = Promise.all([leader,waiter].map(waiting => expect(waiting).rejects.toMatchObject({ name: "AbortError" })));
   await entered;
   controller.abort();
   complete(token("discard"));
@@ -73,4 +81,66 @@ it("bounds configured process memory and concurrency",() => {
   expect(githubTokenCacheLimits({})).toEqual({ entries: 64,perInstallation: 8,concurrent: 4,marginMs: 60_000 });
   expect(() => githubTokenCacheLimits({ GITHUB_TOKEN_CACHE_ENTRIES: "257" })).toThrow("invalid-configuration");
   expect(() => githubTokenCacheLimits({ GITHUB_TOKEN_CACHE_MARGIN_MS: "1" })).toThrow("invalid-configuration");
+});
+
+it("detaches all waiters, protects the successor, and ignores an obsolete success",async () => {
+  const { cache } = fixture(), old = acquisition(), fresh = acquisition();
+  const leader = cache.acquire("a","installation",signal(),old.issue);
+  const waiter = cache.acquire("a","installation",signal(),old.issue);
+  await old.enter;
+  const discardOld = cache.invalidator("a");
+  const denied = Promise.all([leader,waiter].map(waiting => expect(waiting).rejects.toMatchObject({ code: "authority-denied" })));
+  cache.invalidate("a");
+  await denied;
+  const next = cache.acquire("a","installation",signal(),fresh.issue);
+  await fresh.enter;
+  discardOld();
+  fresh.resolve(token("replacement"));
+  await expect(next).resolves.toEqual(token("replacement"));
+  old.resolve(token("obsolete"));
+  await new Promise(resolve => setImmediate(resolve));
+  const issue = vi.fn(async () => token("fallback"));
+  await expect(cache.acquire("a","installation",signal(),issue)).resolves.toEqual(token("replacement"));
+  expect(issue).not.toHaveBeenCalled();
+  cache.invalidate("a");
+  await expect(cache.acquire("a","installation",signal(),issue)).resolves.toEqual(token("fallback"));
+});
+
+it.each(["success","failure"])("settles an obsolete %s without deleting a newer pending acquisition",async outcome => {
+  const { cache } = fixture(), old = acquisition(), fresh = acquisition();
+  const earlier = cache.acquire("a","installation",signal(),old.issue);
+  await old.enter;
+  const denied = expect(earlier).rejects.toMatchObject({ code: "authority-denied" });
+  cache.invalidate("a");
+  await denied;
+  const next = cache.acquire("a","installation",signal(),fresh.issue);
+  await fresh.enter;
+  if (outcome === "success") old.resolve(token("obsolete"));
+  else old.reject(Error("obsolete provider failure"));
+  await new Promise(resolve => setImmediate(resolve));
+  const unexpected = vi.fn(async () => token("wrong flight"));
+  const waiter = cache.acquire("a","installation",signal(),unexpected);
+  fresh.resolve(token("current"));
+  await expect(Promise.all([next,waiter])).resolves.toEqual([token("current"),token("current")]);
+  expect(unexpected).not.toHaveBeenCalled();
+});
+
+it("accounts for detached acquisitions until they settle across distinct and repeatedly invalidated keys",async () => {
+  const { cache } = fixture(), a = acquisition(), b = acquisition();
+  const first = cache.acquire("a","same-installation",signal(),a.issue);
+  const second = cache.acquire("b","another-installation",signal(),b.issue);
+  await Promise.all([a.enter,b.enter]);
+  const denied = Promise.all([first,second].map(waiting => expect(waiting).rejects.toMatchObject({ code: "authority-denied" })));
+  const issue = vi.fn(async () => token("new"));
+  for (let repeat = 0; repeat < 20; repeat++) {
+    cache.invalidate("a");
+    cache.invalidate("b");
+    await expect(cache.acquire("a","same-installation",signal(),issue)).rejects.toMatchObject({ code: "busy" });
+  }
+  await denied;
+  expect(issue).not.toHaveBeenCalled();
+  a.resolve(token("obsolete"));
+  await new Promise(resolve => setImmediate(resolve));
+  await expect(cache.acquire("a","same-installation",signal(),issue)).resolves.toEqual(token("new"));
+  b.reject(Error("late failure"));
 });

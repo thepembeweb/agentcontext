@@ -69,6 +69,7 @@ export class GitHubCredentialAction {
     const budget = githubOperationBudget(this.clock,control);
     const source = tools.githubCredentialAction(this.credentials,connectorId,repositoryId,configurationPin);
     let cacheKey: string | undefined;
+    let invalidate: (() => void) | undefined;
     try {
       const current = async (phase: "resolve" | "issue" | "continue") => {
         const row = await budget.run(() => source.current(identity,phase));
@@ -95,13 +96,16 @@ export class GitHubCredentialAction {
         cacheKey = fingerprint([namespacePin,identity.organisationId,identity.workspaceId,connectorId,initial.originId,
           configurationPin,initial.reference.versionId,connection.installationId,connection.accountId,initial.github.authority,
           [repositoryId],{ contents: "read",metadata: "read" }]);
+        invalidate = this.cache.invalidator(cacheKey);
       }
       const partition = fingerprint([namespacePin,identity.organisationId,connectorId,connection.accountId]);
       await this.verifier.checkRepository(connection,checked,repositoryId,authority,async issue => {
         if (!cacheKey) throw new GitHubFailure("authority-denied");
         await requireCurrent(authority);
         budget.check();
-        const token = await this.cache.acquire(cacheKey,partition,budget.signal,issue).catch(error => {
+        const acquisition = this.cache.acquire(cacheKey,partition,budget.signal,issue);
+        invalidate = this.cache.invalidator(cacheKey);
+        const token = await acquisition.catch(error => {
           if (error instanceof GitHubFailure && error.code === "unknown-issuance") throw error;
           budget.check();
           throw error;
@@ -114,7 +118,7 @@ export class GitHubCredentialAction {
     } catch (error) {
       if (cacheKey && (!(error instanceof GitHubFailure) ||
         ["authority-denied","invalid-credential","installation-suspended","installation-inaccessible","repository-inaccessible","insufficient-permissions"].includes(error.code))) {
-        this.cache.invalidate(cacheKey);
+        invalidate?.();
       }
       if (error instanceof GitHubFailure) throw error;
       throw new GitHubFailure("authority-denied");

@@ -39,7 +39,8 @@ const version = ({ id,setupRevision,accessRevision }: GitHubSetupStatus) => ({ i
 function githubFixture() {
   const requests: string[] = [], posts: number[][] = [];
   const tokens = new Map<string,number[]>();
-  let signingKey = oldKey, acceptedPat = patMaterial("a").token;
+  const signingKeys = new Set([oldKey]), lostRepositories = new Set<number>();
+  let acceptedPat = patMaterial("a").token;
   let suspend = false, transfer = false, grantExtra = false, isPublic = false;
   let intercept = async (_path: string) => {};
   const send: GitHubFetch = async (url,options) => {
@@ -54,11 +55,13 @@ function githubFixture() {
       if (!header || !payload || !signature) throw Error("invalid fixture JWT");
       expect(JSON.parse(Buffer.from(header,"base64url").toString())).toEqual({ alg: "RS256",typ: "JWT" });
       expect(JSON.parse(Buffer.from(payload,"base64url").toString())).toEqual({ iss: app.clientId,iat: now/1000-60,exp: now/1000+480 });
-      expect(verifySignature("RSA-SHA256",Buffer.from(header+"."+payload),publicKey(signingKey),Buffer.from(signature,"base64url"))).toBe(true);
+      expect([...signingKeys].some(key => verifySignature("RSA-SHA256",Buffer.from(header+"."+payload),
+        publicKey(key),Buffer.from(signature,"base64url")))).toBe(true);
       if (!path.endsWith("access_tokens")) return Response.json({ ...installation,suspended_at: suspend ? clock.now().toISOString() : null });
       const body = JSON.parse(String(options.body)) as { repository_ids: number[]; permissions: unknown };
       expect(body.permissions).toEqual({ metadata: "read",contents: "read" });
       posts.push(body.repository_ids);
+      if (body.repository_ids.some(id => lostRepositories.has(id))) return new Response(null,{ status: 422 });
       const token = "ghs_"+String(posts.length).padStart(30,"0");
       const ids = grantExtra ? [...body.repository_ids,62] : body.repository_ids;
       tokens.set(token,ids);
@@ -68,7 +71,7 @@ function githubFixture() {
     const record = (id: number) => ({ ...repo(id),...(transfer && { owner: { id: 99,login: "elsewhere" } }),
       ...(isPublic && { private: false,visibility: "public" }) });
     if (path === "/installation/repositories") {
-      const repositories = tokens.get(auth)?.map(record);
+      const repositories = tokens.get(auth)?.filter(id => !lostRepositories.has(id)).map(record);
       return repositories ? Response.json({ repositories,total_count: repositories.length }) : new Response(null,{ status: 401 });
     }
     if (auth !== acceptedPat) return new Response(null,{ status: 401 });
@@ -77,7 +80,9 @@ function githubFixture() {
     if (path.endsWith("/branches")) return Response.json([{ name: "main" }]);
     return Response.json(record(Number(path.split("repo").at(-1))));
   };
-  return { send,requests,posts,rotateKey: () => { signingKey = newKey; },rotatePat: () => { acceptedPat = patMaterial("b").token; },
+  return { send,requests,posts,rotateKey: () => { signingKeys.delete(oldKey); signingKeys.add(newKey); },
+    approveNewKey: () => { signingKeys.add(newKey); },loseRepository: (id: number) => { lostRepositories.add(id); },
+    rotatePat: () => { acceptedPat = patMaterial("b").token; },
     suspend: (state: boolean) => { suspend = state; },transfer: (state: boolean) => { transfer = state; },
     grantExtra: (state: boolean) => { grantExtra = state; },public: (state: boolean) => { isPublic = state; },
     intercept: (work: typeof intercept) => { intercept = work; } };
@@ -96,16 +101,27 @@ async function workload(f: Fixture, send: GitHubFetch, personal = false, private
 }
 
 type Management = Awaited<ReturnType<typeof workload>>["manage"];
-async function pending(manage: Management, personal: boolean) {
-  const created = await manage.create(personal ? { authentication: pat.authentication,operationId: "create",expiresAt: now+3600_000 } :
-    { authentication: app.authentication,operationId: "create" });
+async function pending(manage: Management, personal: boolean, repositoryIds = personal ? [60] : [61,60], operationId = "create") {
+  const created = await manage.create(personal ? { authentication: pat.authentication,operationId,expiresAt: now+3600_000 } :
+    { authentication: app.authentication,operationId });
   let ready = await manage.submit(version(created),personal ? patMaterial("a") : undefined);
   if (!personal) {
     const callback = await manage.beginCallback(version(ready));
     ready = await manage.acceptCallback({ id: ready.id,state: callback.state,installationId: app.installationId });
   }
-  const selected = await manage.select({ ...version(ready),repositoryIds: personal ? [60] : [61,60] });
+  const selected = await manage.select({ ...version(ready),repositoryIds });
   return manage.verify(version(selected));
+}
+
+async function addManagedWorkspace(f: Fixture, workspaceId: string) {
+  const ts = clock.now().toISOString();
+  await f.runtime.transaction("fixture-workspace",async tx => {
+    const state = new IamState(tx,f.database), base = { schemaVersion: 1,organisationId: f.database };
+    await state.insert("iam_workspaces",{ ...base,id: workspaceId,name: "Other",nameKey: "other",description: "",
+      type: "agent",publicationPolicy: "require-independent-reviewer",createdBy: f.actor.principalId,createdAt: ts,updatedAt: ts });
+    await state.insert("workspace_modes",{ ...base,workspaceId,mode: "managed",status: "active",
+      generation: 1,revision: 1,fence: 1,dependencyRevision: 1,authorityRevision: 1 });
+  });
 }
 
 async function admitted(f: Fixture, connectorId: string, repositoryId = 60, credentialRevision = 1, personal = false) {
@@ -203,14 +219,8 @@ it("enrolls current inactive coverage atomically and reuses the exact canonical 
     await expect(manage.abandon(version(status))).rejects.toThrow();
     expect(await f.db.collection("connector_credentials").findOne({ "binding.connectorId": status.id })).toMatchObject({ revision: 1,revokedAt: null });
     expect(await f.db.collection("audit_events").countDocuments({ action: "credential:activated" })).toBe(1);
-    const secondWorkspace = "second-workspace", ts = clock.now().toISOString();
-    await f.runtime.transaction("fixture-workspace",async tx => {
-      const state = new IamState(tx,f.database), base = { schemaVersion: 1,organisationId: f.database };
-      await state.insert("iam_workspaces",{ ...base,id: secondWorkspace,name: "Other",nameKey: "other",description: "",
-        type: "agent",publicationPolicy: "require-independent-reviewer",createdBy: f.actor.principalId,createdAt: ts,updatedAt: ts });
-      await state.insert("workspace_modes",{ ...base,workspaceId: secondWorkspace,mode: "managed",status: "active",
-        generation: 1,revision: 1,fence: 1,dependencyRevision: 1,authorityRevision: 1 });
-    });
+    const secondWorkspace = "second-workspace";
+    await addManagedWorkspace(f,secondWorkspace);
     expect(await f.db.collection("connector_shares").countDocuments({ connectorId: status.id,workspaceId: secondWorkspace })).toBe(0);
     await expect(manage.enrollWorkspace({ ...query,workspaceId: secondWorkspace,repositoryIds: [61] }))
       .resolves.toMatchObject({ connectorId: status.id,workspaceId: secondWorkspace,revision: 1 });
@@ -378,4 +388,120 @@ it("rejects a warm token after another operating-system process revokes the dura
     await expect(worker.execute(rejected.gateway,rejected.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
     expect(provider.requests).toHaveLength(before);
   } finally { await f.close(); }
+},60_000);
+
+it("keeps the current configuration during replacement preparation and withdraws it at the canonical activation commit",async () => {
+  const f = await openFixture(), provider = githubFixture(), other = await openChild(f.database);
+  const release = barrier();
+  try {
+    const a = await workload(f,provider.send), status = await pending(a.manage,false);
+    const { operationId,workspaceId } = await a.manage.enrollWorkspace({ ...version(status),workspaceId: f.actor.workspaceId,repositoryIds: [60] });
+    const original = { id: status.id,workspaceId,operationId };
+    await a.manage.verifyCandidate(original,apiDeadline);
+    await a.manage.activateCandidate(original);
+    provider.approveNewKey();
+    const b = await workload(f,provider.send,false,newKey,other);
+    const proposed = { ...original,operationId: "approved-replacement" };
+    await b.manage.submitRotation({ ...proposed,expectedRevision: 1,expiresAt: null });
+    await expect(b.manage.activateCandidate(proposed)).rejects.toThrow();
+    await b.manage.verifyCandidate(proposed,apiDeadline);
+    const warm = await admitted(f,status.id), wrong = await admitted(f,status.id);
+    const count = provider.requests.length;
+    await expect(b.execute(wrong.gateway,wrong.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(count);
+    await expect(a.execute(warm.gateway,warm.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+    const posts = provider.posts.length;
+    const held = await admitted(f,status.id), entered = barrier();
+    provider.intercept(async path => {
+      if (path === "/installation/repositories") { entered.release(); await release.wait; }
+    });
+    const action = a.execute(held.gateway,held.input,apiDeadline);
+    const withheld = expect(action).rejects.toMatchObject({ code: "authority-denied" });
+    await Promise.race([entered.wait,action.then(() => { throw Error("expected held provider response"); })]);
+    await b.manage.activateCandidate(proposed);
+    release.release();
+    await withheld;
+    expect(provider.posts).toHaveLength(posts);
+    const restarted = await workload(f,provider.send);
+    const deniedAt = provider.requests.length;
+    for (const worker of [a,restarted]) {
+      const stale = await admitted(f,status.id,60,2);
+      await expect(worker.execute(stale.gateway,stale.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+      await expect(worker.manage.submitRotation({ ...original,operationId: "restore-old",expectedRevision: 2,expiresAt: null }))
+        .rejects.toMatchObject({ code: "conflict" });
+    }
+    expect(provider.requests).toHaveLength(deniedAt);
+    const current = await admitted(f,status.id,60,2);
+    await expect(b.execute(current.gateway,current.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+  } finally { release.release(); await other.close(); await f.close(); }
+},60_000);
+
+it("recovers permanently lost installation scope through emergency withdrawal and terminal replacement",async () => {
+  const f = await openFixture(), provider = githubFixture(), other = await openChild(f.database);
+  const release = barrier();
+  try {
+    const a = await workload(f,provider.send), status = await pending(a.manage,false);
+    const originalCoverage = { id: status.id,accessRevision: status.accessRevision };
+    const historic = await f.db.collection("github_verified_coverage").findOne(originalCoverage);
+    const { operationId,workspaceId } = await a.manage.enrollWorkspace({ ...version(status),workspaceId: f.actor.workspaceId,repositoryIds: [60] });
+    const original = { id: status.id,workspaceId,operationId };
+    await a.manage.verifyCandidate(original,apiDeadline);
+    await a.manage.activateCandidate(original);
+    const originalReceipt = await f.db.collection("connector_credential_operations").findOne({ operationId });
+    await addManagedWorkspace(f,"second-workspace");
+    await a.manage.enrollWorkspace({ ...version(status),workspaceId: "second-workspace",repositoryIds: [61] });
+    await a.manage.restrictWorkspace({ id: status.id,workspaceId: "second-workspace",expectedRevision: 1,repositoryIds: [] });
+    provider.loseRepository(61);
+    provider.approveNewKey();
+    const b = await workload(f,provider.send,false,newKey,other);
+    const rotation = { ...original,operationId: "cannot-preserve-upstream-scope" };
+    await b.manage.submitRotation({ ...rotation,expectedRevision: 1,expiresAt: null });
+    await expect(b.manage.verifyCandidate(rotation,apiDeadline)).rejects.toMatchObject({ code: "insufficient-permissions" });
+    expect(provider.posts.at(-1)).toEqual([60,61]);
+    await expect(b.manage.activateCandidate(rotation)).rejects.toThrow();
+    const withdraw = { ...original,operationId: "emergency-withdrawal" };
+    const held = await admitted(f,status.id), entered = barrier();
+    provider.intercept(async path => {
+      if (path.endsWith("/access_tokens")) { entered.release(); await release.wait; }
+    });
+    const action = a.execute(held.gateway,held.input,apiDeadline);
+    const withheld = expect(action).rejects.toMatchObject({ code: "authority-denied" });
+    await Promise.race([entered.wait,action.then(() => { throw Error("expected held token issuance"); })]);
+    await b.manage.revokeCredential(withdraw,1);
+    await a.manage.revokeCredential(withdraw,1);
+    const fence = provider.requests.length;
+    release.release();
+    await withheld;
+    await expect(b.manage.verifyCandidate(rotation,apiDeadline)).rejects.toThrow();
+    await expect(b.manage.activateCandidate(rotation)).rejects.toThrow();
+    const stale = await admitted(f,status.id);
+    await expect(a.execute(stale.gateway,stale.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(provider.requests).toHaveLength(fence);
+    const terminal = { ...version(status),credentialRevision: 2 };
+    await expect(b.manage.releaseManagedInstallation(terminal)).rejects.toMatchObject({ code: "conflict" });
+    await b.manage.cleanupCredential(original,2);
+    await f.db.collection("iam_accounts").updateOne({ id: f.actor.principalId },{ $set: { organisationRole: "organisation-member" } });
+    await expect(b.manage.releaseManagedInstallation(terminal)).rejects.toThrow();
+    await f.db.collection("iam_accounts").updateOne({ id: f.actor.principalId },{ $set: { organisationRole: "organisation-owner" } });
+    const [released,replayed] = await Promise.all([b.manage.releaseManagedInstallation(terminal),a.manage.releaseManagedInstallation(terminal)]);
+    expect(released).toEqual(replayed);
+    expect(released.progress).toBe("disabled");
+    expect(await f.db.collection("connector_activations").countDocuments({ id: status.id,status: "retired" })).toBe(2);
+    expect(await f.db.collection("connector_shares").countDocuments({ connectorId: status.id,status: "revoked" })).toBe(2);
+    await expect(a.manage.create({ authentication: app.authentication,operationId: "obsolete-configuration" })).rejects.toMatchObject({ code: "conflict" });
+    const replacement = await pending(b.manage,false,[60],"new-reduced-installation");
+    expect(replacement.id).not.toBe(status.id);
+    await expect(b.manage.enrollWorkspace({ ...version(replacement),workspaceId,repositoryIds: [60,61] })).rejects.toMatchObject({ code: "conflict" });
+    const enrolled = await b.manage.enrollWorkspace({ ...version(replacement),workspaceId,repositoryIds: [60] });
+    const candidate = { id: replacement.id,workspaceId,operationId: enrolled.operationId };
+    await b.manage.verifyCandidate(candidate,apiDeadline);
+    await b.manage.activateCandidate(candidate);
+    const current = await admitted(f,replacement.id), rejected = await admitted(f,replacement.id,61);
+    await expect(b.execute(current.gateway,current.input,apiDeadline)).resolves.toEqual({ repositoryId: 60,verified: true });
+    await expect(b.execute(rejected.gateway,rejected.input,apiDeadline)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(await f.db.collection("connector_shares").countDocuments({ connectorId: replacement.id,workspaceId: "second-workspace" })).toBe(0);
+    expect(await f.db.collection("github_verified_coverage").findOne(originalCoverage)).toEqual(historic);
+    expect(await f.db.collection("connector_credential_operations").findOne({ operationId })).toEqual(originalReceipt);
+    await expect(validateRecords(f.db)).resolves.toBeUndefined();
+  } finally { release.release(); await other.close(); await f.close(); }
 },60_000);
