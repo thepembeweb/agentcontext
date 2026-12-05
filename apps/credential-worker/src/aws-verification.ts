@@ -42,7 +42,7 @@ export function interruption(signal: AbortSignal): AwsFinding {
   return signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "timeout" : "cancelled";
 }
 const isRoleId = (id: string) => AwsCustomerIdentity.shape.roleId.safeParse(id).success;
-function observedRole(caller: Caller, account: string, name: string, session?: string) {
+export function observedRole(caller: Caller, account: string, name: string, session?: string) {
   if (caller.account !== account) reject("identity_mismatch");
   const match = /^arn:aws:sts::([0-9]{12}):assumed-role\/([\w+=,.@-]+)\/([\w+=,.@-]{2,64})$/u.exec(caller.arn ?? "");
   const [id, attribution, extra] = (caller.userId ?? "").split(":");

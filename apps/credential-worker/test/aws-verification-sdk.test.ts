@@ -11,6 +11,7 @@ vi.mock("node:fs/promises",async importOriginal => {
 });
 import { verificationSdk } from "../src/aws-verification-sdk";
 import { fixedClock } from "./verification-fixture";
+import { deferred } from "./deferred";
 
 const sdk = verificationSdk(resolve("unavailable-controlled-test-mount")), region = "af-south-1", signal = new AbortController().signal;
 const name = "checkout",arn = "arn:aws:lambda:af-south-1:123456789012:function:checkout";
@@ -56,6 +57,22 @@ it("destroys a stalled SDK client on abort and observes its late rejection",asyn
   reject(new Error("late synthetic failure"));
   await new Promise(resolve => setImmediate(resolve));
 });
+it("retires a cancelled runtime SDK client while retaining the acquisition until the underlying request settles",async () => {
+  const settled = deferred<never>(), controller = new AbortController();
+  const destroy = vi.spyOn(STSClient.prototype,"destroy");
+  vi.spyOn(STSClient.prototype,"send").mockImplementationOnce(() => settled.promise);
+  const runtime = verificationSdk(resolve("unavailable-controlled-test-mount"),true);
+  const request = runtime.caller(keys,region,controller.signal);
+  const finished = vi.fn();
+  void request.then(finished,finished);
+  controller.abort(new DOMException("cancelled","AbortError"));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(finished).not.toHaveBeenCalled();
+  settled.reject(Error("late provider failure"));
+  await expect(request).rejects.toMatchObject({ finding: "cancelled" });
+});
+
 it("requests only the minimum STS duration and fails closed on malformed responses and missing credentials",async () => {
   const sts = vi.spyOn(STSClient.prototype,"send").mockImplementationOnce(async () => ({ Credentials: {} }));
   const role = "arn:aws:iam::123456789012:role/agentcontext/fixture";

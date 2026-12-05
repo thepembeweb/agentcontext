@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { authenticationCategories, governanceProviders } from "@agentcontext/domain";
 
@@ -69,6 +69,10 @@ export function versionReference(binding: CredentialBinding, operationId: string
 export function resubmissionProof(key: Uint8Array, ref: SecretReference, material: SecretMaterial) {
   if (key.byteLength !== 32) throw new SecretFailure("invalid-configuration");
   return createHmac("sha256",key).update(JSON.stringify([ref.versionId,validateMaterial(material)])).digest("hex");
+}
+export function matchesResubmissionProof(key: Uint8Array, ref: SecretReference, material: SecretMaterial, expected: string) {
+  return digest.safeParse(expected).success &&
+    timingSafeEqual(Buffer.from(expected,"hex"),Buffer.from(resubmissionProof(key,ref,material),"hex"));
 }
 export const failureCodes = ["provider-mismatch","missing-secret","missing-version","access-denied","kms-denied","invalid-configuration",
   "invalid-request","throttled","timeout","unavailable","conflict","unknown-outcome","scheduled-deletion","unsupported-state"] as const;

@@ -20816,6 +20816,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -40814,6 +40815,7 @@
                                             "region": {
                                               "type": "string",
                                               "enum": [
+                                                "af-south-1",
                                                 "eu-west-1",
                                                 "us-east-1",
                                                 "us-west-2"
@@ -41044,6 +41046,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -41672,6 +41675,7 @@
                                 "region": {
                                   "type": "string",
                                   "enum": [
+                                    "af-south-1",
                                     "eu-west-1",
                                     "us-east-1",
                                     "us-west-2"
@@ -41895,6 +41899,7 @@
                                 "region": {
                                   "type": "string",
                                   "enum": [
+                                    "af-south-1",
                                     "eu-west-1",
                                     "us-east-1",
                                     "us-west-2"
@@ -42075,6 +42080,7 @@
                                 "region": {
                                   "type": "string",
                                   "enum": [
+                                    "af-south-1",
                                     "eu-west-1",
                                     "us-east-1",
                                     "us-west-2"
@@ -42386,6 +42392,7 @@
                                             "region": {
                                               "type": "string",
                                               "enum": [
+                                                "af-south-1",
                                                 "eu-west-1",
                                                 "us-east-1",
                                                 "us-west-2"
@@ -42616,6 +42623,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -43327,6 +43335,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -43503,6 +43512,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -43740,6 +43750,7 @@
                                         "region": {
                                           "type": "string",
                                           "enum": [
+                                            "af-south-1",
                                             "eu-west-1",
                                             "us-east-1",
                                             "us-west-2"
@@ -44445,6 +44456,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -44621,6 +44633,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -44858,6 +44871,7 @@
                                         "region": {
                                           "type": "string",
                                           "enum": [
+                                            "af-south-1",
                                             "eu-west-1",
                                             "us-east-1",
                                             "us-west-2"
@@ -45596,6 +45610,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -45772,6 +45787,7 @@
                                       "region": {
                                         "type": "string",
                                         "enum": [
+                                          "af-south-1",
                                           "eu-west-1",
                                           "us-east-1",
                                           "us-west-2"
@@ -46009,6 +46025,7 @@
                                         "region": {
                                           "type": "string",
                                           "enum": [
+                                            "af-south-1",
                                             "eu-west-1",
                                             "us-east-1",
                                             "us-west-2"
@@ -46684,6 +46701,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -46752,6 +46770,7 @@
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -47400,6 +47419,7 @@
                       "region": {
                         "type": "string",
                         "enum": [
+                          "af-south-1",
                           "eu-west-1",
                           "us-east-1",
                           "us-west-2"
@@ -47589,6 +47609,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -47657,6 +47678,7 @@
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -48372,6 +48394,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -48440,6 +48463,7 @@
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -49145,6 +49169,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -49213,6 +49238,7 @@
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -82698,6 +82724,15 @@
                               "stackRegionLocked": {
                                 "type": "boolean"
                               },
+                              "runtimeStatus": {
+                                "type": "string",
+                                "enum": [
+                                  "enrolled",
+                                  "active",
+                                  "revoked",
+                                  "unavailable"
+                                ]
+                              },
                               "status": {
                                 "type": "string",
                                 "enum": [
@@ -83733,6 +83768,15 @@
                         "stackRegionLocked": {
                           "type": "boolean"
                         },
+                        "runtimeStatus": {
+                          "type": "string",
+                          "enum": [
+                            "enrolled",
+                            "active",
+                            "revoked",
+                            "unavailable"
+                          ]
+                        },
                         "status": {
                           "type": "string",
                           "enum": [
@@ -84686,6 +84730,15 @@
                         },
                         "stackRegionLocked": {
                           "type": "boolean"
+                        },
+                        "runtimeStatus": {
+                          "type": "string",
+                          "enum": [
+                            "enrolled",
+                            "active",
+                            "revoked",
+                            "unavailable"
+                          ]
                         },
                         "status": {
                           "type": "string",
@@ -85776,6 +85829,15 @@
                         },
                         "stackRegionLocked": {
                           "type": "boolean"
+                        },
+                        "runtimeStatus": {
+                          "type": "string",
+                          "enum": [
+                            "enrolled",
+                            "active",
+                            "revoked",
+                            "unavailable"
+                          ]
                         },
                         "status": {
                           "type": "string",

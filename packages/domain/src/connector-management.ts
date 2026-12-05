@@ -1,9 +1,8 @@
-import type { AwsRegion } from "./aws-connector";
+import { awsLambdaId, awsSetupRegions } from "./aws-connector";
 import type { ConnectorAccessMode } from "./identity";
-import { lambdaResource } from "./lambda-tools";
 
 export type GroupMember = { connectorId: string; providerResourceId: string } & (
-  { provider: "aws"; kind: "lambda-function"; region: AwsRegion } |
+  { provider: "aws"; kind: "lambda-function"; region: typeof awsSetupRegions[number] } |
   { provider: "github"; kind: "repository"; region: null } |
   { provider: "jira"; kind: "project"; region: null } |
   { provider: "confluence"; kind: "page" | "page-tree" | "space"; region: null });
@@ -15,7 +14,11 @@ export function isExactGroupMember(m: GroupMember): boolean {
       typeof m.providerResourceId !== "string" || m.providerResourceId.length > 200 ||
       !groupUpstreamIdPattern.test(m.providerResourceId) || m.providerResourceId.includes("://")) return false;
   switch (m.provider) {
-    case "aws": return m.kind === "lambda-function" && lambdaResource(m.providerResourceId, m.region) !== null;
+    case "aws": {
+      const match = /^arn:aws:lambda:[a-z0-9-]+:([0-9]{12}):function:([A-Za-z0-9_-]{1,64})$/u.exec(m.providerResourceId);
+      return m.kind === "lambda-function" && awsSetupRegions.includes(m.region) && !!match &&
+        m.providerResourceId === awsLambdaId(match[1]!,m.region,match[2]!);
+    }
     case "github": return m.kind === "repository" && m.region === null;
     case "jira": return m.kind === "project" && m.region === null;
     case "confluence": return m.region === null && (m.kind === "page-tree" ? m.providerResourceId.startsWith("tree:") :

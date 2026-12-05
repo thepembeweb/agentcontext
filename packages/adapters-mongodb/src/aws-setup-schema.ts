@@ -14,10 +14,10 @@ export const awsSetupSchemas = {
   aws_connector_setups: z.object({
     schemaVersion: z.literal(1), organisationId: internalId, id: internalId,
     // Disabled installations retain their row and receipt without reserving an account/profile pair.
-    uniquenessKey: z.string().max(185), operationId: internalId, commandHash: digest,
+    uniquenessKey: z.string().max(185), operationId: internalId, commandHash: digest,replaces: internalId.optional(),
     originId: internalId, creatorSessionId: internalId, nonce: digest, keyConfirmation: digest,
     trustedPrincipal: AwsSetupPrincipal, issuedConfigurationRevision: AwsSetupStatus.shape.configurationRevision.nullable(), command: storageCommand,
-    ref: reference, data: AwsSetupStatus.omit({ verification: true }), verificationKey: awsAttemptKey.optional()
+    ref: reference, data: AwsSetupStatus.omit({ verification: true,runtimeStatus: true }), verificationKey: awsAttemptKey.optional()
   }).strict().superRefine((r, ctx) => {
     const d = r.data;
     const valid = d.mode === "live" && d.id === r.id && d.ownership.type === "organisation" &&
@@ -25,7 +25,9 @@ export const awsSetupSchemas = {
       r.command.expiresAt === null && r.command.expectedRevision === 0 &&
       d.expectedRoleArn === `arn:${d.partition}:iam::${d.accountId}:role${d.expectedRolePath}${d.expectedRoleName}` &&
       d.stackName === d.expectedRoleName && r.ref.organisationId === r.organisationId &&
-      r.uniquenessKey === (d.status === "disabled" ? `disabled:${r.id}` : `${d.accountId}:${d.accessProfile}`) &&
+      (d.status === "disabled" ? r.uniquenessKey === `disabled:${r.id}` :
+        r.uniquenessKey === `${d.accountId}:${d.accessProfile}` || !!r.replaces && r.uniquenessKey === `replacement:${r.replaces}`) &&
+      r.replaces !== r.id &&
       (d.status === "disabled") === (d.progress === "disabled") &&
       (d.progress === "awaiting_verification") === (d.acknowledgedAt !== null) &&
       d.stackRegionLocked === (r.issuedConfigurationRevision !== null) &&
