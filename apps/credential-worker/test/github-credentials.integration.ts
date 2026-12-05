@@ -2,17 +2,17 @@ import { createHash, createPublicKey, generateKeyPairSync, randomUUID, verify as
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
-import { IamState,KnowledgeRequest,MongoAuditEvents,MongoExecutionStore,MongoExecutionTools,MongoGraphState,MongoKnowledgeSources,
+import { IamState,MongoExecutionStore,MongoExecutionTools,MongoGraphState,
   PersistenceError,validateRecords,type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
-import { AuditService,extractIngestion } from "@agentcontext/application";
 import { githubRepositoryCheckTool, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { SecretFailure } from "@agentcontext/credential-management";
-import { canonicalJson, sha256,type IngestionJob,type ModelJsonObject,type VersionedReference } from "@agentcontext/domain";
+import { canonicalJson, sha256,type ModelJsonObject,type VersionedReference } from "@agentcontext/domain";
 import { toolOperationKey } from "@agentcontext/domain/execution";
 import type { Clock } from "@agentcontext/ports";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { composeGitHubCredentialWorkload } from "../src/github/onboarding";
 import { GitHubTokenCache } from "../src/github/token-cache";
+import { publishGitHubFixture } from "./github-publication";
 import { fixtureCommit,readFixture } from "./github-read-fixture";
 import type { GitHubFetch } from "../src/github/transport";
 import * as storageModule from "../src/provider";
@@ -242,52 +242,10 @@ it.each([false,true])("publishes admitted GitHub reads and foreground snapshots 
     const warmResult = { ms: Math.round(performance.now()-warmStarted),reads: materialReads-beforeWarm.reads,checks: authorityChecks-beforeWarm.checks,
       requests: fixture.calls.length-beforeWarm.requests,tokens: provider.posts.length-beforeWarm.posts };
     expect(warmResult.tokens).toBe(0);
-    const { organisationId,workspaceId,principalId } = f.actor,sourceId = "github-docs";
-    await f.db.collection("iam_workspaces").updateOne({ organisationId,id: workspaceId },{ $set: { type: "knowledge" } });
-    const ts = clock.now().toISOString();
-    await f.db.collection("source_bindings").insertOne({ organisationId,workspaceId,id: sourceId,schemaVersion: 1,revision: 1,
-      value: { id: sourceId,workspaceId,name: "Repository docs",type: "git",connectorId,syncStatus: "not-synced",
-        configuration: { repository: "60",branch: "main",directory: "docs",filePaths: [],extensions: [".md"] },
-        lastSyncedAt: null,lastSuccessfulSyncAt: null,currentSnapshotIds: [],createdBy: principalId,createdAt: ts,updatedAt: ts } });
-    const binding = { workspaceId,connectorId,sourceId };
-    await expect(sources.inventory({ sessionToken: proof.sessionToken },{ workspaceId,connectorId },apiDeadline))
+    await expect(sources.inventory({ sessionToken: proof.sessionToken },{ workspaceId: f.actor.workspaceId,connectorId },apiDeadline))
       .resolves.toMatchObject({ repositories: [60],providerObserved: false });
-    const snapshotStarted = performance.now(),snapshotRequests = fixture.calls.length;
-    const batch = await sources.snapshot(proof,binding,apiDeadline);
-    expect(batch.failures).toEqual([]);
-    expect(batch.items).toHaveLength(2);
-    expect(batch.items[0]).toMatchObject({ externalRevision: fixtureCommit,metadata: { providerResourceId: "60",filePath: "docs/README.md" } });
-    const ingest = { ms: Math.round(performance.now()-snapshotStarted),requests: fixture.calls.length-snapshotRequests,
-      files: batch.items.length,bytes: batch.items.reduce((total,item) => total+Buffer.byteLength(item.content),0) };
-    const knowledgeRequest = await f.runtime.transaction("fixture-knowledge-admission",async tx => {
-      const state = new IamState(tx,organisationId);
-      const workspace = await state.one("workspace_modes",{ workspaceId });
-      return new KnowledgeRequest(f.runtime,f.actor,clock,await state.revision(),workspace!.authorityRevision,workspace!.dependencyRevision,batch.validUntil);
-    });
-    const repo = new MongoKnowledgeSources(knowledgeRequest,[],new Map([[connectorId,() =>
-      sources.inventory({ sessionToken: proof.sessionToken },{ workspaceId,connectorId },apiDeadline)]]));
-    const previous = (await repo.findSource(workspaceId,sourceId))!;
-    const snapshots = batch.items.map((item,index) => ({ ...item,id: "snapshot-"+index,sourceId,workspaceId,capturedAt: ts }));
-    const job: IngestionJob = { id: "ingestion",workspaceId,sourceId,snapshotIds: snapshots.map(row => row.id),
-      status: "queued",currentStage: "queued",progress: 0,error: null,attempt: 1,createdAt: ts,startedAt: null,completedAt: null };
-    const audit = new AuditService(new MongoAuditEvents(f.runtime),clock,{ next: prefix => prefix+"-source-fixture" }).createEvent({
-      organisationId,workspaceId,actorId: principalId,requestId: "github-sync",action: "knowledge-source:sync",
-      resourceType: "knowledge-source",resourceId: sourceId,outcome: "success"
-    });
-    await expect(repo.commitSourceSync({ previous,updated: { ...previous,syncStatus: "succeeded",lastSyncedAt: ts,
-      lastSuccessfulSyncAt: ts,currentSnapshotIds: job.snapshotIds },connector: await repo.findConnector(workspaceId,connectorId),
-      snapshots,expectedSnapshotIds: [],documents: [],notes: [],job,audit,
-      proof: { revision: knowledgeRequest.iamRevision,evaluatedAt: now,validUntil: batch.validUntil } })).resolves.toBe("updated");
-    const evidence = await extractIngestion(job,await repo.listSnapshots(workspaceId,sourceId),async () => {
-      await knowledgeRequest.disclose();
-      return true;
-    });
-    expect(evidence?.sources.map(s => [s.sourceRevision,s.sourceLocator])).toEqual([
-      [fixtureCommit,"https://github.com/team/repo60/blob/"+fixtureCommit+"/docs/README.md"],
-      [fixtureCommit,"https://github.com/team/repo60/blob/"+fixtureCommit+"/docs/notes.md"]
-    ]);
+    const { binding,ingest } = await publishGitHubFixture(f,sources,connectorId,personal,() => fixture.calls.length);
     console.info(JSON.stringify({ provider: testProvider,authentication: personal ? "PAT" : "App",metadata,cold,warm: warmResult,ingest }));
-    await f.db.collection("connector_activations").updateOne({ organisationId,workspaceId,id: connectorId },{ $set: { status: "retired" } });
     await expect(tools.retrieve(proof,retrieval,apiDeadline)).rejects.toThrow("authority-denied");
     await expect(sources.snapshot(proof,binding,apiDeadline)).rejects.toThrow("authority-denied");
   } finally { await f.close(); }

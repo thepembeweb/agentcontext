@@ -84,7 +84,8 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const governance = {
     async prepare(who: RequestActor,ws: string,id: string) {
       const projected = await sourceRepo.githubProjection(ws,id);
-      if (projected && who.organisationId === organisation.id && who.principalId === actor.principalId) {
+      const samePrincipal = who.principalId === actor.principalId;
+      if (projected && who.organisationId === organisation.id && (samePrincipal || projected.mode === "managed")) {
         const connector = (await sourceRepo.findConnector(ws,id))!;
         const credential: CredentialAuthority = { connectorId: id,ownership: connector.ownership,ownerId: projected.ownerId,
           provider: "github",authentication: sourceAuthentication("github",projected.mode === "independent"),version: projected.credentialRevision,
@@ -92,6 +93,7 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
           targets: projected.repositories.map(id => ({ providerResourceId: String(id),capability: "read",region: null })) };
         return { credential,policy: organisation.connectorPolicy,current: () => clock.now().getTime() < request.deadline,
           validity: (use: ConnectorUse) => use.purpose === "background" ||
+            (!samePrincipal && use.purpose !== "derived-read") ||
             use.credentialVersion !== undefined && use.credentialVersion !== credential.version ||
             !credential.targets.some(t => t.providerResourceId === use.providerResourceId && t.region === use.region && t.capability === use.capability)
             ? null : projected.validUntil };
