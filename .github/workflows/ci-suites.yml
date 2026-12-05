@@ -1,0 +1,223 @@
+name: Validation suites
+
+on:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+      plan:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - id: workspace
+        uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - name: Test CI selection and acceptance policy
+        run: node --test scripts/ci/*.test.mjs
+      - name: Check affected workspace
+        if: '!cancelled() && steps.workspace.outcome == ''success'''
+        env:
+          CI_PLAN: ${{ inputs.plan }}
+        run: node scripts/ci/package-checks.mjs
+
+  persistence:
+    if: contains(fromJSON(inputs.plan).groups, 'persistence')
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      MONGODB_ENVIRONMENT: test
+      MONGODB_DATABASE: ac_m61_test_operator
+      MONGODB_URI: mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
+      - run: pnpm mongo apply
+      - run: pnpm mongo status
+      - run: pnpm mongo verify-indexes
+      - run: pnpm mongo validate
+      - run: pnpm test:conformance
+      - run: pnpm test:mongodb
+      - run: pnpm test:iam:mongodb
+      - run: pnpm test:execution:mongodb
+      - if: always()
+        run: docker compose -f compose.mongodb.yml down
+
+  knowledge:
+    if: contains(fromJSON(inputs.plan).groups, 'knowledge')
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      MONGODB_ENVIRONMENT: test
+      MONGODB_DATABASE: ac_m61_test_operator
+      MONGODB_URI: mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
+      - run: pnpm mongo apply
+      - run: pnpm test:knowledge:mongodb
+      - run: pnpm test:retrieval:conformance
+      - run: docker compose -f compose.retrieval.yml up -d --wait --wait-timeout 180
+      - run: pnpm test:retrieval:mongodb
+      - if: always()
+        run: docker compose -f compose.retrieval.yml down -v
+      - if: always()
+        run: docker compose -f compose.mongodb.yml down
+
+  queue:
+    if: contains(fromJSON(inputs.plan).groups, 'queue')
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      MONGODB_ENVIRONMENT: test
+      MONGODB_DATABASE: ac_m61_test_operator
+      MONGODB_URI: mongodb://127.0.0.1:27161/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
+      - run: pnpm mongo apply
+      - run: pnpm check:queue:infra
+      - run: docker compose -f compose.queue.yml up -d --wait --wait-timeout 120 queue
+      - run: pnpm test:queue:integration
+      - if: always()
+        run: docker compose -f compose.queue.yml down
+      - if: always()
+        run: docker compose -f compose.mongodb.yml down
+
+  credentials:
+    if: contains(fromJSON(inputs.plan).groups, 'credentials')
+    runs-on: ubuntu-24.04
+    env:
+      AGENTCONTEXT_MONGO_TEST: local-replica
+      AGENTCONTEXT_TEST_STACK: m611a
+      COMPOSE_PROJECT_NAME: agentcontext-m611a
+      MONGODB_URI: mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - run: pnpm test:secrets:conformance
+      - run: pnpm test:integration:secrets:live plan
+      - name: Start credential services
+        run: docker compose -f compose.secrets.yml up -d --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:secrets:mongodb
+      - name: Start fresh credential services for integration
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:secrets:integration
+      - name: Start fresh credential services for the MongoDB provider
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:secrets:provider
+      - name: Start fresh credential services for onboarding compatibility
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:github:onboarding
+      - run: pnpm test:aws:setup:providers
+      - name: Start fresh credential services for GitHub credentials
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:github:credentials
+      - name: Start fresh credential services for AWS verification
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:aws:verify:providers
+      - name: Start fresh credential services for AWS STS sessions
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:aws:credentials:providers
+      - run: pnpm test:secrets:isolation
+      - name: Collect credential service diagnostics
+        if: failure()
+        run: |
+          {
+            docker compose -f compose.secrets.yml ps --all
+            docker compose -f compose.secrets.yml ps --all --quiet |
+              xargs -r docker inspect --format '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}'
+            docker compose -f compose.secrets.yml logs --no-color --tail 150 mongodb secrets
+          } > credential-service-failure.log 2>&1
+      - name: Retain credential service diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: credential-service-failure-evidence-${{ github.run_attempt }}
+          path: credential-service-failure.log
+          if-no-files-found: ignore
+          retention-days: 3
+      - if: always()
+        run: docker compose -f compose.secrets.yml down
+
+  browser:
+    if: contains(fromJSON(inputs.plan).groups, 'browser')
+    name: browser (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(inputs.plan).shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          candidate: ${{ inputs.candidate }}
+      - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
+      - name: Run browser shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-report.json
+        run: |
+          case "$SHARD" in
+            mock-1|mock-2|simulated-1|simulated-2) ;;
+            *) exit 1 ;;
+          esac
+          pnpm --filter @agentcontext/web run "test:e2e:${SHARD%-*}" --shard="${SHARD##*-}/2" --reporter=list,json
+      - name: Record browser results
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+          REPORT: ${{ runner.temp }}/playwright-report.json
+        run: node scripts/ci/browser-results.mjs
+      - name: Retain browser counts and failed-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-results-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            browser-counts.json
+            apps/web/test-results/**/error-context.md
+            apps/web/test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 3

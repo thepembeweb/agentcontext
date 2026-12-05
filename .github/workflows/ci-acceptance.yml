@@ -1,0 +1,94 @@
+name: CI Acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Open PR number. Leave both inputs blank to validate main.
+        required: false
+        type: string
+      candidate_sha:
+        description: Exact 40-character PR head SHA
+        required: false
+        type: string
+  schedule:
+    - cron: '23 0 * * *'
+
+run-name: Full validation (${{ github.event_name == 'pull_request' && format('comparison PR {0} {1}', github.event.number, github.event.pull_request.head.sha) || inputs.candidate_sha || github.sha }})
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'ci:compare-full'
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.prepare.outputs.plan }}
+      identity: ${{ steps.prepare.outputs.identity }}
+      candidate: ${{ steps.prepare.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - id: prepare
+        env:
+          CI_PHASE: prepare
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/acceptance.mjs
+
+  suites:
+    needs: prepare
+    uses: ./.github/workflows/ci-suites.yml
+    with:
+      candidate: ${{ needs.prepare.outputs.candidate }}
+      plan: ${{ needs.prepare.outputs.plan }}
+
+  evidence:
+    name: ${{ github.event_name == 'pull_request' && 'Comparison evidence' || 'Full acceptance evidence' }}
+    needs: [prepare, suites]
+    if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:compare-full')
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful preparation
+        env:
+          PREPARATION: ${{ needs.prepare.result }}
+        run: test "$PREPARATION" = success
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - name: Verify each required job in this attempt
+        env:
+          CI_PHASE: aggregate
+          CI_PLAN: ${{ needs.prepare.outputs.plan }}
+          CI_IDENTITY: ${{ needs.prepare.outputs.identity }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/acceptance.mjs
+      - name: Retain acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-evidence-${{ github.run_attempt }}
+          path: acceptance-evidence.json
+          if-no-files-found: ignore
+          retention-days: 30

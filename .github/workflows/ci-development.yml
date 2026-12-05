@@ -1,0 +1,84 @@
+name: CI Development
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: tiered-development-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # Shadow rollout. Enable for all PRs after the ENG-001 comparison.
+    if: vars.CI_TIERED_DEVELOPMENT == 'true' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'eng-001-ci-optimization')
+    runs-on: ubuntu-24.04
+    outputs:
+      validation: ${{ steps.select.outcome == 'success' && steps.select.outputs.plan || steps.fallback.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - id: select
+        continue-on-error: true
+        run: node scripts/ci/development.mjs
+      - id: fallback
+        if: steps.select.outcome != 'success' || steps.select.outputs.plan == ''
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+          const pull = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).pull_request;
+          const groups = ["offline", "persistence", "knowledge", "queue", "credentials", "browser"];
+          const shards = ["mock-1", "mock-2", "simulated-1", "simulated-2"];
+          const fallback = "Impact planner did not produce a plan";
+          const reasons = Object.fromEntries(groups.map(group => [group, [fallback]]));
+          const plan = { candidate: pull.head.sha, base: pull.base.sha, affected: [], tier: 3, groups, shards, reasons, fallback };
+          appendFileSync(process.env.GITHUB_OUTPUT, "plan=" + JSON.stringify(plan) + "\n");
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, "## Validation plan\n\n" + fallback + ". All suites were selected.\n");
+          NODE
+
+  suites:
+    needs: plan
+    uses: ./.github/workflows/ci-suites.yml
+    with:
+      candidate: ${{ github.event.pull_request.head.sha }}
+      plan: ${{ needs.plan.outputs.validation }}
+
+  development:
+    name: Development validation
+    needs: [plan, suites]
+    if: always() && (vars.CI_TIERED_DEVELOPMENT == 'true' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'eng-001-ci-optimization'))
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check selected suite execution
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SUITES_RESULT: ${{ needs.suites.result }}
+        run: |
+          printf '## Development validation\n\n- Impact plan %s\n- Selected jobs %s\n' "$PLAN_RESULT" "$SUITES_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$PLAN_RESULT" = success && test "$SUITES_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - name: Verify selected jobs
+        env:
+          CI_PLAN: ${{ needs.plan.outputs.validation }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/development-results.mjs

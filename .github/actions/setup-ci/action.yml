@@ -1,0 +1,26 @@
+name: Set up validation workspace
+description: Verify the checkout and install the pinned workspace toolchain
+inputs:
+  candidate:
+    description: Exact commit SHA expected in the checkout
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify checkout
+      shell: bash
+      env:
+        EXPECTED: ${{ inputs.candidate }}
+      run: |
+        actual=$(git rev-parse HEAD)
+        test "$actual" = "$EXPECTED"
+        echo "Candidate $actual"
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 10.26.0
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22.19.0
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile
+      shell: bash

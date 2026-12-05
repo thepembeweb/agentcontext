@@ -41,6 +41,8 @@ pnpm real:unsupported
 
 ## Validation
 
+Hosted validation, exact-candidate acceptance and rollout instructions are in the [CI engineering guide](docs/engineering/eng-001-ci-performance-optimization.md).
+
 ```powershell
 pnpm test
 pnpm test:contract
