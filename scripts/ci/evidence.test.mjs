@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aggregate } from "./evidence.mjs";
+import { aggregate, assertRunSource } from "./evidence.mjs";
 import { browserShards, fullGroups, requiredJobs } from "./policy.mjs";
 
 const identity = {
@@ -43,4 +43,24 @@ test("invalid, empty or fast-only plans cannot be accepted", () => {
 test("duplicate job identities and unexpected matrix results are invalid", () => {
   assert.throws(() => verify({ jobs: [...completed, completed[0]] }), /Duplicate/);
   assert.throws(() => verify({ jobs: [...completed, { name: "suites / browser (mock-3)", conclusion: "success" }] }), /Unexpected/);
+});
+test("PR comparison binds the Actions run to the PR head rather than the synthetic test merge", () => {
+  const source = {
+    id: identity.run, run_attempt: identity.attempt, event: "pull_request", head_sha: identity.candidate,
+    path: ".github/workflows/ci-acceptance.yml"
+  };
+  const context = { identity: { ...identity, mode: "comparison" }, eventName: "pull_request", workflowSha: "d".repeat(40) };
+  assert.doesNotThrow(() => assertRunSource(source, context));
+  assert.throws(() => assertRunSource({ ...source, head_sha: context.workflowSha }, context), /no longer matches/);
+});
+
+test("maintainer dispatch uses the trusted workflow commit and rejects old attempts or other workflows", () => {
+  const source = {
+    id: identity.run, run_attempt: identity.attempt, event: "workflow_dispatch", head_sha: identity.base,
+    path: ".github/workflows/ci-acceptance.yml"
+  };
+  const context = { identity, eventName: "workflow_dispatch", workflowSha: identity.base };
+  assert.doesNotThrow(() => assertRunSource(source, context));
+  assert.throws(() => assertRunSource({ ...source, run_attempt: 1 }, context), /no longer matches/);
+  assert.throws(() => assertRunSource({ ...source, path: ".github/workflows/ci-development.yml" }, context), /no longer matches/);
 });

@@ -1,5 +1,5 @@
 import { appendFileSync, writeFileSync } from "node:fs";
-import { aggregate } from "./evidence.mjs";
+import { aggregate, assertRunSource } from "./evidence.mjs";
 import { emitPlan, event, git, planGit, policyDigest } from "./impact.mjs";
 import { shaPattern, workflowPath } from "./policy.mjs";
 
@@ -81,10 +81,7 @@ if (env.CI_PHASE === "prepare") {
   appendFileSync(env.GITHUB_OUTPUT, "candidate=" + identity.candidate + "\n");
 } else if (env.CI_PHASE === "aggregate") {
   const metadata = await get("/actions/runs/" + run);
-  if (metadata.run_attempt !== attempt || metadata.event !== env.GITHUB_EVENT_NAME ||
-      metadata.head_sha !== env.GITHUB_SHA || metadata.path !== workflowPath) {
-    throw new Error("Workflow attempt or source no longer matches");
-  }
+  assertRunSource(metadata, { identity, eventName: env.GITHUB_EVENT_NAME, workflowSha: env.GITHUB_SHA });
   const jobs = [];
   for (let page = 1; ; page++) {
     const response = await get("/actions/runs/" + run + "/attempts/" + attempt + "/jobs?per_page=100&page=" + page);

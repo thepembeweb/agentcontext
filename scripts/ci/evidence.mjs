@@ -1,4 +1,4 @@
-import { browserShards, fullGroups, requiredJobs, shaPattern } from "./policy.mjs";
+import { browserShards, fullGroups, requiredJobs, shaPattern, workflowPath } from "./policy.mjs";
 
 export function aggregate({ identity, expected, plan, jobs }) {
   for (const field of ["repository", "pull", "candidate", "base", "policy", "run", "attempt", "mode"]) {
@@ -29,4 +29,12 @@ export function aggregate({ identity, expected, plan, jobs }) {
     };
   });
   return { accepted: results.every(job => job.result === "success"), results, required };
+}
+export function assertRunSource(metadata, { identity, eventName, workflowSha }) {
+  // The Actions REST run names the PR head. GITHUB_SHA on pull_request names the test merge.
+  const expectedHead = identity.mode === "comparison" ? identity.candidate : workflowSha;
+  if (metadata.id !== identity.run || metadata.run_attempt !== identity.attempt ||
+      metadata.event !== eventName || metadata.head_sha !== expectedHead || metadata.path !== workflowPath) {
+    throw new Error("Workflow attempt or source no longer matches");
+  }
 }
