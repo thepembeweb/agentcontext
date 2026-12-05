@@ -51,7 +51,6 @@ flowchart LR
   Plan --> Fast[Shared and affected offline checks]
   Plan --> Integration[Selected integration jobs]
   Maintainer[Maintainer requests exact candidate] --> Full[Explicit full acceptance]
-  Nightly[Scheduled main] --> Full
 ```
 
 The planner compares Git objects with NUL-delimited paths and treats renames as a removal plus an addition. It reads pnpm workspace manifests at the candidate, walks all dependency types in both directions and feeds explicit package filters into Turbo. Turbo builds dependency prerequisites.
@@ -106,10 +105,10 @@ flowchart LR
   Old[PR commit A runs] --> New[PR commit B arrives]
   New --> Cancel[Cancel A running jobs and replace any pending run]
   New --> Latest[Validate B]
-  Main[Main push, nightly or explicit acceptance] --> Own[Separate run identity]
+  Main[Main push or explicit acceptance] --> Own[Separate run identity]
 ```
 
-Legacy and development use separate PR-number groups and enable cancellation for PR events. Different PRs cannot cancel each other. GitHub replaces an existing pending member of a group and does not guarantee execution order. Unique legacy groups for main push and dispatch avoid dropping pending main runs. Acceptance and nightly runs have independent run identities. Job cleanup uses existing unconditional teardown where possible. [GitHub Actions concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+Legacy and development use separate PR-number groups and enable cancellation for PR events. Different PRs cannot cancel each other. GitHub replaces an existing pending member of a group and does not guarantee execution order. Unique legacy groups for main push and dispatch avoid dropping pending main runs. Explicit acceptance has independent run identities. Job cleanup uses existing unconditional teardown where possible. [GitHub Actions concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 
 ### Operator procedure
 
@@ -121,7 +120,7 @@ Once the workflow is present on main, run this from an account with Actions disp
 gh workflow run ci-acceptance.yml --ref main -f pull_request=65 -f candidate_sha=EXACT_40_CHARACTER_HEAD_SHA
 ```
 
-For an on-demand integrated main regression, omit both inputs. Scheduled regression starts at 00:23 UTC (02:23 SAST). Keep full legacy validation on every integrated main push during the pilot. Nightly uses fresh runners and images and can surface fixture or supply drift independent of commits. It adds a full run per day. Compare its signal and cost before changing cadence. A main or nightly run cannot authorize a PR head.
+For an on-demand integrated main regression, omit both inputs. There is no recurring acceptance schedule. Full legacy validation runs on every integrated main push during the pilot. Labeled comparisons and manual dispatch remain available when explicitly requested. A main run cannot authorize a PR head.
 
 ```mermaid
 flowchart LR
@@ -172,7 +171,7 @@ Use the baseline timestamp sample and compare the new run's attempt-specific job
 | Shared security or CI policy | Full validation in historical baseline | Full scope by policy |
 | Full acceptance | 13 historical runs | Exact-head comparison of legacy and optimized suites |
 | Rapid remediation | Overlap under old policy | PR cancellation by workflow group. Hosted rapid-push benchmark pending |
-| Main and nightly | Two main runs, no scheduled baseline | Full main remains active. Nightly begins on default branch |
+| Main push | Full main validation | Full main remains active; no scheduled run |
 
 Record case counts, mode-specific skips and job durations from hosted artifacts and logs when benchmarking. Step timing cannot isolate API and web startup or report a cache-hit rate by itself. Use Playwright logs and Actions cache outputs for those measurements. Account billing and pricing were unavailable, so this report uses runner minutes.
 
