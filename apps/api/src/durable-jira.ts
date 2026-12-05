@@ -1,15 +1,15 @@
 import { evaluateScopedPermission } from "@agentcontext/application";
-import { prepareExecutionInvocations, type ProtectedToolGateway } from "@agentcontext/application/execution";
+import type { ProtectedToolGateway } from "@agentcontext/application/execution";
+import { durableToolLedger } from "./durable-tool-ledger";
 import { MongoExecutionApprovals, MongoExecutionTools, IamState, IamPlatform, PersistenceError, currentExecutionPolicy, fingerprint,
   type Attribution, type ExecutionUnit, type MongoExecutionStore, type TransactionContext } from "@agentcontext/adapters-mongodb";
-import { ExecutionLeaseDto, ExecutionRecordDto, ToolInvocationInputDto, ToolAttemptOutcomeDto, ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
+import { ExecutionLeaseDto, ExecutionRecordDto, ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { JiraCreateInputDto } from "@agentcontext/contracts/jira-write";
-import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { defaultApprovalRule, isJiraCreate, jiraCreate, jiraProjectId, permitsCredential, WorkspaceRoles, canonicalJson, sha256,
   type ApprovalBinding, type ModelJsonObject, type ToolPolicyContext, type WorkspaceRole } from "@agentcontext/domain";
 import type { ExecutionRecord, ExecutionLease, ToolInvocationIntent } from "@agentcontext/domain/execution";
 import type { CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
-import type { ExecutionToolLedger, ProviderWriteAdapter } from "@agentcontext/ports/execution";
+import type { ProviderWriteAdapter } from "@agentcontext/ports/execution";
 
 /** Explicit server-owned synthetic connector configuration. The host installs the gateway's fixture services. */
 export interface DurableJiraControls {
@@ -145,21 +145,7 @@ export function workerJira(store: MongoExecutionStore,execution: ExecutionRecord
     return { approvalRequired: true,validUntil };
   });
   const approvals = durableApprovals(store,control);
-  const prepare = prepareExecutionInvocations(e,catalog,{ intentInput: ToolInvocationInputDto,tool: ToolDefinitionDto });
-  const ledger: ExecutionToolLedger = {
-    invocationBudget: () => effects.invocationBudget(), recordedIntent: async occurrence => effects.find(await prepare.invocationFor(occurrence)),
-    async ensureIntent(raw) { const i = await prepare.prepare(raw); return typeof i === "string" ? { status: i } : effects.ensureIntent(i); },
-    admitAttempt: (id,revision) => effects.claim(id,revision),
-    async recordOutcome(receipt,revision,value) { return effects.settle(receipt,revision,ToolAttemptOutcomeDto.parse(value)); },
-    async recover(raw,revision) {
-      const i = await prepare.prepare(raw);
-      if (typeof i === "string") return { status: i };
-      const current = await effects.find(i.invocationId);
-      if (!current || current.revision !== revision || current.idempotencyKey !== i.idempotencyKey) return { status: "stale_revision" };
-      return effects.recover(i.invocationId);
-    },
-    retainLateEvidence: (receipt,evidence) => effects.retainLateEvidence(receipt,evidence)
-  };
+  const ledger = durableToolLedger(e,catalog,effects);
   async function assess(id: string,args: ModelJsonObject) {
     const parameters = JiraCreateInputDto.parse(args);
     const record = await effects.find(id);

@@ -49,11 +49,28 @@ export interface ExecutionGraphAccess {
   completeModel(callId: string, fingerprint: string, result: ModelResult): void;
 }
 
+export interface ProtectedReadRequest {
+  readonly tool: VersionedReference;
+  readonly receipt: ToolAttemptReceipt;
+  readonly args: ModelJsonObject;
+  readonly connectorId: string;
+  readonly resource: NonNullable<ToolInvocationInput["resource"]>;
+  readonly observedAt: string;
+  readonly timeoutMs: number;
+}
+
+export type ProtectedReadDispatch = (request: ProtectedReadRequest, signal: AbortSignal) => Promise<unknown>;
+export interface ToolPublicationBudget {
+  readonly signal: AbortSignal;
+  remainingMS(): number;
+}
+
 /** Scoped by the host to the active execution and lease. Each effect checks current authority in its commit. */
 export interface DurableToolEffects {
+  readonly readProtected?: ProtectedReadDispatch | undefined;
   markIssue(receipt: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject): Promise<boolean>;
   publish(receipt: ToolAttemptReceipt, outcome: Extract<ToolAttemptOutcome,{ effect: "completed" }>,
-    result: import("./tool-gateway").ProtectedToolResult): Promise<void>;
+    result: import("./tool-gateway").ProtectedToolResult, budget?: ToolPublicationBudget): Promise<void>;
   retrieve(invocationId: string, ref: string): Promise<import("./tool-gateway").ProtectedToolResult | null>;
 }
 export interface ToolGatewayContext {

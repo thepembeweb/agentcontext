@@ -21,7 +21,8 @@ export class AwsSessionCache {
     flight.stop.abort(new SecretFailure("access-denied"));
   }
 
-  get(key: string, installation: string, signal: AbortSignal, acquire: (signal: AbortSignal) => Promise<SessionKeys>) {
+  get(key: string, installation: string, signal: AbortSignal, acquire: (signal: AbortSignal) => Promise<SessionKeys>,
+    observe?: (state: "hit" | "miss" | "shared") => void) {
     signal.throwIfAborted();
     for (const [id,entry] of this.entries) {
       if (!usable(entry.keys,this.clock.now().getTime())) this.entries.delete(id);
@@ -30,10 +31,13 @@ export class AwsSessionCache {
     if (hit) {
       this.entries.delete(key);
       this.entries.set(key,hit);
+      observe?.("hit");
       return Promise.resolve(hit.keys);
     }
-    const flight = this.flights.get(key) ?? this.start(key,installation,signal,acquire);
+    const existing = this.flights.get(key);
+    const flight = existing ?? this.start(key,installation,signal,acquire);
     if (flight.waiters >= 16) throw new SecretFailure("throttled");
+    observe?.(existing ? "shared" : "miss");
     flight.waiters++;
     return interruptible(flight.pending,AbortSignal.any([signal,flight.stop.signal])).finally(() => { flight.waiters--; });
   }

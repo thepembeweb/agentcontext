@@ -15,7 +15,7 @@ export function taskMonitoringEvidence(raw: unknown, execution: ExecutionRecord,
   const parsed = InvestigationReportDto.safeParse(raw);
   const target = pin.bindings[0], question = pin.input.investigation?.question;
   const resource = target?.region && lambdaResource(target.providerResourceId, target.region);
-  if (!parsed.success || !target || !resource || !question || execution.status !== "succeeded" ||
+  if (!parsed.success || !target || !resource || resource.region === "af-south-1" || !question || execution.status !== "succeeded" ||
       execution.trigger?.version !== pin.version || parsed.data.executionId !== execution.id ||
       parsed.data.question !== question || parsed.data.observedAt !== execution.createdAt ||
       parsed.data.mode !== (replay ? "browser-replay" : "simulated-graph")) return empty;
