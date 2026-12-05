@@ -55,6 +55,10 @@ export class SourceService {
     refinery: Pick<import("@agentcontext/ports").RefineryDirectory, "find">;
     catalogue: Record<Connector["provider"], readonly Pick<ConnectorResource, "providerResourceId" | "name" | "kind">[]>;
     governance: SourceConnectorAuthority;
+    repositorySource?: {
+      manages(connectorId: string): boolean;
+      snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<{ items: PreviewItem[]; failures: string[] }>;
+    };
     organisations: import("@agentcontext/ports").OrganisationRepository;
     clock: Clock; ids: IdGenerator; audit: AuditService;
   }) {}
@@ -261,6 +265,9 @@ export class SourceService {
   async previewSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{ simulated: true; items: PreviewItem[]; failures: string[] }> {
     await this.knowledgeScope(actor, workspaceId);
     const related = await this.requireRelated(actor, workspaceId, input);
+    if (input.type === "git" && this.deps.repositorySource?.manages(input.connectorId)) {
+      throw new PlatformConflictError("Repository snapshots require foreground sync of a saved source.");
+    }
     const result = await this.acquire(actor, workspaceId, input);
     const refreshed = await this.requireRelated(actor, workspaceId, input);
     const proof = this.combine(...related, ...result.proofs, ...refreshed);
@@ -400,7 +407,10 @@ export class SourceService {
         audit: this.syncEvent(actor, workspaceId, id, "failure"), proof: this.combine(write, ...read) }, this.deps.clock), "updated");
       return { outcome: "failed" as const, source: updated, snapshots: [], job };
     }
-    const acquired = await this.acquire(actor, workspaceId, previous);
+    const provider = this.deps.repositorySource;
+    const acquired = previous.type === "git" && provider?.manages(previous.connectorId)
+      ? { ...await provider.snapshot(previous),documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
+      : await this.acquire(actor, workspaceId, previous);
     const snapshots: SourceSnapshot[] = [];
     const currentSnapshots: SourceSnapshot[] = [];
     for (const item of acquired.items) {

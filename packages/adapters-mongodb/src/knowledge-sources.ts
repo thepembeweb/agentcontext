@@ -1,12 +1,16 @@
 import type { AuditEvent, Connector, ConnectorResource, IngestionJob, IngestionOutput, KnowledgeSource, SourceSnapshot } from "@agentcontext/domain";
 import type { AuthorisationWriteProof as Proof, IngestionDirectory, IngestionTransactions, SourceDirectory, SourceSyncCommit, SourceTransactions } from "@agentcontext/ports";
 import { IngestionOutputDto } from "@agentcontext/contracts";
+import { githubRepositoryInventory } from "@agentcontext/contracts/github-reads";
+import type { z } from "zod";
 import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from "./knowledge-state";
 import { fingerprint } from "./schema";
 import { fail } from "./errors";
 import { prepareFailure,type AdmittedStage } from "./ingestion-failure";
+import { IamState } from "./iam-state";
 
 export type ManagedSourceFixture = { connector: Extract<Connector,{ workspaceId: null }>; installationId: string; expiresAt: number };
+export type GitHubSourceProjections = ReadonlyMap<string,() => Promise<unknown>>;
 const unsupported = async (): Promise<never> => fail("not_found");
 
 export class MongoKnowledgeSources implements SourceDirectory, SourceTransactions, IngestionDirectory, IngestionTransactions {
@@ -38,7 +42,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     this.stage = { actor: this.request.actor,...command,admissionOperationId: this.request.receiptId("job-resume",digest) };
   }
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
-  constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[]) {
+  private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
+  constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections) {
     this.fixtures = structuredClone(fixtures);
   }
   async managed(ws: string, id: string) {
@@ -69,16 +74,49 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     this.request.narrow(fixture.expiresAt);
     return { fixture,resources };
   }
-  async findConnector(ws: string,id: string): Promise<Connector | null> { return (await this.managed(ws,id))?.fixture.connector ?? null; }
+  async githubProjection(ws: string,id: string) {
+    const load = ws === this.request.actor.workspaceId ? this.github?.get(id) : undefined;
+    if (!load) return null;
+    let projected = this.githubProjections.get(id);
+    if (!projected) {
+      projected = load().then(value => githubRepositoryInventory.parse(value));
+      this.githubProjections.set(id,projected);
+    }
+    const result = await projected;
+    requireState(result.connectorId === id && this.request.clock.now().getTime() < result.validUntil);
+    this.request.narrow(result.validUntil);
+    return result;
+  }
+  async findConnector(ws: string,id: string): Promise<Connector | null> {
+    const github = await this.githubProjection(ws,id);
+    if (!github) return (await this.managed(ws,id))?.fixture.connector ?? null;
+    const common = { id,provider: "github" as const,name: "GitHub",configuration: { accountLabel: "GitHub" },
+      status: "active" as const,credentialReference: null,createdBy: github.createdBy,createdAt: github.issuedAt,updatedAt: github.issuedAt };
+    const organisationId = this.request.actor.organisationId;
+    return github.mode === "managed" ? { ...common,workspaceId: null,ownership: { type: "organisation",organisationId } }
+      : { ...common,workspaceId: ws,ownership: { type: "workspace",organisationId,workspaceId: ws } };
+  }
   async listConnectors(ws: string): Promise<Connector[]> {
-    const rows = await Promise.all(this.fixtures.map(f => this.findConnector(ws,f.connector.id)));
+    const ids = new Set([...this.fixtures.map(f => f.connector.id),...(this.github?.keys() ?? [])]);
+    const rows = await Promise.all([...ids].map(id => this.findConnector(ws,id).catch((error: unknown) => {
+      if (this.github?.has(id)) return null;
+      throw error;
+    })));
     return rows.filter(c => c !== null);
   }
   listOrganisationConnectors = unsupported;
   findConnectorInstallation = unsupported;
   listConnectorShares = unsupported;
   listConnectorResources(id: string) { return this.listSharedResources(this.request.actor.workspaceId,id); }
-  async listSharedResources(ws: string,id: string) { return (await this.managed(ws,id))?.resources ?? []; }
+  async listSharedResources(ws: string,id: string): Promise<ConnectorResource[]> {
+    const github = await this.githubProjection(ws,id);
+    if (!github) return (await this.managed(ws,id))?.resources ?? [];
+    return github.repositories.map(repositoryId => {
+      const providerResourceId = String(repositoryId),member = { connectorId: id,provider: "github",kind: "repository",providerResourceId,region: null };
+      return { id: fingerprint(member),connectorId: id,installationId: github.originId,providerResourceId,name: providerResourceId,
+        kind: "repository",capabilities: ["read"] };
+    });
+  }
   async requiresActiveConnectorForDerivedContent() { return true; }
   createConnector = unsupported;
   updateConnector = unsupported;
@@ -109,8 +147,23 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     await r.insert("source_binding_versions",{ id: row.id,revision: row.revision+1,value: updated });
     return row.revision;
   }
-  commitSourceSync(input: SourceSyncCommit) {
+  async commitSourceSync(input: SourceSyncCommit) {
+    const github = input.previous.type === "git" ? await this.githubProjection(input.previous.workspaceId,input.previous.connectorId) : null;
     return this.request.commit("source-sync",input,[input.audit],input.proof,"updated",async (r,c) => {
+      if (github && c.previous.type === "git") {
+        const { actor } = this.request, state = new IamState(r.tx,actor.organisationId),connectorId = c.previous.connectorId;
+        const credential = await state.one("connector_credentials",{ "binding.provider": "github","binding.connectorId": connectorId,
+          "binding.originId": github.originId,"binding.workspaceId": github.mode === "managed" ? null : actor.workspaceId,
+          revision: github.credentialRevision,revokedAt: null,activeVersion: { $ne: null } });
+        const activation = await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,
+          originId: github.originId,mode: github.mode,status: "active" });
+        const share = github.mode === "managed" && await state.one("connector_shares",{ workspaceId: actor.workspaceId,connectorId,status: "active" });
+        const repository = c.previous.configuration.repository;
+        requireState(credential && activation?.githubEnrollment && github.repositories.some(id => String(id) === repository) &&
+          activation.resources.some(r => r.member.provider === "github" && r.member.providerResourceId === repository && r.capabilities.includes("read")) &&
+          (github.mode === "independent" || (share && share.githubRepositoryIds?.some(id => String(id) === repository))) &&
+          c.snapshots.every(snapshot => snapshot.metadata.credentialVersion === String(credential.revision)));
+      }
       const version = await this.advanceSource(r,c.previous,c.updated);
       const history = await r.list("knowledge_snapshots",{ "value.sourceId": c.previous.id });
       const ids = history.sort((a,b) => a.ordinal-b.ordinal).map(row => row.id);

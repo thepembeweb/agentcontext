@@ -1,5 +1,5 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type ExecutionAuthority,type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
 import { credentialActor, type credentialSessionProof } from "../session";
 import { githubCallback, githubConnection, githubCredentialCandidate, githubCredentialRotation, githubInstallationRelease, githubPage,
@@ -13,6 +13,9 @@ import { validateConnection, type GitHubMaterial } from "./authentication";
 import { GitHubVerification, type GitHubVerificationAccess } from "./verification";
 import { GitHubFailure, type GitHubFetch } from "./transport";
 import { GitHubCredentialAction, githubOperationBudget, withGitHubReader, type GitHubActionRequest, type GitHubOperationControl } from "./action";
+import { GitHubRepositoryReads } from "./reads";
+import { githubToolAccess } from "./tool-access";
+import { githubSourceAccess } from "./source-access";
 import { GitHubTokenCache, githubTokenCacheLimits } from "./token-cache";
 export { GitHubFailure } from "./transport";
 export type { GitHubActionRequest, GitHubOperationControl } from "./action";
@@ -39,7 +42,7 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
 
 /** Protected composition for an authenticated management caller or a trusted durable execution worker. */
 export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,
-  configuration: z.input<typeof trust>, readApprovedKey: () => Promise<string>, send: GitHubFetch) {
+  configuration: z.input<typeof trust>, readApprovedKey: () => Promise<string>, send: GitHubFetch, executionAuthority?: ExecutionAuthority) {
   const config = trust.safeParse(configuration);
   if (!config.success || !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
   const trusted = config.data, receipt = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
@@ -67,8 +70,9 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
     }
     return valid;
   }
+  const reads = new GitHubRepositoryReads(send,clock,verifier);
   const action = new GitHubCredentialAction(clock,lifecycle,storage.reader,verifier,new GitHubTokenCache(clock,githubTokenCacheLimits(env)),
-    { ...trusted,configurationPin,namespacePin },material => checked(trusted.connection,material));
+    { ...trusted,configurationPin,namespacePin },material => checked(trusted.connection,material),reads);
   const fixtureMode = env.CREDENTIAL_PROVIDER_MODE === "local-test";
   const assertFixtureMode = () => {
     if (!fixtureMode) throw new GitHubFailure("authority-denied");
@@ -268,7 +272,10 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
       }
     };
   };
-  return { authenticate, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
+  const tools = fixtureMode && executionAuthority
+    ? githubToolAccess(runtime,clock,ids,trusted.organisationId,lifecycle,configurationPin,executionAuthority,action) : undefined;
+  const sources = fixtureMode ? githubSourceAccess(runtime,clock,trusted.organisationId,trusted.connection,configurationPin,lifecycle,action,reads) : undefined;
+  return { authenticate,tools,sources, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
     assertFixtureMode();
     return action.execute(tools,input,control);
   } };

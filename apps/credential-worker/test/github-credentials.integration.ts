@@ -2,15 +2,18 @@ import { createHash, createPublicKey, generateKeyPairSync, randomUUID, verify as
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
-import { IamState, MongoExecutionStore, MongoExecutionTools, MongoGraphState, PersistenceError, validateRecords } from "@agentcontext/adapters-mongodb";
+import { IamState,KnowledgeRequest,MongoAuditEvents,MongoExecutionStore,MongoExecutionTools,MongoGraphState,MongoKnowledgeSources,
+  PersistenceError,validateRecords,type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
+import { AuditService,extractIngestion } from "@agentcontext/application";
 import { githubRepositoryCheckTool, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { SecretFailure } from "@agentcontext/credential-management";
-import { canonicalJson, sha256 } from "@agentcontext/domain";
+import { canonicalJson, sha256,type IngestionJob,type ModelJsonObject,type VersionedReference } from "@agentcontext/domain";
 import { toolOperationKey } from "@agentcontext/domain/execution";
 import type { Clock } from "@agentcontext/ports";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { composeGitHubCredentialWorkload } from "../src/github/onboarding";
 import { GitHubTokenCache } from "../src/github/token-cache";
+import { fixtureCommit,readFixture } from "./github-read-fixture";
 import type { GitHubFetch } from "../src/github/transport";
 import * as storageModule from "../src/provider";
 import { clock,openChild,openFixture,testProvider } from "./fixture";
@@ -40,7 +43,7 @@ function barrier() {
 }
 const version = ({ id,setupRevision,accessRevision }: GitHubSetupStatus) => ({ id,setupRevision,accessRevision });
 
-function githubFixture() {
+function githubFixture(allowMetadataOnly = false) {
   const requests: string[] = [], posts: number[][] = [];
   const tokens = new Map<string,number[]>();
   const signingKeys = new Set([oldKey]), lostRepositories = new Set<number>();
@@ -62,8 +65,9 @@ function githubFixture() {
       expect([...signingKeys].some(key => verifySignature("RSA-SHA256",Buffer.from(header+"."+payload),
         publicKey(key),Buffer.from(signature,"base64url")))).toBe(true);
       if (!path.endsWith("access_tokens")) return Response.json({ ...installation,suspended_at: suspend ? clock.now().toISOString() : null });
-      const body = JSON.parse(String(options.body)) as { repository_ids: number[]; permissions: unknown };
-      expect(body.permissions).toEqual({ metadata: "read",contents: "read" });
+      const body = JSON.parse(String(options.body)) as { repository_ids: number[]; permissions: { metadata: "read"; contents?: "read" } };
+      expect(body.permissions).toEqual(allowMetadataOnly && body.permissions.contents === undefined ?
+        { metadata: "read" } : { metadata: "read",contents: "read" });
       posts.push(body.repository_ids);
       if (body.repository_ids.some(id => lostRepositories.has(id))) return new Response(null,{ status: 422 });
       const token = "ghs_"+String(posts.length).padStart(30,"0");
@@ -95,7 +99,7 @@ function githubFixture() {
 type Storage = Awaited<ReturnType<typeof storageModule.composeStorage>>;
 
 async function workload(f: Fixture, send: GitHubFetch, personal = false, privateKey = oldKey, runtime = f.runtime,
-  options: { reader?: (read: Storage["reader"]) => Storage["reader"]; env?: NodeJS.ProcessEnv; clock?: Clock } = {}) {
+  options: { reader?: (read: Storage["reader"]) => Storage["reader"]; env?: NodeJS.ProcessEnv; clock?: Clock; authority?: ExecutionAuthority } = {}) {
   const env = { ...process.env,SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_PROVIDER_MODE: "local-test",
     CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test",
     CREDENTIAL_RECEIPT_KEY: receiptKey(f.database),...options.env };
@@ -108,7 +112,7 @@ async function workload(f: Fixture, send: GitHubFetch, personal = false, private
     const worker = await composeGitHubCredentialWorkload(runtime,options.clock ?? clock,{ next: () => randomUUID() },env,{
       organisationId: f.database,workspaceId: personal ? f.actor.workspaceId : null,ownerId: personal ? f.actor.principalId : null,
       configurationId: "approved",connection: personal ? pat : app,signingKeySha256: personal ? null : keyHash(privateKey)
-    },async () => privateKey,send);
+    },async () => privateKey,send,options.authority);
     const manage = await worker.authenticate({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
     return { ...worker,manage };
   } finally { spy?.mockRestore(); }
@@ -148,8 +152,9 @@ async function addManagedWorkspace(f: Fixture, workspaceId: string) {
   });
 }
 
-async function admitted(f: Fixture, connectorId: string, repositoryId = 60, credentialRevision = 1, personal = false) {
-  const actor = f.actor, tool = githubRepositoryCheckTool, args = { repositoryId }, resource = { id: String(repositoryId) };
+async function admitted(f: Fixture, connectorId: string, repositoryId = 60, credentialRevision = 1, personal = false,
+  tool: VersionedReference = githubRepositoryCheckTool,parameters: ModelJsonObject = {}) {
+  const actor = f.actor,args = { ...parameters,repositoryId },resource = { id: String(repositoryId) };
   const { organisationId,workspaceId,principalId } = actor, scope = { organisationId,workspaceId };
   const base = executionFixture(), ts = clock.now().toISOString();
   const e = { ...base,...scope,id: randomUUID(),principalId,compositionSnapshot: { ...base.compositionSnapshot,...scope,
@@ -162,7 +167,8 @@ async function admitted(f: Fixture, connectorId: string, repositoryId = 60, cred
     { $setOnInsert: { ...scope,schemaVersion: 1,kind: "tool",value: { ...tool,createdBy: principalId,createdAt: ts,name: "Repository check",
       description: "",status: "active",inputSchema: { id: "github-repository-check-input",version: 1 },
       outputSchema: { id: "github-repository-check-output",version: 1 },capabilities: ["external-read"],
-      sideEffect: "read-only",timeoutMs: 5000,maxAttempts: 1 } } },{ upsert: true });
+      sideEffect: "read-only",timeoutMs: 5000,maxAttempts: 1,
+      ...(tool.id !== githubRepositoryCheckTool.id && { connectorRequirement: { providerId: "github",capabilities: ["read"] } }) } } },{ upsert: true });
   expect(await store.create(e)).toBe("created");
   const lease = await store.acquireLease(e.id,"worker",30_000);
   if (lease.status !== "acquired") throw Error("fixture lease not acquired");
@@ -171,7 +177,7 @@ async function admitted(f: Fixture, connectorId: string, repositoryId = 60, cred
   expect(await new MongoGraphState(store,lease.lease).persistCheckpoint({ id: "parent",parentId: null,namespace: "",graph,formatVersion: 1,pendingWrites: [],
     state: { format: 1,checkpoint: { v: 4,id: "parent",ts,channel_versions: {},versions_seen: {},channel_values: { data: {
       format: 1,graph: { ...graph },executionId: e.id,steps: 2,turn: 1,messages: [],
-      outcome: { kind: "tool-calls",calls: [{ id: "proposal",modelCallId: "turn-1",tool,arguments: args }] },edge: null,finished: false
+      outcome: { kind: "tool-calls",calls: [{ id: "proposal",modelCallId: "turn-1",tool: { ...tool },arguments: args }] },edge: null,finished: false
     } } },metadata: { source: "loop",step: 2,parents: {} },newVersions: {} } })).toBe("persisted");
   const gateway = new MongoExecutionTools(store,lease.lease,async () => policy);
   const argumentsHash = await sha256(canonicalJson(args));
@@ -183,6 +189,109 @@ async function admitted(f: Fixture, connectorId: string, repositoryId = 60, cred
   if (claim.status !== "admitted") throw Error("fixture attempt not admitted");
   return { gateway,input: { ...actor,connectorId,arguments: args,receipt: claim.receipt,credentialRevision },store,policy };
 }
+
+it.each([false,true])("publishes admitted GitHub reads and foreground snapshots with personal=%s",async personal => {
+  const f = await openFixture(),provider = githubFixture(true),fixture = readFixture();
+  let materialReads = 0,authorityChecks = 0;
+  const authority: ExecutionAuthority = { async check() {
+    authorityChecks++;
+    return { role: "owner",revision: 1,validUntil: now+60_000 };
+  } };
+  const send: GitHubFetch = fixture.send(provider.send);
+  try {
+    const worker = await workload(f,send,personal,oldKey,f.runtime,{ authority,reader: open => async () => {
+      const reader = await open();
+      return { ...reader,readExact: (...args) => { materialReads++; return reader.readExact(...args); } };
+    } });
+    const { id: connectorId } = await activeConnector(f,worker.manage,personal);
+    const proof = { sessionToken: f.sessionToken,csrfToken: f.csrfToken };
+    const tools = worker.tools!,sources = worker.sources!;
+    const metadata = [];
+    for (let i = 0; i < 2; i++) {
+      const tool = { id: "github.repository.get",version: 1 };
+      const attempt = await admitted(f,connectorId,60,1,personal,tool);
+      const before = { reads: materialReads,checks: authorityChecks,requests: fixture.calls.length,tokens: provider.posts.length };
+      const started = performance.now();
+      await expect(tools.execute(proof,{ ...attempt.input,tool },apiDeadline)).resolves.toMatchObject({ effect: "completed" });
+      metadata.push({ ms: Math.round(performance.now()-started),reads: materialReads-before.reads,checks: authorityChecks-before.checks,
+        requests: fixture.calls.length-before.requests,tokens: provider.posts.length-before.tokens });
+    }
+    expect(metadata.map(result => result.tokens)).toEqual(personal ? [0,0] : [1,0]);
+    const tool = { id: "github.repository.file.read",version: 1 };
+    const args = { repositoryId: 60,ref: "main",path: "docs/README.md" };
+    const admittedFile = await admitted(f,connectorId,60,1,personal,tool,args);
+    const request = { ...admittedFile.input,tool };
+    const { arguments: _input,credentialRevision: _revision,...retrieval } = request;
+    await expect(tools.execute({ ...proof,csrfToken: "x".repeat(43) },request,apiDeadline)).rejects.toThrow("authority-denied");
+    await expect(tools.execute(proof,{ ...request,arguments: { ...args,path: "README.md" } },apiDeadline)).rejects.toThrow("authority-denied");
+    const prior = { reads: materialReads,checks: authorityChecks,requests: fixture.calls.length,posts: provider.posts.length };
+    const started = performance.now();
+    await expect(tools.execute(proof,request,apiDeadline)).resolves.toEqual({ effect: "completed",resultRef: "tool:"+request.receipt.attemptId });
+    const cold = { ms: Math.round(performance.now()-started),reads: materialReads-prior.reads,checks: authorityChecks-prior.checks,
+      requests: fixture.calls.length-prior.requests,tokens: provider.posts.length-prior.posts };
+    expect(cold.reads).toBe(3);
+    const disclosed = await tools.retrieve(proof,retrieval,apiDeadline);
+    expect(disclosed.value).toMatchObject({ repositoryId: 60,commitSha: fixtureCommit,blobSha: fixture.blob,trust: "untrusted-external" });
+    await expect(tools.execute(proof,request,apiDeadline)).rejects.toThrow("authority-denied");
+    const warmArgs = { repositoryId: 60,ref: "main",path: "docs" };
+    const warmTool = { id: "github.repository.directory.list",version: 1 };
+    const warm = await admitted(f,connectorId,60,1,personal,warmTool,warmArgs);
+    const beforeWarm = { requests: fixture.calls.length,posts: provider.posts.length,reads: materialReads,checks: authorityChecks };
+    const warmStarted = performance.now();
+    await expect(tools.execute(proof,{ ...warm.input,tool: warmTool },apiDeadline)).resolves.toMatchObject({ effect: "completed" });
+    const warmResult = { ms: Math.round(performance.now()-warmStarted),reads: materialReads-beforeWarm.reads,checks: authorityChecks-beforeWarm.checks,
+      requests: fixture.calls.length-beforeWarm.requests,tokens: provider.posts.length-beforeWarm.posts };
+    expect(warmResult.tokens).toBe(0);
+    const { organisationId,workspaceId,principalId } = f.actor,sourceId = "github-docs";
+    await f.db.collection("iam_workspaces").updateOne({ organisationId,id: workspaceId },{ $set: { type: "knowledge" } });
+    const ts = clock.now().toISOString();
+    await f.db.collection("source_bindings").insertOne({ organisationId,workspaceId,id: sourceId,schemaVersion: 1,revision: 1,
+      value: { id: sourceId,workspaceId,name: "Repository docs",type: "git",connectorId,syncStatus: "not-synced",
+        configuration: { repository: "60",branch: "main",directory: "docs",filePaths: [],extensions: [".md"] },
+        lastSyncedAt: null,lastSuccessfulSyncAt: null,currentSnapshotIds: [],createdBy: principalId,createdAt: ts,updatedAt: ts } });
+    const binding = { workspaceId,connectorId,sourceId };
+    await expect(sources.inventory({ sessionToken: proof.sessionToken },{ workspaceId,connectorId },apiDeadline))
+      .resolves.toMatchObject({ repositories: [60],providerObserved: false });
+    const snapshotStarted = performance.now(),snapshotRequests = fixture.calls.length;
+    const batch = await sources.snapshot(proof,binding,apiDeadline);
+    expect(batch.failures).toEqual([]);
+    expect(batch.items).toHaveLength(2);
+    expect(batch.items[0]).toMatchObject({ externalRevision: fixtureCommit,metadata: { providerResourceId: "60",filePath: "docs/README.md" } });
+    const ingest = { ms: Math.round(performance.now()-snapshotStarted),requests: fixture.calls.length-snapshotRequests,
+      files: batch.items.length,bytes: batch.items.reduce((total,item) => total+Buffer.byteLength(item.content),0) };
+    const knowledgeRequest = await f.runtime.transaction("fixture-knowledge-admission",async tx => {
+      const state = new IamState(tx,organisationId);
+      const workspace = await state.one("workspace_modes",{ workspaceId });
+      return new KnowledgeRequest(f.runtime,f.actor,clock,await state.revision(),workspace!.authorityRevision,workspace!.dependencyRevision,batch.validUntil);
+    });
+    const repo = new MongoKnowledgeSources(knowledgeRequest,[],new Map([[connectorId,() =>
+      sources.inventory({ sessionToken: proof.sessionToken },{ workspaceId,connectorId },apiDeadline)]]));
+    const previous = (await repo.findSource(workspaceId,sourceId))!;
+    const snapshots = batch.items.map((item,index) => ({ ...item,id: "snapshot-"+index,sourceId,workspaceId,capturedAt: ts }));
+    const job: IngestionJob = { id: "ingestion",workspaceId,sourceId,snapshotIds: snapshots.map(row => row.id),
+      status: "queued",currentStage: "queued",progress: 0,error: null,attempt: 1,createdAt: ts,startedAt: null,completedAt: null };
+    const audit = new AuditService(new MongoAuditEvents(f.runtime),clock,{ next: prefix => prefix+"-source-fixture" }).createEvent({
+      organisationId,workspaceId,actorId: principalId,requestId: "github-sync",action: "knowledge-source:sync",
+      resourceType: "knowledge-source",resourceId: sourceId,outcome: "success"
+    });
+    await expect(repo.commitSourceSync({ previous,updated: { ...previous,syncStatus: "succeeded",lastSyncedAt: ts,
+      lastSuccessfulSyncAt: ts,currentSnapshotIds: job.snapshotIds },connector: await repo.findConnector(workspaceId,connectorId),
+      snapshots,expectedSnapshotIds: [],documents: [],notes: [],job,audit,
+      proof: { revision: knowledgeRequest.iamRevision,evaluatedAt: now,validUntil: batch.validUntil } })).resolves.toBe("updated");
+    const evidence = await extractIngestion(job,await repo.listSnapshots(workspaceId,sourceId),async () => {
+      await knowledgeRequest.disclose();
+      return true;
+    });
+    expect(evidence?.sources.map(s => [s.sourceRevision,s.sourceLocator])).toEqual([
+      [fixtureCommit,"https://github.com/team/repo60/blob/"+fixtureCommit+"/docs/README.md"],
+      [fixtureCommit,"https://github.com/team/repo60/blob/"+fixtureCommit+"/docs/notes.md"]
+    ]);
+    console.info(JSON.stringify({ provider: testProvider,authentication: personal ? "PAT" : "App",metadata,cold,warm: warmResult,ingest }));
+    await f.db.collection("connector_activations").updateOne({ organisationId,workspaceId,id: connectorId },{ $set: { status: "retired" } });
+    await expect(tools.retrieve(proof,retrieval,apiDeadline)).rejects.toThrow("authority-denied");
+    await expect(sources.snapshot(proof,binding,apiDeadline)).rejects.toThrow("authority-denied");
+  } finally { await f.close(); }
+},60_000);
 
 it("enrolls current inactive coverage atomically and reuses the exact canonical receipt after restart",async () => {
   const f = await openFixture(), provider = githubFixture();

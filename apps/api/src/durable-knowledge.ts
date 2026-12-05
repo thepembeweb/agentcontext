@@ -8,13 +8,22 @@ import type { EmbeddingProvider,RerankingProvider,RetrievalDistribution } from "
 import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
   MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
+import { githubSourceBatch } from "@agentcontext/contracts/github-reads";
 import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, knowledgeOperations, publicationOperations, refineryOperations, retrievalOperations,
   sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
 
 export type ProductionRetrievalOptions = { embedding: EmbeddingProvider; voyage: RerankingProvider; distribution: RetrievalDistribution;
   supportedEmbeddings?: readonly EmbeddingProvider[]; allowProfileMigration?: boolean;
   defaultTier: RetrievalTier; chunking?: ChunkingProfile; retryUncertain?: boolean };
+type GitHubSourceChannel = {
+  connectorId: string;
+  inventory(proof: { sessionToken: string },input: { workspaceId: string; connectorId: string },
+    control: { deadline: number }): Promise<unknown>;
+  snapshot(proof: { sessionToken: string; csrfToken: string },input: { workspaceId: string; connectorId: string; sourceId: string },
+    control: { deadline: number }): Promise<unknown>;
+};
 export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
+  githubSources?: readonly GitHubSourceChannel[];
   productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
 type Authenticator = (state: IamState,token: string,csrf?: string) => Promise<{ user: User; sessionId: string; deadline: number }>;
 const missing = (): never => { throw new PlatformNotFoundError("Knowledge resource unavailable"); };
@@ -45,9 +54,13 @@ async function admit(runtime: MongoInfrastructure,org: string,ws: string,clock: 
 }
 type Admission = Awaited<ReturnType<typeof admit>>;
 
-function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions) {
+function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions,proof: { sessionToken: string; csrfToken: string }) {
   const { request,workspace,organisation } = a, { clock,actor,runtime } = request;
-  const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? []);
+  const github = new Map(options.githubSources?.map(channel => [channel.connectorId,channel]));
+  const control = () => ({ deadline: Math.min(request.deadline,clock.now().getTime()+30_000) });
+  const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? [],
+    new Map([...github].map(([connectorId,channel]) => [connectorId,() => channel.inventory({ sessionToken: proof.sessionToken },{ workspaceId: workspace.id,connectorId },control())
+      .catch(() => missing())])));
   const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
@@ -70,6 +83,19 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const audit = new AuditService(new MongoAuditEvents(runtime),clock,ids);
   const governance = {
     async prepare(who: RequestActor,ws: string,id: string) {
+      const projected = await sourceRepo.githubProjection(ws,id);
+      if (projected && who.organisationId === organisation.id && who.principalId === actor.principalId) {
+        const connector = (await sourceRepo.findConnector(ws,id))!;
+        const credential: CredentialAuthority = { connectorId: id,ownership: connector.ownership,ownerId: projected.ownerId,
+          provider: "github",authentication: sourceAuthentication("github",projected.mode === "independent"),version: projected.credentialRevision,
+          active: true,issuedAt: Date.parse(projected.issuedAt),expiresAt: projected.validUntil,
+          targets: projected.repositories.map(id => ({ providerResourceId: String(id),capability: "read",region: null })) };
+        return { credential,policy: organisation.connectorPolicy,current: () => clock.now().getTime() < request.deadline,
+          validity: (use: ConnectorUse) => use.purpose === "background" ||
+            use.credentialVersion !== undefined && use.credentialVersion !== credential.version ||
+            !credential.targets.some(t => t.providerResourceId === use.providerResourceId && t.region === use.region && t.capability === use.capability)
+            ? null : projected.validUntil };
+      }
       const managed = await sourceRepo.managed(ws,id);
       if (!managed || who.organisationId !== organisation.id) return null;
       const { fixture,resources } = managed, c = fixture.connector;
@@ -85,6 +111,17 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const deps = { authorisation,clock,ids,audit,workspaces,organisations };
   const sources = new SourceService({ ...deps,reader: sourceRepo,transactions: sourceRepo,knowledge: documents,governance,
     ingestion: sourceRepo,refinery: refineryRepo,
+    repositorySource: { manages: id => github.has(id),async snapshot(source) {
+      const channel = github.get(source.connectorId);
+      const projection = await sourceRepo.githubProjection(workspace.id,source.connectorId);
+      if (!proof.csrfToken || !channel || !projection) return missing();
+      const result = githubSourceBatch.safeParse(await channel.snapshot(proof,
+        { workspaceId: workspace.id,connectorId: source.connectorId,sourceId: source.id },control()).catch(() => missing()));
+      if (!result.success || result.data.credentialRevision !== projection.credentialRevision) return missing();
+      request.narrow(result.data.validUntil);
+      await request.disclose();
+      return result.data;
+    } },
     catalogue: { github: [],jira: [],confluence: [] } });
   const ingestion = new IngestionService({ reader: sourceRepo,transactions: sourceRepo,sources,clock,audit });
   const refinery = new RefineryService({ ...deps,knowledge: documents,reader: refineryRepo,transactions: refineryRepo,ingestion,workflow: step => step() });
@@ -138,7 +175,7 @@ export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock:
     admission = await admit(runtime,org,ws,clock,authenticate,token,csrf);
     admittedToken = token;
     admittedCsrf = csrf;
-    services = compose(admission,ids,options);
+    services = compose(admission,ids,options,{ sessionToken: token,csrfToken: csrf ?? "" });
     return admission.user;
   }
   const auth: ActorAuthentication = { authenticate: token => open(token),authenticateMutation: (token,csrf) => open(token,csrf) };

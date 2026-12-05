@@ -9,7 +9,8 @@ const timeoutMs = 5_000;
 type FailureCode = "invalid-configuration" | "invalid-credential" | "insufficient-permissions" |
   "installation-inaccessible" | "installation-suspended" | "repository-inaccessible" |
   "rate-limited" | "unavailable" | "malformed-response" | "response-limit" |
-  "cancelled" | "timeout" | "authority-denied" | "unknown-issuance" | "unknown-issue" | "busy";
+  "cancelled" | "timeout" | "authority-denied" | "unknown-issuance" | "unknown-issue" | "busy" |
+  "ref-unavailable" | "path-unavailable" | "unsupported-content";
 
 export class GitHubFailure extends Error {
   constructor(readonly code: FailureCode, readonly retryAt: number | null = null) {
@@ -26,13 +27,15 @@ export interface VerificationAuthority {
   trackTransport?(work: Promise<unknown>): void;
   /** Recheck the enrolled actor, tenant and exact operation (including scope) before each request. */
   assertCurrent(): Promise<void>;
+  beforeDispatch?(): void;
 }
 
 interface RequestOptions {
   path: string;
   token: string;
-  missing: "installation-inaccessible" | "repository-inaccessible" | "invalid-credential";
+  missing: "installation-inaccessible" | "repository-inaccessible" | "invalid-credential" | "ref-unavailable" | "path-unavailable";
   query?: Record<string, string>;
+  responseBytes?: number;
   body?: object;
   unknownIssuance?: boolean;
   credentialDeadline?: number;
@@ -43,9 +46,10 @@ function dispose(work: Promise<unknown>, track?: VerificationAuthority["trackTra
   track?.(settled);
 }
 
-async function readJson(response: Response, signal: AbortSignal, track?: VerificationAuthority["trackTransport"]): Promise<unknown> {
+async function readJson(response: Response, signal: AbortSignal, track?: VerificationAuthority["trackTransport"],
+  maximum = maximumResponseBytes): Promise<unknown> {
   const length = response.headers.get("content-length");
-  if (length !== null && Number(length) > maximumResponseBytes) throw new GitHubFailure("response-limit");
+  if (length !== null && Number(length) > maximum) throw new GitHubFailure("response-limit");
   const reader = response.body?.getReader();
   if (!reader) throw new GitHubFailure("malformed-response");
 
@@ -59,7 +63,7 @@ async function readJson(response: Response, signal: AbortSignal, track?: Verific
       pending = undefined;
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > maximumResponseBytes) throw new GitHubFailure("response-limit");
+      if (bytes > maximum) throw new GitHubFailure("response-limit");
       chunks.push(value);
     }
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -142,6 +146,7 @@ export class GitHubTransport {
         if (request.credentialDeadline !== undefined && !(this.clock.now().getTime() < request.credentialDeadline)) {
           throw new GitHubFailure("invalid-credential");
         }
+        authority.beforeDispatch?.();
 
         let response: Response;
         let definitive = false;
@@ -178,7 +183,7 @@ export class GitHubTransport {
               !response.headers.has("retry-after")) continue;
             throw await providerFailure(response,request.missing,this.clock.now().getTime(),signal,track);
           }
-          const parsed = schema.safeParse(await readJson(response,signal,track));
+          const parsed = schema.safeParse(await readJson(response,signal,track,request.responseBytes));
           if (!parsed.success) throw new GitHubFailure("malformed-response");
           signal.throwIfAborted();
           return { data: parsed.data, hasNext: /<[^>]+>;\s*rel="next"/u.test(response.headers.get("link") ?? "") };

@@ -10,10 +10,12 @@ import type { Clock, IdGenerator, ModelGateway, CompositionDefinitions } from "@
 import type { ExecutionGraphAccess, ExecutionToolLedger, ToolGateway } from "@agentcontext/ports/execution";
 import { fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
 import { captureActor } from "./permission-pin";
+import { githubExecutionPin,workerGitHub,type DurableGitHubControls } from "./github-tools";
 
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
 export type DurableExecutionDependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
-  jira?: DurableJiraControls; providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
+  jira?: DurableJiraControls; github?: DurableGitHubControls;
+  providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   barrier?: (point: string) => Promise<void> };
 async function definition(tx: TransactionContext, actor: Attribution, kind: "archetype" | "skill" | "tool", ref: VersionedReference) {
   const row = await new IamState(tx,actor.organisationId).one("exec_definitions",{ workspaceId: actor.workspaceId,kind,
@@ -32,9 +34,10 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
   return { profile,snapshot: CompositionSnapshotDto.parse({ ...fields,schemaVersion: 1,organisationId: actor.organisationId,workspaceId,
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
-export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> & { jira?: JiraAuthorityControls };
+export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> &
+  { jira?: JiraAuthorityControls; github?: Pick<DurableGitHubControls,"connectorId"> };
 export function executionAuthority(input: RecoveryDependencies,inspection = false): ExecutionAuthority {
-  const { providerId,modelId,clock,jira } = input;
+  const { providerId,modelId,clock,jira,github } = input;
   const deps = { providerId,modelId,clock,ceilings: structuredClone(input.ceilings),jira: jira && { connectorId: jira.connectorId,projectKey: jira.projectKey,
     provider: { id: jira.provider.id,kind: jira.provider.kind,guarantee: jira.provider.guarantee,capability: jira.provider.capability } } };
   return { async check(tx,actor,record,operation) {
@@ -66,7 +69,13 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
         snapshot.modelConfiguration.modelId !== deps.modelId || snapshot.knowledgeScopes.length || snapshot.policyReferences.length ||
         snapshot.graph.version !== 1) return unavailable();
     let dependencyPin: string | undefined;
-    if (snapshot.graph.id === "graph-workflow" && deps.jira) {
+    if (github && snapshot.tools.length && snapshot.tools.every(binding => binding.tool.id.startsWith("github.repository."))) {
+      dependencyPin = await githubExecutionPin(tx,actor,record,github.connectorId);
+      if ((operation === "result" || operation === "trace") && (await new IamState(tx,actor.organisationId)
+        .one("exec_records",{ workspaceId,executionId: record.id,simulationGeneration: record.simulationGeneration }))?.dependencyPin !== dependencyPin) {
+        return unavailable();
+      }
+    } else if (snapshot.graph.id === "graph-workflow" && deps.jira) {
       const proof = await jiraAuthority(tx,actor,record,deps.jira);
       dependencyPin = proof.dependencyPin;
       if (operation === "result" || operation === "trace") validUntil = Math.min(validUntil,
@@ -148,16 +157,17 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
       const archetype = ArchetypeDefinitionDto.parse(await definition(tx,actor,"archetype",snapshot.archetype));
       const skills: import("@agentcontext/domain").SkillDefinition[] = [];
       for (const ref of snapshot.skills) skills.push(SkillDefinitionDto.parse(await definition(tx,actor,"skill",ref)));
-      const tool = snapshot.tools[0] && ToolDefinitionDto.parse(await definition(tx,actor,"tool",snapshot.tools[0].tool));
+      const tools = await Promise.all(snapshot.tools.map(async binding => ToolDefinitionDto.parse(await definition(tx,actor,"tool",binding.tool))));
       const catalog: CompositionDefinitions = { findArchetype: async ref => same(ref,archetype) ? archetype : null,
-        findSkill: async ref => skills.find(s => same(s,ref)) ?? null,findTool: async ref => tool && same(ref,tool) ? tool : null,
+        findSkill: async ref => skills.find(s => same(s,ref)) ?? null,findTool: async ref => tools.find(t => same(t,ref)) ?? null,
         hasGraph: async ref => same(ref,snapshot.graph),hasSchema: async () => false,findModelCapabilities: async () => null,findPolicyScope: async () => null };
       return catalog;
     },lease);
-    const governed = execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
+    const governed = deps.github && execution.compositionSnapshot.tools.some(binding => binding.tool.id.startsWith("github.repository.")) ?
+      workerGitHub(store,execution,lease,context,deps.github) : execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
       workerJira(store,execution,lease,context,deps.jira) : null;
     const handler = new LangGraphExecutionHandler({ catalog: context,model: deps.model,tools: governed?.tools ?? noTools,
-      ...(governed && { approvals: governed.approvals }),
+      ...(governed?.approvals && { approvals: governed.approvals }),
       ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: async point => { if (point !== "after-checkpoint") await deps.barrier?.(point); } }) });
     const result = await handler.execute({ execution,signal,lease,checkpoint: await graph.checkpoint(),
       persistence: graph,persistCheckpoint: input => graph.persistCheckpoint(input),budget: graph,toolLedger: governed?.ledger ?? noLedger,...(governed && { toolEffects: governed.effects }),

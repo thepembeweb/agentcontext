@@ -32,6 +32,8 @@ Baseline 37d81e55057e1b41fe5d8f19885c2a724862e05d. Package test globs are relati
 | pnpm test:secrets:provider | Worker test/*.integration.ts through run-mongo-provider.mjs | Local Mongo vault with fixture key and provider override | credentials, selected and Tier 3 |
 | pnpm test:github:onboarding | Worker test/{github-onboarding,github-upgrade}.integration.ts | Both secret providers in dedicated onboarding phase | credentials, selected and Tier 3 |
 | pnpm test:github:credentials | Worker test/github-credentials.integration.ts and its isolated issue/revoke child processes | Both secret providers in the recreated GitHub workload phase | credentials, selected and Tier 3 |
+| pnpm test:github:reads | Worker src/github/reads.test.ts | Deterministic GitHub transport. Included in workspace tests | offline and Tier 3 |
+| pnpm test:github:reads:providers | Governed read and foreground snapshot cases in worker test/github-credentials.integration.ts | Both secret providers in a recreated GitHub read phase | credentials, selected and Tier 3 |
 | pnpm test:aws:setup:providers | Worker test/aws-setup.integration.ts | Both providers in dedicated onboarding/setup phase | credentials, selected and Tier 3 |
 | pnpm test:aws:verify:providers | Worker test/aws-verification.integration.ts | Both providers in recreated verification phase | credentials, selected and Tier 3 |
 | pnpm test:aws:credentials:providers | Worker test/aws-credentials.integration.ts | Both providers in recreated STS phase | credentials, selected and Tier 3 |
