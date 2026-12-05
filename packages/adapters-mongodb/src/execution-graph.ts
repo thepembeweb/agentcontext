@@ -49,18 +49,19 @@ export class MongoGraphState {
     return this.store.withExecution(this.fence.executionId,"work",body,this.fence,afterCommit);
   }
   checkpoint(id?: string) {
-    return this.work(async u => {
+    return this.store.withDisclosure(this.fence.executionId,"work","checkpoint",id ?? null,async u => {
       if (id === undefined) return head(u,"");
       const doc = await u.tx.collection("exec_checkpoints").findOne({ ...u.scope,"value.namespace": "","value.id": id });
       return doc ? checkedCheckpoint(doc) : null;
-    });
+    },this.fence);
   }
   async checkpoints() {
     const records = [];
     const highest = (await this.checkpoint())?.sequence ?? 0;
     for (let after = 0; after < highest;) {
-      const page = await this.work(async u => (await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": "",
-        "value.sequence": { $gt: after,$lte: highest } },{ "value.sequence": 1 },32)).map(checkedCheckpoint));
+      const page = await this.store.withDisclosure(this.fence.executionId,"work","checkpoint",[after,highest],async u =>
+        (await u.tx.collection("exec_checkpoints").page({ ...u.scope,"value.namespace": "",
+          "value.sequence": { $gt: after,$lte: highest } },{ "value.sequence": 1 },32)).map(checkedCheckpoint),this.fence);
       if (!page.length || page.some((r,i) => r.sequence !== after+i+1)) fail("invalid_record");
       records.push(...page);
       after = page.at(-1)!.sequence;
@@ -102,8 +103,9 @@ export class MongoGraphState {
     },async status => { if (status === "persisted") await this.checkpointCommitted?.(); });
   }
   pending(checkpointId: string) {
-    return this.work(async u => (await u.tx.collection("exec_pending").page({ ...u.scope,namespace: "",checkpointId },
-      { "write.taskId": 1,"write.index": 1 },257)).map(row => decode("exec_pending",row).write));
+    return this.store.withDisclosure(this.fence.executionId,"work","pending",checkpointId,async u =>
+      (await u.tx.collection("exec_pending").page({ ...u.scope,namespace: "",checkpointId },
+        { "write.taskId": 1,"write.index": 1 },257)).map(row => decode("exec_pending",row).write),this.fence);
   }
   putPending(checkpointId: string, input: readonly GraphPendingWrite[]) {
     const writes = parse(pendingWrite.array().max(256),structuredClone(input));
@@ -159,7 +161,7 @@ export class MongoGraphState {
     });
   }
   modelOutcome(callId: string, requestHash: string) {
-    return this.work(async u => {
+    return this.store.withDisclosure(this.fence.executionId,"work","model",[callId,requestHash],async u => {
       const filter = { ...u.scope,callId };
       const doc = await u.tx.collection("exec_model_results").findOne(filter);
       if (!doc) {
@@ -169,7 +171,7 @@ export class MongoGraphState {
       const result = decode("exec_model_results",doc);
       if (result.requestHash !== requestHash) fail("conflict");
       return result.value;
-    }).catch((error: unknown) => {
+    },this.fence).catch((error: unknown) => {
       if (error instanceof PersistenceError && error.code === "unknown_outcome") throw new GraphExecutionError("MODEL_OUTCOME_UNAVAILABLE");
       throw error;
     });

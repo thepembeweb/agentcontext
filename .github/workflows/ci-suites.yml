@@ -149,6 +149,9 @@ jobs:
       - name: Start fresh credential services for GitHub credentials
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:github:credentials
+      - name: Start fresh credential services for GitHub reads
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:github:reads:providers
       - name: Start fresh credential services for AWS verification
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:aws:verify:providers

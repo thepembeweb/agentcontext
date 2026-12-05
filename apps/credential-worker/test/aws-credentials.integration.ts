@@ -200,7 +200,7 @@ it("M6.8e binds an authenticated remote projection and denies a replay or substi
     await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
     const dispatch = protectedAwsClient(settings,clock,f.actor);
     const control = { ...aws,effects: (store: MongoExecutionStore,fence: Parameters<typeof aws.effects>[1],
-      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,dispatch) };
+      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,undefined,dispatch) };
     const admitted = await admit(f,{ operation: "configuration",worker,aws: { control,catalog } });
     const { args,tool,resource,gateway,argumentHash,observedAt } = admitted;
     const { connectorId,receipt } = admitted.input;

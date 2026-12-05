@@ -709,6 +709,19 @@ export class MongoCredentialLifecycle {
     await this.audit(tx,actor,key.credentialId,"cleanup-scheduled",credential.initialOperation,organisationScoped);
   }
   /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */
+  async activeGitHub(who: Attribution,connectorId: string,repositoryId: number,configurationPin: string,tx: TransactionContext) {
+    const actor = actorOf(who),state = new IamState(tx,actor.organisationId);
+    const mode = await state.one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
+    const connector = mode && await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,mode: mode.mode,status: "active" });
+    const row = connector && await state.one("connector_credentials",{ "binding.workspaceId": mode!.mode === "managed" ? null : actor.workspaceId,
+      "binding.connectorId": connectorId,"binding.originId": connector.originId,"binding.provider": "github",revokedAt: null });
+    if (!row) fail("not_found");
+    const active = await this.active(actor,row.binding,{ providerResourceId: String(repositoryId),region: null,capability: "read",
+      credentialVersion: row.revision,purpose: "interactive" },tx);
+    if (!active.github || active.github.configurationPin !== configurationPin) fail("not_found");
+    return { ...active,github: active.github };
+  }
+
   active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext,
     related: readonly ConnectorUse[] = []) {
     const use = structuredClone(requested), additional = structuredClone(related);
@@ -737,6 +750,7 @@ export class MongoCredentialLifecycle {
         authorityUntil = Math.min(authorityUntil,evidence.deadline);
       }
       return { credential: authority,reference: version.ref,revision: credential.revision,use,grants: delegated,policy,originId: binding.originId,
+        createdBy: version.createdBy,
         github: github && { ...github,proof: op.proof,authority: fingerprint([authorityRevision,workspace.authorityRevision,workspace.dependencyRevision,projection]) },
         validUntil: authorityUntil,
         ...(aws && { aws: { ...aws,originId: binding.originId,proof: op.proof,operationId: op.operationId,

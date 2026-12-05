@@ -34,7 +34,7 @@ const scopedInstallationAccess = installationAccess.extend({
   repository_selection: z.enum(["all","selected"]).optional()
 });
 
-const repository = z.object({
+export const repository = z.object({
   id: githubId,
   owner: account,
   name: z.string().regex(/^[a-z\d_.-]{1,100}$/iu).refine(name => name !== "." && name !== ".."),
@@ -42,7 +42,10 @@ const repository = z.object({
   visibility: z.enum(["public", "private", "internal"]),
   default_branch: z.string().min(1).max(1024).refine(ref =>
     [...ref].every(character => character >= " " && character.charCodeAt(0) !== 127)),
-  archived: z.boolean()
+  archived: z.boolean(),
+  disabled: z.boolean().optional(),
+  description: z.string().max(4096).nullable().optional(),
+  updated_at: z.string().datetime({ offset: true }).optional()
 }).refine(repo => repo.visibility !== "private" || repo.private !== false).transform(repo => ({
   id: repo.id,
   owner: repo.owner.login,
@@ -50,8 +53,12 @@ const repository = z.object({
   name: repo.name,
   fullName: repo.owner.login + "/" + repo.name,
   visibility: repo.visibility,
+  private: repo.private,
   defaultBranch: repo.default_branch,
-  archived: repo.archived
+  archived: repo.archived,
+  disabled: repo.disabled,
+  description: repo.description,
+  updatedAt: repo.updated_at
 }));
 const repositories = z.array(repository).max(pageSize).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);
 const installationRepositories = z.object({ repositories, total_count: z.number().int().nonnegative().safe().optional() });
@@ -234,30 +241,30 @@ export class GitHubVerification {
   }
 
   /** A single admitted identity observation. The cache receives only the scoped App token. */
-  async checkRepository(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
-    acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>) {
+  async repositorySession(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
+    acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>, contents: boolean) {
     const auth = validateConnection(connection,material);
     if (isApp(auth)) {
       const installation = await this.appInstallation(auth,authority);
-      if (!installation.permissions.contents) throw new GitHubFailure("insufficient-permissions");
+      if (contents && !installation.permissions.contents) throw new GitHubFailure("insufficient-permissions");
       const session = await acquire(async (trackTransport,invalidated) => {
         const acquisition = { ...authority,signal: AbortSignal.any([authority.signal,invalidated]),trackTransport };
         const jwt = appJwt(auth.configuration,auth.material.privateKey,this.clock.now().getTime());
         const { data } = await this.transport.request(scopedInstallationAccess,{
           path: "/app/installations/" + installation.id + "/access_tokens",token: jwt,missing: "installation-inaccessible",
-          body: { repository_ids: [id], permissions: { metadata: "read",contents: "read" } },unknownIssuance: true
+          body: { repository_ids: [id], permissions: { metadata: "read",...(contents && { contents: "read" }) } },unknownIssuance: true
         },acquisition);
         const now = this.clock.now().getTime(), validUntil = Date.parse(data.expires_at);
         if (!Number.isFinite(now) || validUntil <= now || validUntil > now + 3_600_000) throw new GitHubFailure("malformed-response");
-        if (data.permissions.contents !== "read" || data.repository_selection === "all" ||
+        if (data.permissions.contents !== (contents ? "read" : undefined) || data.repository_selection === "all" ||
           (data.repositories && (data.repositories.length !== 1 || data.repositories[0]?.id !== id))) throw new GitHubFailure("insufficient-permissions");
         const token = { kind: "installation",token: data.token,validUntil } as const;
         await this.singleRepository(token,auth.configuration.accountId,id,acquisition);
         await requireCurrent(acquisition);
         return token;
       });
-      await this.singleRepository(session,auth.configuration.accountId,id,authority);
-      return;
+      const observe = () => this.singleRepository(session,auth.configuration.accountId,id,authority);
+      return { session,repository: await observe(),observe };
     }
     const session = await this.patSession(auth,authority);
     for (let page: number | null = 1; page !== null;) {
@@ -265,17 +272,23 @@ export class GitHubVerification {
       const repo = result.repositories.find(row => row.id === id);
       if (repo) {
         if (repo.visibility !== "private") throw new GitHubFailure("insufficient-permissions");
-        await this.verifyPatRepository(repo,session,authority);
-        return;
+        return { session,repository: repo };
       }
       page = result.nextPage;
     }
     throw new GitHubFailure("repository-inaccessible");
   }
 
+  async checkRepository(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
+    acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>) {
+    const { session,repository } = await this.repositorySession(connection,material,id,authority,acquire,true);
+    if (session.kind === "pat") await this.verifyPatRepository(repository,session,authority);
+  }
+
   private async singleRepository(session: InstallationSession, accountId: number, id: number, authority: VerificationAuthority) {
     const scope = await this.page(session,accountId,1,authority);
     if (scope.nextPage !== null || (scope.total !== undefined && scope.total !== 1) ||
       scope.repositories.length !== 1 || scope.repositories[0]?.id !== id) throw new GitHubFailure("insufficient-permissions");
+    return scope.repositories[0];
   }
 }

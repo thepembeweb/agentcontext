@@ -1,6 +1,7 @@
 import { durableApprovals, jiraAuthority, matchesJiraInstallation, jiraDisclosure, workerJira, type DurableJiraControls, type JiraAuthorityControls } from "./durable-jira";
 import { isProtectedAwsDefinition, workerAws, type DurableAwsControls } from "./durable-aws";
 import { isProtectedAwsInvestigation } from "@agentcontext/contracts/lambda-tools";
+import { githubAgentReadId } from "@agentcontext/contracts/github-reads";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, PersistenceError, fingerprint, verifyFoundation,
   type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";
@@ -12,10 +13,12 @@ import type { Clock, IdGenerator, ModelGateway, CompositionDefinitions } from "@
 import type { ExecutionGraphAccess, ExecutionToolLedger, ToolGateway } from "@agentcontext/ports/execution";
 import { fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
 import { captureActor } from "./permission-pin";
+import { githubExecutionPin,workerGitHub,type DurableGitHubControls } from "./github-tools";
 
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
 export type DurableExecutionDependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
-  jira?: DurableJiraControls; aws?: DurableAwsControls; providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
+  jira?: DurableJiraControls; aws?: DurableAwsControls; github?: DurableGitHubControls;
+  providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   barrier?: (point: string) => Promise<void> };
 async function definition(tx: TransactionContext, actor: Attribution, kind: "archetype" | "skill" | "tool", ref: VersionedReference) {
   const row = await new IamState(tx,actor.organisationId).one("exec_definitions",{ workspaceId: actor.workspaceId,kind,
@@ -34,9 +37,10 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
   return { profile,snapshot: CompositionSnapshotDto.parse({ ...fields,schemaVersion: 1,organisationId: actor.organisationId,workspaceId,
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
-export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> & { jira?: JiraAuthorityControls; aws?: Pick<DurableAwsControls,"checkDisclosure"> };
+export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> &
+  { jira?: JiraAuthorityControls; aws?: Pick<DurableAwsControls,"checkDisclosure">; github?: Pick<DurableGitHubControls,"connectorId"> };
 export function executionAuthority(input: RecoveryDependencies,inspection = false): ExecutionAuthority {
-  const { providerId,modelId,clock,jira,aws } = input;
+  const { providerId,modelId,clock,jira,aws,github } = input;
   const deps = { providerId,modelId,clock,ceilings: structuredClone(input.ceilings),jira: jira && { connectorId: jira.connectorId,projectKey: jira.projectKey,
     provider: { id: jira.provider.id,kind: jira.provider.kind,guarantee: jira.provider.guarantee,capability: jira.provider.capability } } };
   return { async check(tx,actor,record,operation) {
@@ -44,7 +48,8 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
     // A worker with a different installation cannot testify to loss of the original authority.
     if (inspection && (pinned.modelConfiguration.providerId !== deps.providerId || pinned.modelConfiguration.modelId !== deps.modelId ||
         pinned.graph.id === "graph-workflow" && (!deps.jira || !matchesJiraInstallation(pinned,deps.jira)) ||
-        pinned.graph.id === "graph-investigator" && pinned.graph.version === 2 && !aws)) throw new PersistenceError("unavailable");
+        pinned.graph.id === "graph-investigator" && pinned.graph.version === 2 && !aws ||
+        !github && pinned.tools.some(binding => githubAgentReadId(binding.tool.id)))) throw new PersistenceError("unavailable");
     const { workspaceId } = actor, scope = { resource: { type: "agent" as const,id: record.agentProfileId,workspaceId } };
     const review = operation === "review" || operation === "policy";
     const requirements: ScopedRequirement[] = [];
@@ -70,7 +75,13 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
         snapshot.modelConfiguration.modelId !== deps.modelId || snapshot.knowledgeScopes.length || snapshot.policyReferences.length ||
         (snapshot.graph.version !== 1 && !protectedAws)) return unavailable();
     let dependencyPin: string | undefined;
-    if (snapshot.graph.id === "graph-workflow" && deps.jira) {
+    if (github && snapshot.tools.length && snapshot.tools.every(binding => binding.tool.id.startsWith("github.repository."))) {
+      dependencyPin = await githubExecutionPin(tx,actor,record,github.connectorId);
+      if ((operation === "result" || operation === "trace") && (await new IamState(tx,actor.organisationId)
+        .one("exec_records",{ workspaceId,executionId: record.id,simulationGeneration: record.simulationGeneration }))?.dependencyPin !== dependencyPin) {
+        return unavailable();
+      }
+    } else if (snapshot.graph.id === "graph-workflow" && deps.jira) {
       const proof = await jiraAuthority(tx,actor,record,deps.jira);
       dependencyPin = proof.dependencyPin;
       if (operation === "result" || operation === "trace") validUntil = Math.min(validUntil,
@@ -106,7 +117,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
   if (deps.aws && (typeof deps.aws.effects !== "function" || typeof deps.aws.checkDisclosure !== "function" ||
       typeof deps.aws.gateway?.forDurableProtectedReads !== "function")) throw new PersistenceError("unavailable");
   await verifyFoundation(runtime.db);
-  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal);
+  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal,deps.github?.disclose);
   async function admit(raw: unknown) {
     const input = CreateExecutionInputDto.parse(raw);
     if (input.investigation && !deps.aws || input.jiraTask && (!deps.jira || !input.idempotencyKey) || input.knowledgeQuestion || input.expectedPersonalSkill ||
@@ -173,9 +184,11 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     },lease);
     const governed = execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
       workerJira(store,execution,lease,context,deps.jira) :
-      deps.aws && isProtectedAwsInvestigation(execution.compositionSnapshot) ? workerAws(store,execution,lease,context,deps.aws) : null;
+      deps.aws && isProtectedAwsInvestigation(execution.compositionSnapshot) ? workerAws(store,execution,lease,context,deps.aws) :
+      deps.github && execution.compositionSnapshot.tools.some(binding => binding.tool.id.startsWith("github.repository.")) ?
+        workerGitHub(store,execution,lease,context,deps.github) : null;
     const handler = new LangGraphExecutionHandler({ catalog: context,model: deps.model,tools: governed?.tools ?? noTools,
-      ...(governed && { approvals: governed.approvals }),
+      ...(governed?.approvals && { approvals: governed.approvals }),
       ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: async point => { if (point !== "after-checkpoint") await deps.barrier?.(point); } }) });
     const result = await handler.execute({ execution,signal,lease,checkpoint: await graph.checkpoint(),
       persistence: graph,persistCheckpoint: input => graph.persistCheckpoint(input),budget: graph,toolLedger: governed?.ledger ?? noLedger,...(governed && { toolEffects: governed.effects }),
