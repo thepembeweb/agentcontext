@@ -1,5 +1,5 @@
 import type { Connector, ConnectorResource, ConnectorWorkspaceShare, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
-import { sourceProviderResource, sourceAuthentication, permitsCredential } from "@agentcontext/domain";
+import { sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
   SourceDirectory, SourceTransactions, PlatformWriteResult, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
@@ -57,7 +57,7 @@ export class SourceService {
     governance: SourceConnectorAuthority;
     repositorySource?: {
       manages(connectorId: string): boolean;
-      snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<{ items: PreviewItem[]; failures: string[] }>;
+      snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<RepositoryAcquisition>;
     };
     organisations: import("@agentcontext/ports").OrganisationRepository;
     clock: Clock; ids: IdGenerator; audit: AuditService;
@@ -408,16 +408,15 @@ export class SourceService {
       return { outcome: "failed" as const, source: updated, snapshots: [], job };
     }
     const provider = this.deps.repositorySource;
-    const acquired = previous.type === "git" && provider?.manages(previous.connectorId)
-      ? { ...await provider.snapshot(previous),documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
+    const repositoryAcquisition = previous.type === "git" && provider?.manages(previous.connectorId) ? await provider.snapshot(previous) : undefined;
+    const acquired = repositoryAcquisition
+      ? { ...repositoryAcquisition,documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
       : await this.acquire(actor, workspaceId, previous);
     const snapshots: SourceSnapshot[] = [];
     const currentSnapshots: SourceSnapshot[] = [];
     for (const item of acquired.items) {
-      const last = existing.filter((snapshot) => snapshot.externalResourceId === item.externalResourceId).at(-1);
-      if (last && last.contentHash === item.contentHash && last.title === item.title && last.sourceLocator === item.sourceLocator &&
-          last.externalRevision === item.externalRevision && last.sourceUpdatedAt === item.sourceUpdatedAt &&
-          JSON.stringify(last.metadata) === JSON.stringify(item.metadata)) {
+      const last = reusableSourceSnapshot(existing,item);
+      if (last) {
         currentSnapshots.push(last);
         continue;
       }
@@ -425,28 +424,14 @@ export class SourceService {
       snapshots.push(snapshot);
       currentSnapshots.push(snapshot);
     }
-    const failed = acquired.failures.length > 0;
-    const shouldQueue = snapshots.length > 0 || (previous.syncStatus === "failed" && currentSnapshots.length > 0);
-    const job: IngestionJob | null = failed || shouldQueue ? {
-      id: this.deps.ids.next("ingestion-job"), workspaceId, sourceId: id,
-      snapshotIds: currentSnapshots.map((snapshot) => snapshot.id), status: failed ? "failed" : "queued",
-      currentStage: failed ? "failed" : "queued", attempt: 1, progress: 0,
-      error: failed ? { code: currentSnapshots.length ? "PARTIAL_IMPORT" : "IMPORT_FAILED",
-        message: acquired.failures.join("; ").slice(0, 1000) } : null,
-      createdAt: now, startedAt: failed ? now : null, completedAt: failed ? now : null
-    } : null;
-    const updated: KnowledgeSource = { ...previous, syncStatus: failed ? "failed" : "succeeded", lastSyncedAt: now,
-      lastSuccessfulSyncAt: failed ? previous.lastSuccessfulSyncAt : now,
-      // Membership of the last successful synchronisation by stable resource; a failed or partial
-      // sync keeps the previous complete membership.
-      currentSnapshotIds: failed ? [...previous.currentSnapshotIds] : currentSnapshots.map((snapshot) => snapshot.id),
-      updatedAt: now };
+    const planned = sourceSyncOutcome(previous,currentSnapshots.map(snapshot => snapshot.id),snapshots.length,acquired.failures,now);
+    const { updated,outcome } = planned;
+    const job = planned.job && { id: this.deps.ids.next("ingestion-job"),...planned.job };
     this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: acquired.documents,
       notes: acquired.notes, expectedSnapshotIds: existing.map((item) => item.id), snapshots, job,
-      audit: this.syncEvent(actor, workspaceId, id, failed ? "failure" : "success"),
+      ...(repositoryAcquisition && { repositoryAcquisition }),
+      audit: this.syncEvent(actor, workspaceId, id, acquired.failures.length ? "failure" : "success"),
       proof: this.combine(write, ...read, ...acquired.proofs) }, this.deps.clock), "updated");
-    const outcome = failed ? (currentSnapshots.length ? "partial" as const : "failed" as const)
-      : snapshots.length ? "created" as const : shouldQueue ? "recovered" as const : "unchanged" as const;
     return { outcome, source: updated, snapshots, job };
   }
 

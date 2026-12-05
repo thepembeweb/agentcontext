@@ -36,7 +36,7 @@ export function githubOperationBudget(clock: Clock, control: GitHubOperationCont
     if (signal.aborted || !(clock.now().getTime() < expiry)) throw failure();
   };
   const remainingMS = () => signal.aborted ? 0 : Math.max(0,expiry-clock.now().getTime());
-  return { signal,cancellation,check,remainingMS,async run<T>(start: () => Promise<T>): Promise<T> {
+  return { signal,cancellation,check,remainingMS,deadline: expiry,async run<T>(start: () => Promise<T>): Promise<T> {
     check();
     try {
       const result = await interruptible(start(),signal);

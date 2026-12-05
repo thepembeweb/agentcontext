@@ -1,4 +1,4 @@
-import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto";
 import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type ExecutionAuthority,type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
 import { credentialActor, type credentialSessionProof } from "../session";
@@ -274,9 +274,19 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
   };
   const tools = fixtureMode && executionAuthority
     ? githubToolAccess(runtime,clock,ids,trusted.organisationId,lifecycle,configurationPin,executionAuthority,action) : undefined;
-  const sources = fixtureMode ? githubSourceAccess(runtime,clock,trusted.organisationId,trusted.connection,configurationPin,lifecycle,action,reads) : undefined;
+  const sources = fixtureMode ? githubSourceAccess(runtime,clock,ids,trusted.organisationId,trusted.connection,configurationPin,lifecycle,action,reads,
+    sourceSigner(receipt,configurationPin)) : undefined;
   return { authenticate,tools,sources, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
     assertFixtureMode();
     return action.execute(tools,input,control);
   } };
+}
+
+function sourceSigner(receiptKey: Buffer,configurationPin: string) {
+  const seed = createHmac("sha256",receiptKey).update(fingerprint(["github-source-signing-v1",configurationPin])).digest();
+  // RFC 8410 PKCS#8 encoding of a 32-byte Ed25519 private seed.
+  const prefix = Buffer.from("302e020100300506032b657004220420","hex");
+  const privateKey = createPrivateKey({ key: Buffer.concat([prefix,seed]),format: "der",type: "pkcs8" });
+  const verificationKey = createPublicKey(privateKey).export({ format: "der",type: "spki" }).toString("base64url");
+  return { verificationKey, sign: (value: Uint8Array) => sign(null,value,privateKey).toString("base64url") };
 }

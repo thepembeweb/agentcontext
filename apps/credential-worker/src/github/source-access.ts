@@ -1,11 +1,11 @@
 import { evaluateScopedPermission } from "@agentcontext/application";
-import { IamState,KnowledgeRequest,PersistenceError,fingerprint,type MongoCredentialLifecycle,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { IamState,KnowledgeRequest,PersistenceError,fingerprint,sealGitHubSource,type MongoCredentialLifecycle,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { githubId,type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { githubPath,githubReadRef,githubRepositoryInventory,githubSnapshotLimits,githubSourceBatch,
   type GitHubReadResult } from "@agentcontext/contracts/github-reads";
 import { internalId } from "@agentcontext/credential-management";
 import { inspectJson,sha256 } from "@agentcontext/domain";
-import type { Clock } from "@agentcontext/ports";
+import type { Clock,IdGenerator } from "@agentcontext/ports";
 import { z } from "zod";
 import { credentialActor,credentialReadActor,type credentialSessionProof } from "../session";
 import { githubOperationBudget,type GitHubCredentialAction,type GitHubOperationControl } from "./action";
@@ -18,9 +18,11 @@ const codeFile = /(?:^|\/)(?:readme|license)(?:\.[^./]+)?$|\.(?:md|mdx|rst|txt|a
 const sensitive = /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.git|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|node_modules|dist|build)(?:\/|$)|\.(?:pem|key|p12|pfx)$/iu;
 const deny = (): never => { throw new GitHubFailure("authority-denied"); };
 
-export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,organisationId: string,connection: GitHubConnection,
-  configurationPin: string,lifecycle: MongoCredentialLifecycle,action: GitHubCredentialAction,reads: GitHubRepositoryReads) {
+export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids: IdGenerator,organisationId: string,connection: GitHubConnection,
+  configurationPin: string,lifecycle: MongoCredentialLifecycle,action: GitHubCredentialAction,reads: GitHubRepositoryReads,
+  signer: { verificationKey: string; sign(value: Uint8Array): string }) {
   return {
+    verificationKey: signer.verificationKey,
     async inventory(proof: { sessionToken: string },input: unknown,control: GitHubOperationControl) {
       const parsed = inventoryRequest.safeParse(input);
       if (!parsed.success) return deny();
@@ -95,12 +97,13 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,org
         throw new GitHubFailure("invalid-configuration");
       }
       let selected: Awaited<ReturnType<MongoCredentialLifecycle["activeGitHub"]>> | undefined;
+      const transactionBudget = { signal: budget.signal,remainingMS: budget.remainingMS };
       const authority = { current: () => budget.run(() => request.retrievalTransaction("github-source-continuation",async rows => {
         const current = await rows.one("source_bindings",{ id: sourceId,revision: row.revision });
         if (!current || fingerprint(current.value) !== fingerprint(row.value)) return deny();
         selected = await lifecycle.activeGitHub(actor,connectorId,repositoryId,configurationPin,rows.tx);
         return { ...selected,authorityPin: fingerprint([selected,sourceId,row.revision]),validUntil: Math.min(request.deadline,selected.validUntil) };
-      })) };
+      },transactionBudget)) };
       const batch = await action.run(authority,actor,connectorId,repositoryId,true,budget,
         async (material,fence,acquire) => {
           const snapshot = await reads.read("github.repository.ref.resolve",{ repositoryId,ref },connection,material,fence,acquire);
@@ -151,9 +154,21 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,org
                   connectorId,provider: "github",kind: "repository",providerResourceId: String(repositoryId),region: null
                 }) }) } });
           }
-          return { items,failures: incomplete ? ["Repository snapshot was incomplete."] : [] };
+          return { items,failures: incomplete ? ["Repository snapshot was incomplete."] : [],
+            ownerId: snapshot.ownerId,commitSha: snapshot.commitSha };
         },undefined,githubSnapshotLimits.providerRequests);
-      return githubSourceBatch.parse({ ...batch,credentialRevision: selected!.revision,validUntil: Math.min(request.deadline,selected!.validUntil) });
+      const { ownerId,commitSha,items,failures } = batch;
+      const original = selected!;
+      const result = githubSourceBatch.parse({ items,failures,acquisitionId: fingerprint([actor,sourceId,ids.next("github-acquisition")]),
+        credentialRevision: original.revision,validUntil: Math.min(request.deadline,original.validUntil,budget.deadline) });
+      await budget.run(() => request.retrievalTransaction("github-source-seal",async rows => {
+        const current = await rows.one("source_bindings",{ id: sourceId,revision: row.revision });
+        const active = await lifecycle.activeGitHub(actor,connectorId,repositoryId,configurationPin,rows.tx);
+        if (!current || fingerprint(current.value) !== fingerprint(row.value) || fingerprint(active) !== fingerprint(original)) return deny();
+        await sealGitHubSource(rows,request,{ sourceId,sourceRevision: row.revision,configurationDigest: fingerprint(configuration),
+          connectorId,repositoryId,ownerId,commitSha,versionId: original.reference.versionId },result,signer.sign);
+      },transactionBudget));
+      return result;
     }
   };
 }

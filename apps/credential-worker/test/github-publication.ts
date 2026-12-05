@@ -24,7 +24,7 @@ export async function publishGitHubFixture(f: Fixture, sources: SourceChannel, c
   const server = await openDurableIam(testSettings(f.database), {
     organisationId, origin: "http://127.0.0.1:3000", clock,
     ids: { next: prefix => prefix+"-publication-"+ ++sequence },
-    knowledge: { githubSources: [{ connectorId, inventory: sources.inventory, snapshot: sources.snapshot }] }
+    knowledge: { githubSources: [{ connectorId, verificationKey: sources.verificationKey, inventory: sources.inventory, snapshot: sources.snapshot }] }
   });
   try {
     const maker = client(server.app, { cookie: "agentcontext_session="+f.sessionToken, "x-csrf-token": f.csrfToken });

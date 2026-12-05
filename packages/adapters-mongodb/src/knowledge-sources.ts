@@ -7,7 +7,7 @@ import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from 
 import { fingerprint } from "./schema";
 import { fail } from "./errors";
 import { prepareFailure,type AdmittedStage } from "./ingestion-failure";
-import { IamState } from "./iam-state";
+import { validateGitHubSourcePublication } from "./github-source-acquisition";
 
 export type ManagedSourceFixture = { connector: Extract<Connector,{ workspaceId: null }>; installationId: string; expiresAt: number };
 export type GitHubSourceProjections = ReadonlyMap<string,() => Promise<unknown>>;
@@ -43,7 +43,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
-  constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections) {
+  constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections,
+    private readonly githubSealKeys?: ReadonlyMap<string,string>) {
     this.fixtures = structuredClone(fixtures);
   }
   async managed(ws: string, id: string) {
@@ -148,26 +149,14 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     return row.revision;
   }
   async commitSourceSync(input: SourceSyncCommit) {
-    const github = input.previous.type === "git" ? await this.githubProjection(input.previous.workspaceId,input.previous.connectorId) : null;
     return this.request.commit("source-sync",input,[input.audit],input.proof,"updated",async (r,c) => {
-      if (github && c.previous.type === "git") {
-        const { actor } = this.request, state = new IamState(r.tx,actor.organisationId),connectorId = c.previous.connectorId;
-        const credential = await state.one("connector_credentials",{ "binding.provider": "github","binding.connectorId": connectorId,
-          "binding.originId": github.originId,"binding.workspaceId": github.mode === "managed" ? null : actor.workspaceId,
-          revision: github.credentialRevision,revokedAt: null,activeVersion: { $ne: null } });
-        const activation = await state.one("connector_activations",{ workspaceId: actor.workspaceId,id: connectorId,
-          originId: github.originId,mode: github.mode,status: "active" });
-        const share = github.mode === "managed" && await state.one("connector_shares",{ workspaceId: actor.workspaceId,connectorId,status: "active" });
-        const repository = c.previous.configuration.repository;
-        requireState(credential && activation?.githubEnrollment && github.repositories.some(id => String(id) === repository) &&
-          activation.resources.some(r => r.member.provider === "github" && r.member.providerResourceId === repository && r.capabilities.includes("read")) &&
-          (github.mode === "independent" || (share && share.githubRepositoryIds?.some(id => String(id) === repository))) &&
-          c.snapshots.every(snapshot => snapshot.metadata.credentialVersion === String(credential.revision)));
-      }
-      const version = await this.advanceSource(r,c.previous,c.updated);
       const history = await r.list("knowledge_snapshots",{ "value.sourceId": c.previous.id });
-      const ids = history.sort((a,b) => a.ordinal-b.ordinal).map(row => row.id);
+      history.sort((a,b) => a.ordinal-b.ordinal);
+      const ids = history.map(row => row.id);
       requireState(same(ids,c.expectedSnapshotIds));
+      const key = c.previous.type === "git" ? this.githubSealKeys?.get(c.previous.connectorId) : undefined;
+      await validateGitHubSourcePublication(r,this.request,c,history.map(row => row.value),key);
+      const version = await this.advanceSource(r,c.previous,c.updated);
       for (const doc of c.documents) requireState(same((await r.one("knowledge_documents",{ id: doc.id }))?.value ?? null,doc));
       for (const note of c.notes) requireState(same((await r.one("knowledge_notes",{ id: note.id }))?.value ?? null,note));
       for (const snapshot of c.snapshots) {

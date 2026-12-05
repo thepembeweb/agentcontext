@@ -17,6 +17,7 @@ export type ProductionRetrievalOptions = { embedding: EmbeddingProvider; voyage:
   defaultTier: RetrievalTier; chunking?: ChunkingProfile; retryUncertain?: boolean };
 type GitHubSourceChannel = {
   connectorId: string;
+  verificationKey: string;
   inventory(proof: { sessionToken: string },input: { workspaceId: string; connectorId: string },
     control: { deadline: number }): Promise<unknown>;
   snapshot(proof: { sessionToken: string; csrfToken: string },input: { workspaceId: string; connectorId: string; sourceId: string },
@@ -60,7 +61,7 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const control = () => ({ deadline: Math.min(request.deadline,clock.now().getTime()+30_000) });
   const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? [],
     new Map([...github].map(([connectorId,channel]) => [connectorId,() => channel.inventory({ sessionToken: proof.sessionToken },{ workspaceId: workspace.id,connectorId },control())
-      .catch(() => missing())])));
+      .catch(() => missing())])),new Map([...github].map(([connectorId,channel]) => [connectorId,channel.verificationKey])));
   const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
@@ -122,7 +123,8 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
       if (!result.success || result.data.credentialRevision !== projection.credentialRevision) return missing();
       request.narrow(result.data.validUntil);
       await request.disclose();
-      return result.data;
+      const { acquisitionId,items,failures } = result.data;
+      return { acquisitionId,items,failures };
     } },
     catalogue: { github: [],jira: [],confluence: [] } });
   const ingestion = new IngestionService({ reader: sourceRepo,transactions: sourceRepo,sources,clock,audit });

@@ -1,5 +1,7 @@
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import { ExecutionRecordDto, ExecutionTerminalOutcomeDto } from "@agentcontext/contracts/execution";
+import { githubDisclosureDecision, githubReadLimits } from "@agentcontext/contracts/github-reads";
+import { interruptible } from "@agentcontext/credential-management";
 import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, traceLimits, isSuccessfulExecutionAdvance,
   LegalExecutionTransitions, maxExecutionLeaseMs, nextFencingToken, transitionExecutionRecord,
   type ExecutionFence, type ExecutionRecord, type ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
@@ -16,6 +18,8 @@ import { closeRunningAttempts, invocation } from "./execution-tools";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, id, parse, type Attribution } from "./schema";
 import type { TransactionBudget, TransactionContext } from "./transaction";
+import { githubDisclosureBasis,githubDisclosureRequestDigest,usesProtectedGitHub,
+  type GitHubDisclosureChannel,type GitHubDisclosureRequest } from "./github-execution-disclosure";
 
 import { captureFence,executionScope,next,unit,policyEpoch,type ExecutionRow,type ExecutionUnit } from "./execution-unit";
 export type ExecutionOperation = "admit" | "observe" | "result" | "trace" | "cancel" | "work" | "tool" | "review" | "policy";
@@ -45,7 +49,8 @@ export class MongoExecutionStore {
   private readonly pending = new Map<string,Promise<void>>();
   private readonly transactions = new Map<string,Promise<void>>();
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly generation: number,
-    readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator, private readonly workSignal?: AbortSignal) {
+    readonly authority: ExecutionAuthority, readonly clock: Clock, readonly ids: IdGenerator, private readonly workSignal?: AbortSignal,
+    private readonly githubDisclosure?: GitHubDisclosureChannel) {
     this.#actor = Object.freeze(actorOf(actor));
     if (!Number.isSafeInteger(generation) || generation < 1) fail("invalid_input");
   }
@@ -76,6 +81,32 @@ export class MongoExecutionStore {
   }
   withExecution<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence, afterCommit?: (result: T) => Promise<void>, budget?: TransactionBudget) {
     return this.executeUnit(executionId,purpose,body,fence,afterCommit,undefined,budget);
+  }
+  async withDisclosure<T>(executionId: string, operation: "result" | "trace" | "work", kind: GitHubDisclosureRequest["kind"],
+    selector: unknown, body: Work<T>, fence?: ExecutionFence): Promise<T> {
+    const disclosed = await this.withExecution(executionId,operation,async u => {
+      if (!usesProtectedGitHub(u.row.value)) return { protected: false as const,value: await body(u) };
+      if (!this.githubDisclosure) fail("not_found");
+      return { protected: true as const,deadline: u.now+githubReadLimits.actionMs,dependencies: (await githubDisclosureBasis(u)).digest };
+    },fence);
+    if (!disclosed.protected) return disclosed.value;
+    const request = { workspaceId: this.actor.workspaceId,executionId,simulationGeneration: this.generation,kind,
+      selector: fingerprint(selector),dependencies: disclosed.dependencies };
+    const remaining = disclosed.deadline-this.clock.now().getTime();
+    if (remaining <= 0) fail("not_found");
+    const timeout = AbortSignal.timeout(remaining);
+    const signal = this.workSignal ? AbortSignal.any([timeout,this.workSignal]) : timeout;
+    const raw = await interruptible(this.githubDisclosure!(request),signal).catch(() => fail("not_found"));
+    const decision = githubDisclosureDecision.safeParse(raw);
+    if (!decision.success || decision.data.requestDigest !== githubDisclosureRequestDigest(this.actor,request)) fail("not_found");
+    const validUntil = Math.min(disclosed.deadline,decision.data.validUntil);
+    return this.withExecution(executionId,operation,async u => {
+      if (signal.aborted || this.clock.now().getTime() >= validUntil ||
+          (await githubDisclosureBasis(u)).digest !== request.dependencies) fail("not_found");
+      const result = await body(u);
+      if (signal.aborted || this.clock.now().getTime() >= validUntil) fail("not_found");
+      return result;
+    },fence);
   }
   private executeUnit<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence,
     afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release",budget?: TransactionBudget) {
@@ -200,7 +231,7 @@ export class MongoExecutionStore {
   }
   traces(executionId: string,after: number) {
     if (!Number.isSafeInteger(after) || after < 0) fail("invalid_input");
-    return this.withExecution(executionId,"trace",async u => {
+    return this.withDisclosure(executionId,"trace","trace",after,async u => {
       const head = u.row.traceHead, floor = Math.max(0,head-traceLimits.events);
       const reset = after < floor || after > head, start = reset ? floor : after;
       const events = (await u.tx.collection("exec_traces").page({ ...u.scope,"value.sequence": { $gt: start } },{ "value.sequence": 1 },traceLimits.page))
@@ -257,11 +288,12 @@ export class MongoExecutionStore {
     },fence);
   }
   content(executionId: string, kind: "input" | "result") {
-    return this.withExecution(executionId,kind === "result" ? "result" : "observe",async ({ row,tx,scope }) => {
+    const read: Work<ModelJson | null> = async ({ row,tx,scope }) => {
       if (kind === "result" && row.value.status !== "succeeded") return null;
       const doc = await tx.collection("exec_content").findOne({ ...scope,kind,epoch: kind === "input" ? 0 : row.epoch });
       return doc ? decode("exec_content",doc).value : null;
-    });
+    };
+    return kind === "result" ? this.withDisclosure(executionId,"result","result",kind,read) : this.withExecution(executionId,"observe",read);
   }
   stageResult(fence: ExecutionFence, value: ModelJson) {
     fence = captureFence(fence);

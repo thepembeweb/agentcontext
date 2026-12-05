@@ -101,7 +101,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
   const actor = captureActor(attribution), deps = { ...dependencies,...(dependencies.jira && { jira: Object.freeze({ ...dependencies.jira }) }),ceilings: structuredClone(dependencies.ceilings),
     ...(dependencies.modelCallCeiling && { modelCallCeiling: Object.freeze({ ...dependencies.modelCallCeiling }) }) };
   await verifyFoundation(runtime.db);
-  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal);
+  const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal,deps.github?.disclose);
   async function admit(raw: unknown) {
     const input = CreateExecutionInputDto.parse(raw);
     if (input.investigation || input.jiraTask && (!deps.jira || !input.idempotencyKey) || input.knowledgeQuestion || input.expectedPersonalSkill ||

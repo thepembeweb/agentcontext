@@ -82,6 +82,7 @@ export const githubAgentReadId = (id: string): id is GitHubAgentReadId => github
 
 export const githubSnapshotLimits = { files: 32,directories: 24,bytes: 1024 * 1024,providerRequests: 256 } as const;
 export const githubSourceBatch = z.object({
+  acquisitionId: z.string().regex(/^[a-f0-9]{64}$/u),
   items: z.array(SourcePreviewItem).max(githubSnapshotLimits.files),failures: z.array(z.string().max(1000)).max(1),
   credentialRevision: z.number().int().positive().safe(),validUntil: z.number().int().positive().safe()
 }).strict();
@@ -91,4 +92,14 @@ export const githubRepositoryInventory = z.object({
   ownerId: z.string().min(1).max(128).nullable(),createdBy: z.string().min(1).max(128),issuedAt: z.string().datetime(),
   credentialRevision: z.number().int().positive().safe(),validUntil: z.number().int().positive().safe(),
   repositories: z.array(githubId).max(64)
+}).strict();
+
+const disclosureDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const disclosureId = z.string().min(1).max(200);
+export const githubDisclosureRequest = z.object({
+  workspaceId: disclosureId, executionId: disclosureId, simulationGeneration: z.number().int().positive().safe(),
+  kind: z.enum(["result","trace","checkpoint","pending","model"]), selector: disclosureDigest, dependencies: disclosureDigest
+}).strict();
+export const githubDisclosureDecision = z.object({
+  requestDigest: disclosureDigest, validUntil: z.number().int().positive().safe()
 }).strict();

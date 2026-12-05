@@ -3,7 +3,7 @@ import { githubAgentReadId,githubAgentReads,githubReadCapability,githubReadCatal
 import { ToolAttemptOutcomeDto,ToolInvocationInputDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { IamState,MongoExecutionTools,PersistenceError,currentExecutionPolicy,fingerprint,
-  type Attribution,type MongoExecutionStore,type TransactionContext } from "@agentcontext/adapters-mongodb";
+  type Attribution,type GitHubDisclosureChannel,type MongoExecutionStore,type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { prepareExecutionInvocations,type ProtectedToolGateway } from "@agentcontext/application/execution";
 import type { ToolDefinition,VersionedReference } from "@agentcontext/domain";
 import { ToolGatewayError } from "@agentcontext/domain/tool-gateway";
@@ -18,6 +18,7 @@ export type DurableGitHubControls = {
   connectorId: string;
   gateway: ProtectedToolGateway;
   approvals?: RuntimeApprovals;
+  disclose?: GitHubDisclosureChannel;
   retrieve(execution: ExecutionRecord,actor: Attribution,receipt: ToolAttemptReceipt,connectorId: string,
     tool: VersionedReference): Promise<ProtectedToolResult | null>;
 };

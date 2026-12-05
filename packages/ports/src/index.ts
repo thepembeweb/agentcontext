@@ -119,6 +119,7 @@ export interface SourceSyncCommit {
   notes: readonly QuickNote[];
   expectedSnapshotIds: readonly string[];
   snapshots: readonly SourceSnapshot[];
+  repositoryAcquisition?: import("@agentcontext/domain").RepositoryAcquisition;
   job: IngestionJob | null;
   audit: AuditEvent;
   proof: AuthorisationWriteProof;
