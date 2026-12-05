@@ -3,3 +3,5 @@ Copy this file to root AGENTS.md and .github/copilot-instructions.md (or referen
 
 ## Package-level delivery
 For M3 onward implement only the assigned package ID from [package roadmap](14-implementation-package-roadmap.md). Pin baseline SHA and accepted predecessors; report focused tests, regression results, limitations and PR/commit. Stop at package boundary; independent review before integration. Do not start unrelated packages or merge without approval.
+
+For hosted CI and independent review, follow the [CI engineering guide](../docs/engineering/eng-001-ci-performance-optimization.md). Use focused and impact-selected validation during development and fresh exact-candidate full evidence before independent review. Retain legacy full validation while the tiered rollout is in comparison.
