@@ -64,7 +64,7 @@ const row = z.object({ resource: identity, kind: z.literal("lambda-function"),
 export const LambdaListOutputDto = evidence.extend({ functions: z.array(row).max(maxInventoryScope), complete: z.literal(true) }).strict().refine(consistentProvenance);
 
 export const LambdaConfigPayloadDto = z.object({
-  runtime: z.enum(["nodejs22.x", "python3.13"]).nullable(), architecture: z.enum(["arm64", "x86_64"]).nullable(),
+  runtime: z.string().max(64).regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u).nullable(), architecture: z.enum(["arm64", "x86_64"]).nullable(),
   memoryMb: uint.min(128).max(10240), timeoutSeconds: uint.min(1).max(900), ephemeralStorageMb: uint.min(512).max(10240).nullable(),
   lastModified: utc.nullable(), functionVersion: z.literal("$LATEST"), reservedConcurrency: uint.nullable()
 }).strict();
@@ -118,24 +118,35 @@ export const LambdaMetricsV2OutputDto = evidence.merge(LambdaMetricsPayloadDto).
 
 const event = z.object({ eventId: z.string().regex(/^-?\d{1,15}-[a-z-]+$/u), timestamp: utc, category: kind,
   durationMs: number.nullable(), initializationMs: number.nullable(), memoryUsedMb: uint.nullable() }).strict();
+const sdkEventId = /^aws-[0-9a-f]{64}$/u;
+const projectedEvent = event.extend({ eventId: z.union([event.shape.eventId, z.string().regex(sdkEventId)]) });
 const rawEvent = event.extend({ rawMessage: z.string().max(600) }).strict();
 const logObservation = z.object({ coverage, truncated: z.boolean() }).strict();
 export const LambdaLogsPayloadDto = logObservation.extend({ events: z.array(rawEvent).max(maxLambdaLogEvents) });
 export const LambdaLogsOutputDto = evidence.merge(logObservation).extend({
-  resource: identity, window: absolute, events: z.array(event).max(maxLambdaLogEvents)
+  resource: identity, window: absolute, events: z.array(projectedEvent).max(maxLambdaLogEvents),
+  paginationComplete: z.boolean().optional()
 }).strict().superRefine((value, ctx) => {
+  const { coverage: observed, events, paginationComplete, synthetic, truncated } = value;
   const start = Date.parse(value.window.start), end = Date.parse(value.window.end);
-  const eventMinutes = new Set(value.events.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs)));
-  if (!consistentProvenance(value) || !consistentCoverage(value.coverage, (end - start) / lambdaMinuteMs) ||
-      eventMinutes.size > value.coverage.observedMinutes || (value.synthetic && value.truncated && !value.events.length)) {
+  const expectedMinutes = (end - start) / lambdaMinuteMs;
+  const observedMinutes = new Set(events.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs))).size;
+  const currentSdk = paginationComplete !== undefined;
+  const validCoverage = currentSdk
+    ? !synthetic && observed.expectedMinutes === expectedMinutes && observed.observedMinutes === observedMinutes &&
+      (paginationComplete || truncated) && observed.complete === (observedMinutes === expectedMinutes && !truncated)
+    : consistentCoverage(observed, expectedMinutes) && observedMinutes <= observed.observedMinutes &&
+      !(synthetic && truncated && !events.length);
+  if (!consistentProvenance(value) || !validCoverage) {
     ctx.addIssue({ code: "custom", path: ["coverage"], message: "Inconsistent log observation coverage" });
   }
-  if (!value.events.every((item, index) => {
+  if (new Set(events.map(event => event.eventId)).size !== events.length || !events.every((item, index) => {
     const timestamp = Date.parse(item.timestamp);
-    const prior = value.events[index - 1];
-    return item.eventId === `${timestamp}-${item.category}` && timestamp >= start && timestamp < end &&
+    const prior = events[index - 1];
+    const validId = currentSdk ? sdkEventId.test(item.eventId) : item.eventId === `${timestamp}-${item.category}`;
+    return validId && timestamp >= start && timestamp < end &&
       (!prior || prior.timestamp < item.timestamp || (prior.timestamp === item.timestamp && prior.eventId < item.eventId));
-  })) ctx.addIssue({ code: "custom", path: ["events"], message: "Log events must be ordered and inside the requested window" });
+  })) ctx.addIssue({ code: "custom", path: ["events"], message: "Log events must have distinct identities, be ordered and be inside the requested window" });
 });
 export { period as LambdaPeriodDto, absolute as LambdaWindowDto, coverage as LambdaCoverageDto, identity as LambdaResourceDto, point as LambdaPointDto };
 export const LambdaLibraryAcknowledgementDto = z.object({ complete: z.literal(true) }).strict();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { LambdaListOutputDto, LambdaConfigOutputDto, LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto,
   LambdaLogsInputDto, LambdaLogsOutputDto, lambdaToolContracts } from "@agentcontext/contracts/lambda-tools";
 import { anchoredLambdaWindow, awsSetupRegions, lambdaMinuteMs, lambdaResource, lambdaSdkDataset,
@@ -68,11 +69,16 @@ function utcTimestamp(value: string | undefined) {
   return new Date(timestamp).toISOString();
 }
 
+function validateFunctionIdentity(config: Awaited<ReturnType<AwsToolTransport["configuration"]>>, target: LambdaResource) {
+  if (config.FunctionArn !== target.resourceId || config.FunctionName !== target.name || config.Version !== "$LATEST") invalid();
+}
+
 export async function readConfiguration(transport: AwsToolTransport, dispatch: Dispatch, { target, observedAt }: Source) {
   const raw = await dispatch(target.region, (keys, signal) => transport.configuration(keys, target.region, target.resourceId, signal));
-  if (raw.FunctionArn !== target.resourceId || raw.FunctionName !== target.name || raw.Version !== "$LATEST" ||
+  validateFunctionIdentity(raw, target);
+  if ((raw.Runtime !== undefined && typeof raw.Runtime !== "string") ||
     raw.Architectures && (raw.Architectures.length !== 1 || !["arm64", "x86_64"].includes(raw.Architectures[0]!))) invalid();
-  const runtime = raw.Runtime === "nodejs22.x" || raw.Runtime === "python3.13" ? raw.Runtime : null;
+  const runtime = raw.Runtime ?? null;
   return LambdaConfigOutputDto.parse({ ...metadata(lambdaToolContracts.configuration, observedAt), resource: target,
     configuration: { runtime, architecture: raw.Architectures?.[0] ?? null, memoryMb: raw.MemorySize, timeoutSeconds: raw.Timeout,
       ephemeralStorageMb: raw.EphemeralStorage?.Size ?? null, lastModified: utcTimestamp(raw.LastModified),
@@ -146,13 +152,19 @@ export async function readMetrics(transport: AwsToolTransport, dispatch: Dispatc
 }
 
 type LogArguments = z.infer<typeof LambdaLogsInputDto>;
-export function confirmDefaultLogGroup(config: Awaited<ReturnType<AwsToolTransport["configuration"]>>,target: LambdaResource) {
-  if (config.FunctionArn !== target.resourceId || config.FunctionName !== target.name || config.Version !== "$LATEST") invalid();
-  if (config.LoggingConfig?.LogGroup !== undefined && config.LoggingConfig.LogGroup !== awsLambdaLogGroup(target.name))
+export function confirmDefaultLogGroup(config: Awaited<ReturnType<AwsToolTransport["configuration"]>>, target: LambdaResource) {
+  validateFunctionIdentity(config, target);
+  const logging = config.LoggingConfig;
+  if (!logging || typeof logging !== "object" || Array.isArray(logging) || logging.LogGroup !== awsLambdaLogGroup(target.name))
     throw new AwsToolFailure("access-denied");
 }
+
 type LogEvent = z.infer<typeof LambdaLogsOutputDto>["events"][number];
-function logEvent(message: string, time: number): LogEvent | undefined {
+function digestLogFields(fields: readonly (string | number | undefined)[]) {
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+function logEvent(eventId: string, message: string, time: number): LogEvent | undefined {
   const report = /^REPORT\s+RequestId:\s+[0-9a-f-]+\s+Duration:\s+(\d{1,12}(?:\.\d{1,8})?)\s+ms\b[^\r\n]*?\bMax Memory Used:\s+(\d{1,8})\s+MB\b(?:[^\r\n]*?\bInit Duration:\s+(\d{1,12}(?:\.\d{1,8})?)\s+ms\b)?/iu.exec(message);
   let category: LambdaEventKind;
   if (report) category = "report";
@@ -160,42 +172,59 @@ function logEvent(message: string, time: number): LogEvent | undefined {
   else if (/^(?:\d{4}-\d\d-\d\dT[\d:.]+Z\s+[0-9a-f-]+\s+)?(?:Task timed out after|Runtime\.Timeout\b)/iu.test(message)) category = "application-timeout";
   else if (/^(?:\d{4}-\d\d-\d\dT[\d:.]+Z\s+[0-9a-f-]+\s+)?ERROR\b/u.test(message)) category = "application-error";
   else return undefined;
-  return { eventId: time + "-" + category, timestamp: new Date(time).toISOString(), category,
+  return { eventId, timestamp: new Date(time).toISOString(), category,
     durationMs: report ? Number(report[1]) : null, initializationMs: report?.[3] ? Number(report[3]) : null,
     memoryUsedMb: report ? Number(report[2]) : null };
 }
 
 export async function readLogs(transport: AwsToolTransport, dispatch: Dispatch, { target, observedAt }: Source, args: LogArguments,
-  confirmGroup?: () => Promise<void>) {
+  confirmGroup: () => Promise<void>) {
   const window = anchoredLambdaWindow(args.window, observedAt), start = Date.parse(window.start), end = Date.parse(window.end);
   if (end > Date.parse(observedAt)) throw new AwsToolFailure("invalid-request");
-  await confirmGroup?.();
-  const events = new Map<string, LogEvent>(), seenTokens = new Set<string>();
+  const group = awsLambdaLogGroup(target.name);
+  const events: LogEvent[] = [], seenEvents = new Map<string, string>(), seenTokens = new Set<string>();
   let nextToken: string | undefined, truncated = false, totalBytes = 0;
-  for (let page = 0; page < maxLogPages; page++) {
-    const result = await dispatch(target.region, (keys, signal) => transport.logs(keys, target.region, awsLambdaLogGroup(target.name),
+  await confirmGroup();
+  for (let page = 1; page <= maxLogPages; page++) {
+    const result = await dispatch(target.region, (keys, signal) => transport.logs(keys, target.region, group,
       { startTime: start, endTime: end - 1, limit: logPageSize, nextToken }, signal));
     if (!Array.isArray(result.events) || result.events.length > logPageSize) invalid();
     for (const row of result.events) {
-      if (!Number.isSafeInteger(row.timestamp) || row.timestamp! < start || row.timestamp! >= end || typeof row.message !== "string") invalid();
-      const bytes = Buffer.byteLength(row.message);
+      const { eventId, timestamp, message, ingestionTime, logStreamName } = row;
+      if (typeof eventId !== "string" || !/^[\x21-\x7e]{1,256}$/u.test(eventId) ||
+        typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp < start || timestamp >= end ||
+        typeof message !== "string" ||
+        (ingestionTime !== undefined && (!Number.isSafeInteger(ingestionTime) || ingestionTime < 0)) ||
+        (logStreamName !== undefined && (typeof logStreamName !== "string" || !logStreamName.length || logStreamName.length > 512))) invalid();
+      const bytes = Buffer.byteLength(message);
       totalBytes += bytes;
       if (totalBytes > maxLogResponseMessageBytes) throw new AwsToolFailure("response-limit");
-      if (bytes > maxLogMessageBytes) { truncated = true; continue; }
-      const item = logEvent(row.message, row.timestamp!);
-      if (!item || (args.category && item.category !== args.category)) continue;
-      const duplicate = events.get(item.eventId);
-      if (!duplicate || JSON.stringify(item) < JSON.stringify(duplicate)) events.set(item.eventId, item);
-      if (duplicate) truncated = true;
+      const id = "aws-" + digestLogFields([target.accountId, target.region, group, eventId]);
+      const content = digestLogFields([timestamp, ingestionTime, logStreamName, message]);
+      const previous = seenEvents.get(id);
+      if (previous !== undefined) {
+        if (previous !== content) invalid();
+        continue;
+      }
+      seenEvents.set(id, content);
+      const item = bytes <= maxLogMessageBytes ? logEvent(id, message, timestamp) : undefined;
+      if (!item) truncated = true;
+      else if (!args.category || item.category === args.category) events.push(item);
     }
+    if (result.nextToken === "") invalid();
     nextToken = continuation(result.nextToken, seenTokens);
-    if (!nextToken) break;
-    if (events.size >= args.limit) break;
+    if (!nextToken || events.length >= args.limit) break;
+    // Bound the full scan to four pages and four destination checks, including the final check.
+    if (page === 1 || page === 3) await confirmGroup();
   }
-  const ordered = [...events.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp, "en") || a.eventId.localeCompare(b.eventId, "en"));
+  await confirmGroup();
+  const paginationComplete = nextToken === undefined;
+  truncated ||= !paginationComplete || events.length > args.limit;
+  events.sort((a, b) => a.timestamp.localeCompare(b.timestamp, "en") || a.eventId.localeCompare(b.eventId, "en"));
+  const returned = events.slice(0, args.limit);
   const expectedMinutes = (end - start) / lambdaMinuteMs;
-  const observedMinutes = new Set(ordered.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs))).size;
+  const observedMinutes = new Set(returned.map(event => Math.floor(Date.parse(event.timestamp) / lambdaMinuteMs))).size;
   return LambdaLogsOutputDto.parse({ ...metadata(lambdaToolContracts.logs, observedAt), resource: target, window,
-    events: ordered.slice(0, args.limit), truncated: truncated || !!nextToken || ordered.length > args.limit,
-    coverage: { expectedMinutes, observedMinutes, complete: observedMinutes === expectedMinutes } });
+    events: returned, truncated, paginationComplete, coverage: { expectedMinutes, observedMinutes,
+      complete: observedMinutes === expectedMinutes && !truncated } });
 }

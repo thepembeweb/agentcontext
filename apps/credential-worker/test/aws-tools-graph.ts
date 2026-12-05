@@ -85,5 +85,5 @@ export async function openSdkInvestigation(f: { runtime: MongoInfrastructure; ac
   const aws = { gateway,effects: worker.toolEffects.bind(worker),checkDisclosure: worker.currentToolDisclosure.bind(worker) };
   const host = await openDurableExecution(runtime,actor,1,{ clock,ids,model,ceilings,aws,
     providerId: version.modelConfiguration.providerId,modelId: version.modelConfiguration.modelId });
-  return { host,profile };
+  return { host,profile,aws,catalog };
 }
