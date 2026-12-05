@@ -328,7 +328,8 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
     </article>}
     {chat?.investigator && <OriginatingNotifications client={client} ws={ws} profile={profile} agentName={agentName} canInvestigate={chat.canInvestigate} />}
     {chat && stored.references.map(reference => <CommittedTaskCard key={reference.operationId} client={client} ws={ws} mode={mode} agentName={agentName}
-      reference={reference} options={options.data} optionsCurrent={options.isCurrent} consent={consent} openRun={chat.openRun} handoff={editTask?.taskId === reference.taskId ? editTask : undefined}
+      reference={reference} options={options.data} optionsCurrent={options.isCurrent} readOptions={options.readLatest}
+      consent={consent} openRun={chat.openRun} handoff={editTask?.taskId === reference.taskId ? editTask : undefined}
       suggestedTime={chooseTask?.localTime} closeHandoff={() => { setEditTask(undefined); setChooseTask(undefined); }} />)}
   </>;
 }
