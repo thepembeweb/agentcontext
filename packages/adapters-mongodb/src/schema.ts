@@ -16,6 +16,7 @@ import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
 import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 import { githubSetupSchemas } from "./github-setup-schema";
+import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
 
 export const id = z.string().min(1).max(200);
 export const revision = z.number().int().positive().safe();
@@ -34,10 +35,17 @@ export const groupValue = ResourceLibraryDto.shape.groups.element.extend({
 const group = groupValue.extend({ schemaVersion: version });
 const resource = z.object({ member: GroupMemberDto, capabilities: z.array(id).min(1).max(16) }).strict();
 const connector = fields.extend({ mode, originId: id, status: z.enum(["active","staged","retired"]),
+  githubEnrollment: hash.optional(),
   resources: z.array(resource).min(1).max(groupLimits.choices) }).refine(c =>
     c.resources.every(r => r.member.connectorId === c.id) &&
+    (!c.githubEnrollment || c.resources.every(r => r.member.provider === "github" &&
+      githubId.safeParse(Number(r.member.providerResourceId)).success &&
+      String(Number(r.member.providerResourceId)) === r.member.providerResourceId &&
+      r.capabilities.length === 1 && r.capabilities[0] === "read")) &&
     new Set(c.resources.map(r => fingerprint(r.member))).size === c.resources.length);
-const share = fields.extend({ connectorId: id, status: z.enum(["active","staged","revoked"]), targets: verifiedTargets.optional() });
+const share = fields.extend({ connectorId: id, status: z.enum(["active","staged","revoked"]),
+  targets: verifiedTargets.optional(), githubRepositoryIds: githubRepositoryIds.optional() })
+  .refine(row => row.targets === undefined || row.githubRepositoryIds === undefined);
 const binding = fields.extend({ value: KnowledgeSourceDto }).refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
 const stamp = z.object({ id, revision }).strict();
 const stamps = z.array(stamp).max(groupLimits.choices).refine(a => new Set(a.map(x=>x.id)).size === a.length);

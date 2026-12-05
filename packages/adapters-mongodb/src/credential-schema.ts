@@ -18,7 +18,9 @@ export const credentialSchemas = {
     original: actor, recoveredBy: actor.nullable(), ref: reference, createdAt: time, attempts: time,
     state: z.enum(["admitted","unknown","failed","stored","verified","activated","orphan","retired-orphan"]),
     failure: z.enum(failureCodes).nullable(), verifiedAt: time.nullable(), targets: verifiedTargets.nullable(),
-    verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]) }).strict().optional(),
+    verifiedProjection: z.object({ workspaceId: internalId,digest,scope: z.enum(["installation","workspace"]),
+      workspaceAuthorityRevision: time.optional(),
+      github: z.object({ configurationPin: digest, namespacePin: digest, enrollment: digest }).strict().optional() }).strict().optional(),
     // Organisation-scoped eligibility; the workspace activation path requires its own verifiedProjection.
     setupVerification: z.object({ attemptId: internalId, configurationRevision: time, accessRevision: time,
       observationProof: digest.optional(), acknowledgedAt: time.optional(), confirmationAdmittedAt: time.optional(),
@@ -28,7 +30,7 @@ export const credentialSchemas = {
       configurationRevision: time, accessRevision: time, workloadPrincipal: AwsSetupPrincipal,
       workloadRoleId: AwsCustomerIdentity.shape.roleId, customerRoleId: AwsCustomerIdentity.shape.roleId, desired: verifiedTargets
     }).strict().optional(),
-    authorityRevision: time.nullable(), dependencyRevision: time.nullable()
+    authorityRevision: time.nullable(), dependencyRevision: time.nullable(), githubRetiredAt: time.optional()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
 };
 type Index = { collection: keyof typeof credentialSchemas; name: string; keys: string[]; unique: boolean };

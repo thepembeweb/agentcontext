@@ -6,6 +6,7 @@ import { ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, 
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
+import { githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
 import { canonicalJson, isJiraCreate, sameWriteOperation, sha256, type ConsumedWriteOperation, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ToolAttemptOutcome,
   type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord } from "@agentcontext/domain/execution";
@@ -16,6 +17,9 @@ import { captureFence,issueSecret,originalExecution,next,policyEpoch,type Execut
 import { decode, fingerprint, parse } from "./schema";
 import type { TransactionBudget } from "./transaction";
 import type { DurableToolEffects, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
+
+type ProtectedActionScope = { provider: "aws"; connectorId: string; resourceId: string; region: string } |
+  { provider: "github"; connectorId: string; repositoryId: number; configurationPin: string };
 
 function budget(u: ExecutionUnit): ToolInvocationBudget {
   const { row } = u;
@@ -179,7 +183,16 @@ export class MongoExecutionTools implements DurableToolEffects {
   }
   /** Composition inside the action workload. Every lookup uses the persisted invocation and current M6.4 fence. */
   credentialAction(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
-    args: ModelJsonObject, scoped?: { connectorId: string; resourceId: string; region: string }) {
+    args: ModelJsonObject, scoped?: Omit<Extract<ProtectedActionScope,{ provider: "aws" }>,"provider">) {
+    return this.actionAuthority(credentials,toolDefinition,capability,args,scoped && { provider: "aws",...scoped });
+  }
+  githubCredentialAction(credentials: MongoCredentialLifecycle, connectorId: string, repositoryId: number, configurationPin: string) {
+    const args = parse(githubRepositoryCheckArguments,{ repositoryId });
+    return this.actionAuthority(credentials,githubRepositoryCheckTool,"read",args,
+      { provider: "github",connectorId,repositoryId: args.repositoryId,configurationPin });
+  }
+  private actionAuthority(credentials: MongoCredentialLifecycle, toolDefinition: VersionedReference, capability: string,
+    args: ModelJsonObject, scoped?: ProtectedActionScope) {
     const tool = structuredClone(toolDefinition), actualArgs = structuredClone(args), scope = scoped && structuredClone(scoped);
     let continuation: { proof: string; revision: number } | undefined;
     let resolvedAuthority: string | undefined;
@@ -199,8 +212,9 @@ export class MongoExecutionTools implements DurableToolEffects {
           r.status !== "running" || !r.connectorId || !r.resource || r.resource.members ||
           r.tool.id !== tool.id || r.tool.version !== tool.version || r.argumentsHash !== argumentsHash) fail("not_found");
         const connectorId = r.connectorId, resource = r.resource;
-        if (scope && (r.effect !== "read-only" || scope.connectorId !== connectorId ||
-          scope.resourceId !== resource.id || scope.region !== resource.region || u.row.value.trigger)) fail("not_found");
+        if (scope && (r.effect !== "read-only" || scope.connectorId !== connectorId || u.row.value.trigger ||
+          (scope.provider === "github" ? resource.id !== String(scope.repositoryId) || resource.region !== undefined :
+            scope.resourceId !== resource.id || scope.region !== resource.region))) fail("not_found");
         const configured = u.row.value.compositionSnapshot.connectorBindings.find(b => b.connectorId === connectorId);
         if (!configured?.requiredCapabilities.includes(capability) || !configured.resourceIds.includes(resource.id) ||
           (resource.region !== undefined && !configured.regions?.some(region => region === resource.region))) fail("not_found");
@@ -215,8 +229,11 @@ export class MongoExecutionTools implements DurableToolEffects {
           if (!credential) fail("not_found");
           const selected = await credentials.active(actor,credential.binding,{ providerResourceId: resource.id,region: resource.region ?? null,
             capability,credentialVersion: requestedRevision,purpose: "interactive" },u.tx);
-          const { aws,reference,credential: active,policy,use } = selected;
-          const authorityPin = scope && aws ? fingerprint([aws,reference,active,policy,use,await policyEpoch(u.tx,u.scope)]) : undefined;
+          const { aws,github,reference,credential: active,policy,use } = selected;
+          if (scope?.provider === "github" ? github?.configurationPin !== scope.configurationPin : !!github) fail("not_found");
+          const protectedAuthority = scope?.provider === "github" ? github : scope?.provider === "aws" ? aws : undefined;
+          const authorityPin = protectedAuthority ? fingerprint([protectedAuthority,reference,active,policy,use,
+            await policyEpoch(u.tx,u.scope),approval?.id ?? null]) : undefined;
           if (scope && (!authorityPin || (phase !== "resolve" && resolvedAuthority !== resolutionBinding(authorityPin,r.revision))))
             fail("conflict");
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.

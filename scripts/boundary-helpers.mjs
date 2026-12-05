@@ -46,3 +46,9 @@ export function sourceImports(file, source) {
   visit(tree);
   return imports;
 }
+
+export function importsProtectedGitHubWorkload(packageName, specifier) {
+  return packageName !== "@agentcontext/credential-worker" &&
+    (specifier === "@agentcontext/credential-worker/github-onboarding" ||
+      specifier === "@agentcontext/adapters-mongodb/github-onboarding");
+}

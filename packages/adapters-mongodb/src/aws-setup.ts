@@ -564,13 +564,13 @@ export class MongoAwsSetup {
             const actual = verifiedSetupTargets(setup.data,attemptId,evidence,this.clock.now().getTime());
             if (!includesAwsTargets(actual,registration.targets)) fail("not_found");
             return { challenge,scope: "installation",targets: registration.targets };
-          } },budget);
+          } },{ budget });
         } finally { reader.close(); }
       }
       budget.check();
       // Activate is idempotent on the exact version. An ambiguous commit is recovered by calling
       // this operation again, whose durable state read skips verification after settlement.
-      await this.lifecycle.activate(actor,binding,operationId,budget);
+      await this.lifecycle.activate(actor,binding,operationId,{ budget });
       return { connectorId: id,workspaceId: actor.workspaceId,status: "active" as const };
     } finally { budget.close(); }
   }

@@ -1,8 +1,9 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { MongoCredentialLifecycle, fingerprint, type Attribution, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { MongoCredentialLifecycle, PersistenceError, fingerprint, type Attribution, type MongoExecutionTools, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
 import { credentialActor, type credentialSessionProof } from "../session";
-import { githubCallback, githubConnection, githubPage, githubSetupVersion, type GitHubConnection } from "@agentcontext/contracts/github-setup";
+import { githubCallback, githubConnection, githubCredentialCandidate, githubCredentialRotation, githubInstallationRelease, githubPage,
+  githubSetupVersion, githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { digest, internalId, SecretFailure, validateMaterial } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import { z } from "zod";
@@ -10,13 +11,18 @@ import { credentialPermission } from "../permission";
 import { composeStorage } from "../provider";
 import { validateConnection, type GitHubMaterial } from "./authentication";
 import { GitHubVerification, type GitHubVerificationAccess } from "./verification";
-import type { GitHubFetch } from "./transport";
+import { GitHubFailure, type GitHubFetch } from "./transport";
+import { GitHubCredentialAction, githubOperationBudget, withGitHubReader, type GitHubActionRequest, type GitHubOperationControl } from "./action";
+import { GitHubTokenCache, githubTokenCacheLimits } from "./token-cache";
+export { GitHubFailure } from "./transport";
+export type { GitHubActionRequest, GitHubOperationControl } from "./action";
 
 const trust = z.object({ organisationId: internalId, configurationId: internalId, connection: githubConnection,
   workspaceId: internalId.nullable(), ownerId: internalId.nullable(), signingKeySha256: digest.nullable() }).strict().refine(c =>
   c.connection.authentication === "github-installation" ? c.workspaceId === null && c.ownerId === null && c.signingKeySha256 !== null :
     c.workspaceId !== null && c.ownerId !== null && c.signingKeySha256 === null);
 type Version = z.infer<typeof githubSetupVersion>;
+type Candidate = z.input<typeof githubCredentialCandidate>;
 function inputOf<T extends z.ZodTypeAny>(schema: T, value: unknown): z.output<T> {
   const result = schema.safeParse(value);
   if (!result.success) throw new SecretFailure("invalid-request");
@@ -28,6 +34,12 @@ const keyOf = ({ id,setupRevision,accessRevision }: Version) => ({ id,setupRevis
  * The caller supplies an authenticated attribution. Every method reloads and fences its durable session. */
 export async function composeGitHubOnboarding(runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,
   configuration: z.input<typeof trust>, readApprovedKey: () => Promise<string>, send: GitHubFetch) {
+  return (await composeGitHubCredentialWorkload(runtime,clock,ids,env,configuration,readApprovedKey,send)).authenticate;
+}
+
+/** Protected composition for an authenticated management caller or a trusted durable execution worker. */
+export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator, env: NodeJS.ProcessEnv,
+  configuration: z.input<typeof trust>, readApprovedKey: () => Promise<string>, send: GitHubFetch) {
   const config = trust.safeParse(configuration);
   if (!config.success || !env.CREDENTIAL_RECEIPT_KEY?.match(/^[a-f0-9]{64}$/u)) throw new SecretFailure("invalid-configuration");
   const trusted = config.data, receipt = Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex");
@@ -35,8 +47,10 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
   const providerIdentity = storage.provider === "mongodb" ? [storage.provider,env.SECRET_DEPLOYMENT_ID] :
     [storage.provider,env.CREDENTIAL_PROVIDER_MODE,env.CREDENTIAL_REGION,env.CREDENTIAL_AWS_ACCOUNT,env.CREDENTIAL_NAMESPACE,env.CREDENTIAL_KMS_KEY];
   const configurationPin = createHmac("sha256",receipt).update(fingerprint(["github-setup-v1",trusted,providerIdentity])).digest("hex");
+  const namespacePin = createHmac("sha256",receipt).update(fingerprint(["github-authority-v1",providerIdentity,env.SECRET_DEPLOYMENT_ID ?? env.CREDENTIAL_NAMESPACE ?? null,
+    trusted.configurationId,trusted.organisationId,trusted.workspaceId,trusted.ownerId,trusted.connection])).digest("hex");
   const permission = credentialPermission(clock);
-  const repo = new MongoGitHubSetup(runtime,permission,clock,ids,storage.provider,{ ...trusted,configurationPin });
+  const repo = new MongoGitHubSetup(runtime,permission,clock,ids,storage.provider,{ ...trusted,configurationPin,namespacePin });
   const lifecycle = new MongoCredentialLifecycle(runtime,clock,ids,permission,receipt,storage.provider,storage.loadVault);
   const verifier = new GitHubVerification(send,clock);
   function checked(connection: GitHubConnection, raw: unknown): GitHubMaterial {
@@ -53,6 +67,22 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
     }
     return valid;
   }
+  const action = new GitHubCredentialAction(clock,lifecycle,storage.reader,verifier,new GitHubTokenCache(clock,githubTokenCacheLimits(env)),
+    { ...trusted,configurationPin,namespacePin },material => checked(trusted.connection,material));
+  const fixtureMode = env.CREDENTIAL_PROVIDER_MODE === "local-test";
+  const assertFixtureMode = () => {
+    if (!fixtureMode) throw new GitHubFailure("authority-denied");
+  };
+  const workspaceActor = (actor: Attribution, workspaceId: string) => ({ ...actor,workspaceId });
+  const probe = (actor: Attribution, raw: Candidate, options?: Parameters<MongoGitHubSetup["candidate"]>[2]) => {
+    const input = inputOf(githubCredentialCandidate,raw);
+    const who = workspaceActor(actor,input.workspaceId);
+    return repo.candidate(who,input,options).then(candidate => ({ who,input,...candidate }));
+  };
+  const recover = <T>(call: () => Promise<T>) => call().catch(error => {
+    if (error instanceof PersistenceError && error.code === "unknown_outcome") return call();
+    throw error;
+  });
 
   type Context = Awaited<ReturnType<typeof repo.admit>>;
   async function verifyWith<T>(who: Attribution, key: Version, intent: Context["intent"],
@@ -148,7 +178,7 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
       } finally { inspector.close(); retirement.close(); }
     }
   };
-  return async (proof: z.input<typeof credentialSessionProof>) => {
+  const authenticate = async (proof: z.input<typeof credentialSessionProof>) => {
     const actor = await credentialActor(runtime,clock,trusted.organisationId,trusted.workspaceId ?? trusted.organisationId,proof);
     return {
       create: operations.create.bind(null,actor), status: operations.status.bind(null,actor), select: operations.select.bind(null,actor),
@@ -156,7 +186,90 @@ export async function composeGitHubOnboarding(runtime: MongoInfrastructure, cloc
       beginCallback: operations.beginCallback.bind(null,actor), acceptCallback: operations.acceptCallback.bind(null,actor),
       discover: operations.discover.bind(null,actor), verify: operations.verify.bind(null,actor),
       coverage: (version: Version) => repo.coverage(actor,inputOf(githubSetupVersion,version)),
-      abandon: operations.abandon.bind(null,actor), retire: operations.retire.bind(null,actor)
+      abandon: operations.abandon.bind(null,actor), retire: operations.retire.bind(null,actor),
+      enrollWorkspace: (raw: z.input<typeof githubWorkspaceEnrollment>) => repo.enrollWorkspace(actor,inputOf(githubWorkspaceEnrollment,raw)),
+      restrictWorkspace: (raw: z.input<typeof githubWorkspaceScope>) => repo.restrictWorkspace(actor,inputOf(githubWorkspaceScope,raw)),
+      releaseManagedInstallation: (raw: z.input<typeof githubInstallationRelease>) =>
+        repo.releaseManagedInstallation(actor,inputOf(githubInstallationRelease,raw)),
+      async verifyCandidate(raw: Candidate, control: GitHubOperationControl) {
+        assertFixtureMode();
+        const budget = githubOperationBudget(clock,control);
+        budget.check();
+        const { who,input,binding,pin,targets,expectedProof } = await probe(actor,raw,{ budget });
+        const repositoryIds = targets.map(target => Number(target.providerResourceId)).sort((a,b) => a-b);
+        const observation = fingerprint({ operation: "verify-repositories",connection: trusted.connection,repositoryIds });
+        return withGitHubReader(storage.reader,budget,reader =>
+          lifecycle.verify(who,binding,input.operationId,{
+            readExact: (ref,authentication,signal) => budget.run(() => reader.readExact(ref,authentication,signal))
+          },{
+            async verify(challenge,material,assertCurrent) {
+              const evidence = await verifier.verifyRepositories(trusted.connection,checked(trusted.connection,material),repositoryIds,{
+                signal: budget.signal, assertCurrent: async request => {
+                  if (fingerprint(request) !== observation) throw new GitHubFailure("authority-denied");
+                  await budget.run(assertCurrent);
+                }
+              });
+              return { challenge,scope: binding.workspaceId === null ? "installation" : "workspace",targets: evidence };
+            }
+          },{ budget,github: { pin,targets,...(expectedProof !== undefined && { expectedProof }) } }));
+      },
+      async activateCandidate(raw: Candidate, control: GitHubOperationControl = { deadline: clock.now().getTime()+30_000 }) {
+        assertFixtureMode();
+        const budget = githubOperationBudget(clock,control);
+        budget.check();
+        const { who,input,binding,pin } = await probe(actor,raw,{ budget });
+        await recover(() => lifecycle.activate(who,binding,input.operationId,{ githubPin: pin,budget }));
+      },
+      async submitRotation(raw: z.input<typeof githubCredentialRotation>, submitted?: unknown) {
+        assertFixtureMode();
+        const { expectedRevision,expiresAt,...requested } = inputOf(githubCredentialRotation,raw);
+        const { who,input,binding,initialOperation } = await probe(actor,requested);
+        const managed = binding.workspaceId === null;
+        if (input.operationId === initialOperation || managed !== (expiresAt === null) || (managed && submitted !== undefined)) {
+          throw new SecretFailure("invalid-request");
+        }
+        const material = checked(trusted.connection,managed
+          ? { authentication: "github-installation",privateKey: await readApprovedKey().catch(() => { throw new SecretFailure("unavailable"); }) }
+          : submitted);
+        const writer = await storage.writer();
+        try {
+          const inspector = storage.inspector();
+          try { return await lifecycle.submit(who,binding,{ connectorId: binding.connectorId,operationId: input.operationId,
+            expectedRevision,expiresAt },material,writer,inspector); }
+          finally { inspector.close(); }
+        } finally { writer.close(); }
+      },
+      async reconcileCandidate(raw: Candidate) {
+        const { who,input,binding } = await probe(actor,raw,{ retiring: true });
+        const inspector = storage.inspector();
+        try { return await lifecycle.reconcile(who,binding,input.operationId,inspector); }
+        finally { inspector.close(); }
+      },
+      async revokeCredential(raw: Candidate, expectedRevision: number) {
+        const { who,input,binding,initialOperation } = await probe(actor,raw,{ retiring: true });
+        try { await recover(() => lifecycle.revoke(who,binding,expectedRevision,input.operationId)); }
+        catch (error) {
+          if (!(error instanceof PersistenceError) || error.code !== "conflict") throw error;
+          const old = await lifecycle.inspect(who,binding,initialOperation);
+          if (old.revokedAt === null || old.revision !== expectedRevision+1) throw error;
+        }
+      },
+      async cleanupCredential(raw: Candidate, expectedRevision: number) {
+        const { who,binding } = await probe(actor,raw,{ retiring: true });
+        const retirement = storage.retirement();
+        try { await lifecycle.cleanup(who,binding,expectedRevision,retirement); }
+        finally { retirement.close(); }
+      },
+      async retireVersion(raw: Candidate, expectedRevision: number) {
+        const { who,input,binding } = await probe(actor,raw,{ retiring: true });
+        const retirement = storage.retirement();
+        try { return await lifecycle.retireGitHubVersion(who,binding,input.operationId,expectedRevision,retirement); }
+        finally { retirement.close(); }
+      }
     };
   };
+  return { authenticate, execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
+    assertFixtureMode();
+    return action.execute(tools,input,control);
+  } };
 }
