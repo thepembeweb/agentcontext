@@ -225,7 +225,9 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
   const selectedConnector = connectors?.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
-  const repositoryPicker = type === "git" && (managed || selectedConnector?.resources.some(resource => resource.kind === "repository"));
+  const hasGitHubInventory = selectedConnector?.resources.some(resource => resource.kind === "repository" &&
+    /^[1-9]\d*$/u.test(resource.providerResourceId));
+  const repositoryPicker = type === "git" && (managed || hasGitHubInventory);
   const selectedManagedConfluenceResource = selectedConnector?.resources.find(
     (resource) => resource.providerResourceId === managedConfluenceResourceId
   );
