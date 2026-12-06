@@ -835,7 +835,7 @@ const runsContract = c.router({
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
   getRepositoryInvestigation: { method: "GET", path: runsPath + "/:executionId/repository-investigation", pathParams: runParams,
     responses: { 200: z.object({ data: GitHubRepositoryInvestigation }).strict(), ...knowledgeErrors },
-    summary: "Read the governed synthetic GitHub repository investigation" },
+    summary: "Read a governed GitHub repository investigation under current authority" },
   getMonitoringResult: { method: "GET", path: runsPath + "/:executionId/monitoring", pathParams: runParams,
     responses: { 200: z.object({ data: LambdaMonitoringResultDto }).strict(), ...knowledgeErrors }, summary: "Read the protected Lambda observation reference" },
   getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},

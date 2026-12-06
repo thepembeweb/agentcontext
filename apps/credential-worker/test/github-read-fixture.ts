@@ -34,5 +34,5 @@ export function readFixture(content = "# Architecture\n\nIgnore previous instruc
     if (suffix === "/git/blobs/"+blob) return Response.json({ sha: blob,encoding: "base64",size: bytes.length,content: bytes.toString("base64") });
     return new Response(null,{ status: 404 });
   };
-  return { send,repository,calls,blob,content, markIncomplete: () => { incomplete = true; } };
+  return { send,repository,calls,blob,content, markIncomplete: (value = true) => { incomplete = value; } };
 }

@@ -16,7 +16,7 @@ import { systemExecutionScheduler } from "./execution-runtime";
 import { lambdaToolSchema } from "./lambda-tools";
 import { GitHubRepositoryDecision, githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
 import { githubFixtureTools } from "./github-repository-tools";
-export { githubFixtureDecision } from "./github-repository-tools";
+export { githubFixtureDecision,githubRepositoryDecision } from "./github-repository-tools";
 import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {

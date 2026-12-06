@@ -1,0 +1,78 @@
+x-workload: &workload
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev"]
+  restart: "no"
+
+services:
+  edge:
+    <<: *workload
+    build:
+      context: .
+      dockerfile: infra/github-acceptance.Dockerfile
+      target: edge
+    image: agentcontext-github-edge:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    user: "10003:10001"
+    environment:
+      GITHUB_ACCEPTANCE_CANDIDATE_SHA: ${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    ports:
+      - "${GITHUB_ACCEPTANCE_LISTEN:?required}:8443"
+    volumes:
+      - "${GITHUB_ACCEPTANCE_SCOPE_DIR:?required}:/run/github-scope:ro"
+      - "${GITHUB_ACCEPTANCE_EDGE_DIR:?required}:/run/github-edge:ro"
+    networks: [ingress, edge_ordinary, edge_protected]
+
+  ordinary:
+    <<: *workload
+    build:
+      context: .
+      dockerfile: infra/github-acceptance.Dockerfile
+      target: ordinary
+    image: agentcontext-github-ordinary:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    user: "10001:10001"
+    environment:
+      GITHUB_ACCEPTANCE_CANDIDATE_SHA: ${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+      GITHUB_ACCEPTANCE_DATABASE: ${GITHUB_ACCEPTANCE_DATABASE:?required}
+    volumes:
+      - "${GITHUB_ACCEPTANCE_SCOPE_DIR:?required}:/run/github-scope:ro"
+      - "${GITHUB_ACCEPTANCE_ORDINARY_DIR:?required}:/run/github-ordinary:ro"
+      - "${GITHUB_ACCEPTANCE_CHANNEL_TOKEN:?required}:/run/github-channel.token:ro"
+      - "${GITHUB_ACCEPTANCE_SOCKET_DIR:?required}:/run/github-acceptance:ro"
+    networks: [edge_ordinary, authority]
+
+  protected:
+    <<: *workload
+    build:
+      context: .
+      dockerfile: infra/github-acceptance.Dockerfile
+      target: protected
+    image: agentcontext-github-protected:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    user: "10002:10001"
+    env_file:
+      - ${GITHUB_ACCEPTANCE_PROTECTED_ENV:?required}
+    environment:
+      GITHUB_ACCEPTANCE_MODE: controlled
+      CREDENTIAL_PROVIDER_MODE: live
+      GITHUB_ACCEPTANCE_CANDIDATE_SHA: ${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    volumes:
+      - "${GITHUB_ACCEPTANCE_SCOPE_DIR:?required}:/run/github-scope:ro"
+      - "${GITHUB_ACCEPTANCE_WORKER_DIR:?required}:/run/github-worker:ro"
+      - "${GITHUB_ACCEPTANCE_CHANNEL_TOKEN:?required}:/run/github-channel.token:ro"
+      - "${GITHUB_ACCEPTANCE_SOCKET_DIR:?required}:/run/github-acceptance"
+      - "${GITHUB_ACCEPTANCE_LEDGER_DIR:?required}:/var/lib/github-acceptance"
+    networks: [edge_protected, authority, provider_egress]
+
+networks:
+  ingress: {}
+  edge_ordinary:
+    internal: true
+  edge_protected:
+    internal: true
+  authority:
+    external: true
+    name: ${GITHUB_ACCEPTANCE_MONGO_NETWORK:?required}
+  provider_egress:
+    external: true
+    name: ${GITHUB_ACCEPTANCE_PROVIDER_NETWORK:?required}

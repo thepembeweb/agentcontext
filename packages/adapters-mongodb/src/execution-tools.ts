@@ -1,3 +1,4 @@
+import type { KeyObject } from "node:crypto";
 import type { ActionIdentity } from "@agentcontext/credential-management";
 import type { VersionedReference } from "@agentcontext/domain";
 import type { MongoCredentialLifecycle } from "./credential-lifecycle";
@@ -21,6 +22,7 @@ import { decode, fingerprint, parse, type Attribution } from "./schema";
 import type { TransactionBudget, TransactionContext } from "./transaction";
 import type { DurableToolEffects, ProtectedReadDispatch, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
 import { protectedGitHubRead } from "./github-execution-disclosure";
+import { authenticGitHubEvidence,sealGitHubEvidence } from "./github-evidence";
 import { authenticAwsProjection, type AwsProjectionSeal, type AwsProjectionSigner, type AwsProjectionTrust } from "./aws-projection";
 
 type ProtectedActionScope = { provider: "aws"; connectorId: string; resourceId: string; region: string;
@@ -135,6 +137,15 @@ function awsResultPin(r: ToolInvocationRecord, epoch: number, approvalId: string
 
 type ProjectionAttempt = ReturnType<typeof decode<"exec_attempts">>;
 type ProjectionEvidence = ReturnType<typeof decode<"exec_evidence">>;
+
+function githubEvidenceIdentity(u: Pick<ExecutionUnit,"scope" | "row">, r: ToolInvocationRecord, attempt: ProjectionAttempt,
+  credentialPin: string | undefined, pin: NonNullable<ProjectionAttempt["githubReadPin"]>, approvalId: string | null, value: unknown) {
+  const { invocationId,attemptId,ordinal,fence } = attempt.value;
+  if (!credentialPin || !attempt.issuedAt || !attempt.issueDigest ||
+      attempt.issueBinding !== issueBinding(r,attempt.value,approvalId)) fail("not_found");
+  return [u.scope,u.row.principalId,u.row.sessionId,{ invocationId,attemptId,ordinal,fence },r.tool,r.connectorId,r.resource,
+    r.argumentsHash,credentialPin,pin,approvalId,attempt.issuedAt,attempt.issueDigest,attempt.issueBinding,fingerprint(value)];
+}
 export type AwsDisclosureAuthority = { role: WorkspaceRole; validUntil: number };
 export type SignedAwsDisclosure = {
   trust: AwsProjectionTrust; invocationLimit: number; check: ToolCheck; authority: AwsDisclosureAuthority;
@@ -292,7 +303,8 @@ export class MongoExecutionTools implements DurableToolEffects {
   private get fence() { return this.#fence; }
   constructor(private readonly store: MongoExecutionStore,fence: ExecutionFence,private readonly check: ToolCheck,
     private readonly awsCredentials?: MongoCredentialLifecycle,readProtected?: ProtectedReadDispatch,
-    private readonly githubResult?: { lifecycle: MongoCredentialLifecycle; configurationPin: string },
+    private readonly githubResult?: { lifecycle: MongoCredentialLifecycle; configurationPin: string;
+      evidenceKeys: { privateKey: KeyObject; publicKey: KeyObject } },
     remoteProtected?: (request: Parameters<ProtectedReadDispatch>[0],signal: AbortSignal) =>
       Promise<{ value: ModelJson; issueProof: string; seal: AwsProjectionSeal }>,
     private readonly projectionTrust?: AwsProjectionTrust,
@@ -630,27 +642,34 @@ export class MongoExecutionTools implements DurableToolEffects {
     const { github,reference,credential: active,policy,use,validUntil } = resolved;
     if (resolved.revision !== pin.credentialRevision || !(this.store.clock.now().getTime() < validUntil) ||
       pin.authorityPin !== fingerprint([github,reference,active,policy,use,await policyEpoch(u.tx,u.scope),approvalId])) fail("not_found");
-    return resolved;
+    return { active: resolved,attempt,pin };
   }
   async verifyGitHubResult(u: ExecutionUnit,receipt: ToolAttemptReceipt) {
-    const r = await invocation(u,receipt.invocationId), attempt = r?.attempts.at(-1);
-    if (!r || !attempt || !protectedGitHubRead(r.tool) || r.status !== "succeeded" ||
+    const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record, attempt = r?.attempts.at(-1);
+    if (!admitted || !r || !attempt || !this.githubResult || !protectedGitHubRead(r.tool) || r.status !== "succeeded" ||
       !sameToolAttemptReceipt(attempt,receipt) || attempt.evidence?.effect !== "completed") fail("not_found");
+    const { publicKey } = this.githubResult.evidenceKeys;
     return this.guarded(u,r,"result",async (required,policyUntil) => {
       const approval = required ? await this.approved(u,r,attempt,false) : null;
-      const active = await this.checkGitHubResult(u,r,attempt,approval?.id ?? null);
-      if (!active) fail("not_found");
-      return { r,active,approvalId: approval?.id,validUntil: Math.min(active.validUntil,policyUntil) };
+      const custody = await this.checkGitHubResult(u,r,attempt,approval?.id ?? null);
+      if (!custody) fail("not_found");
+      const { active,attempt: original,pin } = custody;
+      const ref = "tool:"+receipt.attemptId;
+      const doc = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId: r.invocationId,
+        ref,attemptId: receipt.attemptId });
+      if (!doc || original.outcome?.effect !== "completed" || original.outcome.resultRef !== ref ||
+        original.reconciliation || !attempt.completedAt) fail("not_found");
+      const evidence = decode("exec_evidence",doc), seal = evidence.githubSeal;
+      if (!seal || evidence.argumentHash !== r.argumentsHash || Date.parse(attempt.completedAt) !== seal.publishedAt ||
+        seal.publishedAt > u.now ||
+        !authenticGitHubEvidence(publicKey,githubEvidenceIdentity(u,r,original,admitted.credentialPin,pin,
+          approval?.id ?? null,evidence.value),seal)) fail("not_found");
+      return { r,active,evidence,approvalId: approval?.id,validUntil: Math.min(active.validUntil,policyUntil) };
     });
   }
   githubResultForCustody(receipt: ToolAttemptReceipt,budget: TransactionBudget) {
     return this.store.withExecution(receipt.fence.executionId,"result",async u => {
-      const { r,active,approvalId,validUntil } = await this.verifyGitHubResult(u,receipt);
-      const doc = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId: r.invocationId,
-        ref: "tool:"+receipt.attemptId,attemptId: receipt.attemptId });
-      if (!doc) fail("invalid_record");
-      const evidence = decode("exec_evidence",doc);
-      if (r.argumentsHash !== evidence.argumentHash) fail("invalid_record");
+      const { r,active,evidence,approvalId,validUntil } = await this.verifyGitHubResult(u,receipt);
       return { active,validUntil,result: { ...(approvalId && { approvalId }),argumentHash: r.argumentsHash,tool: r.tool,
         connectorId: r.connectorId,resource: r.resource,attemptId: receipt.attemptId,value: evidence.value } };
     },undefined,undefined,budget);
@@ -730,7 +749,7 @@ export class MongoExecutionTools implements DurableToolEffects {
           attemptId: receipt.attemptId,argumentHash: r.argumentsHash,ref: outcome.resultRef });
         if (!stored) fail("conflict");
         const entry = decode("exec_evidence",stored);
-        if (data !== undefined && fingerprint(entry.value) !== fingerprint(data)) fail("conflict");
+        if ((github && !entry.githubSeal) || (data !== undefined && fingerprint(entry.value) !== fingerprint(data))) fail("conflict");
         if (aws) {
           await verifyStoredAwsProjection(u,r,admitted.credentialPin,approvalId,entry,this.projectionTrust);
           await this.validateAwsResult(u,admitted,entry.value,approvalId);
@@ -758,12 +777,20 @@ export class MongoExecutionTools implements DurableToolEffects {
       await this.authorizeRemotePublication?.();
       await this.validateAwsResult(u,admitted,data,approvalId);
     }
+    const pin = githubPublication && { authorityPin: githubPublication.authorityPin,credentialRevision: githubPublication.credentialRevision };
+    let githubSeal: ProjectionEvidence["githubSeal"];
+    if (githubPublication && pin) {
+      if (!this.githubResult || !github) fail("conflict");
+      githubSeal = sealGitHubEvidence(this.githubResult.evidenceKeys.privateKey,
+        githubEvidenceIdentity(u,r,attempt,admitted.credentialPin,pin,githubPublication.approvalId,data),
+        u.now,githubPublication.validUntil);
+    }
     if (completed) await u.tx.collection("exec_evidence").insertOne(decode("exec_evidence",{ ...u.scope,schemaVersion: 1,invocationId: r.invocationId,
-      attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data,...(seal && { awsProjection: seal }) }));
+      attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data,
+      ...(seal && { awsProjection: seal }),...(githubSeal && { githubSeal }) }));
     const operational = completed ? { effect: outcome.effect,...(outcome.externalRef && { externalRef: outcome.externalRef }) } : outcome;
     await u.tx.collection("exec_attempts").replaceOne({ ...filter,outcome: null },decode("exec_attempts",{ ...attempt,outcome,
-      ...(githubPublication && { githubReadPin: { authorityPin: githubPublication.authorityPin,
-        credentialRevision: githubPublication.credentialRevision } }),
+      ...(pin && { githubReadPin: pin }),
       value: { ...attempt.value,completedAt: outcome.effect === "unknown" ? null : new Date(u.now).toISOString(),evidence: operational } }));
     if (completed) {
       await auditTool(u,r,receipt,"tool:result");

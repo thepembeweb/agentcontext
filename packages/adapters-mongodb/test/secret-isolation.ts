@@ -11,6 +11,7 @@ import { versionReference,SecretFailure } from "@agentcontext/credential-managem
 import { configureVault,mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,mongoKeyMaintenance,loadKeyring } from "../src/secret-provider";
 import { MongoInfrastructure } from "../src/connection";
 import { awsAcceptanceRoles, secretRoles } from "../src/secret-roles";
+import { githubAcceptanceRoles,verifyGitHubAcceptanceDatabaseRoles } from "../src/github-acceptance-roles";
 import { applyMigrations } from "../src/migrations";
 
 const image = "mongo:8.0.16", namespace = "ac-vault-"+randomUUID(),dbName = "synthetic";
@@ -182,6 +183,51 @@ try {
   await assert.rejects(graph.collection("connector_credentials").updateOne(canaryFilter,{ $set: { changed: true } }),{ code: 13 });
   await assert.rejects(worker.client.db("unrelated").collection("secret_material").findOne(canaryFilter),{ code: 13 });
   console.log("Authenticated AWS roles: ordinary material and evidence replacement denied, protected scoped issue and material read permitted.");
+
+  stage = "github-acceptance-roles";
+  const githubDb = "ac_m69e_roles_fixture", github = admin.client.db(githubDb);
+  const githubRoles = githubAcceptanceRoles(githubDb);
+  for (const [role,privileges] of Object.entries(githubRoles)) await github.command({ createRole: role,privileges,roles: [] });
+  const githubUser = async (name: string,roles: string[]) => {
+    const pwd = randomBytes(32).toString("hex");
+    await github.command({ createUser: name,pwd,roles });
+    return connect(name,pwd,githubDb).client.db(githubDb);
+  };
+  const ordinaryGitHub = await githubUser("ordinary",["github-acceptance-ordinary"]);
+  const protectedGitHub = await githubUser("action",["github-acceptance-action","github-acceptance-vault-reader"]);
+  const managedGitHub = await githubUser("management",["github-acceptance-management","github-acceptance-vault-admission"]);
+  const issuer = await githubUser("authentication",["github-acceptance-authentication"]);
+  await verifyGitHubAcceptanceDatabaseRoles(ordinaryGitHub,["github-acceptance-ordinary"]);
+  await verifyGitHubAcceptanceDatabaseRoles(protectedGitHub,["github-acceptance-action","github-acceptance-vault-reader"]);
+  await verifyGitHubAcceptanceDatabaseRoles(managedGitHub,["github-acceptance-management","github-acceptance-vault-admission"]);
+  await verifyGitHubAcceptanceDatabaseRoles(issuer,["github-acceptance-authentication"]);
+  await assert.rejects(verifyGitHubAcceptanceDatabaseRoles(issuer,["github-acceptance-ordinary"]));
+  const authScope = { canary: "github-acceptance-role-check" };
+  await github.collection("secret_material").insertOne(authScope);
+  await assert.rejects(ordinaryGitHub.collection("secret_material").findOne(authScope),{ code: 13 });
+  assert.ok(await protectedGitHub.collection("secret_material").findOne(authScope));
+  await assert.rejects(protectedGitHub.collection("secret_material").updateOne(authScope,{ $set: { changed: true } }),{ code: 13 });
+  await assert.rejects(ordinaryGitHub.collection("github_connector_setups").insertOne(authScope),{ code: 13 });
+  await managedGitHub.collection("github_connector_setups").insertOne(authScope);
+  assert.ok(await ordinaryGitHub.collection("github_connector_setups").findOne(authScope));
+  await protectedGitHub.collection("exec_evidence").insertOne(authScope);
+  assert.ok(await ordinaryGitHub.collection("exec_evidence").findOne(authScope));
+  await assert.rejects(ordinaryGitHub.collection("exec_evidence").insertOne({ ...authScope }),{ code: 13 });
+  await assert.rejects(ordinaryGitHub.collection("exec_evidence").replaceOne(authScope,{ modified: true }),{ code: 13 });
+  await assert.rejects(ordinaryGitHub.collection("exec_evidence").deleteOne(authScope),{ code: 13 });
+  await assert.rejects(protectedGitHub.collection("exec_evidence").deleteOne(authScope),{ code: 13 });
+  await ordinaryGitHub.collection("knowledge_snapshots").insertOne({ ...authScope });
+  await assert.rejects(ordinaryGitHub.collection("knowledge_snapshots").replaceOne(authScope,{ modified: true }),{ code: 13 });
+  await assert.rejects(ordinaryGitHub.collection("knowledge_snapshots").deleteOne(authScope),{ code: 13 });
+  await issuer.collection("iam_sessions").insertOne({ ...authScope });
+  assert.ok(await ordinaryGitHub.collection("iam_sessions").findOne(authScope));
+  await assert.rejects(ordinaryGitHub.collection("iam_sessions").insertOne({ ...authScope }),{ code: 13 });
+  await assert.rejects(ordinaryGitHub.collection("iam_sessions").updateOne(authScope,{ $set: { changed: true } }),{ code: 13 });
+  await assert.rejects(issuer.collection("secret_material").findOne(authScope),{ code: 13 });
+  await assert.rejects(issuer.collection("exec_evidence").insertOne({ ...authScope }),{ code: 13 });
+  await assert.rejects(protectedGitHub.client.db("unrelated").collection("exec_evidence").findOne(authScope),{ code: 13 });
+  assert.equal(Object.keys(githubAcceptanceRoles(githubDb,"aws-secrets-manager")).some(role => role.includes("-vault-")),false);
+  console.log("Authenticated GitHub roles: ordinary protected evidence writes and vault access denied, snapshots append-only, scoped GitHub action and setup writes permitted.");
 
   stage = "aws-history-disclosure";
   const historyDb = "ac_m68e_history_"+randomUUID().replaceAll("-","");

@@ -85,9 +85,13 @@ export class MongoExecutionStore {
   async withDisclosure<T>(executionId: string, operation: "result" | "trace" | "work", kind: GitHubDisclosureRequest["kind"],
     selector: unknown, body: Work<T>, fence?: ExecutionFence): Promise<T> {
     const disclosed = await this.executeUnit(executionId,operation,async u => {
-      if (!usesProtectedGitHub(u.row.value)) return { protected: false as const,value: await body(u) };
+      if (!usesProtectedGitHub(u.row.value)) {
+        if (this.githubDisclosure && await u.tx.collection("exec_evidence")
+          .count({ ...u.scope,githubSeal: { $exists: true } },1,"protected_tool_reference")) fail("not_found");
+        return { protected: false as const,value: await body(u) };
+      }
       if (!this.githubDisclosure) fail("not_found");
-      return { protected: true as const,deadline: u.now+githubReadLimits.actionMs,dependencies: (await githubDisclosureBasis(u)).digest };
+      return { protected: true as const,deadline: u.now+githubReadLimits.actionMs,dependencies: (await githubDisclosureBasis(u,kind)).digest };
     },fence,undefined,undefined,undefined,operation === "work");
     if (!disclosed.protected) return disclosed.value;
     const request = { workspaceId: this.actor.workspaceId,executionId,simulationGeneration: this.generation,kind,
@@ -102,7 +106,7 @@ export class MongoExecutionStore {
     const validUntil = Math.min(disclosed.deadline,decision.data.validUntil);
     return this.withExecution(executionId,operation,async u => {
       if (signal.aborted || this.clock.now().getTime() >= validUntil ||
-          (await githubDisclosureBasis(u)).digest !== request.dependencies) fail("not_found");
+          (await githubDisclosureBasis(u,kind)).digest !== request.dependencies) fail("not_found");
       const result = await body(u);
       if (signal.aborted || this.clock.now().getTime() >= validUntil) fail("not_found");
       return result;
@@ -194,18 +198,19 @@ export class MongoExecutionStore {
     });
   }
   findById(executionId: string) { return this.withExecution(executionId,"observe",async u => u.row.value); }
-  listByWorkspace(after: string | null = null) {
+  listByWorkspace(after: string | null = null,limit = 32) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) fail("invalid_input");
     return this.runtime.transaction("execution-list",async tx => {
       const docs = await tx.collection("exec_records").page({ ...this.tenant(),principalId: this.actor.principalId,
-        ...(after !== null && { executionId: { $gt: parse(id,after) } }) },{ executionId: 1 },33);
+        ...(after !== null && { executionId: { $gt: parse(id,after) } }) },{ executionId: 1 },limit+1);
       const items = [], expiry = [];
-      for (const doc of docs.slice(0,32)) {
+      for (const doc of docs.slice(0,limit)) {
         const row = decode("exec_records",doc);
         const proof = await this.authorized(tx,row,"observe");
         items.push(row.value); expiry.push(proof.validUntil);
       }
       if (this.clock.now().getTime() >= Math.min(...expiry)) fail("not_found");
-      return { items,next: docs.length > 32 ? items.at(-1)!.id : null };
+      return { items,next: docs.length > limit ? items.at(-1)!.id : null };
     });
   }
   /** Session-scoped discovery for a controlled worker. Reading a hint never claims a lease. */
@@ -250,15 +255,17 @@ export class MongoExecutionStore {
       return recoverExecution(tx,row,this.clock.now().getTime(),this.authority,this.actor);
     });
   }
-  observe(executionId: string, after: number) {
+  observe(executionId: string, after: number,protectedDisclosure = false) {
     if (!Number.isSafeInteger(after) || after < 0) fail("invalid_input");
-    return this.withExecution(executionId,"observe",async ({ tx,row,scope }) => {
+    const read = async ({ tx,row,scope }: ExecutionUnit) => {
       const events = after > row.eventHead ? [] : (await tx.collection("exec_events").page({ ...scope,"value.sequence": { $gt: after } },
         { "value.sequence": 1 },executionReplayLimit)).map(doc => decode("exec_events",doc).value);
       const available = after <= row.eventHead && events.length === Math.min(executionReplayLimit,row.eventHead-after) &&
         events.every((event,i) => event.sequence === after+i+1);
       return { record: row.value,page: available ? { events,reset: false,floor: 0,more: after+events.length < row.eventHead } : null };
-    });
+    };
+    return protectedDisclosure ? this.withDisclosure(executionId,"trace","trace",["events",after],read) :
+      this.withExecution(executionId,"observe",read);
   }
   workerView(fence: ExecutionFence) {
     fence = captureFence(fence);

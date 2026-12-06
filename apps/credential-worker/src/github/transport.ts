@@ -127,7 +127,8 @@ async function providerFailure(response: Response, missing: RequestOptions["miss
 }
 
 export class GitHubTransport {
-  constructor(private readonly send: GitHubFetch, private readonly clock: Clock) {}
+  constructor(private readonly send: GitHubFetch, private readonly clock: Clock,
+    private readonly reservePhysicalRequest?: () => void) {}
 
   async request<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, request: RequestOptions, authority: VerificationAuthority) {
     const url = new URL(request.path, origin);
@@ -147,6 +148,7 @@ export class GitHubTransport {
           throw new GitHubFailure("invalid-credential");
         }
         authority.beforeDispatch?.();
+        this.reservePhysicalRequest?.();
 
         let response: Response;
         let definitive = false;

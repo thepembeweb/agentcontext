@@ -12,7 +12,7 @@ import { type CompositionValidator, InvalidCompositionError } from "./agent-comp
 import type { AuditService } from "./audit";
 import { PlatformInvalidInputError, type RequestActor } from "./workspaces";
 
-function disclosedTraceEvents(events: import("@agentcontext/domain/execution").TraceEvent[]) {
+export function disclosedTraceEvents<Event extends { detail: { kind: string } }>(events: Event[]): Event[] {
   // Selectors and governing references belong to policy management and audit inspection.
   return events.map(event => event.detail.kind === "policy"
     ? { ...event, detail: { ...event.detail, governing: null } } : event);

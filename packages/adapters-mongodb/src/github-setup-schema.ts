@@ -13,10 +13,16 @@ export type GitHubAuthorityBinding = z.infer<typeof authorityBinding>;
 const timestamp = z.string().datetime();
 const callback = z.object({ hash: digest, principalId: internalId, sessionId: internalId,
   revision, expiresAt: z.number().int().positive().safe(), consumedAt: timestamp.nullable() }).strict();
+const retainedScope = z.array(z.object({
+  workspaceId: internalId, repositoryIds: githubRepositoryIds.refine(ids => ids.length > 0)
+}).strict()).max(100).refine(scopes => new Set(scopes.map(scope => scope.workspaceId)).size === scopes.length);
 const setup = base.extend({
   originId: internalId, operationId: internalId, commandHash: digest, creatorSessionId: internalId,
   configurationId: internalId, configurationPin: digest, reservation: digest,
   releasedCredentialRevision: revision.optional(),
+  releasedScopes: retainedScope.optional(),
+  replacesId: internalId.optional(),
+  replacementScopes: retainedScope.optional(),
   connection: githubConnection, command: storageCommand, ref: reference, callback: callback.nullable(), data: githubSetupStatus
 });
 export type GitHubSetup = z.infer<typeof setup>;
@@ -39,6 +45,12 @@ export const githubSetupSchemas = {
       ref.versionId === row.ref.versionId && ref.credentialId === row.ref.credentialId &&
       !["enrolled","activated","reverification_required"].includes(data.progress) && data.accessRevision <= data.setupRevision && data.createdAt <= data.updatedAt &&
       (row.releasedCredentialRevision === undefined || (managed && data.progress === "disabled")) &&
+      (!row.releasedScopes || row.releasedCredentialRevision !== undefined) &&
+      (row.replacesId === undefined ? row.replacementScopes === undefined :
+        row.replacesId !== row.id && !!row.replacementScopes?.length &&
+          (managed || row.replacementScopes.length === 1 && data.ownership.type === "workspace" &&
+            row.replacementScopes[0]?.workspaceId === data.ownership.workspaceId) &&
+          data.selected.every(id => row.replacementScopes!.some(scope => scope.repositoryIds.includes(id)))) &&
       (data.installationId === null || (managed && data.installationId === connection.installationId)) &&
       (!correlation || (managed && correlation.revision <= data.setupRevision &&
         (correlation.consumedAt !== null) === (data.installationId !== null))) &&

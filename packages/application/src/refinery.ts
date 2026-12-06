@@ -57,7 +57,9 @@ export class RefineryService {
     const visibleJobsById = new Map(visibleJobs.map((entry) => [entry.job.id, entry]));
     const jobsBySession = new Map(records.flatMap((record) => {
       const entry = visibleJobsById.get(record.ingestionJobId);
-      return entry?.job.workspaceId === workspaceId ? [[record.session.id, entry] as const] : [];
+      return entry?.job.workspaceId === workspaceId && record.session.sourceSnapshotIds.length === entry.job.snapshotIds.length &&
+        record.session.sourceSnapshotIds.every((id,index) => entry.job.snapshotIds[index] === id)
+        ? [[record.session.id, entry] as const] : [];
     }));
     const allowed = documents.filter((document) => document.refinerySource === null ||
       jobsBySession.get(document.refinerySource.sessionId)?.job.sourceId === document.refinerySource.sourceId);

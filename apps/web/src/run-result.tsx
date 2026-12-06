@@ -41,7 +41,8 @@ export function RunResult({
   sourceHref?: string | undefined;
 }) {
   if (result.kind === "github-repository-investigation") return <article className="card run-result">
-    <h3>Synthetic GitHub repository investigation</h3><p>{result.summary}</p>
+    <h3>{result.synthetic ? "Synthetic GitHub repository investigation" : "GitHub repository investigation"}</h3>
+    {!result.synthetic && <p>Scripted model decisions</p>}<p>{result.summary}</p>
     <p>{result.fullName} · Repository {result.repositoryId}</p>
     <p>{result.path} · Commit <code>{result.commitSha}</code></p><p>Observed at {result.observedAt}</p>
   </article>;

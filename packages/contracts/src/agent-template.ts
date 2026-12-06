@@ -59,7 +59,7 @@ export const TemplateConfigurationDto = z.object({ template: ref, generation, in
 export const TemplatePublicationDto = ProfileProposalDto.pick({ profileId: true, expectedVersionId: true, expectedRevision: true })
   .extend({ fromTemplate: TemplateConfigurationDto }).strict();
 export const TemplateSummaryDto = ref.extend({ name: label, kind, description: label, archetype: ref,
-  executionMode: z.enum(["simulated-graph","browser-replay","configuration-only"]), supported: z.boolean(), configurable: z.boolean(), missing: z.array(z.enum(["components","aws-resource","github-resource","knowledge-scope","background-binding"])).max(4) }).strict();
+  executionMode: z.enum(["simulated-graph","browser-replay","configuration-only","controlled-graph"]), supported: z.boolean(), configurable: z.boolean(), missing: z.array(z.enum(["components","aws-resource","github-resource","knowledge-scope","background-binding"])).max(4) }).strict();
 export const TemplateListDto = z.object({ generation, versions: z.array(TemplateSummaryDto).max(32) }).strict();
 export const TemplateDetailDto = TemplateSummaryDto.extend({ generation, graph: ref.nullable(), defaults: TemplateDefaultsDto.pick({ modelConfiguration: true, policyReferences: true, executionLimits: true }).nullable(), inputs: z.array(fieldDto).max(16),
   requiredTools: refs, optionalTools: refs, requiredSkills: refs, optionalSkills: refs, schemaVersion: z.literal(1) }).strict();

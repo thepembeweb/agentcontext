@@ -5,7 +5,7 @@ import { AuditService, AuthenticationError, AuthenticationService, Authorisation
   LoginThrottledError, PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError,
   PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService } from "@agentcontext/application";
 import { clearThrottle, fingerprint, IamAuthentication, IamPlatform, IamState, loginThrottle, MongoAuditEvents, MongoConnectorMigrations,
-  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
+  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, verifyGitHubAcceptanceDatabaseRoles,type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
 import type { AuditEvent } from "@agentcontext/domain";
 import type { Clock, IdGenerator, LoginThrottle, PasswordHasher, SourceDirectory } from "@agentcontext/ports";
 import { authenticationOperations, discloseResponse, governanceOperations, MAX_BODY_BYTES, operationError, readSessionCookie,
@@ -17,10 +17,14 @@ import { currentIam } from "./current-iam";
 import { registerBusinessRoutes } from "./routes";
 import { durableKnowledge, type ControlledKnowledgeOptions } from "./durable-knowledge";
 import { openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
+import { listGitHubAcceptanceRuns,openGitHubAcceptanceGraph,type GitHubAgentOptions } from "./github-acceptance-graph";
+import { controlledGitHubProfiles,githubProfileOperation } from "./github-acceptance-profiles";
+import { isGitHubRepositoryInvestigation } from "@agentcontext/contracts/github-reads";
+import { cursorSequence,type ExecutionRecord } from "@agentcontext/domain/execution";
 
 function services(state: IamState, clock: Clock, ids: IdGenerator, hasher: PasswordHasher, dummyPasswordHash: string,
-  throttle: LoginThrottle, failures: AuditEvent[], knowledgeEnabled = false) {
-  const auth = new IamAuthentication(state), platform = new IamPlatform(state);
+  throttle: LoginThrottle, failures: AuditEvent[], knowledgeEnabled = false,observeSessionActivity = false) {
+  const auth = new IamAuthentication(state,observeSessionActivity), platform = new IamPlatform(state);
   const auditRepo = {
     append: async (event: AuditEvent) => {
       if (event.outcome !== "success") failures.push(event);
@@ -72,6 +76,9 @@ type Options = { organisationId: string; origin: string; clock?: Clock; ids?: Id
   knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies;
   composeAwsSetup?: (runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator) => Promise<AwsSetupService<Attribution>>;
   trustLoopbackProxy?: boolean;
+  tls?: import("node:https").ServerOptions;
+  credentialBoundary?: "ordinary" | "session-issuer";
+  githubAgent?: GitHubAgentOptions;
 };
 const domainError = (e: unknown) => e instanceof AuthenticationError || e instanceof AuthorisationDeniedError ||
   e instanceof CsrfError || e instanceof PasswordPolicyError || e instanceof LoginThrottledError || e instanceof RequestError ||
@@ -87,9 +94,13 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
   const hasher = options.hasher ?? new ScryptPasswordHasher(), dummy = await hasher.hash(randomUUID());
   const runtime = await MongoInfrastructure.open(config), org = options.organisationId;
   const knowledgeOptions = options.knowledge && { ...options.knowledge,managedSources: structuredClone(options.knowledge.managedSources ?? []),
-    ...(options.knowledge.githubSources && { githubSources: options.knowledge.githubSources.map(channel => ({ ...channel })) }) };
+    ...(options.knowledge.githubSources && { githubSources: options.knowledge.githubSources.map(channel => ({ ...channel })) }),
+    ...(options.knowledge.canonicalGitHubSources && { canonicalGitHubSources: { ...options.knowledge.canonicalGitHubSources } }) };
   try {
     await verifyFoundation(runtime.db);
+    if (options.credentialBoundary) await verifyGitHubAcceptanceDatabaseRoles(runtime.db,[
+      options.credentialBoundary === "ordinary" ? "github-acceptance-ordinary" : "github-acceptance-authentication"
+    ]);
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
     const authority = durableAuthority(runtime,org,clock), boundary = new WriteBoundary(runtime,clock,authority);
     const throttle = loginThrottle(runtime,org), audit = new MongoAuditEvents(runtime);
@@ -110,16 +121,25 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
         return { actor,service: setup };
       } catch (error) { throw rejected ?? error; }
     } : undefined);
+    const observeSessionActivity = options.credentialBoundary === "ordinary";
+    const sessionRoutes = new Set<Operation>(["login","logout","currentUser","changePassword"]);
     function knowledgeFor(ws: string,failures: AuditEvent[]) {
       if (!knowledgeOptions) throw new PlatformNotFoundError("Durable knowledge unavailable");
       return durableKnowledge(runtime,org,clock,ids,ws,async (state,token,csrf) => {
-        const s = services(state,clock,ids,hasher,dummy,throttle,failures);
+        const s = services(state,clock,ids,hasher,dummy,throttle,failures,true,observeSessionActivity);
         const user = csrf === undefined ? await s.authentication.authenticate(token) : await s.authentication.authenticateMutation(token,csrf);
         if (!s.auth.observedSession) throw new AuthenticationError();
         return { user,sessionId: s.auth.observedSession.id,deadline: s.auth.deadline };
       },knowledgeOptions);
     }
-    async function execute(operation: Operation,request: TransportRequest,operationKey?: string): Promise<TransportResponse> {
+    const githubRunReads = new Set<Operation>(["getRepositoryInvestigation","readRunEvents","readExecutionTrace","getRunQuestion","cancelAgentRun"]);
+    function runSummary(record: ExecutionRecord,kind: "repositoryQuestion" | "jiraTask") {
+      const { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget } = record;
+      return { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget,
+        kind,profileVersion: record.compositionSnapshot.agentProfileVersion,
+        failureCode: record.terminalOutcome?.status === "failed" ? record.terminalOutcome.code : null };
+    }
+    async function execute(operation: Operation,request: TransportRequest,operationKey?: string,signal?: AbortSignal): Promise<TransportResponse> {
       if (Object.hasOwn(setupHandlers,operation)) {
         try {
           if (request.body !== undefined && request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -143,7 +163,85 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       const identity = ids.next("iam");
       let initial: number | undefined, logicalError: unknown;
       try {
-        if (operation === "startAgentRun" && options.execution) {
+        const workspace = request.params && typeof request.params === "object" && "id" in request.params ? request.params.id : null;
+        if (options.githubAgent && workspace === options.githubAgent.workspaceId && githubProfileOperation(operation)) {
+          const write = operation === "publishAgentProfile" || operation === "validateAgentTemplate";
+          if (write && !request.trustedOrigin) throw new CsrfError();
+          const token = request.sessionToken ?? "";
+          const { actor,generation } = await runtime.transaction("github-profile-requester",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+            const { user,sessionId } = write ? await authentication.mutationSession(token,request.csrfToken ?? "") :
+              await authentication.observationSession(token);
+            const mode = await state.one("workspace_modes",{ workspaceId: workspace,status: "active" });
+            const ws = await state.workspace(workspace);
+            if (!mode || ws?.type !== "agent") throw new PersistenceError("not_found");
+            return { actor: { organisationId: org,workspaceId: workspace,principalId: user.id,sessionId },generation: mode.generation };
+          });
+          const handle = controlledGitHubProfiles(runtime,actor,generation,token,options.githubAgent,clock,ids);
+          return validateResponse(operation,await handle(operation,request));
+        }
+        if (options.githubAgent && workspace === options.githubAgent.workspaceId && operation === "listAgentRuns") {
+          const { after } = apiContract.listAgentRuns.query.parse(request.query ?? {});
+          const { actor,generation } = await runtime.transaction("github-list-runs-requester",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+            const { user,sessionId } = await authentication.observationSession(request.sessionToken ?? "");
+            const mode = await state.one("workspace_modes",{ workspaceId:workspace,status:"active" });
+            if (!mode) throw new PersistenceError("not_found");
+            return { actor:{ organisationId:org,workspaceId:workspace,principalId:user.id,sessionId },generation:mode.generation };
+          });
+          const { items,next } = await listGitHubAcceptanceRuns(runtime,actor,generation,options.githubAgent,clock,ids,after ?? null);
+          return { status:200,body:apiContract.listAgentRuns.responses[200].parse({
+            data:{ runs:items.map(item => runSummary(item,"repositoryQuestion")),next } }) };
+        }
+        if (options.githubAgent && githubRunReads.has(operation)) {
+          const { id: workspaceId,executionId } = apiContract.getRepositoryInvestigation.pathParams.parse(request.params);
+          if (workspaceId !== options.githubAgent.workspaceId) throw new PersistenceError("not_found");
+          const cancel = operation === "cancelAgentRun";
+          if (cancel && !request.trustedOrigin) throw new CsrfError();
+          if (cancel) apiContract.cancelAgentRun.body.parse(JSON.parse(request.body ?? "null"));
+          const proof = { sessionToken: request.sessionToken ?? "",csrfToken: request.csrfToken ?? "" };
+          const { actor,generation,selection } = await runtime.transaction("github-result-requester",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+            const { user,sessionId } = cancel ? await authentication.mutationSession(proof.sessionToken,proof.csrfToken) :
+              await authentication.observationSession(proof.sessionToken);
+            const mode = await state.one("workspace_modes",{ workspaceId,status: "active" });
+            const record = mode && (await state.one("exec_records",{ workspaceId,executionId,simulationGeneration: mode.generation,
+              principalId: user.id }))?.value;
+            const binding = record?.compositionSnapshot.connectorBindings[0];
+            if (!mode || !record || !isGitHubRepositoryInvestigation(record.compositionSnapshot) || !binding || binding.resourceIds.length !== 1)
+              throw new PersistenceError("not_found");
+            return { actor: { organisationId: org,workspaceId,principalId: user.id,sessionId },generation: mode.generation,
+              selection: { connectorId: binding.connectorId,repositoryId: Number(binding.resourceIds[0]) } };
+          });
+          const host = await openGitHubAcceptanceGraph(runtime,actor,generation,options.githubAgent,selection,proof,clock,ids);
+          if (operation === "readRunEvents") {
+            const query = apiContract.readRunEvents.query.parse(request.query ?? {});
+            const after = query.after === undefined ? 0 : cursorSequence(query.after,executionId,generation);
+            if (after === null) throw new PlatformInvalidInputError("Invalid execution cursor");
+            const observed = await host.store.observe(executionId,after,true);
+            if (!observed.page) throw new PlatformConflictError("Execution cursor unavailable. Reload the execution.");
+            return { status: 200,body: apiContract.readRunEvents.responses[200].parse({
+              data: { run:runSummary(observed.record,"repositoryQuestion"),...observed.page } }) };
+          }
+          if (operation === "readExecutionTrace") {
+            const query = apiContract.readExecutionTrace.query.parse(request.query ?? {});
+            return { status:200,body:apiContract.readExecutionTrace.responses[200].parse({
+              data:await host.repositoryTrace(executionId,query.after) }) };
+          }
+          if (operation === "getRunQuestion") return { status: 200,body: apiContract.getRunQuestion.responses[200].parse({
+            data: await host.store.content(executionId,"input") }) };
+          if (cancel) {
+            const record = await host.store.findById(executionId);
+            if (!record.completedAt) await host.store.requestCancellation(executionId,record.revision);
+            return { status: 200,body: apiContract.cancelAgentRun.responses[200].parse({
+              data:runSummary(await host.store.findById(executionId),"repositoryQuestion") }) };
+          }
+          return { status: 200,body: apiContract.getRepositoryInvestigation.responses[200].parse({ data: await host.repositoryResult(executionId) }) };
+        }
+        if (operation === "startAgentRun" && (options.execution || options.githubAgent)) {
           if (!request.trustedOrigin) throw new CsrfError();
           const route = apiContract.startAgentRun;
           const params = route.pathParams.safeParse(request.params);
@@ -152,7 +250,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
           const workspaceId = params.data.id;
           const admission = await runtime.transaction("execution-requester",async tx => {
             const state = new IamState(tx,org);
-            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
             const { user,sessionId } = await authentication.mutationSession(request.sessionToken ?? "",request.csrfToken ?? "").catch(error => {
               if (domainError(error)) logicalError = error;
               throw error;
@@ -161,15 +259,31 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
             if (!mode) throw new PersistenceError("not_found");
             return { actor: { organisationId: org,workspaceId,principalId: user.id,sessionId },generation: mode.generation };
           });
+          if ("repositoryQuestion" in input.data && options.githubAgent?.workspaceId === workspaceId) {
+            const selection = await runtime.transaction("github-run-binding",async tx => {
+              const state = new IamState(tx,org);
+              const profile = await state.one("profile_bindings",{ workspaceId,id: input.data.agentProfileId });
+              const version = profile && await state.one("profile_versions",{ workspaceId,"value.id": profile.value.currentVersionId,
+                "value.agentProfileId": profile.id });
+              const binding = version?.value.connectorBindings[0];
+              if (!profile || profile.value.status !== "active" || !binding || binding.resourceIds.length !== 1)
+                throw new PersistenceError("not_found");
+              return { connectorId: binding.connectorId,repositoryId: Number(binding.resourceIds[0]) };
+            });
+            const proof = { sessionToken: request.sessionToken ?? "",csrfToken: request.csrfToken ?? "" };
+            const host = await openGitHubAcceptanceGraph(runtime,admission.actor,admission.generation,options.githubAgent,selection,proof,clock,ids);
+            const admitted = await host.admit(input.data);
+            if (!admitted.completedAt) {
+              const duration = Math.min(60_000,admitted.effectiveLimits.maxDurationMs);
+              const timeout = AbortSignal.timeout(duration);
+              await host.run(admitted.id,ids.next("github-foreground-worker"),duration,signal ? AbortSignal.any([signal,timeout]) : timeout);
+            }
+            return { status: 202,body: route.responses[202].parse({ data: runSummary(await host.store.findById(admitted.id),"repositoryQuestion") }) };
+          }
+          if (!("jiraTask" in input.data) || !options.execution) throw new PlatformInvalidInputError("Unsupported durable graph input");
           const host = await openDurableExecution(runtime,admission.actor,admission.generation,options.execution);
-          // The accepted durable host supports the governed Jira request from the public run union.
-          if (!("jiraTask" in input.data)) throw new PlatformInvalidInputError("Unsupported durable graph input");
           const admitted = await host.admit(input.data);
-          const record = await host.store.findById(admitted.id);
-          const { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget } = record;
-          return { status: 202,body: route.responses[202].parse({ data: { id,agentProfileId,simulationGeneration,status,revision,createdAt,
-            startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget,kind: "jiraTask",profileVersion: record.compositionSnapshot.agentProfileVersion,
-            failureCode: record.terminalOutcome?.status === "failed" ? record.terminalOutcome.code : null } }) };
+          return { status: 202,body: route.responses[202].parse({ data: runSummary(await host.store.findById(admitted.id),"jiraTask") }) };
         }
         if (knowledgeOptions) {
           const params = request.params;
@@ -207,7 +321,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
               if (key.startsWith("account:") && consumed.get(key)) await pinRevision();
               return consumed.get(key)!;
             }, clear: key => clearThrottle(state,key)
-          },failures,!!knowledgeOptions);
+          },failures,!!knowledgeOptions,observeSessionActivity);
           const handlers: Partial<Record<Operation,Handler>> = s.handlers;
           try {
             const handler = handlers[operation];
@@ -268,8 +382,9 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
         }
         return outcome.response;
       } catch (error) {
-        if (operation === "startAgentRun" && options.execution && domainError(error)) return operationError(operation,request.requestId,error);
-        if (operation === "startAgentRun" && options.execution && error instanceof PersistenceError && error.code === "not_found") {
+        if (operation === "startAgentRun" && (options.execution || options.githubAgent) && domainError(error)) return operationError(operation,request.requestId,error);
+        if ((operation === "startAgentRun" || operation === "listAgentRuns" || githubRunReads.has(operation) || !!options.githubAgent && githubProfileOperation(operation)) &&
+            (options.execution || options.githubAgent) && error instanceof PersistenceError && error.code === "not_found") {
           return operationError(operation,request.requestId,new PlatformNotFoundError("Resource unavailable"));
         }
         if (logicalError) {
@@ -284,7 +399,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       }
     }
     const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request"),
-      trustProxy: options.trustLoopbackProxy ? "loopback" : false });
+      trustProxy: options.trustLoopbackProxy ? "loopback" : false,...(options.tls && { https: options.tls }) });
     app.addHook("onClose",() => runtime.close());
     app.setErrorHandler((error,req,reply) => {
       const status = error.statusCode === 413 ? 413 : error.statusCode === 415 ? 415 : error.statusCode === 400 ? 400 : 500;
@@ -294,16 +409,22 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     registerBusinessRoutes(app,async (operation,req,reply) => {
       const csrf = req.headers["x-csrf-token"], key = req.headers["idempotency-key"];
       reply.header("cache-control","no-store");
+      if ((options.credentialBoundary === "ordinary" && sessionRoutes.has(operation)) ||
+          (options.credentialBoundary === "session-issuer" && !sessionRoutes.has(operation))) {
+        return reply.code(404).send(ApiError.parse({ code: "NOT_FOUND",message: "Operation unavailable",requestId: req.id }));
+      }
       if (config.environment === "production" && req.protocol !== "https") {
         return reply.code(403).send(ApiError.parse({ code: "FORBIDDEN",message: "HTTPS required",requestId: req.id }));
       }
       if (key !== undefined && (typeof key !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/u.test(key))) {
         return reply.code(400).send(ApiError.parse({ code: "BAD_REQUEST",message: "Invalid operation key",requestId: req.id }));
       }
+      const cancellation = new AbortController();
+      reply.raw.once("close",() => cancellation.abort());
       const result = await execute(operation,{ requestId: req.id,params: req.params,query: req.query,
         contentType: req.headers["content-type"] ?? null,body: req.body === undefined ? undefined : JSON.stringify(req.body),
         sessionToken: readSessionCookie(req.headers.cookie),csrfToken: typeof csrf === "string" ? csrf : null,clientKey: req.ip,
-        trustedOrigin: (!req.headers.origin || req.headers.origin === origin.origin) && req.headers["sec-fetch-site"] !== "cross-site" },key);
+        trustedOrigin: (!req.headers.origin || req.headers.origin === origin.origin) && req.headers["sec-fetch-site"] !== "cross-site" },key,cancellation.signal);
       const cookies = responseCookies(result.cookies,origin.protocol === "https:",true);
       if (cookies.length) reply.header("set-cookie",cookies);
       return reply.code(result.status).send(result.status === 204 ? undefined : result.body);

@@ -1,5 +1,6 @@
 import type { DocumentProvenance, KnowledgeDocument } from "./knowledge";
 import type { PublicationPolicy } from "./identity";
+import { sha256 } from "./model-gateway";
 
 export const QuickNoteStatuses = ["active", "archived"] as const;
 export const KnowledgeSourceTypes = ["collection", "quick-notes", "confluence", "jira", "git"] as const;
@@ -148,6 +149,10 @@ export interface SourceSnapshot {
 
 export type SourceSnapshotItem = Omit<SourceSnapshot, "id" | "workspaceId" | "sourceId" | "capturedAt">;
 export type RepositoryAcquisition = { acquisitionId: string; items: SourceSnapshotItem[]; failures: string[] };
+
+export async function githubSourceSnapshotId(sourceId: string, acquisitionId: string, externalResourceId: string) {
+  return "snapshot-"+await sha256(JSON.stringify(["github-source-snapshot-v1",sourceId,acquisitionId,externalResourceId]));
+}
 
 export function sourceSnapshotItem({ id: _id, workspaceId: _workspace, sourceId: _source, capturedAt: _time, ...item }: SourceSnapshot): SourceSnapshotItem {
   return item;

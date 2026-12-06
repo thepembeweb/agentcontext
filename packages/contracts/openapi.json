@@ -54670,7 +54670,7 @@
     },
     "/api/v1/workspaces/{id}/agent-executions/{executionId}/repository-investigation": {
       "get": {
-        "summary": "Read the governed synthetic GitHub repository investigation",
+        "summary": "Read a governed GitHub repository investigation under current authority",
         "tags": [],
         "parameters": [
           {
@@ -54703,65 +54703,140 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "type": "object",
-                      "properties": {
-                        "summary": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 2000
-                        },
-                        "kind": {
-                          "type": "string",
-                          "enum": [
-                            "github-repository-investigation"
-                          ]
-                        },
-                        "synthetic": {
-                          "type": "boolean",
-                          "enum": [
-                            true
-                          ]
-                        },
-                        "executionId": {
-                          "type": "string",
-                          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
-                        },
-                        "repositoryId": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "exclusiveMinimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "fullName": {
-                          "type": "string",
-                          "minLength": 3,
-                          "maxLength": 201
-                        },
-                        "commitSha": {
-                          "type": "string",
-                          "pattern": "^[0-9a-f]{40}$"
-                        },
-                        "path": {
-                          "type": "string",
-                          "maxLength": 512
-                        },
-                        "observedAt": {
-                          "type": "string",
-                          "format": "date-time"
-                        }
+                      "discriminator": {
+                        "propertyName": "synthetic"
                       },
-                      "required": [
-                        "summary",
-                        "kind",
-                        "synthetic",
-                        "executionId",
-                        "repositoryId",
-                        "fullName",
-                        "commitSha",
-                        "path",
-                        "observedAt"
-                      ],
-                      "additionalProperties": false
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "summary": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "github-repository-investigation"
+                              ]
+                            },
+                            "executionId": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                            },
+                            "repositoryId": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "fullName": {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 201
+                            },
+                            "commitSha": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{40}$"
+                            },
+                            "path": {
+                              "type": "string",
+                              "maxLength": 512
+                            },
+                            "observedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "synthetic": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          },
+                          "required": [
+                            "summary",
+                            "kind",
+                            "executionId",
+                            "repositoryId",
+                            "fullName",
+                            "commitSha",
+                            "path",
+                            "observedAt",
+                            "synthetic"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "summary": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "github-repository-investigation"
+                              ]
+                            },
+                            "executionId": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                            },
+                            "repositoryId": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "fullName": {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 201
+                            },
+                            "commitSha": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{40}$"
+                            },
+                            "path": {
+                              "type": "string",
+                              "maxLength": 512
+                            },
+                            "observedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "synthetic": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "modelDecision": {
+                              "type": "string",
+                              "enum": [
+                                "scripted"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "summary",
+                            "kind",
+                            "executionId",
+                            "repositoryId",
+                            "fullName",
+                            "commitSha",
+                            "path",
+                            "observedAt",
+                            "synthetic",
+                            "modelDecision"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -64655,7 +64730,8 @@
                                 "enum": [
                                   "simulated-graph",
                                   "browser-replay",
-                                  "configuration-only"
+                                  "configuration-only",
+                                  "controlled-graph"
                                 ]
                               },
                               "supported": {
@@ -65169,7 +65245,8 @@
                           "enum": [
                             "simulated-graph",
                             "browser-replay",
-                            "configuration-only"
+                            "configuration-only",
+                            "controlled-graph"
                           ]
                         },
                         "supported": {

@@ -7,22 +7,10 @@ import type { z } from "zod";
 import type { IdGenerator } from "@agentcontext/ports";
 import { GitHubManagementHttpError as Rejection, type githubManagementContext } from "./management";
 
-type Operation = keyof typeof contract;
-const operations = Object.keys(contract) as Operation[];
-const connectorPart = /^[a-zA-Z0-9_.-]{1,128}$/u;
+import { githubManagementOperation,githubSetupCallbackPath } from "./management-routes";
+export { githubManagementOperation,githubSetupCallbackPath } from "./management-routes";
 
-function operationFor(method: string | undefined, pathname: string) {
-  for (const key of operations) {
-    const { method: expectedMethod, path } = contract[key];
-    if (method !== expectedMethod) continue;
-    if (pathname === path) return { key, params: {} };
-    const [before, after] = path.split(":connectorId");
-    if (!before || after === undefined || !pathname.startsWith(before) || !pathname.endsWith(after)) continue;
-    const connectorId = pathname.slice(before.length, pathname.length - after.length);
-    if (connectorPart.test(connectorId)) return { key, params: { connectorId } };
-  }
-  return null;
-}
+type Operation = keyof typeof contract;
 
 async function boundedBody(request: IncomingMessage) {
   const declared = Number(request.headers["content-length"]);
@@ -77,7 +65,7 @@ function session(request: IncomingMessage) {
   return values.length === 1 ? values[0]!.slice(prefix.length) : null;
 }
 
-async function apply(service: GitHubManagement, matched: NonNullable<ReturnType<typeof operationFor>>, url: URL, body: unknown) {
+async function apply(service: GitHubManagement, matched: NonNullable<ReturnType<typeof githubManagementOperation>>, url: URL, body: unknown) {
   const query = queryOf(url);
   const connectorId = () => parse(contract.inspectGitHubSetup.pathParams, matched.params).connectorId;
   switch (matched.key) {
@@ -111,11 +99,11 @@ export function createGitHubManagementHttps(input: {
     response.setHeader("x-content-type-options", "nosniff");
     const url = new URL(request.url ?? "/", publicOrigin);
     if (url.origin !== publicOrigin.origin || request.headers.host !== publicOrigin.host) { response.writeHead(404).end(); return; }
-    if (request.method === "GET" && url.pathname === "/github/setup") {
+    if (request.method === "GET" && url.pathname === githubSetupCallbackPath) {
       callback(response, publicOrigin.origin, url);
       return;
     }
-    const matched = operationFor(request.method, url.pathname);
+    const matched = githubManagementOperation(request.method, url.pathname);
     if (!matched) { response.writeHead(404).end(); return; }
     const requestId = input.ids.next("github-management-request");
     const write = request.method === "POST";

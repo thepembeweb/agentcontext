@@ -1,6 +1,6 @@
 import { createPublicKey, verify } from "node:crypto";
 import { githubSnapshotLimits, type githubSourceBatch } from "@agentcontext/contracts/github-reads";
-import { reusableSourceSnapshot, sourceSnapshotItem, sourceSyncOutcome, type SourceSnapshot } from "@agentcontext/domain";
+import { githubSourceSnapshotId, reusableSourceSnapshot, sourceSnapshotItem, sourceSyncOutcome, type KnowledgeSource } from "@agentcontext/domain";
 import type { SourceSyncCommit } from "@agentcontext/ports";
 import type { z } from "zod";
 import { IamState } from "./iam-state";
@@ -29,9 +29,35 @@ async function sourceScope(tx: TransactionContext, actor: Attribution, connector
   return { digest: fingerprint([connector,share,credential,version,operation.verifiedProjection]), revision: credential.revision, versionId: credential.activeVersion };
 }
 
-type Seal = NonNullable<Row<"source_bindings">["githubAcquisition"]>;
+type Seal = NonNullable<Row<"knowledge_snapshots">["githubAcquisition"]>;
 const signedSeal = (scope: Scope,sourceId: string,seal: Omit<Seal,"signature">) =>
   Buffer.from(fingerprint(["github-source-acquisition-v1",scope,sourceId,seal]),"hex");
+
+function verifies(scope: Scope,sourceId: string,record: Seal,publicKey: string) {
+  const { signature,...seal } = record;
+  const verifier = createPublicKey({ key: Buffer.from(publicKey,"base64url"),format: "der",type: "spki" });
+  return verifier.asymmetricKeyType === "ed25519" &&
+    verify(null,signedSeal(scope,sourceId,seal),verifier,Buffer.from(signature,"base64url"));
+}
+
+export async function retainedGitHubSourceIsAuthentic(rows: KnowledgeRows,snapshot: Row<"knowledge_snapshots">,
+  source: KnowledgeSource | undefined,verificationKey: (connectorId: string) => string | undefined) {
+  const { value,githubAcquisition: seal } = snapshot;
+  const saved = (await rows.one("source_binding_versions",{ id: value.sourceId,revision: snapshot.bindingVersion }))?.value;
+  if (!seal) {
+    if (value.metadata.trust === "untrusted-external") return false;
+    const git = [source,saved].flatMap(source => source?.type === "git" ? [source.connectorId] : []);
+    if (!git.length) return true;
+    return !(await rows.one("connector_activations",{ id: { $in: git },githubEnrollment: { $exists: true } }));
+  }
+  const key = verificationKey(seal.connectorId);
+  return !!key && saved?.type === "git" && snapshot.bindingVersion === seal.sourceRevision && saved.connectorId === seal.connectorId &&
+    saved.configuration.repository === String(seal.repositoryId) && fingerprint(saved.configuration) === seal.configurationDigest &&
+    await githubSourceSnapshotId(saved.id,seal.id,value.externalResourceId) === value.id &&
+    seal.itemDigests.includes(fingerprint(sourceSnapshotItem(value))) &&
+    value.externalRevision === seal.commitSha && value.metadata.ownerId === String(seal.ownerId) &&
+    Date.parse(value.capturedAt) <= seal.acquiredAt && verifies(rows.scope,saved.id,seal,key);
+}
 
 // Called by the protected workload after the last custody and scope observation.
 export async function sealGitHubSource(rows: KnowledgeRows, request: KnowledgeRequest, binding: {
@@ -46,7 +72,8 @@ export async function sealGitHubSource(rows: KnowledgeRows, request: KnowledgeRe
     sourceRevision: binding.sourceRevision,configurationDigest: binding.configurationDigest,
     connectorId: binding.connectorId,repositoryId: binding.repositoryId,ownerId: binding.ownerId,commitSha: binding.commitSha,
     iamRevision: request.iamRevision,authorityRevision: request.authorityRevision,dependencyRevision: request.dependencyRevision,
-    acquiredAt,validUntil: batch.validUntil,scopeDigest: scope.digest,batchDigest: fingerprint([batch.items,batch.failures])
+    acquiredAt,validUntil: batch.validUntil,scopeDigest: scope.digest,batchDigest: fingerprint([batch.items,batch.failures]),
+    itemDigests: batch.items.map(item => fingerprint(item))
   };
   const signature = sign(signedSeal(rows.scope,binding.sourceId,seal));
   const changed = await rows.tx.collection("source_bindings").updateOne({ ...rows.scope,id: binding.sourceId,revision: binding.sourceRevision },
@@ -55,15 +82,18 @@ export async function sealGitHubSource(rows: KnowledgeRows, request: KnowledgeRe
 }
 
 export async function validateGitHubSourcePublication(rows: KnowledgeRows, request: KnowledgeRequest, commit: SourceSyncCommit,
-  history: readonly SourceSnapshot[], verificationKey?: string) {
+  history: readonly Row<"knowledge_snapshots">[], verificationKey: (connectorId: string) => string | undefined) {
   const { previous,repositoryAcquisition: batch } = commit;
   if (previous.type !== "git") { requireState(!batch); return; }
   const activation = await rows.one("connector_activations",{ id: previous.connectorId });
   const row = await rows.one("source_bindings",{ id: previous.id });
-  const seal = row?.githubAcquisition;
-  if (!activation?.githubEnrollment && !batch && !seal &&
-      !history.some(snapshot => snapshot.metadata.resourceId === previous.connectorId && snapshot.metadata.trust === "untrusted-external")) return;
-  requireState(row && seal && batch && verificationKey && same(row.value,previous) && seal.id === batch.acquisitionId &&
+  const draft = row?.githubAcquisition;
+  if (!activation?.githubEnrollment && !batch && !draft &&
+      !history.some(snapshot => snapshot.githubAcquisition || snapshot.value.metadata.trust === "untrusted-external")) return;
+  const key = verificationKey(previous.connectorId);
+  requireState(row && draft?.itemDigests && batch && key && same(row.value,previous) && draft.id === batch.acquisitionId);
+  const seal: Seal = { ...draft,itemDigests: draft.itemDigests };
+  requireState(
     seal.principalId === request.actor.principalId && seal.sessionId === request.actor.sessionId &&
     seal.sourceRevision === row.revision && seal.configurationDigest === fingerprint(previous.configuration) &&
     seal.iamRevision === request.iamRevision && seal.authorityRevision === request.authorityRevision &&
@@ -73,24 +103,28 @@ export async function validateGitHubSourcePublication(rows: KnowledgeRows, reque
     batch.items.length <= githubSnapshotLimits.files && batch.failures.length <= 1 &&
     seal.batchDigest === fingerprint([batch.items,batch.failures]) && !commit.documents.length && !commit.notes.length &&
     new Set(batch.items.map(item => item.externalResourceId)).size === batch.items.length);
-  const { signature,...signed } = seal;
-  const verifier = createPublicKey({ key: Buffer.from(verificationKey,"base64url"),format: "der",type: "spki" });
-  requireState(verifier.asymmetricKeyType === "ed25519" &&
-    verify(null,signedSeal(rows.scope,previous.id,signed),verifier,Buffer.from(signature,"base64url")));
+  requireState(verifies(rows.scope,previous.id,seal,key) && same(seal.itemDigests,batch.items.map(item => fingerprint(item))));
   request.narrow(seal.validUntil);
   const scope = await sourceScope(rows.tx,request.actor,seal.connectorId,seal.repositoryId);
   requireState(scope.digest === seal.scopeDigest);
   const additions = [...commit.snapshots];
-  const snapshotIds = batch.items.map(item => {
+  const snapshotIds: string[] = [];
+  const retainedSnapshots = history.map(snapshot => snapshot.value);
+  for (const item of batch.items) {
     requireState(item.externalRevision === seal.commitSha && item.metadata.ownerId === String(seal.ownerId) &&
       item.metadata.providerResourceId === String(seal.repositoryId) && item.metadata.credentialVersion === String(scope.revision));
-    const reused = reusableSourceSnapshot(history,item);
-    if (reused) return reused.id;
+    const reused = reusableSourceSnapshot(retainedSnapshots,item);
+    if (reused) {
+      snapshotIds.push(reused.id);
+      continue;
+    }
     const snapshot = additions.shift();
-    requireState(snapshot && same(sourceSnapshotItem(snapshot),item) && snapshot.sourceId === previous.id &&
-      snapshot.workspaceId === previous.workspaceId && snapshot.capturedAt === commit.updated.lastSyncedAt);
-    return snapshot.id;
-  });
+    const id = await githubSourceSnapshotId(previous.id,seal.id,item.externalResourceId);
+    requireState(snapshot?.id === id && same(sourceSnapshotItem(snapshot),item) && snapshot.sourceId === previous.id &&
+      snapshot.workspaceId === previous.workspaceId && snapshot.capturedAt === commit.updated.lastSyncedAt &&
+      Date.parse(snapshot.capturedAt) <= seal.acquiredAt);
+    snapshotIds.push(id);
+  }
   const time = commit.updated.lastSyncedAt;
   requireState(time && !additions.length);
   const planned = sourceSyncOutcome(previous,snapshotIds,commit.snapshots.length,batch.failures,time);
@@ -98,4 +132,5 @@ export async function validateGitHubSourcePublication(rows: KnowledgeRows, reque
   requireState(same(planned.updated,commit.updated) && same(planned.job,commit.job ? job : null) &&
     commit.audit.action === "knowledge-source:sync" && commit.audit.resourceId === previous.id &&
     commit.audit.outcome === (batch.failures.length ? "failure" : "success"));
+  return seal;
 }

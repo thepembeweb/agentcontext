@@ -12,7 +12,7 @@ FROM workspace AS ordinary-files
 RUN rm -rf packages/adapters-secrets-manager/src packages/adapters-aws-runtime/src \
     && find node_modules/.pnpm -maxdepth 1 \( -name '@aws-sdk+*' -o -name '@aws-crypto+*' \) -exec rm -rf {} + \
     && find apps/credential-worker/src -mindepth 1 -maxdepth 1 \
-      ! -name aws-acceptance-plan.ts ! -name aws-acceptance-deployment.ts ! -name permission.ts ! -name session.ts -exec rm -rf {} + \
+      ! -name aws-acceptance-plan.ts ! -name aws-acceptance-deployment.ts ! -name workload-channel-io.ts ! -name permission.ts ! -name session.ts -exec rm -rf {} + \
     && rm -f apps/api/src/aws-controlled-worker.ts apps/api/src/aws-setup-server.ts
 
 FROM node:22.19.0-bookworm AS orchestration

@@ -73,7 +73,7 @@ const repositoryDefaults: AgentTemplate = {
   executionLimits: { ...repositoryBase.executionLimits, maxSteps: 16, maxToolInvocations: 4, maxRetries: 0 },
   modelConfiguration: { ...repositoryBase.modelConfiguration, outputSchema: githubRepositoryInvestigationSchema }
 };
-const repositoryTemplate: TemplateVersion = {
+export const githubRepositoryTemplate: TemplateVersion = {
   ...repositoryDefaults, id: "github-repository-investigation", version: 1, schemaVersion: 1, kind: "repository",
   description: "Inspect the structure and README of an approved synthetic repository.",
   archetype: repositoryBase.archetype, optionalSkills: [],
@@ -87,12 +87,12 @@ const repositoryTemplate: TemplateVersion = {
 export const systemTemplates = new TemplateRegistry([
   systemVersion("lambda-insights","investigation","Investigate Lambda configuration, metrics and optional logs."),
   systemVersion("knowledge-assistant","knowledge","Answer questions with citations from authorised published knowledge."),
-  systemVersion("lambda-scout","monitoring","Monitor a Lambda signal and review daily and weekly summaries."), repositoryTemplate
+  systemVersion("lambda-scout","monitoring","Monitor a Lambda signal and review daily and weekly summaries."), githubRepositoryTemplate
 ], v => TemplateVersionDto.parse(v));
 
 // Profile management assesses the executable graph independently of installed template versions.
 export function showcaseTemplate(def: ArchetypeDefinition): AgentTemplate | null {
-  if (def.id === repositoryTemplate.archetype.id && def.version === repositoryTemplate.archetype.version &&
+  if (def.id === githubRepositoryTemplate.archetype.id && def.version === githubRepositoryTemplate.archetype.version &&
     def.graph.id === "graph-investigator" && def.graph.version === 1) return structuredClone(repositoryDefaults);
   for (const kind of ["investigation", "knowledge"] as const) {
     const { archetype } = showcases[kind].source;

@@ -17,7 +17,7 @@ import { taskSchemas } from "./task-schema";
 import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 import { githubSetupSchemas } from "./github-setup-schema";
 import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
-import { githubObjectId } from "@agentcontext/contracts/github-reads";
+import { githubSourceSeal } from "./github-source-seal-schema";
 
 export const id = z.string().min(1).max(200);
 export const revision = z.number().int().positive().safe();
@@ -48,13 +48,8 @@ const share = fields.extend({ connectorId: id, status: z.enum(["active","staged"
   targets: verifiedTargets.optional(), githubRepositoryIds: githubRepositoryIds.optional() })
   .refine(row => row.targets === undefined || row.githubRepositoryIds === undefined);
 const binding = fields.extend({ value: KnowledgeSourceDto }).refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
-const sourceBinding = fields.extend({ value: KnowledgeSourceDto, githubAcquisition: z.object({
-  id: hash, principalId: id, sessionId: id, sourceRevision: revision, configurationDigest: hash,
-  iamRevision: revision, authorityRevision: revision, dependencyRevision: revision,
-  scopeDigest: hash, connectorId: id, repositoryId: githubId, ownerId: githubId, commitSha: githubObjectId,
-  batchDigest: hash, acquiredAt: z.number().int().nonnegative().safe(), validUntil: z.number().int().positive().safe(),
-  signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u)
-}).strict().optional() }).refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
+const sourceBinding = fields.extend({ value: KnowledgeSourceDto, githubAcquisition: githubSourceSeal.partial({ itemDigests: true }).optional() })
+  .refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
 const stamp = z.object({ id, revision }).strict();
 const stamps = z.array(stamp).max(groupLimits.choices).refine(a => new Set(a.map(x=>x.id)).size === a.length);
 export const reviewed = attribution.extend({ plan: MigrationPlanDto, workspaceRevision: revision,

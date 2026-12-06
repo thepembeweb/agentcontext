@@ -102,7 +102,8 @@ function CreatedAgent({ client, ws, mode, saved, openProfile, workspace, trace }
       <p role="status">{detail.isLoading ? "Checking saved version…" : "Saved profile details are unavailable with current access."}</p>}
     <button className="quiet" onClick={workspace}>Return to Agent Workspace</button>
     {testing && ready && v && d && (d.archetype === "knowledge" || d.archetype === "investigator") && <>
-      <p>{mode === "mock" ? "Browser replay · Synthetic responses." : "Simulated graph · Scripted providers."}</p>
+      <p>{mode === "mock" ? "Browser replay · Synthetic responses." :
+        mode === "live" && repository ? "Protected GitHub reads · Scripted decisions." : "Simulated graph · Scripted providers."}</p>
       {(!investigator || aws.data) && <Composer client={client} ws={ws} id={saved.profileId} kind={repository ? "repository" : d.archetype} targets={targets} started={inspect}
         test={{versionId:saved.versionId,ordinal:v.version,generation:saved.generation,current}}/>}</>}
     {run && v && d && <><button className="secondary" onClick={() => detail.isCurrent() && trace(run.id)}>Open execution record</button>

@@ -12,7 +12,8 @@ export type Selection = Pin & { generation: number };
 export type ScoutHandoff = { generation: number; preview: NonNullable<Validation["scout"]>; template: Pin };
 export const samePin = (a: Pin, b: Pin) => a.id === b.id && a.version === b.version;
 export const modeLabel = (mode: Definition["executionMode"]) => ({
-  "browser-replay": "Browser replay", "simulated-graph": "Simulated graph", "configuration-only": "Configuration preview"
+  "browser-replay": "Browser replay", "simulated-graph": "Simulated graph", "configuration-only": "Configuration preview",
+  "controlled-graph": "Protected graph"
 })[mode];
 
 const names: Record<string, string> = {

@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import { IamState, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { SecretFailure } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
-import { z } from "zod";
-
-export const credentialSessionProof = z.object({
-  sessionToken: z.string().regex(/^[\w-]{43}$/u), csrfToken: z.string().regex(/^[\w-]{43}$/u)
-}).strict();
+import type { z } from "zod";
+import { credentialSessionProof } from "./session-proof";
+export { credentialSessionProof } from "./session-proof";
 const readProof = credentialSessionProof.pick({ sessionToken: true });
 
 export async function credentialActor(runtime: MongoInfrastructure, clock: Clock, organisationId: string, workspaceId: string,

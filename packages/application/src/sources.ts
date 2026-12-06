@@ -1,5 +1,5 @@
 import type { Connector, ConnectorResource, ConnectorWorkspaceShare, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
-import { sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
+import { githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
   SourceDirectory, SourceTransactions, PlatformWriteResult, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
@@ -57,7 +57,7 @@ export class SourceService {
     governance: SourceConnectorAuthority;
     fixtureGit?: (connectorId: string, repository: string) => { commitSha: string; content: string; path: string } | null;
     repositorySource?: {
-      manages(connectorId: string): boolean;
+      manages(connectorId: string): boolean | Promise<boolean>;
       snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<RepositoryAcquisition>;
     };
     organisations: import("@agentcontext/ports").OrganisationRepository;
@@ -279,7 +279,7 @@ export class SourceService {
   async previewSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{ simulated: true; items: PreviewItem[]; failures: string[] }> {
     await this.knowledgeScope(actor, workspaceId);
     const related = await this.requireRelated(actor, workspaceId, input);
-    if (input.type === "git" && this.deps.repositorySource?.manages(input.connectorId)) {
+    if (input.type === "git" && await this.deps.repositorySource?.manages(input.connectorId)) {
       throw new PlatformConflictError("Repository snapshots require foreground sync of a saved source.");
     }
     const result = await this.acquire(actor, workspaceId, input);
@@ -422,7 +422,8 @@ export class SourceService {
       return { outcome: "failed" as const, source: updated, snapshots: [], job };
     }
     const provider = this.deps.repositorySource;
-    const repositoryAcquisition = previous.type === "git" && provider?.manages(previous.connectorId) ? await provider.snapshot(previous) : undefined;
+    const repositoryAcquisition = previous.type === "git" && provider && await provider.manages(previous.connectorId)
+      ? await provider.snapshot(previous) : undefined;
     const acquired = repositoryAcquisition
       ? { ...repositoryAcquisition,documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
       : await this.acquire(actor, workspaceId, previous);
@@ -434,7 +435,9 @@ export class SourceService {
         currentSnapshots.push(last);
         continue;
       }
-      const snapshot = { ...item, id: this.deps.ids.next("snapshot"), workspaceId, sourceId: id, capturedAt: now };
+      const snapshotId = repositoryAcquisition ? await githubSourceSnapshotId(id,repositoryAcquisition.acquisitionId,item.externalResourceId)
+        : this.deps.ids.next("snapshot");
+      const snapshot = { ...item, id: snapshotId, workspaceId, sourceId: id, capturedAt: now };
       snapshots.push(snapshot);
       currentSnapshots.push(snapshot);
     }

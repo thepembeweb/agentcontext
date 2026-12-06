@@ -1,4 +1,4 @@
-import type { GitHubManagedStatus, GitHubManagementPage } from "@agentcontext/contracts";
+import type { GitHubManagedStatus, GitHubManagementCommand, GitHubManagementPage } from "@agentcontext/contracts";
 import { timingSafeEqual } from "node:crypto";
 import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubSelection, githubSetupCreate, githubSetupVersion,
   githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
@@ -17,6 +17,7 @@ import { decode, fingerprint, parse, type Attribution, type Row } from "./schema
 import type { TransactionBudget } from "./transaction";
 
 type Version = z.infer<typeof githubSetupVersion>;
+type Replacement = Pick<Extract<GitHubManagementCommand,{ operation: "prepare-replacement" }>,"operationId" | "expiresAt"> & Version;
 type Callback = z.infer<typeof githubCallback>;
 type Observation = { operation: "bind-installation"; claim: Callback } |
   { operation: "discover-repositories"; page: number } | { operation: "verify-repositories" };
@@ -51,7 +52,7 @@ export class MongoGitHubSetup {
   private readonly enrollment: GitHubEnrollment;
   constructor(private readonly runtime: MongoInfrastructure, private readonly permission: CredentialPermission,
     private readonly clock: Clock, private readonly ids: IdGenerator, private readonly provider: StorageProvider,
-    enrollment: GitHubEnrollment) { this.enrollment = structuredClone(enrollment); }
+    enrollment: GitHubEnrollment, private readonly assertCurrentOperation?: () => void) { this.enrollment = structuredClone(enrollment); }
 
   private async audit(state: IamState, actor: Attribution, row: GitHubSetup, action: string) {
     await appendAudit(state.tx, { id: this.ids.next("github-setup-audit"), organisationId: row.organisationId,
@@ -70,7 +71,16 @@ export class MongoGitHubSetup {
     return fenceGitHubSetup(state.tx, actor, row, this.permission, this.clock, terminal, enrolled);
   }
 
-  async create(who: Attribution, raw: z.input<typeof githubSetupCreate>) {
+  prepareReplacement(actor: Attribution, request: Replacement) {
+    const managed = this.enrollment.connection.authentication === "github-installation";
+    if (managed !== (request.expiresAt === null)) fail("invalid_input");
+    return this.create(actor,managed
+      ? { operationId: request.operationId,authentication: "github-installation" }
+      : { operationId: request.operationId,authentication: "github-fine-grained-token",expiresAt: request.expiresAt! },
+    parse(githubSetupVersion,{ id: request.id,setupRevision: request.setupRevision,accessRevision: request.accessRevision }));
+  }
+
+  async create(who: Attribution, raw: z.input<typeof githubSetupCreate>, predecessor?: Version) {
     const actor = actorOf(who), input = parse(githubSetupCreate, raw), config = this.enrollment;
     const { connection, configurationId, configurationPin, organisationId, workspaceId, ownerId } = config;
     const managed = input.authentication === "github-installation";
@@ -82,7 +92,8 @@ export class MongoGitHubSetup {
     const command = { connectorId: id, operationId: this.ids.next("github-storage"), expectedRevision: 0,
       expiresAt: managed ? null : input.expiresAt };
     const now = this.clock.now().toISOString();
-    const commandHash = fingerprint([input, configurationId, configurationPin, binding.workspaceId, binding.ownerId]);
+    const identity = [input,configurationId,configurationPin,binding.workspaceId,binding.ownerId];
+    const commandHash = fingerprint(predecessor ? [...identity,predecessor] : identity);
     const row = decode("github_connector_setups", { schemaVersion: 1, id, organisationId, originId,
       creatorSessionId: actor.sessionId, operationId: input.operationId, configurationId, configurationPin, connection,
       commandHash, command, ref: versionReference(binding, command.operationId, this.provider), callback: null,
@@ -93,6 +104,7 @@ export class MongoGitHubSetup {
         accountId: connection.accountId, installationId: null, authentication: connection.authentication,
         progress: "awaiting_material", createdAt: now, updatedAt: now } });
     const admit = () => this.runtime.transaction("github-create", async tx => {
+      this.assertCurrentOperation?.();
       const state = new IamState(tx, organisationId);
       const { deadline } = await this.authorize(state, actor, row, false);
       const old = await state.one("github_connector_setups", { operationId: input.operationId });
@@ -102,10 +114,15 @@ export class MongoGitHubSetup {
       } else {
         if (managed && (await state.one("github_connector_setups",{ configurationPin,releasedCredentialRevision: { $exists: true } }) ||
           await state.one("connector_credential_operations",{ state: "activated","verifiedProjection.github.configurationPin": configurationPin }))) fail("conflict");
-        await state.insert("github_connector_setups", row);
-        await this.audit(state, actor, row, "created");
+        const replacement = predecessor && await this.replacementScope(state,actor,predecessor);
+        const next = replacement ? decode("github_connector_setups",{
+          ...row,replacesId: predecessor!.id,replacementScopes: replacement
+        }) : row;
+        await state.insert("github_connector_setups", next);
+        await this.audit(state, actor, next, replacement ? "replacement-prepared" : "created");
       }
       if (!(this.clock.now().getTime() < deadline)) fail("not_found");
+      this.assertCurrentOperation?.();
       return (old ?? row).data;
     });
     try { return await admit(); }
@@ -115,10 +132,38 @@ export class MongoGitHubSetup {
     }
   }
 
+  private async replacementScope(state: IamState,actor: Attribution,expected: Version) {
+    const predecessor = await state.one("github_connector_setups",{ id: expected.id });
+    if (!predecessor) fail("not_found");
+    const binding = githubSetupBinding(predecessor);
+    if (binding.ownerId !== null && actor.principalId !== binding.ownerId) fail("not_found");
+    await this.authorize(state,actor,predecessor,true);
+    this.exact(predecessor,expected);
+    const credential = await state.one("connector_credentials",{ credentialId: predecessor.ref.credentialId });
+    if (!credential || fingerprint(credential.binding) !== fingerprint(binding) ||
+        credential.initialOperation !== predecessor.command.operationId || credential.revokedAt === null ||
+        credential.activeVersion !== null || credential.cleanup !== "scheduled" ||
+        await state.one("github_connector_setups",{ replacesId: predecessor.id })) fail("conflict");
+
+    if (binding.workspaceId === null) {
+      if (predecessor.releasedCredentialRevision !== credential.revision || !predecessor.releasedScopes?.length) fail("conflict");
+      return predecessor.releasedScopes;
+    }
+
+    const evidence = await this.coverageRecord(state,predecessor);
+    const projection = await state.one("connector_activations",{ workspaceId: binding.workspaceId,id: predecessor.id,
+      originId: predecessor.originId,status: "active",mode: "independent",githubEnrollment: fingerprint(evidence) });
+    if (!projection) fail("conflict");
+    const repositoryIds = projection.resources.map(resource => Number(resource.member.providerResourceId)).sort((a,b) => a-b);
+    if (!repositoryIds.length || repositoryIds.some(id => !evidence.selected.includes(id))) fail("conflict");
+    return [{ workspaceId: binding.workspaceId,repositoryIds }];
+  }
+
   private async run<T>(who: Attribution, id: string, work: (state: IamState, actor: Attribution, row: GitHubSetup, authority: GitHubAuthorityBinding) => Promise<T>,
     terminal: boolean | "status" | "enrolled" = false, budget?: TransactionBudget) {
     const actor = actorOf(who), key = parse(internalId,id);
     const result = await this.runtime.transaction("github-onboarding", async tx => {
+      this.assertCurrentOperation?.();
       const state = new IamState(tx, actor.organisationId), row = await state.one("github_connector_setups", { id: key });
       if (!row) fail("not_found");
       const recovery = terminal === true || (terminal === "status" && row.data.progress === "disabled");
@@ -127,6 +172,7 @@ export class MongoGitHubSetup {
       if (!recovery && row.data.progress === "disabled") fail("not_found");
       const value = await work(state, actor, row, authority);
       if (!(this.clock.now().getTime() < deadline)) fail("not_found");
+      this.assertCurrentOperation?.();
       return { value, deadline };
     },"snapshot",budget);
     if (!(this.clock.now().getTime() < result.deadline)) fail("not_found");
@@ -138,7 +184,7 @@ export class MongoGitHubSetup {
   }
 
   private async change(state: IamState, actor: Attribution, row: GitHubSetup, action: string,
-    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation"|"releasedCredentialRevision">> = {},
+    changes: Partial<GitHubSetupStatus>, fields: Partial<Pick<GitHubSetup,"callback"|"reservation"|"releasedCredentialRevision"|"releasedScopes">> = {},
     updatedAt = this.clock.now().toISOString()) {
     const next = decode("github_connector_setups", { ...row, ...fields, data: { ...row.data, ...changes,
       setupRevision: row.data.setupRevision+1, updatedAt } });
@@ -231,10 +277,14 @@ export class MongoGitHubSetup {
         repositoryIds: !revoked && valid && (!active || covered) ? repositoryIds : [],
         usable: !revoked && valid && covered && credentialStatus === "active" });
     }
+    const terminal = credential?.revokedAt != null && credential.activeVersion === null && credential.cleanup === "scheduled";
+    const retainsCoverage = managed ? !!row.releasedScopes?.length : hasCoverage && projectionRows.length === 1 &&
+      projections.get(ownership.workspaceId)?.status === "active";
+    const replacementAvailable = terminal && retainsCoverage && !await state.one("github_connector_setups",{ replacesId: id });
     return { id, ownership, authentication, installationId, selected, setupRevision, accessRevision, progress, createdAt, updatedAt,
       expiresAt, credentialRevision: credential?.revision ?? null, credentialStatus, verifiedRepositoryIds,
       verifiedAt: active?.verifiedAt ? new Date(active.verifiedAt).toISOString() : hasCoverage ? coverage.verifiedAt : null,
-      shares: scopes, sharesComplete: workspaces.length <= 100, replacesId: null, replacementAvailable: false };
+      shares: scopes, sharesComplete: workspaces.length <= 100, replacesId: row.replacesId ?? null, replacementAvailable };
   }
 
   inspectManagement(actor: Attribution, id: string) {
@@ -351,7 +401,9 @@ export class MongoGitHubSetup {
       const workspace = await state.one("workspace_modes",{ workspaceId: input.workspaceId,status: "active",mode: managed ? "managed" : "independent" });
       if (!workspace || !await state.workspace(input.workspaceId) || (!managed && input.workspaceId !== binding.workspaceId)) fail("not_found");
       const evidence = await this.coverageRecord(state,row);
-      if (ids.some(id => !evidence.selected.includes(id)) || (!managed && ids.length !== evidence.selected.length)) fail("conflict");
+      const retained = row.replacementScopes?.find(scope => scope.workspaceId === input.workspaceId);
+      if (ids.some(id => !evidence.selected.includes(id)) || (!managed && ids.length !== evidence.selected.length) ||
+          (row.replacementScopes && (!retained || ids.some(id => !retained.repositoryIds.includes(id))))) fail("conflict");
       const enrollment = fingerprint(evidence);
       const tenant = { organisationId: row.organisationId,workspaceId: input.workspaceId };
       const projection = decode("connector_activations",{ schemaVersion: 1,...tenant,id: row.id,originId: row.originId,
@@ -462,6 +514,18 @@ export class MongoGitHubSetup {
       const projection = { organisationId: row.organisationId,id: row.id,originId: row.originId,status: { $ne: "retired" },
         githubEnrollment: fingerprint(evidence) };
       const share = { organisationId: row.organisationId,connectorId: row.id,status: { $ne: "revoked" },githubRepositoryIds: { $exists: true } };
+      const scopedRows = await projections.page(projection,{ workspaceId: 1 },101);
+      if (scopedRows.length > 100) fail("conflict");
+      const releasedScopes: NonNullable<GitHubSetup["releasedScopes"]> = [];
+      for (const raw of scopedRows) {
+        const current = decode("connector_activations",raw);
+        const currentShare = await state.one("connector_shares",{ ...share,workspaceId: current.workspaceId });
+        const ids = current.resources.map(resource => Number(resource.member.providerResourceId)).sort((a,b) => a-b);
+        if (current.status !== "active" || current.mode !== "managed" || currentShare?.status !== "active" ||
+            fingerprint(ids) !== fingerprint([...(currentShare.githubRepositoryIds ?? [])].sort((a,b) => a-b)) ||
+            ids.some(id => !evidence.selected.includes(id))) fail("conflict");
+        releasedScopes.push({ workspaceId: current.workspaceId,repositoryIds: ids });
+      }
       await projections.updateMany({ ...projection,revision: { $lt: Number.MAX_SAFE_INTEGER } },{ $set: { status: "retired" },$inc: { revision: 1 } });
       await shares.updateMany({ ...share,revision: { $lt: Number.MAX_SAFE_INTEGER } },{ $set: { status: "revoked" },$inc: { revision: 1 } });
       if (await projections.findOne(projection) || await shares.findOne(share)) fail("conflict");
@@ -471,7 +535,7 @@ export class MongoGitHubSetup {
       await state.change(event);
       await appendAudit(state.tx,event);
       return this.change(state,actor,row,"installation-released",{ progress: "disabled",accessRevision: row.data.accessRevision+1 },
-        { releasedCredentialRevision: input.credentialRevision,reservation: fingerprint(["disabled",row.organisationId,row.id]) });
+        { releasedCredentialRevision: input.credentialRevision,releasedScopes,reservation: fingerprint(["disabled",row.organisationId,row.id]) });
     },true);
     try { return await release(); }
     catch (error) {
@@ -602,6 +666,8 @@ export class MongoGitHubSetup {
     return this.run(actor,input.id,async (state,who,row) => {
       this.exact(row,input);
       if (!["selecting","verified_inactive"].includes(row.data.progress)) fail("conflict");
+      if (row.replacementScopes && input.repositoryIds.some(id =>
+          !row.replacementScopes!.some(scope => scope.repositoryIds.includes(id)))) fail("conflict");
       if (await this.enrolledProjection(state,row)) fail("conflict");
       await this.stored(state,row);
       return this.change(state,who,row,"selected",{ selected: input.repositoryIds.sort((a,b) => a-b),

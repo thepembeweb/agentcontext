@@ -11,7 +11,7 @@ type Workload = Awaited<ReturnType<typeof composeGitHubCredentialWorkload>>;
 type Enrollment = {
   workspaceId?: string;
   workload: Workload;
-  app?: { slug: string; fixtureInstallationId: number };
+  app?: { slug: string; fixtureInstallationId?: number };
 };
 
 export class GitHubManagementHttpError extends Error {
@@ -56,10 +56,14 @@ const version = (id: string, { setupRevision, accessRevision }: Pick<GitHubManag
   ({ id, setupRevision, accessRevision });
 
 /** The registry comes from protected configuration. A workspace ID never supplies provider identity. */
-export function githubManagementContext(enrollments: readonly Enrollment[], clock: Clock) {
+export function githubManagementContext(enrollments: readonly Enrollment[], clock: Clock, acceptance?: {
+  run<T>(workspaceId: string | undefined,operation: GitHubManagementCommand["operation"] | "inspect" | "create" | "submit-pat",
+    work: () => Promise<T>): Promise<T>;
+}) {
   const registry = new Map(enrollments.map(entry => [entry.workspaceId, entry]));
   if (registry.size !== enrollments.length || enrollments.some(entry => entry.workspaceId === undefined !== (entry.app !== undefined) ||
-    (entry.app && !/^[a-z\d-]{1,100}$/u.test(entry.app.slug)))) throw new SecretFailure("invalid-configuration");
+    (entry.app && (!/^[a-z\d-]{1,100}$/u.test(entry.app.slug) ||
+      entry.workload.fixtureManagementEnabled !== (entry.app.fixtureInstallationId !== undefined))))) throw new SecretFailure("invalid-configuration");
 
   return async (request: { sessionToken: string | null; csrfToken: string | null }, write: boolean): Promise<{ service: GitHubManagement }> => {
     const readProof = { sessionToken: request.sessionToken ?? "" };
@@ -67,9 +71,13 @@ export function githubManagementContext(enrollments: readonly Enrollment[], cloc
     const resolve = (workspaceId?: string) => {
       const entry = registry.get(workspaceId);
       if (!entry) throw unavailable();
-      if (!entry.workload.fixtureManagementEnabled) throw new GitHubManagementHttpError(503, "INTERNAL", "Live GitHub acceptance is disabled");
+      if (!entry.workload.fixtureManagementEnabled && (!entry.workload.controlledManagementEnabled || !acceptance)) {
+        throw new GitHubManagementHttpError(503, "INTERNAL", "Controlled GitHub acceptance is inactive");
+      }
       return entry;
     };
+    const run = <T>(workspaceId: string | undefined,operation: Parameters<NonNullable<typeof acceptance>["run"]>[1],work: () => Promise<T>) =>
+      acceptance ? acceptance.run(workspaceId,operation,work) : work();
     const mutations = (workspaceId?: string) => {
       if (!write) throw unavailable();
       return resolve(workspaceId).workload.managementWrite(proof);
@@ -78,8 +86,10 @@ export function githubManagementContext(enrollments: readonly Enrollment[], cloc
       const service = await mutations(workspaceId);
       const read = () => service.inspectManagement(id);
       switch (command.operation) {
-        case "prepare-replacement":
-          throw new PlatformConflictError("Protected replacement requires approved operator configuration and workload wiring.");
+        case "prepare-replacement": {
+          const candidate = await service.prepareReplacement({ ...version(id,command),operationId: command.operationId,expiresAt: command.expiresAt });
+          return status(await service.inspectManagement(candidate.id));
+        }
         case "admit-app":
           if (!resolve(workspaceId).app) throw unavailable();
           await service.submit(version(id, command));
@@ -89,7 +99,10 @@ export function githubManagementContext(enrollments: readonly Enrollment[], cloc
           const app = resolve(workspaceId).app;
           if (!app) throw unavailable();
           const { state } = await service.beginCallback(version(id, command));
-          return { kind: "fixture-installation" as const, state, installationId: app.fixtureInstallationId, setup: await read() };
+          const setup = await read();
+          return app.fixtureInstallationId !== undefined ?
+            { kind: "fixture-installation" as const,state,installationId: app.fixtureInstallationId,setup } :
+            { kind: "installation" as const,url: "https://github.com/apps/"+app.slug+"/installations/new?state="+state,setup };
         }
         case "complete-installation":
           await service.acceptCallback({ id, state: command.state, installationId: command.installationId });
@@ -138,20 +151,26 @@ export function githubManagementContext(enrollments: readonly Enrollment[], cloc
       return status(await read());
     }
     return { service: {
-      list: ({ workspaceId, after }) => resolve(workspaceId).workload.managementRead(readProof).then(s => s.list(after)).catch(sanitized),
-      inspect: ({ workspaceId }, id) => resolve(workspaceId).workload.managementRead(readProof).then(s => s.inspect(id)).catch(sanitized),
+      list: ({ workspaceId, after }) => run(workspaceId,"inspect",async () =>
+        (await resolve(workspaceId).workload.managementRead(readProof)).list(after)).catch(sanitized),
+      inspect: ({ workspaceId }, id) => run(workspaceId,"inspect",async () =>
+        (await resolve(workspaceId).workload.managementRead(readProof)).inspect(id)).catch(sanitized),
       async create({ workspaceId }, input) {
         try {
-          const service = await mutations(workspaceId);
-          return await service.inspectManagement((await service.create(input)).id);
+          return await run(workspaceId,"create",async () => {
+            const service = await mutations(workspaceId);
+            return service.inspectManagement((await service.create(input)).id);
+          });
         } catch (error) { return sanitized(error); }
       },
-      operate: ({ workspaceId }, id, command) => operate(workspaceId, id, command).catch(sanitized),
+      operate: ({ workspaceId }, id, command) => run(workspaceId,command.operation,() => operate(workspaceId,id,command)).catch(sanitized),
       async submitPat(workspaceId, id, { token, ...revision }) {
         try {
-          const service = await mutations(workspaceId);
-          await service.submit(version(id, revision), { authentication: "github-fine-grained-token", token });
-          return await service.inspectManagement(id);
+          return await run(workspaceId,"submit-pat",async () => {
+            const service = await mutations(workspaceId);
+            await service.submit(version(id, revision), { authentication: "github-fine-grained-token", token });
+            return service.inspectManagement(id);
+          });
         } catch (error) { return sanitized(error); }
       }
     } };

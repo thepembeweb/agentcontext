@@ -82,11 +82,21 @@ export const githubAgentReadId = (id: string): id is GitHubAgentReadId => github
 
 export const githubRepositoryInvestigationSchema = { id: "schema-github-fixture-investigation", version: 1 } as const;
 export const GitHubRepositoryDecision = z.object({ summary: z.string().min(1).max(2000) }).strict();
-export const GitHubRepositoryInvestigation = GitHubRepositoryDecision.extend({
-  kind: z.literal("github-repository-investigation"), synthetic: z.literal(true), executionId: githubSetupVersion.shape.id,
+const repositoryInvestigation = GitHubRepositoryDecision.extend({
+  kind: z.literal("github-repository-investigation"), executionId: githubSetupVersion.shape.id,
   repositoryId: githubId, fullName: identity.shape.fullName, commitSha: githubObjectId,
   path: githubPath, observedAt
 }).strict();
+export const GitHubRepositoryInvestigation = z.discriminatedUnion("synthetic",[
+  repositoryInvestigation.extend({ synthetic: z.literal(true) }),
+  repositoryInvestigation.extend({ synthetic: z.literal(false),modelDecision: z.literal("scripted") })
+]);
+export function isGitHubRepositoryInvestigation(snapshot: { graph: { id: string; version: number };
+  modelConfiguration: { outputSchema?: { id: string; version: number } | null | undefined } }) {
+  const { graph,modelConfiguration: { outputSchema } } = snapshot;
+  return graph.id === "graph-investigator" && graph.version === 1 &&
+    outputSchema?.id === githubRepositoryInvestigationSchema.id && outputSchema.version === githubRepositoryInvestigationSchema.version;
+}
 
 export type GitHubRepositoryInvestigationView = z.infer<typeof GitHubRepositoryInvestigation>;
 

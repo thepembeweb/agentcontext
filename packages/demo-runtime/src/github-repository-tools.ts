@@ -1,6 +1,6 @@
 import {
   githubAgentReads, githubReadCapability, githubReadCatalogue, githubReadEffect, githubReadLimits, githubReadVersion,
-  githubRepositoryInvestigationSchema
+  isGitHubRepositoryInvestigation
 } from "@agentcontext/contracts/github-reads";
 import type { GitHubAgentReadId } from "@agentcontext/contracts/github-reads";
 import type { ModelRequest, ProviderModelOutcome, ToolDefinition } from "@agentcontext/domain";
@@ -73,12 +73,16 @@ export const githubFixtureTools = githubAgentReads.map(id => {
 });
 
 export function githubFixtureDecision(request: ModelRequest): ProviderModelOutcome | null {
-  const output = request.composition.modelConfiguration.outputSchema;
-  if (output?.id !== githubRepositoryInvestigationSchema.id || output.version !== githubRepositoryInvestigationSchema.version) return null;
-  const [binding] = request.composition.connectorBindings;
-  const repositoryId = Number(binding?.resourceIds[0]);
+  const repositoryId = Number(request.composition.connectorBindings[0]?.resourceIds[0]);
+  return githubRepositoryDecision(request,repositoryNames.has(repositoryId) ? repositoryId : 0);
+}
+
+export function githubRepositoryDecision(request: ModelRequest, repositoryId: number): ProviderModelOutcome | null {
+  if (!isGitHubRepositoryInvestigation(request.composition)) return null;
   const failure = { kind: "failure", code: "permanent_provider_failure" } as const;
-  if (!repositoryNames.has(repositoryId)) return failure;
+  const [binding] = request.composition.connectorBindings;
+  if (!Number.isSafeInteger(repositoryId) || repositoryId < 1 || request.composition.connectorBindings.length !== 1 ||
+      binding?.resourceIds.length !== 1 || binding.resourceIds[0] !== String(repositoryId)) return failure;
   const step = Number(request.modelCallId.split("-")[1]) - 1;
   const observe = (index: number) => {
     const msg = request.messages.find(item => item.role === "tool" && item.toolCallId === "repository-" + index);

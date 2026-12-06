@@ -6,6 +6,7 @@ import { MongoConnectorMigrations } from "./connector-migration";
 import { verifyFoundation } from "./migrations";
 import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } from "./records";
 export { MongoSuspensionRecovery, type SuspensionClaim } from "./suspension-recovery";
+export { verifyGitHubAcceptanceDatabaseRoles } from "./github-acceptance-roles";
 export { MongoInfrastructure, settings } from "./connection";
 export { PersistenceError } from "./errors";
 export { MongoExecutionOutbox } from "./outbox";

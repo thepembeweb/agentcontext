@@ -7,8 +7,8 @@ export type { PermissionPin } from "./permission-pin";
 
 export interface ScopedRequirement { action: Permission; scope?: PermissionPin["scope"] }
 
-export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: Attribution, action: Permission,
-  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>, clock: Clock, requirements: readonly ScopedRequirement[] = []) {
+async function fencePermission<T,S extends PermissionPin["scope"] | undefined>(tx: TransactionContext,actor: Attribution,action: Permission,
+  resolve: (tx: TransactionContext) => Promise<{ scope: S; value: T }>,clock: Clock,requirements: readonly ScopedRequirement[]) {
   const organisationId = actor.organisationId;
   const state = new IamState(tx,organisationId), platform = new IamPlatform(state);
   const now = new Date(clock.now().getTime());
@@ -17,7 +17,7 @@ export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: A
   const workspace = await state.workspace(actor.workspaceId);
   if (!session || !account || !organisation || !workspace || session.credentialVersion !== account.credential.credentialVersion) throw new PersistenceError("not_found");
   const resolved = await resolve(tx);
-  const scope = captureScope(resolved.scope, actor.workspaceId, action), value = resolved.value;
+  const scope = (resolved.scope && captureScope(resolved.scope,actor.workspaceId,action)) as S, value = resolved.value;
   const membership = await platform.memberships.findByWorkspaceAndUser(workspace.id,account.user.id);
   const grants = await platform.grants.listByWorkspace(workspace.id);
   let validUntil = Date.parse(session.expiresAt);
@@ -32,7 +32,17 @@ export async function fenceCurrentPermission<T>(tx: TransactionContext, actor: A
   // workspace_modes is also written by M6.1 connector migrations.
   const fence = await tx.collection("workspace_modes").updateOne({ organisationId,workspaceId: workspace.id,fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } });
   if (!fence.modifiedCount || clock.now().getTime() >= validUntil) throw new PersistenceError("not_found");
-  return { value,pin: Object.freeze({ actor,revision,role: membership?.role ?? null,action,scope,validUntil } satisfies PermissionPin) };
+  return { value,pin: Object.freeze({ actor,revision,role: membership?.role ?? null,action,scope,validUntil }) };
+}
+
+export function fenceCurrentPermission<T>(tx: TransactionContext,actor: Attribution,action: Permission,
+  resolve: (tx: TransactionContext) => Promise<{ scope: PermissionPin["scope"]; value: T }>,clock: Clock,requirements: readonly ScopedRequirement[] = []) {
+  return fencePermission(tx,actor,action,resolve,clock,requirements);
+}
+
+export function fenceWorkspacePermission(tx: TransactionContext,actor: Attribution,action: Permission,
+  clock: Clock,requirements: readonly ScopedRequirement[] = []) {
+  return fencePermission(tx,actor,action,async () => ({ scope: undefined,value: null }),clock,requirements);
 }
 
 // Internal server API. The resource owner resolves actual ancestry in this snapshot and checks its own

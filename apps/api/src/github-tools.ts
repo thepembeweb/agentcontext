@@ -16,6 +16,7 @@ const unavailable = (): never => { throw new PersistenceError("not_found"); };
 
 export type DurableGitHubControls = {
   connectorId: string;
+  observations?: "provider" | "fixture";
   gateway: ProtectedToolGateway;
   approvals?: RuntimeApprovals;
   disclose?: GitHubDisclosureChannel;

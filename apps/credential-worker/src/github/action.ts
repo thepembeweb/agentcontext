@@ -1,6 +1,6 @@
 import { githubRepositoryCheckArguments, githubRepositoryCheckResult, type GitHubConnection } from "@agentcontext/contracts/github-setup";
-import { githubAgentReadId,githubReadCatalogue,githubReadLimits,githubReadVersion } from "@agentcontext/contracts/github-reads";
-import { fingerprint, PersistenceError, type MongoCredentialLifecycle, type MongoExecutionTools } from "@agentcontext/adapters-mongodb";
+import { githubAgentReadId,githubReadCatalogue,githubReadLimits } from "@agentcontext/contracts/github-reads";
+import { fingerprint, PersistenceError, type Attribution,type MongoCredentialLifecycle, type MongoExecutionTools } from "@agentcontext/adapters-mongodb";
 import { ActionIdentityDto, internalId, interruptible, type SecretMaterial, type SecretReader } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import { inspectJson,type ModelJson } from "@agentcontext/domain";
@@ -8,21 +8,15 @@ import { z } from "zod";
 import type { GitHubMaterial } from "./authentication";
 import { GitHubFailure, requireCurrent, type VerificationAuthority } from "./transport";
 import type { GitHubTokenCache } from "./token-cache";
-import type { GitHubVerification } from "./verification";
+import type { GitHubVerification,InstallationSession } from "./verification";
+import type { retainGitHubObservations } from "./acceptance-observation";
 import type { GitHubRepositoryReads } from "./reads";
 import type { IssueInstallationToken } from "./token-cache";
+import { githubToolReadRequest,type GitHubOperationControl,type GitHubToolReadRequest } from "./workload-requests";
 
 const request = ActionIdentityDto.extend({ connectorId: internalId, arguments: githubRepositoryCheckArguments });
 export type GitHubActionRequest = z.input<typeof request>;
-export const githubToolReadRequest = ActionIdentityDto.extend({
-  connectorId: internalId,tool: z.object({ id: z.string().refine(githubAgentReadId),version: z.literal(githubReadVersion) }).strict(),
-  arguments: z.record(z.unknown())
-});
-export type GitHubToolReadRequest = z.input<typeof githubToolReadRequest>;
-export interface GitHubOperationControl {
-  deadline: number;
-  cancellation?: AbortSignal;
-}
+export { githubToolReadRequest,type GitHubToolReadRequest,type GitHubOperationControl } from "./workload-requests";
 
 export function githubOperationBudget(clock: Clock, control: GitHubOperationControl) {
   const { deadline,cancellation } = control;
@@ -51,8 +45,12 @@ export function githubOperationBudget(clock: Clock, control: GitHubOperationCont
 
 type OperationBudget = ReturnType<typeof githubOperationBudget>;
 type Reader = SecretReader & { close(): void };
+type ObserveCustody = {
+  remember: ReturnType<typeof retainGitHubObservations>["remember"];
+  current(actor: Attribution,connectorId: string,repositoryId: number): Promise<Awaited<ReturnType<MongoCredentialLifecycle["activeGitHub"]>>>;
+};
 type GitHubCustody = Pick<Awaited<ReturnType<MongoCredentialLifecycle["active"]>>,
-  "reference" | "validUntil" | "originId" | "github"> & { authorityPin: string | undefined };
+  "reference" | "credential" | "validUntil" | "originId" | "github"> & { authorityPin: string | undefined };
 export async function withGitHubReader<T>(open: () => Promise<Reader>, budget: OperationBudget, work: (reader: Reader) => Promise<T>) {
   let reader: Reader | undefined;
   try {
@@ -71,7 +69,8 @@ export class GitHubCredentialAction {
     private readonly reader: () => Promise<Reader>, private readonly verifier: GitHubVerification,
     private readonly cache: GitHubTokenCache, private readonly configuration: {
       connection: GitHubConnection; organisationId: string; configurationPin: string; namespacePin: string;
-    }, private readonly checkMaterial: (value: SecretMaterial) => GitHubMaterial, private readonly reads?: GitHubRepositoryReads) {}
+    }, private readonly checkMaterial: (value: SecretMaterial) => GitHubMaterial, private readonly reads?: GitHubRepositoryReads,
+    private readonly assertDeployment?: () => void,private readonly observation?: ObserveCustody) {}
 
   async execute(tools: MongoExecutionTools, input: GitHubActionRequest, control: GitHubOperationControl) {
     const parsed = request.safeParse(input);
@@ -93,14 +92,46 @@ export class GitHubCredentialAction {
     const id = request.data.tool.id;
     const parsed = githubReadCatalogue[id].args.safeParse(args);
     if (!parsed.success) throw new GitHubFailure("invalid-configuration");
+    const repositoryId = parsed.data.repositoryId,contents = githubReadCatalogue[id].permission === "contents";
     const source = tools.githubReadAction(this.credentials,connectorId,id,tool.version,parsed.data,this.configuration.configurationPin);
-    await this.run(source,identity,connectorId,parsed.data.repositoryId,githubReadCatalogue[id].permission === "contents",budget,
+    await this.run(source,identity,connectorId,repositoryId,contents,budget,
       (material,authority,acquire) => reads.read(id,parsed.data,this.configuration.connection,material,authority,acquire),result => {
         const decision = inspectJson(result,githubReadLimits.resultBytes,{ content: true });
         if (decision !== "allow" && decision !== "instruction-like") throw new GitHubFailure("unsupported-content");
         return result;
-      });
+      },githubReadLimits.providerRequests,(custody,installation) => this.retainObservation(identity,connectorId,repositoryId,contents,custody,installation));
     return { effect: "completed" as const,resultRef: "tool:"+identity.receipt.attemptId };
+  }
+
+  private retainObservation(actor: Attribution & { receipt: { attemptId: string } },connectorId: string,repositoryId: number,contents: boolean,
+    baseline: GitHubCustody,installation: InstallationSession | undefined) {
+    const observation = this.observation, github = baseline.github;
+    const { connection } = this.configuration;
+    const expiresAt = installation?.validUntil ?? baseline.credential.expiresAt;
+    if (!observation || !github || expiresAt === null || (connection.authentication === "github-installation" && !installation)) return;
+    const { organisationId,workspaceId,principalId,sessionId } = actor;
+    const current = async () => {
+      const active = await observation.current({ organisationId,workspaceId,principalId,sessionId },connectorId,repositoryId);
+      if (fingerprint(active.reference) !== fingerprint(baseline.reference) || fingerprint(active.github) !== fingerprint(github))
+        throw new GitHubFailure("authority-denied");
+      return active;
+    };
+    observation.remember({
+      original: { connectorId,workspaceId,repositoryId,accountId:connection.accountId,baselineAttemptId:actor.receipt.attemptId,
+        materialDigest:fingerprint([baseline.reference,github.proof,installation?.token ?? null]),
+        authentication:connection.authentication,identityId:connection.authentication === "github-installation" ? connection.installationId : connection.userId,
+        partition:contents ? "contents" : "metadata",expiresAt },
+      current: async () => { await current(); },
+      token: async signal => {
+        const active = await current();
+        const material = await this.readCustody(active,githubOperationBudget(this.clock,{
+          deadline:this.clock.now().getTime()+githubReadLimits.actionMs,cancellation:signal
+        }));
+        if (installation && material.authentication === "github-installation") return installation.token;
+        if (!installation && material.authentication === "github-fine-grained-token") return material.token;
+        throw new GitHubFailure("authority-denied");
+      }
+    });
   }
 
   async readCustody(initial: Pick<GitHubCustody,"reference" | "github">,budget: OperationBudget,fence?: () => Promise<void>) {
@@ -129,13 +160,15 @@ export class GitHubCredentialAction {
     connectorId: string,repositoryId: number,contents: boolean,budget: OperationBudget,
     read: (checked: GitHubMaterial,authority: VerificationAuthority,acquire: (issue: IssueInstallationToken) =>
       Promise<import("./verification").InstallationSession>) => Promise<T>,publication?: (value: T) => ModelJson,
-    maximumRequests: number = githubReadLimits.providerRequests): Promise<T> {
+    maximumRequests: number = githubReadLimits.providerRequests,
+    retain?: (custody: GitHubCustody,installation: InstallationSession | undefined) => void): Promise<T> {
     const { connection,configurationPin,namespacePin } = this.configuration;
     let cacheKey: string | undefined;
     let invalidate: (() => void) | undefined;
     let unconfirmedIssue = false;
     try {
       const current = async (phase: "resolve" | "issue" | "continue",value?: ModelJson) => {
+        this.assertDeployment?.();
         budget.check();
         const row = await interruptible(source.current(identity,phase,{
           signal: budget.signal,remainingMS: budget.remainingMS,
@@ -146,6 +179,7 @@ export class GitHubCredentialAction {
           throw error;
         });
         if (phase === "issue") unconfirmedIssue = false;
+        this.assertDeployment?.();
         budget.check();
         if (!row.authorityPin || !row.github || row.github.namespacePin !== namespacePin || !Number.isSafeInteger(row.validUntil) ||
           !(this.clock.now().getTime() < row.validUntil)) throw new GitHubFailure("authority-denied");
@@ -172,6 +206,7 @@ export class GitHubCredentialAction {
         } };
       const checked = await this.readCustody(initial,budget,assertCurrent);
       const partition = fingerprint([namespacePin,identity.organisationId,connectorId,connection.accountId]);
+      let installation: InstallationSession | undefined;
       const result = await read(checked,authority,async issue => {
         if (!cacheKey) throw new GitHubFailure("authority-denied");
         await requireCurrent(authority);
@@ -184,12 +219,14 @@ export class GitHubCredentialAction {
           throw error;
         });
         await requireCurrent(authority);
+        installation = token;
         return token;
       });
       await requireCurrent(authority);
       await this.readCustody(initial,budget,assertCurrent);
       if (publication) await current("continue",publication(result));
       budget.check();
+      retain?.(initial,installation);
       return result;
     } catch (error) {
       if (!(error instanceof GitHubFailure)) budget.check();
