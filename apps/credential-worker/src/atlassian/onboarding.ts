@@ -184,7 +184,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   function materialFence(actor: Attribution, snapshot: AtlassianSetupSnapshot, retire = false) {
     return async (tx: Parameters<MongoAtlassianSetup["fence"]>[0]) => {
       currentConfig();
-      const { deadline, authority } = await repo.fence(tx, actor, snapshot.row, retire);
+      const { deadline, authority } = await repo.fence(tx, actor, snapshot.row, retire ? "cleanup" : "manage");
       if (authority !== snapshot.authority) throw new AtlassianFailure("authority-denied");
       currentConfig();
       return deadline;
@@ -320,6 +320,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     const { row } = snapshot, reservation = atlassianReservation(attempt);
     if (attempt.status !== "retiring" || !reservation || row.data.setupRevision !== command.setupRevision ||
       row.data.accessRevision !== command.accessRevision) throw new AtlassianFailure("authority-denied");
+    // Record the visit before provider work so an unobserved write or restart cannot pin recovery.
+    await repo.visitRetirement(actor, command, attempt, row.retirementCursor);
     transient.delete(attempt.id);
     access.delete(attempt.id);
     if (attempt.grant) {
@@ -337,7 +339,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   async function closeLostExchange(actor: Attribution, command: AtlassianSetupCommand, snapshot: AtlassianSetupSnapshot) {
     const status = await repo.prepareRetirement(actor, command, false);
     invalidate(command.id, snapshot.attempt?.id);
-    const current = await repo.load(actor, status.id, status, true);
+    const current = await repo.load(actor, status.id, status, "cleanup");
     if (current.attempt?.status !== "retiring") return status;
     const cleanup = commandOf({ ...status, operationId: sha("atlassian-recover-release:" + command.operationId) });
     return settleRetirement(actor, cleanup, current, current.attempt);
@@ -354,7 +356,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
       const status = await repo.grantConflict(actor, snapshot);
       const cleanup = commandOf({ ...status, operationId: sha("atlassian-conflict-cleanup:" + attempt.id) });
       try {
-        const current = await repo.load(actor, status.id, status);
+        const current = await repo.load(actor, status.id, status, "cleanup");
         if (current.attempt?.id === attempt.id) await settleRetirement(actor, cleanup, current, current.attempt);
       } catch {
         // The attempt stays due until a later exact reconciliation can close its generation.
@@ -381,7 +383,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
       async begin(input: unknown, requestedProfile?: unknown) {
         currentConfig();
         const command = inputOf(atlassianSetupCommand, input);
-        const snapshot = await repo.load(actor, command.id, undefined, true);
+        const snapshot = await repo.load(actor, command.id, undefined, "authorize");
         const profile = requestedProfile === undefined ? undefined : inputOf(atlassianOAuthProfile, requestedProfile);
         const state = opaque();
         const result = await repo.begin(actor, command, sha(state),
@@ -499,7 +501,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
       async abandon(input: unknown) {
         currentConfig();
         const command = inputOf(atlassianSetupCommand, input);
-        const previous = await repo.load(actor, command.id, undefined, true);
+        const previous = await repo.load(actor, command.id, undefined, "cleanup");
         const status = await repo.prepareRetirement(actor, command, true);
         invalidate(command.id, previous.attempt?.id);
         return status;
@@ -522,7 +524,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         if (completed) return snapshot.row.data;
         if (snapshot.row.data.progress !== "abandoned" && snapshot.attempt &&
           !["retiring", "retired", "superseded"].includes(snapshot.attempt.status)) {
-          const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, true);
+          const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, "cleanup");
           if (!prepared.completed) {
             await repo.prepareRetirement(actor, retirementCommand, false);
             invalidate(command.id, snapshot.attempt.id);
@@ -531,7 +533,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
           if (completed) return snapshot.row.data;
         } else if (attempt) {
           // A retry can carry the revision preceding its own durable retirement request.
-          const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, true);
+          const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, "cleanup");
           if (prepared.snapshot.row.data.setupRevision !== snapshot.row.data.setupRevision) throw new AtlassianFailure("authority-denied");
         }
         if (!attempt) return snapshot.row.data;

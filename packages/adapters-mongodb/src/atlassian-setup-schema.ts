@@ -13,6 +13,7 @@ const setup = identity.extend({
   configurationPin: digest,
   attemptId: internalId.nullable(),
   grantKey: digest.nullable(),
+  retirementCursor: internalId.nullable(),
   evidence: z.object({
     attemptId: internalId, accessRevision: revision, setupRevision: revision,
     credential: reference, observation: atlassianVerificationResult

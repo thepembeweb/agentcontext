@@ -696,6 +696,134 @@ it.each(["unavailable", "obsolete-generation", "policy-withdrawn"] as const)(
   }, 30_000
 );
 
+it.each(["reservation", "admitting", "stored"] as const)(
+  "releases exact %s custody after Independent connector policy withdrawal", async stage => {
+    const t = await fixture(), independent = await openChild(t.f.database);
+    try {
+      const { api, admitted } = await exchangeGrant(t);
+      const withdraw = () => t.f.db.collection("iam_organisations").updateOne({}, {
+        $set: { "connectorPolicy.allowIndependentConnectors": false }, $inc: { revision: 1 }
+      });
+      if (stage === "reservation") {
+        const acquire = MongoAtlassianGrantRegistry.prototype.acquire;
+        vi.spyOn(MongoAtlassianGrantRegistry.prototype, "acquire").mockImplementationOnce(async function (this: MongoAtlassianGrantRegistry, reservation) {
+          const result = await acquire.call(this, reservation);
+          await withdraw();
+          return result;
+        });
+        await expect(selectSite(api, admitted)).rejects.toMatchObject({ code: "not_found" });
+      } else if (stage === "admitting") {
+        const start = MongoAtlassianSetup.prototype.startAdmission;
+        vi.spyOn(MongoAtlassianSetup.prototype, "startAdmission").mockImplementationOnce(async function (this: MongoAtlassianSetup, ...args) {
+          const result = await start.apply(this, args);
+          await withdraw();
+          return result;
+        });
+        await expect(selectSite(api, admitted)).rejects.toMatchObject({ code: "not_found" });
+      } else {
+        await selectSite(api, admitted);
+        await withdraw();
+      }
+      const owner = await t.f.db.collection("atlassian_grant_reservations").findOne({ kind: "owner" });
+      expect(owner).not.toBeNull();
+      const { api: reopened, service } = await t.attach(independent);
+      const pending = await reopened.status({ id: admitted.id });
+      if (stage === "admitting") expect(pending.progress).toBe("material_recovery_required");
+      const wrongWorkspace = await service.authenticate(t.f.actor.organisationId, "wrong-workspace", t.proof);
+      await expect(wrongWorkspace.retire(command(pending, "wrong-workspace-cleanup"))).rejects.toMatchObject({ code: "not_found" });
+      await expect(reopened.begin(command(pending, "policy-blocks-consent"))).rejects.toMatchObject({ code: "not_found" });
+      await expect(reopened.discoverSites(version(pending))).rejects.toMatchObject({ code: "not_found" });
+      if (stage !== "stored") {
+        const cleanup = command(pending, "withdraw-reservation");
+        const result = await reopened.retire(cleanup);
+        expect(result).toMatchObject({ progress: "reauthorization_required", retirement: "scheduled" });
+        expect(await reopened.retire(cleanup)).toEqual(result);
+        expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+        expect(await t.f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+      } else {
+        const abandoned = await reopened.abandon(command(pending, "withdraw-stored-grant"));
+        expect(abandoned).toMatchObject({ progress: "abandoned", retirement: "due" });
+        const cleanup = command(abandoned, "reconcile-withdrawn-grant");
+        const result = await reopened.recoverRetirement(cleanup);
+        expect(result).toMatchObject({ progress: "abandoned", retirement: "scheduled" });
+        expect(await reopened.recoverRetirement(cleanup)).toEqual(result);
+        expect(await t.f.db.collection("connector_credentials").findOne({})).toMatchObject({
+          activeVersion: null, cleanup: "scheduled", revision: 1
+        });
+      }
+      expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: owner?.generation }))
+        .toMatchObject({ kind: "closed", attemptId: owner?.attemptId });
+      expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(0);
+      expect(t.send).toHaveBeenCalledTimes(3);
+    } finally { vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+  }, 30_000
+);
+
+it("recovers a later historical obligation while an earlier provider write remains unobserved", async () => {
+  const t = await fixture(), independent = await openChild(t.f.database);
+  try {
+    const compose = provider.composeStorage;
+    let firstWrite = true;
+    vi.spyOn(provider, "composeStorage").mockImplementationOnce(async (...args) => {
+      const storage = await compose(...args);
+      return { ...storage, writer: async () => {
+        const writer = await storage.writer();
+        return { ...writer, store: async (...params: Parameters<typeof writer.store>) => {
+          if (firstWrite) {
+            firstWrite = false;
+            throw new Error("synthetic-interrupted-before-write");
+          }
+          return writer.store(...params);
+        } };
+      } };
+    });
+    const { api, admitted, service } = await exchangeGrant(t);
+    await expect(selectSite(api, admitted)).rejects.toMatchObject({ code: "unknown-outcome" });
+    const unobserved = await api.status({ id: admitted.id });
+    expect(unobserved).toMatchObject({ accountId: null, progress: "material_recovery_required" });
+    const waiting = await api.retire(command(unobserved, "withdraw-unobserved"));
+    expect(waiting).toMatchObject({ progress: "reauthorization_required", retirement: "due" });
+    const predecessor = await t.f.db.collection<Attempt>("atlassian_oauth_attempts").findOne({ status: "retiring" });
+    if (!predecessor) throw new Error("Missing retiring attempt");
+
+    const otherAccount = "second-consenting-account";
+    t.send.mockImplementation(async (url, init) =>
+      url.pathname.endsWith("/myself") ? Response.json({ accountId: otherAccount, active: true }) : response(url, init));
+    const begun = await api.begin(command(waiting, "second-account-consent"));
+    const handle = await service.stageCallback(t.f.actor.organisationId, t.callback(begun.authorizationUrl));
+    const exchanged = await api.continueCallback(handle);
+    const bound = await selectSite(api, exchanged, cloudId, "bind-second-account");
+    expect(bound).toMatchObject({ accountId: otherAccount, progress: "resource_selection" });
+    const successor = await t.f.db.collection<Attempt>("atlassian_oauth_attempts").findOne({ status: "stored" });
+    const oldReservation = atlassianReservation(predecessor);
+    const newReservation = successor && atlassianReservation(successor);
+    if (!successor?.grant || !oldReservation || !newReservation) throw new Error("Missing recovery fixtures");
+    expect(newReservation.grantKey).not.toBe(oldReservation.grantKey);
+
+    const abandoned = await api.abandon(command(bound, "abandon-two-obligations"));
+    expect(abandoned).toMatchObject({ progress: "abandoned", retirement: "due" });
+    expect(await t.f.db.collection("atlassian_connector_setups").findOne({ id: abandoned.id }))
+      .toMatchObject({ retirementCursor: predecessor.id });
+    const { api: reopened } = await t.attach(independent);
+    const recovery = command(abandoned, "scan-after-restart");
+    const settled = await reopened.recoverRetirement(recovery);
+    expect(settled.retirement).toBe("due");
+    expect(await reopened.recoverRetirement(recovery)).toEqual(settled);
+    expect(await t.f.db.collection("atlassian_oauth_attempts").findOne({ id: successor.id }))
+      .toMatchObject({ status: "retired" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: newReservation.generation }))
+      .toMatchObject({ kind: "closed" });
+    expect(await t.f.db.collection("connector_credentials").findOne({ credentialId: successor.grant.ref.credentialId }))
+      .toMatchObject({ cleanup: "scheduled", activeVersion: null });
+    expect((await reopened.recoverRetirement(command(abandoned, "retry-unobserved-predecessor"))).retirement).toBe("due");
+    expect(await t.f.db.collection("atlassian_oauth_attempts").findOne({ id: predecessor.id }))
+      .toMatchObject({ status: "retiring" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: oldReservation.grantKey }))
+      .toMatchObject({ kind: "owner", generation: oldReservation.generation });
+    expect(t.send).toHaveBeenCalledTimes(6);
+  } finally { vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+}, 30_000);
+
 it("loses volatile authority on expiry and never chooses a site or writes refresh material automatically", async () => {
   const t = await fixture();
   try {

@@ -72,7 +72,7 @@ const atlassianSetupIndexes = [
   index("atlassian_connector_setups","atlassian_setup_identity",["organisationId","id"]),
   index("atlassian_oauth_attempts","atlassian_attempt_identity",["organisationId","id"]),
   index("atlassian_oauth_attempts","atlassian_callback_digest",["stateDigest"]),
-  index("atlassian_oauth_attempts","atlassian_attempt_setup",["organisationId","binding.connectorId","status"],false),
+  index("atlassian_oauth_attempts","atlassian_attempt_setup",["organisationId","binding.connectorId","status","id"],false),
   index("atlassian_setup_operations","atlassian_setup_operation",["organisationId","id"]),
   index("atlassian_grant_reservations","atlassian_grant_reservation",["id"])
 ];
@@ -99,7 +99,7 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 11, id: "011-github-onboarding", indexes: githubSetupIndexes,
   checksum: fingerprint({ version: 11,codecVersion: 1,indexes: githubSetupIndexes }) },
 { version: 12, id: "012-atlassian-onboarding", indexes: atlassianSetupIndexes,
-  checksum: fingerprint({ version: 12,codecVersion: 2,indexes: atlassianSetupIndexes }) }];
+  checksum: fingerprint({ version: 12,codecVersion: 3,indexes: atlassianSetupIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {

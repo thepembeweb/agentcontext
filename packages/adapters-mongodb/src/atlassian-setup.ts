@@ -25,6 +25,7 @@ import type { TransactionContext } from "./transaction";
 type Command = z.infer<typeof atlassianSetupCommand>;
 type Version = z.infer<typeof atlassianSetupVersion>;
 type Profile = AtlassianSetupStatus["profile"];
+type SetupAccess = "manage" | "authorize" | "cleanup";
 export interface AtlassianSetupConfiguration {
   id: string;
   applicationId: string;
@@ -59,29 +60,32 @@ export class MongoAtlassianSetup {
     return reservation;
   }
 
-  async fence(tx: TransactionContext, actor: Attribution, row: AtlassianSetup, adoptConfiguration = false) {
+  async fence(tx: TransactionContext, actor: Attribution, row: AtlassianSetup, access: SetupAccess = "manage") {
     this.configuration.assertCurrent();
     const state = new IamState(tx, actor.organisationId);
     const binding = atlassianSetupBinding(row, row.attemptId ?? row.id);
     if (row.organisationId !== actor.organisationId || binding.workspaceId !== actor.workspaceId ||
       binding.ownerId !== actor.principalId || row.configurationId !== this.configuration.id ||
       row.registryDatabase !== this.configuration.registryDatabase ||
-      (!adoptConfiguration && row.configurationPin !== this.configuration.pin)) fail("not_found");
+      (access === "manage" && row.configurationPin !== this.configuration.pin)) fail("not_found");
     const organisation = await state.orgRow();
     const workspace = await state.one("workspace_modes", { workspaceId: actor.workspaceId });
-    if (!organisation || workspace?.mode !== "independent" || workspace.status !== "active" ||
-      !permitsCredential(organisation.connectorPolicy, row.data.product, row.data.authentication, true)) fail("not_found");
-    const deadline = await this.permission.fence(tx, actor, binding, "bind");
+    if (!organisation || !workspace || workspace.status !== "active") fail("not_found");
+    // Cleanup retains the exact owner, session and workspace fence after enrollment is disabled.
+    const cleanup = access === "cleanup";
+    if (!cleanup && (workspace.mode !== "independent" ||
+      !permitsCredential(organisation.connectorPolicy, row.data.product, row.data.authentication, true))) fail("not_found");
+    const deadline = await this.permission.fence(tx, actor, binding, cleanup ? "recover" : "bind");
     if (deadline <= this.clock.now().getTime()) fail("not_found");
     this.configuration.assertCurrent();
     const authority = fingerprint([actor, organisation.revision, workspace.authorityRevision, workspace.dependencyRevision, deadline]);
     return { authority, deadline };
   }
 
-  private async current(state: IamState, actor: Attribution, id: string, adoptConfiguration = false): Promise<AtlassianSetupSnapshot> {
+  private async current(state: IamState, actor: Attribution, id: string, access: SetupAccess = "manage"): Promise<AtlassianSetupSnapshot> {
     const row = await state.one("atlassian_connector_setups", { id });
     if (!row) fail("not_found");
-    const authority = await this.fence(state.tx, actor, row, adoptConfiguration);
+    const authority = await this.fence(state.tx, actor, row, access);
     const attempt = row.attemptId ? await state.one("atlassian_oauth_attempts", { id: row.attemptId }) : null;
     if (row.attemptId && (!attempt || fingerprint(attempt.binding) !== fingerprint(atlassianSetupBinding(row, row.attemptId)) ||
       attempt.configurationPin !== row.configurationPin)) fail("invalid_record");
@@ -145,7 +149,7 @@ export class MongoAtlassianSetup {
     const row = decode("atlassian_connector_setups", {
       schemaVersion: 1, id, organisationId: actor.organisationId, configurationId: this.configuration.id,
       registryDatabase: this.configuration.registryDatabase,
-      configurationPin: this.configuration.pin, attemptId: null, grantKey: null, evidence: null,
+      configurationPin: this.configuration.pin, attemptId: null, grantKey: null, retirementCursor: null, evidence: null,
       data: { id, ownership: { type: "workspace", organisationId: actor.organisationId, workspaceId: actor.workspaceId },
         ownerId: actor.principalId, authentication: "atlassian-delegated-oauth", product: atlassianProductForProfile(input.profile),
         profile: input.profile, configurationRevision: this.configuration.revision,
@@ -169,10 +173,10 @@ export class MongoAtlassianSetup {
     });
   }
 
-  load(who: Attribution, id: string, version?: Version, adoptConfiguration = false) {
+  load(who: Attribution, id: string, version?: Version, access: SetupAccess = "manage") {
     const actor = actorOf(who);
     return this.runtime.transaction("atlassian-setup-current", async tx => {
-      const current = await this.current(new IamState(tx, actor.organisationId), actor, id, adoptConfiguration);
+      const current = await this.current(new IamState(tx, actor.organisationId), actor, id, access);
       if (version) exact(current.row, version);
       return current;
     });
@@ -184,7 +188,7 @@ export class MongoAtlassianSetup {
     const commandDigest = fingerprint(["authorize", input, profile]);
     return this.runtime.transaction("atlassian-oauth-begin", async tx => {
       const state = new IamState(tx, actor.organisationId);
-      const { row, attempt, deadline } = await this.current(state, actor, input.id, true);
+      const { row, attempt, deadline } = await this.current(state, actor, input.id, "authorize");
       const prior = await this.operation(state, actor, input.operationId, commandDigest, row.id);
       if (prior) return parse(atlassianAuthorizationStart, { setup: row.data, authorizationUrl: null, expiresAt: null });
       exact(row, input);
@@ -351,11 +355,11 @@ export class MongoAtlassianSetup {
     });
   }
 
-  resume(who: Attribution, raw: Command, event: string, payload?: unknown, adoptConfiguration = false) {
+  resume(who: Attribution, raw: Command, event: string, payload?: unknown, access: SetupAccess = "manage") {
     const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
     return this.runtime.transaction("atlassian-receipt-inspection", async tx => {
       const state = new IamState(tx, actor.organisationId);
-      const snapshot = await this.current(state, actor, input.id, adoptConfiguration);
+      const snapshot = await this.current(state, actor, input.id, access);
       const completed = !!await this.operation(state, actor, input.operationId, fingerprint([event, input, payload]), input.id);
       const intent = snapshot.attempt?.reservation?.command;
       const retry = event === "site-selected" && snapshot.attempt?.status === "admitting" &&
@@ -370,9 +374,10 @@ export class MongoAtlassianSetup {
     evidence?: AtlassianSetupSnapshot, payload?: unknown, receiptAs?: Command) {
     const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
     const auditId = this.ids.next("atlassian-audit"), commandDigest = fingerprint([event, receiptAs ?? input, payload]);
+    const access = ["abandoned", "retirement-requested", "retirement-finished"].includes(event) ? "cleanup" : "manage";
     return this.runtime.transaction("atlassian-" + event, async tx => {
       const state = new IamState(tx, actor.organisationId);
-      const current = await this.current(state, actor, input.id, ["abandoned", "retirement-requested", "retirement-finished"].includes(event));
+      const current = await this.current(state, actor, input.id, access);
       if (await this.operation(state, actor, input.operationId, commandDigest, input.id)) return current.row.data;
       exact(current.row, input);
       if (evidence) this.assertSnapshot(current, evidence);
@@ -505,13 +510,37 @@ export class MongoAtlassianSetup {
     const actor = actorOf(who);
     return this.runtime.transaction("atlassian-pending-retirement", async tx => {
       const state = new IamState(tx, actor.organisationId);
-      const snapshot = await this.current(state, actor, command.id, true);
+      const snapshot = await this.current(state, actor, command.id, "cleanup");
       const completed = !!await this.operation(state, actor, command.operationId,
         fingerprint(["retirement-finished", command, undefined]), command.id);
-      const attempt = completed ? null :
-        await state.one("atlassian_oauth_attempts", { "binding.connectorId": command.id, status: "retiring" });
+      if (completed) return { snapshot, attempt: null, completed };
+      const filter = { organisationId: actor.organisationId, "binding.connectorId": command.id, status: "retiring" };
+      const cursor = snapshot.row.retirementCursor;
+      const collection = tx.collection("atlassian_oauth_attempts"), index = "atlassian_attempt_setup";
+      const after = cursor ? (await collection.page({ ...filter, id: { $gt: cursor } }, { id: 1 }, 1, index))[0] : undefined;
+      const document = after ?? (await collection.page(filter, { id: 1 }, 1, index))[0];
+      const attempt = document ? decode("atlassian_oauth_attempts", document) : null;
       if (attempt && (attempt.binding.ownerId !== actor.principalId || attempt.binding.workspaceId !== actor.workspaceId)) fail("not_found");
       return { snapshot, attempt, completed };
+    });
+  }
+
+  visitRetirement(who: Attribution, command: Command, attempt: AtlassianAttempt, previousCursor: string | null) {
+    const actor = actorOf(who);
+    return this.runtime.transaction("atlassian-retirement-visit", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const { row } = await this.current(state, actor, command.id, "cleanup");
+      exact(row, command);
+      const latest = await state.one("atlassian_oauth_attempts", { id: attempt.id, "binding.connectorId": row.id });
+      if (!latest || latest.status !== "retiring" || latest.binding.ownerId !== actor.principalId ||
+        latest.binding.workspaceId !== actor.workspaceId || fingerprint(latest) !== fingerprint(attempt)) fail("conflict");
+      // An older recovery must not overwrite the cursor selected by a concurrent visit.
+      if (row.retirementCursor !== previousCursor) return;
+      const result = await tx.collection("atlassian_connector_setups").updateOne({
+        organisationId: row.organisationId, id: row.id, "data.setupRevision": row.data.setupRevision
+      }, { $set: { retirementCursor: latest.id } });
+      if (!result.matchedCount) fail("conflict");
+      this.configuration.assertCurrent();
     });
   }
 
@@ -542,6 +571,6 @@ export class MongoAtlassianSetup {
   }
 
   status(who: Attribution, id: string) {
-    return this.load(who, id).then(value => parse(atlassianSetupStatus, value.row.data));
+    return this.load(who, id, undefined, "cleanup").then(value => parse(atlassianSetupStatus, value.row.data));
   }
 }
