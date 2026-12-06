@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import { AwsCustomerIdentity, AwsSetupParameters, AwsSetupPrincipal, AwsSetupStatus, ConnectorGrantTargetDto } from "@agentcontext/contracts";
-import { currentAwsToolDisclosure, fingerprint, MongoCredentialLifecycle, MongoExecutionTools, PersistenceError, type AwsProjectionTrust } from "@agentcontext/adapters-mongodb";
+import { currentAwsToolDisclosure, fingerprint, MongoCredentialLifecycle, MongoExecutionTools, PersistenceError, type AwsProjectionTrust, type AwsDisclosureAuthority, type SignedAwsDisclosure } from "@agentcontext/adapters-mongodb";
 import { ActionIdentityDto, internalId, interruptible, matchesResubmissionProof, materialSchema,
   SecretFailure, type SecretReader } from "@agentcontext/credential-management";
 import { lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
@@ -127,9 +127,11 @@ export class AwsCredentialActionWorker {
   }
 
   currentToolDisclosure(tx: Parameters<typeof currentAwsToolDisclosure>[0], actor: Parameters<typeof currentAwsToolDisclosure>[1],
-    execution: Parameters<typeof currentAwsToolDisclosure>[2],now: number) {
-    if (!this.sdk) throw new SecretFailure("invalid-configuration");
-    return currentAwsToolDisclosure(tx,actor,execution,this.lifecycle,now,this.projectionTrust);
+    execution: Parameters<typeof currentAwsToolDisclosure>[2],now: number,authority?: AwsDisclosureAuthority,
+    controls?: Pick<SignedAwsDisclosure,"check" | "invocationLimit">) {
+    if (!this.sdk || this.projectionTrust && (!controls || !authority)) throw new SecretFailure("invalid-configuration");
+    const signed = this.projectionTrust && controls && authority && { ...controls,authority,trust: this.projectionTrust };
+    return currentAwsToolDisclosure(tx,actor,execution,this.lifecycle,now,signed);
   }
 
   /** The host binds this to the same durable effects used for gateway publication. */

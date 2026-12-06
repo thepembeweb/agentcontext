@@ -124,19 +124,22 @@ async function main() {
     if (execution.status !== "succeeded") return { executionId,scopeDigest,status: execution.status,mode: "controlled-live",model: "scripted" };
     const graphMilliseconds = mode === "report" ? null : performance.now() - started;
     const disclosureStarted = performance.now();
-    const report = InvestigationReportDto.parse(await host.store.content(executionId,"result"));
-    const evidence = await host.store.withExecution(executionId,"result",async ({ tx,scope }) => {
+    const { report,evidence } = await host.store.withExecution(executionId,"result",async ({ tx,scope,row }) => {
+      if (row.value.status !== "succeeded") return denied();
+      const result = await new IamState(tx,scope.organisationId).one("exec_content",{ ...scope,kind: "result",epoch: row.epoch });
+      const report = InvestigationReportDto.parse(result?.value);
       if (!report.evidence.length || report.evidence.some(item => item.dataset !== lambdaSdkDataset)) return denied();
       const observations = [];
       for (const item of report.evidence) {
         const op = lambdaToolOperation(item.tool);
-        const row = await tx.collection("exec_evidence").findOne({ ...scope,invocationId: item.invocationId,ref: item.resultRef });
+        const row = await tx.collection("exec_evidence").findOne({ ...scope,invocationId: item.invocationId,
+          attemptId: item.attemptId,ref: item.resultRef });
         if (!op || !row) return denied();
         const value = lambdaToolContracts[op].output.parse(row.value);
         if (value.synthetic || value.dataset !== lambdaSdkDataset) return denied();
         observations.push({ operation: op,digest: fingerprint(value) });
       }
-      return observations;
+      return { report,evidence: observations };
     });
     return { mode: "controlled-live",model: "scripted",scopeDigest,candidate: plan.candidateSha,executionId,status: execution.status,
       graphMilliseconds,disclosureMilliseconds: performance.now()-disclosureStarted,reportStatus: report.status,reportDigest: fingerprint(report),charts: report.charts.length,observations: report.observations.length,evidence };

@@ -14,6 +14,7 @@ export function awsAcceptanceRoles(database: string,provider = "mongodb") {
     grant("exec_records","find","update"),grant("exec_traces","find","insert","remove")
   ];
   const ordinary = [...authority.filter(privilege => privilege.resource.collection !== "exec_records"),
+    grant("exec_outbox","insert"),
     ...["profile_bindings","profile_versions","exec_definitions","exec_content","exec_starts","exec_events","exec_checkpoints","exec_model_results",
       "exec_evidence"].map(collection => grant(collection,"find","insert")),
     ...["exec_records","exec_invocations","exec_attempts","exec_pending","exec_models","exec_continuity"]

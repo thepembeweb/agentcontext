@@ -25,7 +25,7 @@ import { captureFence,executionScope,next,unit,policyEpoch,type ExecutionRow,typ
 export type ExecutionOperation = "admit" | "observe" | "result" | "trace" | "cancel" | "work" | "tool" | "review" | "policy";
 export interface ExecutionAuthority {
   /** Resolve current persisted dependencies and contend on their fences in the supplied transaction. */
-  check(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, operation: ExecutionOperation):
+  check(tx: TransactionContext, actor: Attribution, record: ExecutionRecord, operation: ExecutionOperation, disclosingGraphState?: boolean):
     Promise<{ revision: number; validUntil: number; role: WorkspaceRole | null; dependencyPin?: string }>;
 }
 export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
@@ -58,7 +58,7 @@ export class MongoExecutionStore {
     const { organisationId,workspaceId } = this.actor;
     return { organisationId,workspaceId,simulationGeneration: this.generation };
   }
-  private async authorized(tx: TransactionContext, row: ExecutionRow, purpose: ExecutionOperation) {
+  private async authorized(tx: TransactionContext, row: ExecutionRow, purpose: ExecutionOperation, disclosingGraphState?: boolean) {
     if (row.principalId !== this.actor.principalId && purpose !== "review" && purpose !== "policy" ||
         (purpose === "work" || purpose === "tool") && row.sessionId !== this.actor.sessionId) fail("not_found");
     let requesterUntil = Infinity;
@@ -70,7 +70,7 @@ export class MongoExecutionStore {
       if (requester.validUntil <= now || (requester.dependencyPin ?? null) !== (row.dependencyPin ?? null) ||
           !await verifiedThrough(tx,row,requester.revision,now)) fail("not_found");
     }
-    const proof = await this.authority.check(tx,this.actor,row.value,purpose);
+    const proof = await this.authority.check(tx,this.actor,row.value,purpose,disclosingGraphState);
     if ((purpose === "work" || purpose === "tool" || purpose === "review") && (proof.dependencyPin ?? null) !== (row.dependencyPin ?? null)) fail("not_found");
     return { ...proof,validUntil: Math.min(proof.validUntil,requesterUntil) };
   }
@@ -84,11 +84,11 @@ export class MongoExecutionStore {
   }
   async withDisclosure<T>(executionId: string, operation: "result" | "trace" | "work", kind: GitHubDisclosureRequest["kind"],
     selector: unknown, body: Work<T>, fence?: ExecutionFence): Promise<T> {
-    const disclosed = await this.withExecution(executionId,operation,async u => {
+    const disclosed = await this.executeUnit(executionId,operation,async u => {
       if (!usesProtectedGitHub(u.row.value)) return { protected: false as const,value: await body(u) };
       if (!this.githubDisclosure) fail("not_found");
       return { protected: true as const,deadline: u.now+githubReadLimits.actionMs,dependencies: (await githubDisclosureBasis(u)).digest };
-    },fence);
+    },fence,undefined,undefined,undefined,operation === "work");
     if (!disclosed.protected) return disclosed.value;
     const request = { workspaceId: this.actor.workspaceId,executionId,simulationGeneration: this.generation,kind,
       selector: fingerprint(selector),dependencies: disclosed.dependencies };
@@ -109,14 +109,14 @@ export class MongoExecutionStore {
     },fence);
   }
   private executeUnit<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence,
-    afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release",budget?: TransactionBudget) {
+    afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release",budget?: TransactionBudget,disclosingGraphState?: boolean) {
     fence = fence && captureFence(fence);
     // Heartbeats share the next database turn without waiting on a committed checkpoint callback.
     const transaction = () => sequenced(this.transactions,executionId,() => this.runtime.transaction("execution-"+purpose,async tx => {
       const workerMutation = leaseOperation !== "release" && (purpose === "work" || purpose === "tool");
       if (workerMutation && this.workSignal?.aborted) fail("conflict");
       const row = await this.row(tx,executionId);
-      const proof = await this.authorized(tx,row,purpose);
+      const proof = await this.authorized(tx,row,purpose,disclosingGraphState);
       const now = this.clock.now().getTime();
       if (now >= proof.validUntil) fail("not_found");
       if ((purpose === "work" || purpose === "tool") && !await verifiedThrough(tx,row,proof.revision,now)) fail("conflict");

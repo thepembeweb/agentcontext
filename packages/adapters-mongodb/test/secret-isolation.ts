@@ -1,4 +1,4 @@
-import { execFileSync,spawn } from "node:child_process";
+import { execFileSync,spawn,spawnSync } from "node:child_process";
 import { randomBytes,randomUUID } from "node:crypto";
 import { mkdtemp,writeFile,chmod,chown,unlink,rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -182,6 +182,36 @@ try {
   await assert.rejects(graph.collection("connector_credentials").updateOne(canaryFilter,{ $set: { changed: true } }),{ code: 13 });
   await assert.rejects(worker.client.db("unrelated").collection("secret_material").findOne(canaryFilter),{ code: 13 });
   console.log("Authenticated AWS roles: ordinary material and evidence replacement denied, protected scoped issue and material read permitted.");
+
+  stage = "aws-history-disclosure";
+  const historyDb = "ac_m68e_history_"+randomUUID().replaceAll("-","");
+  const history = admin.client.db(historyDb), historyCredentials = new Map<string,string>();
+  for (const [role,privileges] of Object.entries(awsAcceptanceRoles(historyDb))) {
+    const pwd = randomBytes(32).toString("hex");
+    await history.command({ createRole: role,privileges,roles: [] });
+    await history.command({ createUser: role,pwd,roles: [role] });
+    historyCredentials.set(role,pwd);
+  }
+  const runner = fileURLToPath(new URL("../../../apps/credential-worker/test/run-mongo-provider.mjs",import.meta.url));
+  const cwd = fileURLToPath(new URL("../../../apps/credential-worker/",import.meta.url));
+  const result = spawnSync(process.execPath,[runner,"test/aws-credentials.integration.ts","-t","M6.8e R02 history"],{
+    cwd,encoding: "utf8",timeout: 180_000,windowsHide: true,stdio: ["ignore","pipe","pipe"],
+    env: { ...process.env,AGENTCONTEXT_MONGO_TEST:"local-replica",AGENTCONTEXT_TEST_STACK:"m611a",
+      AGENTCONTEXT_AWS_HISTORY_REPLICA: JSON.stringify({ port:Number(port),database:historyDb,admin:password,
+        ordinary:historyCredentials.get("aws-acceptance-ordinary"),protectedWorker:historyCredentials.get("aws-acceptance-protected") }) }
+  });
+  if (result.status !== 0) {
+    let diagnostic = (result.stdout ?? "")+"\n"+(result.stderr ?? "");
+    for (const value of [password,...historyCredentials.values()]) diagnostic = diagnostic.replaceAll(value,"[redacted]");
+    const lines = diagnostic.split(/\r?\n/u);
+    console.error(lines.filter(line => line.startsWith("AWS history role denial")).join("\n"));
+    console.error(lines.slice(-32).join("\n"));
+    throw Error("Authenticated AWS history case failed");
+  }
+  const output = result.stdout;
+  assert.match(output,/R02 history.*"authenticated":true/u);
+  console.log(output.split(/\r?\n/u).find(line => line.startsWith("R02 history ")));
+  console.log("Authenticated AWS history: ordinary-role partial report staging and invocation reclassification exercised against signed evidence.");
   stage = "cleanup";
   assert.equal(await mongoKeyMaintenance(await scopedRuntime("rewrap"),"isolation",keys).dependencies("fixture-v1"),1);
   await mongoRetirement(scoped("cleanup"),"isolation").scheduleDeletion(ref);

@@ -1,5 +1,5 @@
 import type { ProtectedToolGateway } from "@agentcontext/application/execution";
-import { currentExecutionPolicy, PersistenceError, type Attribution, type MongoExecutionStore, type MongoExecutionTools,
+import { currentExecutionPolicy, PersistenceError, type Attribution, type AwsDisclosureAuthority, type MongoExecutionStore, type MongoExecutionTools,
   type ToolCheck, type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
 import type { ToolDefinition } from "@agentcontext/domain";
@@ -11,7 +11,8 @@ import { durableToolLedger } from "./durable-tool-ledger";
 export interface DurableAwsControls {
   gateway: ProtectedToolGateway;
   effects(store: MongoExecutionStore,fence: ExecutionFence,check: ToolCheck): MongoExecutionTools;
-  checkDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,now: number): Promise<number>;
+  checkDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,now: number,authority: AwsDisclosureAuthority): Promise<number>;
+  checkGraphDisclosure?: boolean;
   approvals?: (store: MongoExecutionStore,fence: ExecutionFence) => RuntimeApprovals;
 }
 

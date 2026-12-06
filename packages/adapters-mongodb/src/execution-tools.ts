@@ -10,13 +10,13 @@ import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
 import { githubReadCatalogue,githubReadCapability,githubReadId,githubReadVersion,type GitHubReadId } from "@agentcontext/contracts/github-reads";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
-import { canonicalJson, isJiraCreate, lambdaSdkDataset, sameWriteOperation, sha256, type ConsumedWriteOperation, type HumanApproval, type ModelJson, type ModelJsonObject } from "@agentcontext/domain";
+import { canonicalJson, isJiraCreate, lambdaSdkDataset, sameWriteOperation, sha256, type ConsumedWriteOperation, type HumanApproval, type ModelJson, type ModelJsonObject, type WorkspaceRole } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ExecutionRecord, type ToolAttemptOutcome,
   type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord, type ToolInvocationResource } from "@agentcontext/domain/execution";
 import { fail } from "./errors";
 import { appendAudit } from "./records";
 import type { MongoExecutionStore } from "./execution-store";
-import { captureFence,executionScope,issueSecret,originalExecution,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
+import { captureFence,executionScope,issueSecret,originalExecution,next,policyEpoch,unit,type ExecutionUnit } from "./execution-unit";
 import { decode, fingerprint, parse, type Attribution } from "./schema";
 import type { TransactionBudget, TransactionContext } from "./transaction";
 import type { DurableToolEffects, ProtectedReadDispatch, ProtectedToolResult, ProviderWriteAdapter } from "@agentcontext/ports/execution";
@@ -134,6 +134,22 @@ function awsResultPin(r: ToolInvocationRecord, epoch: number, approvalId: string
 }
 
 type ProjectionAttempt = ReturnType<typeof decode<"exec_attempts">>;
+type ProjectionEvidence = ReturnType<typeof decode<"exec_evidence">>;
+export type AwsDisclosureAuthority = { role: WorkspaceRole; validUntil: number };
+export type SignedAwsDisclosure = {
+  trust: AwsProjectionTrust; invocationLimit: number; check: ToolCheck; authority: AwsDisclosureAuthority;
+};
+
+async function consumedApproval(tx: TransactionContext, scope: ExecutionUnit["scope"], r: ToolInvocationRecord,
+  receipt: ToolAttemptReceipt, epoch: number) {
+  const approval = await new IamState(tx,scope.organisationId).one("exec_approvals",{
+    ...scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed"
+  });
+  const value = approval?.value;
+  if (!value?.consumption || !sameToolAttemptReceipt(value.consumption.receipt,receipt) ||
+      value.epoch !== epoch || value.binding.argumentHash !== r.argumentsHash) fail("not_found");
+  return value;
+}
 function projectionIdentity(u: Pick<ExecutionUnit,"scope" | "row">, r: ToolInvocationRecord,
   attempt: ProjectionAttempt, credentialPin: string | undefined, approvalId: string | null, value: unknown) {
   const { invocationId,attemptId,ordinal,fence } = attempt.value;
@@ -145,32 +161,112 @@ function projectionIdentity(u: Pick<ExecutionUnit,"scope" | "row">, r: ToolInvoc
 }
 
 async function verifyStoredAwsProjection(u: Pick<ExecutionUnit,"tx" | "scope" | "row" | "now">, r: ToolInvocationRecord,
-  credentialPin: string | undefined, approvalId: string | null, entry: ReturnType<typeof decode<"exec_evidence">>,
-  trust?: AwsProjectionTrust) {
+  credentialPin: string | undefined, approvalId: string | null, entry: ProjectionEvidence,
+  trust?: AwsProjectionTrust, original?: ProjectionAttempt) {
   const seal = entry.awsProjection;
   if (!seal && !trust) return;
   if (!seal || !trust || seal.revision !== r.revision - 1 || seal.issuedAt > u.now) fail("not_found");
-  const attempt = await new IamState(u.tx,u.scope.organisationId).one("exec_attempts",{
+  const attempt = original ?? await new IamState(u.tx,u.scope.organisationId).one("exec_attempts",{
     ...u.scope,"value.invocationId": r.invocationId,"value.attemptId": entry.attemptId
   });
-  if (!attempt || attempt.outcome?.effect !== "completed" || attempt.outcome.resultRef !== entry.ref ||
+  if (r.status !== "succeeded" || !attempt || entry.invocationId !== r.invocationId || entry.argumentHash !== r.argumentsHash ||
+      attempt.value.invocationId !== r.invocationId || attempt.value.attemptId !== entry.attemptId ||
+      entry.ref !== "tool:"+entry.attemptId || attempt.value.evidence?.effect !== "completed" || attempt.reconciliation ||
+      attempt.outcome?.effect !== "completed" || attempt.outcome.resultRef !== entry.ref ||
       !attempt.value.completedAt || Date.parse(attempt.value.completedAt) < seal.issuedAt ||
       Date.parse(attempt.value.completedAt) >= seal.expiresAt ||
       !authenticAwsProjection(trust,projectionIdentity(u,r,attempt,credentialPin,approvalId,entry.value),seal)) fail("not_found");
 }
 
+type ReportCitation = ReturnType<typeof InvestigationReportDto.parse>["evidence"][number];
+type EvidenceAssociation = Pick<ReportCitation,"tool" | "invocationId" | "attemptId" | "resultRef" | "resource" | "window" | "dataset">;
+
+async function verifyAwsReport(u: ExecutionUnit, refs: Map<string,EvidenceAssociation>) {
+  const doc = await new IamState(u.tx,u.scope.organisationId).one("exec_content",{ ...u.scope,kind: "result",epoch: u.row.epoch });
+  const parsed = InvestigationReportDto.safeParse(doc?.value);
+  if (!parsed.success) fail("not_found");
+  const report = parsed.data;
+  if (report.executionId !== u.scope.executionId || report.observedAt !== u.row.value.createdAt ||
+      report.mode !== "simulated-graph" || !refs.size || !report.evidence.length) fail("not_found");
+  const cited = new Map<string,ReportCitation>(), used = new Set<string>();
+  for (const item of report.evidence) {
+    const { id,...binding } = item;
+    if (cited.has(id) || used.has(item.resultRef) || fingerprint(refs.get(item.resultRef) ?? null) !== fingerprint(binding))
+      fail("not_found");
+    cited.set(id,item);
+    used.add(item.resultRef);
+  }
+  const links = [...report.observations,...report.hypotheses,...report.comparisons,...report.charts].flatMap(item => item.evidence);
+  if (links.some(id => !cited.has(id)) || report.citations.length !== 0 ||
+      report.charts.some(chart => chart.evidence.some(id => {
+        const item = cited.get(id);
+        return !item || lambdaToolOperation(item.tool) !== "metrics" ||
+          fingerprint(item.resource) !== fingerprint(chart.resource) || fingerprint(item.window) !== fingerprint(chart.window);
+      })) || report.resources.some(resource => !u.row.value.compositionSnapshot.connectorBindings.some(binding =>
+        binding.resourceIds.includes(resource.resourceId) && binding.regions?.includes(resource.region)))) fail("not_found");
+}
+
+async function signedAwsDependencies(u: ExecutionUnit, actor: Attribution, credentials: MongoCredentialLifecycle, cfg: SignedAwsDisclosure) {
+  const { scope,tx,row,now } = u;
+  // Read every retained evidence row. Mutable invocation states and report references can only
+  // corroborate this set. Neither can select which persisted observations receive authorization.
+  const limit = Math.min(cfg.invocationLimit,256);
+  const evidence = await tx.collection("exec_evidence").page(scope,{ ref: 1 },limit+1,"protected_tool_reference");
+  const invocations = await tx.collection("exec_invocations").page(scope,{ "value.invocationId": 1 },limit+1,"logical_invocation");
+  if (evidence.length > limit || invocations.length > limit || invocations.length !== row.logicalTools ||
+      invocations.length > row.value.effectiveLimits.maxToolInvocations) fail("not_found");
+  const succeeded = new Map(invocations.map(doc => decode("exec_invocations",doc))
+    .filter(doc => doc.value.status === "succeeded").map(doc => [doc.value.invocationId,doc]));
+  if (succeeded.size !== evidence.length) fail("not_found");
+  const refs = new Map<string,EvidenceAssociation>();
+  let until = cfg.authority.validUntil;
+  const epoch = await policyEpoch(tx,scope);
+  for (const doc of evidence) {
+    const entry = decode("exec_evidence",doc);
+    const original = succeeded.get(entry.invocationId);
+    if (!original) fail("not_found");
+    succeeded.delete(entry.invocationId);
+    const r = { ...original.value,attempts: [] };
+    const op = lambdaToolOperation(r.tool);
+    if (!op || !original.credentialPin || r.principalId !== row.principalId || r.effect !== "read-only") fail("not_found");
+    const [raw] = await tx.collection("exec_attempts").page({ ...scope,"value.invocationId": r.invocationId },
+      { "value.ordinal": -1 },1,"invocation_attempt");
+    if (!raw) fail("not_found");
+    const attempt = decode("exec_attempts",raw);
+    const decision = await cfg.check(u,r,"result");
+    const approvalId = decision.approvalRequired ? (await consumedApproval(tx,scope,r,attempt.value,epoch)).id : null;
+    await verifyStoredAwsProjection(u,r,original.credentialPin,approvalId,entry,cfg.trust,attempt);
+    const contract = lambdaToolContracts[op];
+    const output = contract.output.safeParse(entry.value);
+    if (!output.success || output.data.dataset !== lambdaSdkDataset || output.data.synthetic ||
+        output.data.observedAt !== row.value.createdAt || fingerprint(output.data.tool) !== fingerprint(r.tool)) fail("not_found");
+    const selected = await selectExecutionCredential(u,actor,credentials,r,contract.capability);
+    if (original.credentialPin !== awsResultPin(r,epoch,approvalId,selected)) fail("not_found");
+    refs.set(entry.ref,{ invocationId: r.invocationId,attemptId: attempt.value.attemptId,resultRef: entry.ref,
+      tool: r.tool,dataset: output.data.dataset,resource: "resource" in output.data ? output.data.resource : null,
+      window: "window" in output.data ? output.data.window : null });
+    until = Math.min(until,selected.validUntil,decision.validUntil);
+  }
+  if (row.value.status === "succeeded") await verifyAwsReport(u,refs);
+  if (now >= until) fail("not_found");
+  return until;
+}
+
 /** Historical graph reports depend on every original scoped read retained in their execution. */
 export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,
-  credentials: MongoCredentialLifecycle,now: number,trust?: AwsProjectionTrust) {
+  credentials: MongoCredentialLifecycle,now: number,signed?: SignedAwsDisclosure) {
   const scope = executionScope(execution);
   const row = await new IamState(tx,actor.organisationId).one("exec_records",scope);
   if (!row || row.principalId !== actor.principalId || execution.trigger) fail("not_found");
+  if (signed) {
+    const trustedRow = { ...row,authorityRole: signed.authority.role,authorityUntil: signed.authority.validUntil };
+    return signedAwsDependencies(unit(tx,trustedRow,now),actor,credentials,signed);
+  }
   const limit = execution.effectiveLimits.maxToolInvocations;
   const invocations = await tx.collection("exec_invocations").page({ ...scope,"value.status": "succeeded" },{ "value.invocationId": 1 },limit+1);
   if (invocations.length > limit) fail("invalid_record");
   const epoch = await policyEpoch(tx,scope);
   let until = Number.MAX_SAFE_INTEGER;
-  const refs = new Map<string,ToolInvocationRecord["tool"]>();
   for (const raw of invocations) {
     const { value: r,credentialPin } = decode("exec_invocations",raw);
     const op = lambdaToolOperation(r.tool);
@@ -179,21 +275,7 @@ export async function currentAwsToolDisclosure(tx: TransactionContext,actor: Att
       "value.status": "consumed" });
     const selected = await selectExecutionCredential({ tx,row },actor,credentials,{ ...r,attempts: [] },lambdaToolContracts[op].capability);
     if (!credentialPin || credentialPin !== awsResultPin({ ...r,attempts: [] },epoch,approval?.value.id ?? null,selected)) fail("not_found");
-    if (trust) {
-      const history = await tx.collection("exec_evidence").page({ ...scope,invocationId: r.invocationId },{ attemptId: 1 },2);
-      if (history.length !== 1) fail("not_found");
-      const entry = decode("exec_evidence",history[0]);
-      if (entry.argumentHash !== r.argumentsHash || entry.ref !== "tool:"+entry.attemptId) fail("not_found");
-      await verifyStoredAwsProjection({ tx,scope,row,now },{ ...r,attempts: [] },credentialPin,approval?.value.id ?? null,entry,trust);
-      refs.set(entry.ref,r.tool);
-    }
     until = Math.min(until,selected.validUntil);
-  }
-  if (trust && execution.status === "succeeded") {
-    const result = await new IamState(tx,actor.organisationId).one("exec_content",{ ...scope,kind: "result",epoch: row.epoch });
-    const report = InvestigationReportDto.safeParse(result?.value);
-    if (!report.success || !refs.size || !report.data.evidence.length || report.data.evidence.some(item =>
-      item.dataset !== lambdaSdkDataset || fingerprint(refs.get(item.resultRef) ?? null) !== fingerprint(item.tool))) fail("not_found");
   }
   if (now >= until) fail("not_found");
   return until;
@@ -528,11 +610,8 @@ export class MongoExecutionTools implements DurableToolEffects {
     return issued;
   }
   private async approved(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,issuing: boolean) {
-    const doc = await u.tx.collection("exec_approvals").findOne({ ...u.scope,"value.binding.invocationId": r.invocationId,"value.status": "consumed" });
-    const approval = doc && decode("exec_approvals",doc).value;
-    if (!approval?.consumption || !sameToolAttemptReceipt(approval.consumption.receipt,receipt) ||
-        approval.epoch !== await policyEpoch(u.tx,u.scope) || approval.binding.argumentHash !== r.argumentsHash ||
-        issuing && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
+    const approval = await consumedApproval(u.tx,u.scope,r,receipt,await policyEpoch(u.tx,u.scope));
+    if (issuing && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
     return approval;
   }
   private async checkGitHubResult(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,approvalId: string | null) {

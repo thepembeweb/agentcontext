@@ -14,6 +14,7 @@ import type { AuthorisationRequest, AuthorisationService, Clock, IdGenerator, Mo
 import { protectedAwsClient, type AwsChannelSettings } from "./aws-workload-channel";
 import { awsChannelHealth } from "./aws-acceptance-isolation";
 import { fenceCurrentPermission } from "./current-iam";
+import { awsToolCheck, type DurableAwsControls } from "./durable-aws";
 import { openDurableExecution } from "./durable-execution";
 import { investigationDecision } from "./scripted-investigation";
 
@@ -140,15 +141,16 @@ export async function openControlledLambdaGraph(runtime: MongoInfrastructure,pla
     }).invoke(request,controls);
   } };
   const dispatch = protectedAwsClient(channel,clock,actor);
-  const aws = { gateway,
+  const aws: DurableAwsControls = { gateway,checkGraphDisclosure: true,
     effects: (store: ConstructorParameters<typeof MongoExecutionTools>[0],
       fence: ConstructorParameters<typeof MongoExecutionTools>[1],check: ConstructorParameters<typeof MongoExecutionTools>[2]) =>
       new MongoExecutionTools(store,fence,check,selected,undefined,undefined,dispatch,trust,
         async () => {
           if ((await awsChannelHealth(channel,trust.deploymentDigest)).stage !== "enabled") return unavailable();
         }),
-    checkDisclosure: (tx: Parameters<typeof currentAwsToolDisclosure>[0],who: Attribution,
-      execution: Parameters<typeof currentAwsToolDisclosure>[2], now: number) => currentAwsToolDisclosure(tx,who,execution,selected,now,trust)
+    checkDisclosure: (tx,who,execution,now,authority) => currentAwsToolDisclosure(tx,who,execution,selected,now,{
+      trust,authority,check: awsToolCheck(false),invocationLimit: version.executionLimits.maxToolInvocations
+    })
   };
   return { ...await openDurableExecution(runtime,actor,generation,{ aws,clock,ids,model,ceilings: version.executionLimits,
     providerId: version.modelConfiguration.providerId,modelId: version.modelConfiguration.modelId }),profile };

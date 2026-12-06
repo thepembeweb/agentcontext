@@ -65,9 +65,9 @@ export async function seedCredentialActors(runtime: MongoInfrastructure, organis
   });
   return { actor,second,binding,sessionToken,csrfToken };
 }
-export async function openFixture(trustedClock = clock,initialize = true) {
+export async function openFixture(trustedClock = clock,initialize = true,database?: Awaited<ReturnType<typeof testDatabase>>) {
   if (process.env.AGENTCONTEXT_TEST_STACK !== "m611a") throw Error("Expected isolated M6.11A test stack");
-  const f = await testDatabase();
+  const f = database ?? await testDatabase();
   try {
     if (initialize && testProvider === "mongodb") {
       const keys = await loadKeyring(mountSettings(process.env));

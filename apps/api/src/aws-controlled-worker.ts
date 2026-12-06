@@ -130,9 +130,11 @@ async function main(env: NodeJS.ProcessEnv,args: string[]) {
     const version = investigationSeed().versions.find(row => row.id === "agent-lambda-investigator-v2");
     if (!version) throw unavailable();
     const { providerId,modelId } = version.modelConfiguration;
-    const authority = executionAuthority({ ids,clock,providerId,modelId,ceilings: version.executionLimits,
-      aws: { checkDisclosure: worker.currentToolDisclosure.bind(worker) } });
     const check = awsToolCheck(false);
+    const authority = executionAuthority({ ids,clock,providerId,modelId,ceilings: version.executionLimits,
+      aws: { checkGraphDisclosure: true,checkDisclosure: (...args) => worker.currentToolDisclosure(...args,{
+        check,invocationLimit: version.executionLimits.maxToolInvocations
+      }) } });
     return { current, async dispatch(actor: Attribution,request: ProtectedReadRequest,deadline: number,signal: AbortSignal) {
       if (!current() || deadline > expiresAt) throw unavailable();
       const { fence } = request.receipt;

@@ -38,12 +38,12 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
 export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> &
-  { jira?: JiraAuthorityControls; aws?: Pick<DurableAwsControls,"checkDisclosure">; github?: Pick<DurableGitHubControls,"connectorId"> };
+  { jira?: JiraAuthorityControls; aws?: Pick<DurableAwsControls,"checkDisclosure" | "checkGraphDisclosure">; github?: Pick<DurableGitHubControls,"connectorId"> };
 export function executionAuthority(input: RecoveryDependencies,inspection = false): ExecutionAuthority {
   const { providerId,modelId,clock,jira,aws,github } = input;
   const deps = { providerId,modelId,clock,ceilings: structuredClone(input.ceilings),jira: jira && { connectorId: jira.connectorId,projectKey: jira.projectKey,
     provider: { id: jira.provider.id,kind: jira.provider.kind,guarantee: jira.provider.guarantee,capability: jira.provider.capability } } };
-  return { async check(tx,actor,record,operation) {
+  return { async check(tx,actor,record,operation,disclosingGraphState) {
     const pinned = record.compositionSnapshot;
     // A worker with a different installation cannot testify to loss of the original authority.
     if (inspection && (pinned.modelConfiguration.providerId !== deps.providerId || pinned.modelConfiguration.modelId !== deps.modelId ||
@@ -70,6 +70,8 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
     let validUntil = pin.validUntil;
     const { snapshot,profile } = await composition(tx,actor,record.agentProfileId,record.compositionSnapshot.agentProfileVersionId);
     const protectedAws = !!aws && !record.trigger && isProtectedAwsInvestigation(snapshot);
+    if (aws?.checkGraphDisclosure && !protectedAws &&
+        (operation === "result" || operation === "trace" || disclosingGraphState)) return unavailable();
     if (operation === "admit" && profile.value.currentVersionId !== snapshot.agentProfileVersionId ||
         fingerprint(snapshot) !== fingerprint(record.compositionSnapshot) || snapshot.modelConfiguration.providerId !== deps.providerId ||
         snapshot.modelConfiguration.modelId !== deps.modelId || snapshot.knowledgeScopes.length || snapshot.policyReferences.length ||
@@ -93,8 +95,11 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
         const tool = ToolDefinitionDto.parse(await definition(tx,actor,"tool",bound.tool));
         if (!isProtectedAwsDefinition(tool)) return unavailable();
       }
-      if (operation === "result" || operation === "trace") {
-        validUntil = Math.min(validUntil,await aws!.checkDisclosure(tx,actor,record,deps.clock.now().getTime()));
+      if (operation === "result" || operation === "trace" || disclosingGraphState && aws!.checkGraphDisclosure) {
+        if (!pin.role) return unavailable();
+        validUntil = Math.min(validUntil,await aws!.checkDisclosure(tx,actor,record,deps.clock.now().getTime(),{
+          role: pin.role,validUntil
+        }));
       }
     } else if (snapshot.tools.length || snapshot.connectorBindings.length || operation === "policy" || operation === "review" || operation === "tool" ||
         !["graph-knowledge","graph-investigator"].includes(snapshot.graph.id)) return unavailable();
