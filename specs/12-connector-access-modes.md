@@ -25,8 +25,8 @@ and delegation policies remain deferred.
 |---|---|---|
 | AWS | IAM role + External ID, shared CloudFormation setup | Temporary AWS credentials or workspace-specific IAM role; no permanent keys in V1 |
 | GitHub | GitHub App installation, selected repositories | Fine-grained PAT where supported |
-| Jira | Shared Atlassian app integration, Forge Remote candidate | Provider-supported delegated OAuth or permitted token integration |
-| Confluence | Shared Atlassian app integration, Forge Remote candidate | Provider-supported delegated OAuth or permitted token integration |
+| Jira | Managed app identity pending feasibility | AgentContext-owned, site-restricted OAuth 2.0 |
+| Confluence | Managed app identity pending feasibility | AgentContext-owned, site-restricted OAuth 2.0 |
 
 Validate Atlassian Cloud distribution, app-system/background token lifecycle and product permissions in M6 proof of concept. Do not collect API tokens where provider terms prohibit it. PAT support is conditional on provider and deployment type. No claim of native per-user entitlement inheritance from shared credentials. Architect for future user-delegated access; V1 shared access requires explicit approved resource scopes.
 

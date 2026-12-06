@@ -1,0 +1,277 @@
+import { atlassianOpaqueId, atlassianPathId } from "@agentcontext/contracts/atlassian-verification";
+import { interruptible } from "@agentcontext/credential-management";
+import type { Clock } from "@agentcontext/ports";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+
+const origin = "https://api.atlassian.com";
+export const pageSize = 50;
+export const maxPages = 20;
+const maxResponseBytes = 2 * 1024 * 1024;
+const requestMs = 5_000;
+const operationMs = 30_000;
+const maxPhysicalRequests = 2 * (maxPages + 64 + 3);
+const transient = new Set([429, 502, 503, 504]);
+
+export type AtlassianFailureCode =
+  "invalid-configuration" | "invalid-credential" | "expired-credential" | "insufficient-scope" |
+  "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
+  "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
+  "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
+  "authority-denied" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
+
+export class AtlassianFailure extends Error {
+  constructor(readonly code: AtlassianFailureCode, readonly retryAt: number | null = null) {
+    super(code);
+  }
+}
+
+export type AtlassianSender = (url: URL, init: RequestInit) => Promise<Response>;
+export interface VerificationAuthority {
+  readonly signal: AbortSignal;
+  assertCurrent(): Promise<void>;
+  beforeDispatch(): void;
+  trackTransport(work: Promise<unknown>): void;
+}
+
+const cloud = { cloudId: atlassianPathId };
+const cursor = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_+/=.~-]+$/u);
+const request = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("sites") }).strict(),
+  z.object({ operation: z.enum(["jira-identity", "confluence-identity"]), ...cloud }).strict(),
+  z.object({ operation: z.literal("jira-projects"), ...cloud,
+    startAt: z.number().int().min(0).max(pageSize * maxPages - 1) }).strict(),
+  z.object({ operation: z.literal("jira-permission"), ...cloud, id: atlassianOpaqueId }).strict(),
+  z.object({ operation: z.literal("confluence-spaces"), ...cloud, cursor: cursor.optional() }).strict(),
+  z.object({ operation: z.enum(["confluence-space", "confluence-page"]), ...cloud, id: atlassianPathId }).strict()
+]);
+
+type Request = z.input<typeof request>;
+
+function endpoint(operation: z.output<typeof request>) {
+  if (operation.operation === "sites") return new URL("/oauth/token/accessible-resources", origin);
+  const jira = "/ex/jira/" + operation.cloudId + "/rest/api/3";
+  const confluence = "/ex/confluence/" + operation.cloudId + "/wiki";
+  switch (operation.operation) {
+    case "jira-identity": return new URL(jira + "/myself", origin);
+    case "jira-projects": {
+      const url = new URL(jira + "/project/search", origin);
+      url.search = new URLSearchParams({ status: "live", startAt: String(operation.startAt), maxResults: String(pageSize) }).toString();
+      return url;
+    }
+    case "jira-permission": {
+      const url = new URL(jira + "/mypermissions", origin);
+      url.search = new URLSearchParams({ projectId: operation.id, permissions: "BROWSE_PROJECTS" }).toString();
+      return url;
+    }
+    case "confluence-identity": return new URL(confluence + "/rest/api/user/current", origin);
+    case "confluence-spaces": {
+      const url = new URL(confluence + "/api/v2/spaces", origin);
+      url.searchParams.set("limit", String(pageSize));
+      if (operation.cursor !== undefined) url.searchParams.set("cursor", operation.cursor);
+      return url;
+    }
+    case "confluence-space": return new URL(confluence + "/api/v2/spaces/" + operation.id, origin);
+    case "confluence-page": return new URL(confluence + "/api/v2/pages/" + operation.id, origin);
+  }
+}
+
+function nextFromLinkHeader(header: string | null) {
+  if (!header) return undefined;
+  const links = [...header.matchAll(/<([^<>]+)>\s*;\s*rel\s*=\s*"?next"?(?=\s*(?:[;,]|$))/gu)];
+  if (links.length > 1 || (links.length === 0 && /rel\s*=\s*["']?next/iu.test(header))) {
+    throw new AtlassianFailure("malformed-response");
+  }
+  return links[0]?.[1];
+}
+
+export function confluenceCursor(cloudId: string, header: string | null, next?: string) {
+  const parse = (link: string | undefined) => {
+    if (link === undefined) return undefined;
+    const exactPath = "/ex/confluence/" + cloudId + "/wiki/api/v2/spaces";
+    if (link.length > 2048 || /[\\#]/u.test(link) || [...link].some(char => char.charCodeAt(0) <= 32)) {
+      throw new AtlassianFailure("malformed-response");
+    }
+    const question = link.indexOf("?");
+    const target = link.slice(0, question);
+    // Compare the raw path before URL could normalize encoded slashes, dot segments or a different origin.
+    if (question < 0 || ![exactPath, "/wiki/api/v2/spaces", origin + exactPath].includes(target)) {
+      throw new AtlassianFailure("malformed-response");
+    }
+    const query = new URLSearchParams(link.slice(question + 1));
+    const parsed = cursor.safeParse(query.get("cursor"));
+    if (!parsed.success || query.getAll("cursor").length !== 1 || query.getAll("limit").length > 1
+        || (query.has("limit") && query.get("limit") !== String(pageSize))
+        || [...query.keys()].some(key => key !== "cursor" && key !== "limit")) {
+      throw new AtlassianFailure("malformed-response");
+    }
+    return parsed.data;
+  };
+  const fromBody = parse(next);
+  const fromHeader = parse(nextFromLinkHeader(header));
+  if (fromBody && fromHeader && fromBody !== fromHeader) throw new AtlassianFailure("malformed-response");
+  return fromBody ?? fromHeader;
+}
+
+function retryTime(value: string | null, now: number) {
+  if (value === null) return null;
+  const time = /^\d{1,8}$/u.test(value) ? now + Number(value) * 1000
+    : /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/u.test(value) ? Date.parse(value) : NaN;
+  return Number.isSafeInteger(time) ? Math.max(time, now) : null;
+}
+
+async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  const size = response.headers.get("content-length");
+  if (size !== null && /^\d+$/u.test(size) && Number(size) > maxResponseBytes) {
+    throw new AtlassianFailure("response-limit");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new AtlassianFailure("malformed-response");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const body = new Uint8Array(maxResponseBytes);
+  let bytes = 0;
+  let disposal: Promise<void> | undefined;
+  const cancel = () => { disposal ??= reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (bytes + value.byteLength > maxResponseBytes) throw new AtlassianFailure("response-limit");
+      body.set(value, bytes);
+      bytes += value.byteLength;
+    }
+    return JSON.parse(decoder.decode(body.subarray(0, bytes))) as unknown;
+  } catch (error) {
+    if (error instanceof AtlassianFailure) throw error;
+    throw new AtlassianFailure("malformed-response");
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    await disposal;
+    reader.releaseLock();
+  }
+}
+
+export class AtlassianTransport {
+  private readonly deadline: number;
+  private readonly signal: AbortSignal;
+  private dispatches = 0;
+
+  constructor(private readonly send: AtlassianSender, private readonly clock: Clock,
+    private readonly authority: VerificationAuthority, private readonly token: string,
+    private readonly expiresAt: number) {
+    this.deadline = clock.now().getTime() + operationMs;
+    this.signal = AbortSignal.any([authority.signal, AbortSignal.timeout(operationMs)]);
+  }
+
+  private check(signal = this.signal) {
+    if (this.authority.signal.aborted) throw new AtlassianFailure("cancelled");
+    const now = this.clock.now().getTime();
+    if (signal.aborted || now >= this.deadline) throw new AtlassianFailure("timeout");
+    if (now >= this.expiresAt) throw new AtlassianFailure("expired-credential");
+  }
+
+  async requireCurrent(signal = this.signal) {
+    this.check(signal);
+    try {
+      await interruptible(this.authority.assertCurrent(), signal);
+    } catch {
+      this.check(signal);
+      throw new AtlassianFailure("authority-denied");
+    }
+    this.check(signal);
+  }
+
+  private async physical(url: URL, signal: AbortSignal) {
+    let response: Response | undefined;
+    try {
+      try {
+        response = await this.send(new URL(url), {
+          method: "GET", redirect: "error", signal,
+          headers: { accept: "application/json", authorization: "Bearer " + this.token }
+        });
+      } catch {
+        throw new AtlassianFailure("provider-unavailable");
+      }
+      this.check(signal);
+      if (response.redirected || (response.status >= 300 && response.status < 400)
+        || (response.url && response.url !== url.href)) throw new AtlassianFailure("malformed-response");
+      return {
+        status: response.status,
+        retryAt: retryTime(response.headers.get("retry-after"), this.clock.now().getTime()),
+        link: response.headers.get("link"),
+        data: response.ok ? await readJson(response, signal) : undefined
+      };
+    } finally {
+      if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+    }
+  }
+
+  async finish<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, projection: unknown): Promise<T> {
+    const result = schema.safeParse(projection);
+    if (!result.success || JSON.stringify(result.data).includes(this.token)) {
+      throw new AtlassianFailure("malformed-response");
+    }
+    await this.requireCurrent();
+    return result.data;
+  }
+
+  async read<T>(operation: Request, schema: z.ZodType<T, z.ZodTypeDef, unknown>, inaccessible: AtlassianFailureCode):
+    Promise<{ data: T; link: string | null }> {
+    const parsed = request.safeParse(operation);
+    if (!parsed.success) throw new AtlassianFailure("invalid-configuration");
+    const url = endpoint(parsed.data);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const requestDeadline = this.clock.now().getTime() + requestMs;
+      const signal = AbortSignal.any([this.signal, AbortSignal.timeout(requestMs)]);
+      await this.requireCurrent(signal);
+      if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+      if (this.dispatches >= maxPhysicalRequests) throw new AtlassianFailure("pagination-limit");
+      // Reserve tracking before sending. The tracked work includes cleanup after local cancellation.
+      let tracking = false;
+      const physical = Promise.resolve().then(() => {
+        if (!tracking) throw new AtlassianFailure("authority-denied");
+        this.check(signal);
+        if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+        try { this.authority.beforeDispatch(); }
+        catch { throw new AtlassianFailure("authority-denied"); }
+        this.check(signal);
+        if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+        this.dispatches++;
+        return this.physical(url, signal);
+      });
+      void physical.catch(() => {});
+      try { this.authority.trackTransport(physical); }
+      catch { throw new AtlassianFailure("authority-denied"); }
+      tracking = true;
+      const response = await interruptible(physical, signal).catch((error: unknown) => {
+        this.check(signal);
+        throw error;
+      });
+      this.check(signal);
+      if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+      if (response.status >= 200 && response.status < 300) {
+        const result = schema.safeParse(response.data);
+        if (!result.success) throw new AtlassianFailure("malformed-response");
+        this.check(signal);
+        return { data: result.data, link: response.link };
+      }
+      const wait = response.retryAt === null ? Infinity : Math.max(0, response.retryAt - this.clock.now().getTime());
+      if (attempt === 0 && transient.has(response.status) && wait <= 1_000
+          && this.clock.now().getTime() + wait < Math.min(this.deadline, this.expiresAt)) {
+        if (wait > 0) {
+          await interruptible(delay(wait, undefined, { signal: this.signal }), this.signal).catch(() => this.check());
+        }
+        continue;
+      }
+      if (response.status === 401) throw new AtlassianFailure("invalid-credential");
+      if ([403, 404].includes(response.status)) throw new AtlassianFailure(inaccessible);
+      if (response.status === 429) throw new AtlassianFailure("rate-limited", response.retryAt);
+      if (response.status >= 500) throw new AtlassianFailure("provider-unavailable", response.retryAt);
+      throw new AtlassianFailure("malformed-response");
+    }
+    throw new AtlassianFailure("provider-unavailable");
+  }
+}
