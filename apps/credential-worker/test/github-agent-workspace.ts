@@ -14,7 +14,11 @@ export async function runGitHubAgentWorkspaceFixture(f: Fixture,channel: GitHubA
   let sequence = 0;
   const server = await openDurableIam(testSettings(f.database),{
     organisationId,origin: "http://127.0.0.1:3000",clock,ids: { next: name => name+"-github-agent-"+ ++sequence },
-    githubAgent: { workspaceId,repositories: [60],channel,observations: "fixture" }
+    githubAgent: {
+      workspaceId,repositories: [60],channel,observations: "fixture",
+      // The fixed fixture clock governs the execution lease. Bound real local I/O separately.
+      foregroundTimeout: () => AbortSignal.timeout(120_000)
+    }
   });
   const call = client(server.app,{ cookie:"agentcontext_session="+f.sessionToken,"x-csrf-token":f.csrfToken });
   const p = { id:workspaceId };

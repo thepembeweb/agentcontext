@@ -27,8 +27,10 @@ export type GitHubAgentOptions = {
   workspaceId: string;
   repositories: readonly number[];
   channel: GitHubAgentChannel;
-  observations: "provider" | "fixture";
-};
+} & (
+  { observations: "provider" } |
+  { observations: "fixture"; foregroundTimeout?: (durationMs: number) => AbortSignal }
+);
 
 export function listGitHubAcceptanceRuns(runtime: MongoInfrastructure,actor: Attribution,generation: number,options: GitHubAgentOptions,
   clock: Clock,ids: IdGenerator,after: string | null) {

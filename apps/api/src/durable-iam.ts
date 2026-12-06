@@ -275,7 +275,9 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
             const admitted = await host.admit(input.data);
             if (!admitted.completedAt) {
               const duration = Math.min(60_000,admitted.effectiveLimits.maxDurationMs);
-              const timeout = AbortSignal.timeout(duration);
+              const { githubAgent } = options;
+              const timeout = githubAgent.observations === "fixture" && githubAgent.foregroundTimeout
+                ? githubAgent.foregroundTimeout(duration) : AbortSignal.timeout(duration);
               await host.run(admitted.id,ids.next("github-foreground-worker"),duration,signal ? AbortSignal.any([signal,timeout]) : timeout);
             }
             return { status: 202,body: route.responses[202].parse({ data: runSummary(await host.store.findById(admitted.id),"repositoryQuestion") }) };
