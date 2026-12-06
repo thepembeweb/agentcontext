@@ -181,7 +181,7 @@ async function verifyStoredAwsProjection(u: Pick<ExecutionUnit,"tx" | "scope" | 
 type ReportCitation = ReturnType<typeof InvestigationReportDto.parse>["evidence"][number];
 type EvidenceAssociation = Pick<ReportCitation,"tool" | "invocationId" | "attemptId" | "resultRef" | "resource" | "window" | "dataset">;
 
-async function verifyAwsReport(u: ExecutionUnit, refs: Map<string,EvidenceAssociation>) {
+async function verifyAwsReport(u: ExecutionUnit, refs: Map<string,EvidenceAssociation>, inventory: ReadonlySet<string>) {
   const doc = await new IamState(u.tx,u.scope.organisationId).one("exec_content",{ ...u.scope,kind: "result",epoch: u.row.epoch });
   const parsed = InvestigationReportDto.safeParse(doc?.value);
   if (!parsed.success) fail("not_found");
@@ -202,8 +202,7 @@ async function verifyAwsReport(u: ExecutionUnit, refs: Map<string,EvidenceAssoci
         const item = cited.get(id);
         return !item || lambdaToolOperation(item.tool) !== "metrics" ||
           fingerprint(item.resource) !== fingerprint(chart.resource) || fingerprint(item.window) !== fingerprint(chart.window);
-      })) || report.resources.some(resource => !u.row.value.compositionSnapshot.connectorBindings.some(binding =>
-        binding.resourceIds.includes(resource.resourceId) && binding.regions?.includes(resource.region)))) fail("not_found");
+      })) || report.resources.some(resource => !inventory.has(fingerprint(resource)))) fail("not_found");
 }
 
 async function signedAwsDependencies(u: ExecutionUnit, actor: Attribution, credentials: MongoCredentialLifecycle, cfg: SignedAwsDisclosure) {
@@ -218,7 +217,7 @@ async function signedAwsDependencies(u: ExecutionUnit, actor: Attribution, crede
   const succeeded = new Map(invocations.map(doc => decode("exec_invocations",doc))
     .filter(doc => doc.value.status === "succeeded").map(doc => [doc.value.invocationId,doc]));
   if (succeeded.size !== evidence.length) fail("not_found");
-  const refs = new Map<string,EvidenceAssociation>();
+  const refs = new Map<string,EvidenceAssociation>(), inventory = new Set<string>();
   let until = cfg.authority.validUntil;
   const epoch = await policyEpoch(tx,scope);
   for (const doc of evidence) {
@@ -242,12 +241,15 @@ async function signedAwsDependencies(u: ExecutionUnit, actor: Attribution, crede
         output.data.observedAt !== row.value.createdAt || fingerprint(output.data.tool) !== fingerprint(r.tool)) fail("not_found");
     const selected = await selectExecutionCredential(u,actor,credentials,r,contract.capability);
     if (original.credentialPin !== awsResultPin(r,epoch,approvalId,selected)) fail("not_found");
+    if ("functions" in output.data) {
+      for (const item of output.data.functions) inventory.add(fingerprint(item.resource));
+    }
     refs.set(entry.ref,{ invocationId: r.invocationId,attemptId: attempt.value.attemptId,resultRef: entry.ref,
       tool: r.tool,dataset: output.data.dataset,resource: "resource" in output.data ? output.data.resource : null,
       window: "window" in output.data ? output.data.window : null });
     until = Math.min(until,selected.validUntil,decision.validUntil);
   }
-  if (row.value.status === "succeeded") await verifyAwsReport(u,refs);
+  if (row.value.status === "succeeded") await verifyAwsReport(u,refs,inventory);
   if (now >= until) fail("not_found");
   return until;
 }

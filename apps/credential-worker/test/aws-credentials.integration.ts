@@ -708,12 +708,17 @@ async function assertHistoryDisclosure(f: Installation,ordinary: Installation["r
   await deny();
   const adminEvidence = f.db.collection("exec_evidence");
   await adminEvidence.deleteOne({ ...scope,ref: "tool:fixture-forged" });
+  const extra = Array.from({ length: 9 },(_,index) => ({ ...unsigned,ref: "tool:fixture-excess-"+index }));
+  await evidence.insertMany(extra);
+  await deny();
+  await adminEvidence.deleteMany({ ...scope,ref: { $in: extra.map(item => item.ref) } });
 
   // Administrator-assisted integrity tests exercise states that the ordinary role cannot write.
   const [cite] = presented.evidence;
   for (const fields of [
     { "awsProjection.signature": "A".repeat(86) },{ argumentHash: "b".repeat(64) },{ attemptId: cite!.attemptId },
-    { invocationId: cite!.invocationId },{ ref: "tool:alternate-ref" },{ "value.resource.name": "another-function" }
+    { invocationId: cite!.invocationId },{ ref: "tool:alternate-ref" },{ "value.resource.name": "another-function" },
+    { executionId: "different-execution" }
   ]) {
     await adminEvidence.updateOne({ _id },{ $set: fields });
     await deny();
@@ -741,6 +746,12 @@ async function assertHistoryDisclosure(f: Installation,ordinary: Installation["r
     await deny();
     await adminContent.updateOne(contentKey,{ $set: { "value.evidence": presented.evidence } });
   }
+  const unrelated = lambdaResource("arn:aws:lambda:af-south-1:000000000000:function:unrelated","af-south-1");
+  await adminContent.updateOne(contentKey,{ $set: { "value.resources": [unrelated],"value.executionId": "different-execution" } });
+  await deny();
+  await adminContent.updateOne(contentKey,{ $set: { "value.executionId": executionId } });
+  await deny();
+  await adminContent.updateOne(contentKey,{ $set: { "value.resources": presented.resources } });
   await expect(store.content(executionId,"result")).resolves.toEqual(presented);
 
   // A fixture administrator changes just the omitted tool's rule. Keeping the fixture epoch
@@ -760,6 +771,15 @@ async function assertHistoryDisclosure(f: Installation,ordinary: Installation["r
     await invocations.updateOne(dependency,{ $set: { "value.status": "succeeded" } });
     await policyRows.deleteOne({ organisationId,workspaceId,"value.id": policy.id });
   }
+
+  const epochs = f.db.collection("exec_policies");
+  const [priorEpoch] = await epochs.find({ organisationId,workspaceId }).sort({ epoch: -1 }).limit(1).toArray();
+  const nextEpoch = (priorEpoch?.epoch ?? 0)+1;
+  const insertedEpoch = await epochs.insertOne({ schemaVersion: 1,organisationId,workspaceId,epoch: nextEpoch,
+    value: { ...policy,effect: "allow" } });
+  try { await deny(); }
+  finally { await epochs.deleteOne({ _id: insertedEpoch.insertedId }); }
+
   const failedId = "f".repeat(64);
   const { _id: _invocationId,...prior } = invocation;
   const { _id: _attemptId,issueDigest: _digest,issueBinding: _binding,...previousAttempt } = attempt;
@@ -913,7 +933,8 @@ it.each(["M6.8d local","M6.8e socket","M6.8e R02 history"])("%s runs the existin
       const omitted = originalReport!.evidence[1]!;
       const reopened = await reopen!();
       await assertHistoryDisclosure(f,ordinary,reopened.store,execution.id,presented,originalReport!,omitted,!!replica,checkpointMs);
-      await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
+      await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,
+        resources: [{ ...f.selection.resources[0]!,capabilities: ["lambda:inventory"] }] });
       await expect(reopened.store.content(execution.id,"result")).rejects.toMatchObject({ code: "not_found" });
       return;
     }
