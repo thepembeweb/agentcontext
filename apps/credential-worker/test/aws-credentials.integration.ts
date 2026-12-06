@@ -1,11 +1,19 @@
-import { createHash,randomUUID } from "node:crypto";
+import { createHash,generateKeyPairSync,randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect,it,vi } from "vitest";
-import { IamPlatform,IamState,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
+import { awsProjectionKeyDigest,awsProjectionSigner,awsProjectionTrust,fingerprint,IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
 import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
-import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
+import { InvestigationReportDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { openSdkInvestigation } from "./aws-tools-graph";
-import { workerAws } from "../../api/src/durable-aws";
+import { openAwsHistoryReplica } from "./aws-history-fixture";
+import { awsToolCheck, workerAws } from "../../api/src/durable-aws";
+import { executionAuthority } from "../../api/src/durable-execution";
+import { controlledLambdaProfile, openControlledLambdaGraph } from "../../api/src/aws-controlled-graph";
+import { acceptancePlan, planDigest } from "../src/aws-acceptance-plan";
+import { protectedAwsClient, protectedAwsServer } from "../../api/src/aws-workload-channel";
+import { credentialPermission } from "../src/permission";
 import { lambdaToolContracts, LambdaConfigOutputDto, LambdaListOutputDto, LambdaLogsOutputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import type { AwsToolTransport } from "../src/aws-tools-sdk";
 import { mongoResolution,keyring } from "@agentcontext/adapters-mongodb/secrets";
@@ -20,8 +28,14 @@ import { clock,openChild,openFixture,testProvider } from "./fixture";
 import { principal,verificationFixture,workloadId } from "./verification-fixture";
 
 const ids = { next: () => randomUUID() };
-async function installation(logFunctions: string[] = []) {
-  const f = await openFixture(), peer = await openChild(f.database);
+function projectionKeys(scopeDigest: string) {
+  const { publicKey,privateKey } = generateKeyPairSync("ed25519");
+  const trust = awsProjectionTrust({ scopeDigest,deploymentDigest: "d".repeat(64) },
+    publicKey.export({ format: "pem",type: "spki" }).toString(),awsProjectionKeyDigest(publicKey));
+  return { trust,sign: awsProjectionSigner(trust,privateKey.export({ format: "pem",type: "pkcs8" }).toString()) };
+}
+async function installation(logFunctions: string[] = [],replica?: Awaited<ReturnType<typeof openAwsHistoryReplica>>) {
+  const f = await openFixture(clock,true,replica?.fixture), peer = replica ? f.runtime : await openChild(f.database);
   let externalId = "", verifications = 0;
   try {
     const key = createHash("sha256").update("offline-setup-test/"+f.database).digest();
@@ -50,8 +64,8 @@ async function installation(logFunctions: string[] = []) {
     const use = { ...request,credentialVersion: 1,purpose: "interactive" as const };
     const config = { deployment: "test",namespace: "test",workloadPrincipal: principal,workloadRoleId: workloadId,receiptKey: key };
     return { ...f,primary,other,peer,initial,verified,selection,binding,use,request,fixture,config,
-      calls: () => verifications,close: async () => { await peer.close(); await f.close(); } };
-  } catch (error) { await peer.close(); await f.close(); throw error; }
+      calls: () => verifications,close: async () => { if (peer !== f.runtime) await peer.close(); await f.close(); } };
+  } catch (error) { if (peer !== f.runtime) await peer.close(); await f.close(); throw error; }
 }
 
 async function admit(f: Awaited<ReturnType<typeof installation>>,sdk?: {
@@ -166,6 +180,107 @@ async function expectUnpublished(f: Installation,receipt: Awaited<ReturnType<typ
   expect(await f.db.collection("exec_evidence").countDocuments({ ...scope,invocationId: receipt.invocationId })).toBe(0);
   expect(await f.db.collection("exec_events").countDocuments({ ...scope,"value.type": "tool-succeeded" })).toBe(0);
 }
+
+it("M6.8e binds an authenticated remote projection and denies a replay or substituted attempt over the private channel",async () => {
+  const f = await installation();
+  const sockets: ReturnType<typeof protectedAwsServer>[] = [];
+  try {
+    await activateFixture(f);
+    const configuration = vi.fn<AwsToolTransport["configuration"]>().mockResolvedValue({ $metadata: {},
+      FunctionArn: f.request.providerResourceId,FunctionName: "checkout",MemorySize: 512,Timeout: 8,Version: "$LATEST" });
+    const worker = sdkFixture(f,{ configuration });
+    const enrollment = await f.primary.setup.acceptanceEnrollmentDigest(f.actor,f.initial.id);
+    const metadata = new MongoCredentialLifecycle(f.runtime,clock,ids,credentialPermission(clock),undefined,testProvider,undefined,enrollment.enrollmentDigest);
+    const selected = await metadata.active(f.actor,f.binding,f.use);
+    const { aws,catalog } = await openSdkInvestigation(f,worker,selected,f.request.providerResourceId,f.request.region,ids);
+    const validUntil = clock.now().getTime() + 120_000, check = async () => ({ validUntil,approvalRequired: false });
+    const authority = { check: async () => ({ role: "owner" as const,revision: 1,validUntil }) };
+    const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
+    const settings = { socketPath,scopeDigest: "8".repeat(64),token: "9".repeat(64) };
+    const { sign,trust } = projectionKeys(settings.scopeDigest);
+    const server = protectedAwsServer(settings,clock,async (actor,request,deadline,signal) => {
+      const store = new MongoExecutionStore(f.peer,actor,1,authority,clock,ids,signal);
+      const effects = worker.toolEffects(store,request.receipt.fence,check);
+      const value = await effects.readProtected!(request,signal);
+      return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() },sign);
+    });
+    sockets.push(server);
+    await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
+    const dispatch = protectedAwsClient(settings,clock,f.actor);
+    let projected: Awaited<ReturnType<typeof dispatch>> | undefined;
+    let substitute = true;
+    const transport: typeof dispatch = async (...input) => {
+      projected ??= await dispatch(...input);
+      if (!substitute) return projected;
+      const value = LambdaConfigOutputDto.parse(projected.value);
+      return { ...projected,value: { ...value,configuration: { ...value.configuration,memoryMb: 256 } } };
+    };
+    const control = { ...aws,effects: (store: MongoExecutionStore,fence: Parameters<typeof aws.effects>[1],
+      toolCheck: Parameters<typeof aws.effects>[2]) => new MongoExecutionTools(store,fence,toolCheck,metadata,undefined,undefined,transport,trust) };
+    const admitted = await admit(f,{ operation: "configuration",worker,aws: { control,catalog } });
+    const { args,tool,resource,gateway,argumentHash,observedAt } = admitted;
+    const { connectorId,receipt } = admitted.input;
+    const signal = new AbortController().signal;
+    const request = { args,tool,resource,connectorId,receipt,observedAt,timeoutMs: 10_000 };
+    const wrongSession = protectedAwsClient(settings,clock,{ ...f.actor,sessionId: "another-session" });
+    await expect(wrongSession(request,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    await expect(dispatch({ ...request,args: { ...args,resourceId: resource.id+"-other" } },signal))
+      .rejects.toMatchObject({ reason: "INVALID_ARGUMENTS" });
+    await expect(dispatch({ ...request,connectorId: connectorId+"-other" },signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    await expect(dispatch({ ...request,receipt: { ...receipt,fence: { ...receipt.fence,executionId: "different" } } },signal))
+      .rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(configuration).not.toHaveBeenCalled();
+    const substituted = LambdaConfigOutputDto.parse(await gateway.readProtected!(request,signal));
+    const outcome = { effect: "completed" as const,resultRef: "tool:"+receipt.attemptId };
+    const resultBinding = { tool,connectorId,resource,attemptId: receipt.attemptId,argumentHash };
+    const resultRef = { executionId: receipt.fence.executionId,"value.attemptId": receipt.attemptId };
+    await f.db.collection("exec_attempts").updateOne(resultRef,{ $set: { protectedProjection: {
+      digest: fingerprint(substituted),expiresAt: clock.now().getTime()+10_000
+    } } });
+    await expect(gateway.publish(receipt,outcome,{ ...resultBinding,value: substituted })).rejects.toMatchObject({ code: "conflict" });
+    await expectUnpublished(f,receipt);
+    const inconclusive = { effect: "unknown",code: "unobserved" } as const;
+    await expect(gateway.settle(receipt,admitted.claim.revision,inconclusive)).resolves.toBe("recorded");
+    const reopened = admitted.reopen();
+    const recovery = await reopened.recover(receipt.invocationId);
+    if (recovery.status !== "decision") throw Error("Unexpected replay");
+    expect(recovery.decision).toBe("retryable");
+    const retry = await gateway.claim(receipt.invocationId,recovery.record.revision);
+    if (retry.status !== "admitted") throw Error("Retry was not admitted");
+    const retryRequest = { ...request,receipt: retry.receipt };
+    const retryOutcome = { effect: "completed" as const,resultRef: "tool:"+retry.receipt.attemptId };
+    substitute = false;
+    const replayed = LambdaConfigOutputDto.parse(await gateway.readProtected!(retryRequest,signal));
+    const retryBinding = { ...resultBinding,attemptId: retry.receipt.attemptId };
+    await expect(gateway.publish(retry.receipt,retryOutcome,{ ...retryBinding,value: replayed })).rejects.toMatchObject({ code: "conflict" });
+    projected = undefined;
+    const value = LambdaConfigOutputDto.parse(await gateway.readProtected!(retryRequest,signal));
+    const result = { ...retryBinding,value };
+    await gateway.publish(retry.receipt,retryOutcome,result);
+    await expect(reopened.settle(retry.receipt,retry.revision,retryOutcome)).resolves.toBe("unchanged");
+    await expect(reopened.retrieve(receipt.invocationId,retryOutcome.resultRef)).resolves.toMatchObject({ value });
+    await expect(reopened.recover(receipt.invocationId)).resolves.toMatchObject({ status: "replay",value });
+    const evidence = f.db.collection("exec_evidence"), key = { executionId: receipt.fence.executionId,attemptId: retry.receipt.attemptId };
+    expect(await evidence.countDocuments({ executionId: receipt.fence.executionId,attemptId: receipt.attemptId })).toBe(0);
+    const persisted = await evidence.findOne(key);
+    expect(persisted?.awsProjection).toMatchObject({ revision: expect.any(Number),signature: expect.any(String) });
+    await evidence.updateOne(key,{ $set: { "value.configuration.memoryMb": 256 } });
+    await expect(reopened.retrieve(receipt.invocationId,retryOutcome.resultRef)).rejects.toMatchObject({ code: "not_found" });
+    await expect(reopened.recover(receipt.invocationId)).rejects.toMatchObject({ code: "not_found" });
+    await expect(reopened.publish(retry.receipt,retryOutcome,result)).rejects.toMatchObject({ code: "conflict" });
+    await evidence.updateOne(key,{ $set: { value } });
+    await evidence.updateOne(key,{ $inc: { "awsProjection.expiresAt": 1 } });
+    await expect(reopened.retrieve(receipt.invocationId,retryOutcome.resultRef)).rejects.toMatchObject({ code: "not_found" });
+    await evidence.updateOne(key,{ $set: { awsProjection: persisted!.awsProjection } });
+    await expect(reopened.retrieve(receipt.invocationId,retryOutcome.resultRef)).resolves.toMatchObject({ value });
+    await expect(dispatch(request,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    await expect(dispatch(retryRequest,signal)).rejects.toMatchObject({ reason: "TOOL_PERMISSION" });
+    expect(configuration).toHaveBeenCalledTimes(2);
+  } finally {
+    for (const socket of sockets) await new Promise<void>(resolve => socket.close(() => resolve()));
+    await f.close();
+  }
+},60_000);
 
 it("M6.8d validates exact argument hashes, reuses scoped sessions and fences result publication and retrieval", async () => {
   const f = await installation();
@@ -519,8 +634,177 @@ async function invoke(f: Installation,worker: AwsCredentialActionWorker) {
   return worker.execute(input,gateway);
 }
 
-it("M6.8d runs the existing Lambda Insights graph through the protected SDK gateway",async () => {
-  const f = await installation(["checkout"]);
+async function assertHistoryDisclosure(f: Installation,ordinary: Installation["runtime"],store: MongoExecutionStore,
+  executionId: string,presented: InvestigationReport,original: InvestigationReport,
+  omitted: InvestigationReport["evidence"][number],authenticated: boolean,checkpointMs: number) {
+  const scope = { executionId };
+  const reads = new Map<string,number>(), transaction = ordinary.transaction.bind(ordinary);
+  const count = (name: string) => reads.set(name,(reads.get(name) ?? 0)+1);
+  const measured = vi.spyOn(ordinary,"transaction").mockImplementationOnce((operation,body,concern,budget) =>
+    transaction(operation,tx => body(new Proxy(tx,{
+      get(target,key,receiver) {
+        if (key !== "collection") return Reflect.get(target,key,receiver);
+        return (name: string) => new Proxy(target.collection(name),{
+          get(collection,method,original) {
+            const call = Reflect.get(collection,method,original);
+            if (method !== "findOne" && method !== "page") return call;
+            return (...args: unknown[]) => { count(name); return Reflect.apply(call,collection,args); };
+          }
+        });
+      }
+    })),concern,budget));
+  const readStarted = performance.now();
+  try { expect(await store.content(executionId,"result")).toEqual(presented); }
+  finally { measured.mockRestore(); }
+  const disclosureMs = Math.round(performance.now()-readStarted);
+  const evidence = ordinary.db.collection("exec_evidence");
+  const countSigned = await evidence.countDocuments({ ...scope,awsProjection: { $exists: true } });
+  expect(countSigned).toBe(original.evidence.length);
+  expect(presented).toMatchObject({ status: "partial",evidence: original.evidence.filter(item => item.id !== omitted.id) });
+  expect(reads.get("exec_evidence")).toBe(1);
+  expect(reads.get("exec_invocations")).toBe(1);
+  expect(reads.get("exec_attempts")).toBe(countSigned);
+  expect(reads.get("exec_policy_current")).toBe(countSigned+original.evidence.filter(item => item.tool.id === "lambda-logs").length);
+  expect(reads.get("connector_credential_versions")).toBe(countSigned);
+  console.info("R02 history",JSON.stringify({ provider:testProvider,authenticated,evidence:countSigned,
+    evidenceQueries:reads.get("exec_evidence"),invocationQueries:reads.get("exec_invocations"),
+    attemptQueries:reads.get("exec_attempts"),policyQueries:reads.get("exec_policy_current"),authorityChecks:reads.get("connector_credential_versions"),signatureChecks:countSigned,disclosureMs,checkpointMs }));
+  await expect(store.traces(executionId,0)).resolves.toBeDefined();
+  const deny = async () => {
+    await expect(store.content(executionId,"result")).rejects.toMatchObject({ code: "not_found" });
+    await expect(store.traces(executionId,0)).rejects.toMatchObject({ code: "not_found" });
+  };
+  const invocations = ordinary.db.collection("exec_invocations"), attempts = ordinary.db.collection("exec_attempts");
+  const dependency = { ...scope,"value.invocationId": omitted.invocationId };
+  const evidenceKey = { ...scope,ref: omitted.resultRef };
+  const attemptKey = { ...dependency,"value.attemptId": omitted.attemptId };
+  const sealed = (await evidence.findOne(evidenceKey))!, attempt = (await attempts.findOne(attemptKey))!;
+  const contentKey = { ...scope,kind: "result" };
+  if (authenticated) {
+    await expect(ordinary.db.collection("exec_content").updateOne(contentKey,{ $set: { value: original } })).rejects.toMatchObject({ code: 13 });
+    await expect(evidence.deleteOne(evidenceKey)).rejects.toMatchObject({ code: 13 });
+    await expect(invocations.deleteOne(dependency)).rejects.toMatchObject({ code: 13 });
+  }
+
+  for (const status of ["failed","outcome-unknown","running"]) {
+    expect((await invocations.updateOne(dependency,{ $set: { "value.status": status } })).modifiedCount).toBe(1);
+    expect(await invocations.findOne(dependency)).toMatchObject({ value: { status } });
+    expect(await evidence.findOne(evidenceKey)).toEqual(sealed);
+    await deny();
+  }
+  await invocations.updateOne(dependency,{ $set: { "value.status": "succeeded" } });
+  await expect(store.content(executionId,"result")).resolves.toEqual(presented);
+  await invocations.updateOne(dependency,{ $inc: { "value.revision": 1 } });
+  await deny();
+  await invocations.updateOne(dependency,{ $inc: { "value.revision": -1 } });
+  await attempts.updateOne(attemptKey,{ $set: { "value.fence.leaseId": "mismatched-lease" } });
+  await deny();
+  await attempts.updateOne(attemptKey,{ $set: { "value.fence.leaseId": attempt.value.fence.leaseId } });
+
+  const { _id,...row } = sealed;
+  await expect(evidence.insertOne({ ...row })).rejects.toMatchObject({ code: 11000 });
+  const { awsProjection: _seal,...unsigned } = row;
+  await evidence.insertOne({ ...unsigned,ref: "tool:fixture-forged" });
+  await deny();
+  const adminEvidence = f.db.collection("exec_evidence");
+  await adminEvidence.deleteOne({ ...scope,ref: "tool:fixture-forged" });
+  const extra = Array.from({ length: 9 },(_,index) => ({ ...unsigned,ref: "tool:fixture-excess-"+index }));
+  await evidence.insertMany(extra);
+  await deny();
+  await adminEvidence.deleteMany({ ...scope,ref: { $in: extra.map(item => item.ref) } });
+
+  // Administrator-assisted integrity tests exercise states that the ordinary role cannot write.
+  const [cite] = presented.evidence;
+  for (const fields of [
+    { "awsProjection.signature": "A".repeat(86) },{ argumentHash: "b".repeat(64) },{ attemptId: cite!.attemptId },
+    { invocationId: cite!.invocationId },{ ref: "tool:alternate-ref" },{ "value.resource.name": "another-function" },
+    { executionId: "different-execution" }
+  ]) {
+    await adminEvidence.updateOne({ _id },{ $set: fields });
+    await deny();
+    await adminEvidence.replaceOne({ _id },row);
+  }
+  await adminEvidence.deleteOne(evidenceKey);
+  await deny();
+  await adminEvidence.insertOne(sealed);
+  const adminInvocations = f.db.collection("exec_invocations"), invocation = (await adminInvocations.findOne(dependency))!;
+  await adminInvocations.deleteOne(dependency);
+  await deny();
+  await adminInvocations.insertOne(invocation);
+  const adminAttempts = f.db.collection("exec_attempts");
+  await adminAttempts.deleteOne(attemptKey);
+  await deny();
+  await adminAttempts.insertOne(attempt);
+
+  const adminContent = f.db.collection("exec_content");
+  for (const patch of [
+    { invocationId: omitted.invocationId },{ attemptId: omitted.attemptId },{ tool: omitted.tool },
+    { resource: lambdaResource("arn:aws:lambda:af-south-1:000000000000:function:unrelated","af-south-1") },
+    { dataset: lambdaDataset },{ resultRef: omitted.resultRef }
+  ]) {
+    await adminContent.updateOne(contentKey,{ $set: { "value.evidence.0": { ...cite,...patch } } });
+    await deny();
+    await adminContent.updateOne(contentKey,{ $set: { "value.evidence": presented.evidence } });
+  }
+  const unrelated = lambdaResource("arn:aws:lambda:af-south-1:000000000000:function:unrelated","af-south-1");
+  await adminContent.updateOne(contentKey,{ $set: { "value.resources": [unrelated],"value.executionId": "different-execution" } });
+  await deny();
+  await adminContent.updateOne(contentKey,{ $set: { "value.executionId": executionId } });
+  await deny();
+  await adminContent.updateOne(contentKey,{ $set: { "value.resources": presented.resources } });
+  await expect(store.content(executionId,"result")).resolves.toEqual(presented);
+
+  // A fixture administrator changes just the omitted tool's rule. Keeping the fixture epoch
+  // constant isolates the omitted observation's policy check from the shared epoch check.
+  const { organisationId,workspaceId,principalId } = f.actor, timestamp = clock.now().toISOString();
+  const policy: ToolPermissionPolicy = { organisationId,workspaceId,id: "history-deny",name: "Withdraw configuration disclosure",
+    revision: 1,subject: { kind: "members" },tool: { kind: "exact",...omitted.tool },agentProfileId: null,
+    scope: { kind: "any" },effect: "deny",status: "active",expiresAt: null,createdBy: principalId,updatedBy: principalId,
+    createdAt: timestamp,updatedAt: timestamp };
+  const policyRows = f.db.collection("exec_policy_current");
+  await policyRows.insertOne({ schemaVersion: 1,organisationId,workspaceId,epoch: 1,value: policy });
+  try {
+    await deny();
+    expect((await invocations.updateOne(dependency,{ $set: { "value.status": "failed" } })).modifiedCount).toBe(1);
+    await deny();
+  } finally {
+    await invocations.updateOne(dependency,{ $set: { "value.status": "succeeded" } });
+    await policyRows.deleteOne({ organisationId,workspaceId,"value.id": policy.id });
+  }
+
+  const epochs = f.db.collection("exec_policies");
+  const [priorEpoch] = await epochs.find({ organisationId,workspaceId }).sort({ epoch: -1 }).limit(1).toArray();
+  const nextEpoch = (priorEpoch?.epoch ?? 0)+1;
+  const insertedEpoch = await epochs.insertOne({ schemaVersion: 1,organisationId,workspaceId,epoch: nextEpoch,
+    value: { ...policy,effect: "allow" } });
+  try { await deny(); }
+  finally { await epochs.deleteOne({ _id: insertedEpoch.insertedId }); }
+
+  const failedId = "f".repeat(64);
+  const { _id: _invocationId,...prior } = invocation;
+  const { _id: _attemptId,issueDigest: _digest,issueBinding: _binding,...previousAttempt } = attempt;
+  const executions = f.db.collection("exec_records"), priorIntent = prior.value;
+  const idempotencyKey = await toolOperationKey(failedId,priorIntent.tool,priorIntent.connectorId,priorIntent.resource,priorIntent.argumentsHash);
+  await adminInvocations.insertOne({ ...prior,value: { ...priorIntent,invocationId: failedId,idempotencyKey,status: "failed" } });
+  await adminAttempts.insertOne({ ...previousAttempt,issuedAt: null,
+    outcome: { effect: "not-executed",code: "not-dispatched" },value: {
+      ...previousAttempt.value,invocationId: failedId,attemptId: failedId+":a1",evidence: { effect: "not-executed",code: "not-dispatched" }
+    }
+  });
+  await executions.updateOne(scope,{ $inc: { logicalTools: 1 } });
+  try { await expect(store.content(executionId,"result")).resolves.toEqual(presented); }
+  finally {
+    await adminInvocations.deleteOne({ ...scope,"value.invocationId": failedId });
+    await adminAttempts.deleteOne({ ...scope,"value.invocationId": failedId });
+    await executions.updateOne(scope,{ $inc: { logicalTools: -1 } });
+  }
+}
+
+it.each(["M6.8d local","M6.8e socket","M6.8e R02 history"])("%s runs the existing Lambda Insights graph through the protected SDK gateway",async mode => {
+  const historical = mode === "M6.8e R02 history";
+  const replica = historical ? await openAwsHistoryReplica(process.env.AGENTCONTEXT_AWS_HISTORY_REPLICA) : undefined;
+  const f = await installation(["checkout"],replica);
+  let listener: ReturnType<typeof protectedAwsServer> | undefined;
   try {
     const capabilities = Object.values(lambdaToolContracts).map(contract => contract.capability);
     await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,{ ...f.selection,
@@ -531,7 +815,8 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
     const incident = { start: "2025-12-31T23:10:00.000Z",end: "2025-12-31T23:25:00.000Z" };
     const baseline = { start: "2025-12-31T22:10:00.000Z",end: "2025-12-31T22:25:00.000Z" };
     const observations: AwsToolObservation[] = [];
-    const worker = sdkFixture(f,{
+    const primary = replica ? await awsSetupService(replica.worker,undefined,undefined,f.config.receiptKey) : f.primary;
+    const worker = sdkFixture({ ...f,primary },{
       list: async () => ({ $metadata: {},Functions: [{ FunctionArn: arn,FunctionName: "checkout" }] }),
       configuration: async () => ({ $metadata: {},FunctionArn: arn,FunctionName: "checkout",MemorySize: 512,Timeout: 8,Version: "$LATEST",
         Runtime: "java21",LoggingConfig: { LogGroup: "/aws/lambda/checkout" } }),
@@ -559,10 +844,79 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
         if (args[1].tool.id === lambdaToolContracts.logs.id) logsMs = performance.now() - started;
       }
     });
-    const { host,profile } = await openSdkInvestigation(f,worker,selected,arn,region,ids);
-    const execution = await host.admit({ agentProfileId: profile.id,investigation: {
-      question: "Why has checkout duration increased?",resource: arn,region,incident,baseline
-    } });
+    const fixture = await openSdkInvestigation(f,worker,selected,arn,region,ids);
+    const ordinary = replica?.graph ?? f.runtime, protectedRuntime = replica?.worker ?? f.peer;
+    let reopen: (() => Promise<Awaited<ReturnType<typeof openControlledLambdaGraph>>>) | undefined;
+    const host = await (async () => {
+      if (mode === "M6.8d local") return fixture.host;
+      const enrollment = await f.primary.setup.acceptanceEnrollmentDigest(f.actor,f.initial.id);
+      const { aws } = selected;
+      if (!aws) throw Error("expected enrolled fixture");
+      const plan = acceptancePlan.parse({ schemaVersion: 1,baselineSha: "a".repeat(40),candidateSha: "b".repeat(40),
+        deploymentId: "test",namespace: "test",database: "ac_m68e_fixture",dedicatedNonProduction: true,
+        organisationId: f.actor.organisationId,workspaceId: f.actor.workspaceId,connectorId: f.initial.id,
+        account: aws.accountId,partition: "aws",region,workloadPrincipal: aws.workloadPrincipal,workloadRoleId: aws.workloadRoleId,
+        customerRoleArn: aws.roleArn,customerRoleId: aws.customerRoleId,
+        provider: testProvider === "mongodb" ? { type: "mongodb",deployment: "test" } :
+          { type: "aws-secrets-manager",region: "eu-west-1",account: aws.workloadPrincipal.split(":")[4] },
+        approvedFunctions: [arn],excludedFunction: arn+"-excluded",maximumProviderRequests: 100,maximumCostUsdMicros: 100,
+        maximumDurationSeconds: 1200,maximumObservationAttempts: 4,observationIntervalSeconds: 10 });
+      const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\ac-" + randomUUID() : join(tmpdir(),"ac-" + randomUUID() + ".sock");
+      const settings = { socketPath,scopeDigest: planDigest(plan),token: "9".repeat(64) };
+      const { trust,sign } = projectionKeys(settings.scopeDigest);
+      const { version } = controlledLambdaProfile(plan,f.actor,clock);
+      const authority = executionAuthority({ clock,ids,ceilings: version.executionLimits,
+        providerId: version.modelConfiguration.providerId,modelId: version.modelConfiguration.modelId,
+        aws: { checkDisclosure: worker.currentToolDisclosure.bind(worker) } });
+      const server = protectedAwsServer(settings,clock,async (actor,request,deadline,signal) => {
+        const { fence } = request.receipt;
+        const store = new MongoExecutionStore(protectedRuntime,actor,fence.simulationGeneration,authority,clock,ids,signal);
+        const effects = worker.toolEffects(store,fence,awsToolCheck(false));
+        const value = await effects.readProtected!(request,signal);
+        return effects.protectedProjection(request.receipt,value,{ signal,remainingMS: () => deadline - clock.now().getTime() },sign);
+      },{ inScope: () => true,health: () => ({ deploymentDigest: trust.deploymentDigest,bootNonce: "f".repeat(64),stage: "enabled" }) });
+      listener = server;
+      await new Promise<void>((resolve,reject) => { server.once("error",reject); server.listen(socketPath,resolve); });
+      reopen = () => openControlledLambdaGraph(ordinary,plan,f.actor,1,settings,enrollment.enrollmentDigest,clock,ids,trust);
+      return reopen();
+    })();
+    const { profile } = fixture;
+    const execution = await host.admit({ agentProfileId: profile.id,investigation: historical ?
+      { question: "What is the Lambda configuration for checkout?",resource: arn,region } :
+      { question: "Why has checkout duration increased?",resource: arn,region,incident,baseline }
+    });
+    let originalReport: InvestigationReport | undefined, checkpointMs = 0;
+    if (historical) {
+      const stageResult = host.store.stageResult.bind(host.store);
+      vi.spyOn(host.store,"stageResult").mockImplementationOnce(async (fence,value) => {
+        const original = InvestigationReportDto.parse(value);
+        originalReport = original;
+        const omitted = original.evidence.find(item => item.tool.id === "lambda-config")!;
+        if (!omitted) console.error("AWS history role denial",JSON.stringify({
+          status: original.status,objective: original.objective,resources: original.resources.length,
+          observations: original.evidence.map(item => item.tool.id),gaps: original.evidenceGaps
+        }));
+        expect(omitted).toBeDefined();
+        const graph = new MongoGraphState(host.store,fence), recoveryStarted = performance.now();
+        const checkpoint = await graph.checkpoint();
+        checkpointMs = Math.round(performance.now()-recoveryStarted);
+        expect(checkpoint).toBeTruthy();
+        const invocations = ordinary.db.collection("exec_invocations");
+        const originalInvocation = { executionId:execution.id,"value.invocationId":omitted.invocationId };
+        await invocations.updateOne(originalInvocation,{ $set: { "value.status": "failed" } });
+        try {
+          await expect(graph.checkpoint()).rejects.toMatchObject({ code: "not_found" });
+          await expect(graph.pending(checkpoint!.id)).rejects.toMatchObject({ code: "not_found" });
+        } finally { await invocations.updateOne(originalInvocation,{ $set: { "value.status": "succeeded" } }); }
+        await expect(graph.checkpoint()).resolves.toEqual(checkpoint);
+        const retained = (item: { evidence: string[] }) => !item.evidence.includes(omitted.id);
+        return stageResult(fence,CheckpointJsonDto.parse({ ...original,status: "partial",
+          evidence: original.evidence.filter(item => item.id !== omitted.id),
+          observations: original.observations.filter(retained),hypotheses: original.hypotheses.filter(retained),
+          comparisons: original.comparisons.filter(retained),charts: original.charts.filter(retained)
+        }));
+      });
+    }
     const started = performance.now();
     const completed = await host.run(execution.id,"protected-sdk-test",60_000,new AbortController().signal);
     if (completed.status === "updated" && completed.execution.status !== "succeeded") {
@@ -573,7 +927,18 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
       throw Error(JSON.stringify({ terminal: completed.execution.terminalOutcome,invocations,attempts }));
     }
     expect(completed).toMatchObject({ status: "updated",execution: { status: "succeeded" } });
-    const report = InvestigationReportDto.parse(await host.store.content(execution.id,"result"));
+    const presented = InvestigationReportDto.parse(await host.store.content(execution.id,"result"));
+    if (historical) {
+      expect(originalReport?.evidence.map(item => item.tool.id)).toEqual(["lambda-list","lambda-config"]);
+      const omitted = originalReport!.evidence[1]!;
+      const reopened = await reopen!();
+      await assertHistoryDisclosure(f,ordinary,reopened.store,execution.id,presented,originalReport!,omitted,!!replica,checkpointMs);
+      await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,
+        resources: [{ ...f.selection.resources[0]!,capabilities: ["lambda:inventory"] }] });
+      await expect(reopened.store.content(execution.id,"result")).rejects.toMatchObject({ code: "not_found" });
+      return;
+    }
+    const report = presented;
     expect(report.mode).toBe("simulated-graph");
     expect(report.charts).toHaveLength(2);
     expect(report.comparisons[0]).toMatchObject({ baseline: 180,incident: 600,change: 420 });
@@ -588,6 +953,13 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
     expect(JSON.stringify(report)).toContain("The runtime was java21");
     expect(JSON.stringify(report)).not.toMatch(/fixture-init|fixture-timeout|INIT_START|timed out after/u);
     expect(logEvidence.id).toBe("logs0");
+    if (mode === "M6.8e socket") {
+      const key = { executionId: execution.id,ref: logEvidence.resultRef };
+      await f.db.collection("exec_evidence").updateOne(key,{ $unset: { awsProjection: "" } });
+      await expect(host.store.content(execution.id,"result")).rejects.toMatchObject({ code: "not_found" });
+      await f.db.collection("exec_evidence").updateOne(key,{ $set: { awsProjection: stored!.awsProjection } });
+      await expect(host.store.content(execution.id,"result")).resolves.toMatchObject({ mode: report.mode });
+    }
     expect(logsMs).toBeGreaterThan(0);
     expect(logsMs).toBeLessThan(5000);
     expect(observations.find(item => item.operation === "logs")).toMatchObject({
@@ -606,8 +978,11 @@ it("M6.8d runs the existing Lambda Insights graph through the protected SDK gate
       payloadBytes: Buffer.byteLength(JSON.stringify(report)),requests: observations });
     await f.other.setup.restrictWorkspace(f.actor,f.initial.id,{ workspaceId: f.actor.workspaceId,expectedShareRevision: 1,resources: [] });
     await expect(host.store.content(execution.id,"result")).rejects.toThrow();
-  } finally { await f.close(); }
-},90_000);
+  } finally {
+    if (listener) await new Promise<void>(resolve => listener!.close(() => resolve()));
+    await f.close();
+  }
+},120_000);
 
 it("reconciles Cape Town onboarding, atomically enrolls explicit coverage, and recovers a lost canonical activation acknowledgement",async () => {
   const f = await installation();

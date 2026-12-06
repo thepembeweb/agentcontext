@@ -42,12 +42,17 @@ export class AwsSessionCache {
     return interruptible(flight.pending,AbortSignal.any([signal,flight.stop.signal])).finally(() => { flight.waiters--; });
   }
 
-  private start(key: string, installation: string, leader: AbortSignal, acquire: (signal: AbortSignal) => Promise<SessionKeys>) {
+  withPhysicalAcquisition<T>(acquire: () => Promise<T>) {
     if (this.acquiring >= 4) throw new SecretFailure("throttled");
+    this.acquiring++;
+    return Promise.resolve().then(acquire).finally(() => { this.acquiring--; });
+  }
+
+  private start(key: string, installation: string, leader: AbortSignal, acquire: (signal: AbortSignal) => Promise<SessionKeys>) {
     const stop = new AbortController();
     const cancel = () => { if (this.flights.get(key) === flight) this.invalidate(key); };
     const signal = AbortSignal.any([stop.signal,leader]);
-    const pending = Promise.resolve().then(async () => {
+    const pending = this.withPhysicalAcquisition(async () => {
       signal.throwIfAborted();
       const keys = await acquire(signal);
       signal.throwIfAborted();
@@ -60,11 +65,9 @@ export class AwsSessionCache {
     }).finally(() => {
       leader.removeEventListener("abort",cancel);
       if (this.flights.get(key) === flight) this.flights.delete(key);
-      this.acquiring--;
     });
     const flight: Flight = { pending,stop,waiters: 0 };
     this.flights.set(key,flight);
-    this.acquiring++;
     leader.addEventListener("abort",cancel,{ once: true });
     return flight;
   }

@@ -15,7 +15,7 @@ import { IamState } from "./iam-state";
 import { actorOf, advanceWorkspaceRevision, appendAudit } from "./records";
 import { decode, fingerprint, parse, type Attribution, type Row } from "./schema";
 import type { TransactionBudget,TransactionContext } from "./transaction";
-import { awsEnrollmentApproval, currentAwsEnrollment, includesAwsTargets, projectedAwsTargets } from "./aws-runtime-record";
+import { awsEnrollmentApproval, awsEnrollmentDigest, currentAwsEnrollment, includesAwsTargets, projectedAwsTargets } from "./aws-runtime-record";
 
 type Setup = Row<"aws_connector_setups">;
 type Status = z.infer<typeof AwsSetupStatus>;
@@ -25,6 +25,7 @@ interface Storage {
   writer(): Promise<Closable<SecretWriter>>;
   reader(): Promise<Closable<SecretReader>>;
   inspector(): Closable<SecretInspector>;
+  retirement?(): Closable<SecretRetirement>;
 }
 export interface AwsOnboardingProvider {
   readonly workloadRoleId: string;
@@ -523,6 +524,24 @@ export class MongoAwsSetup {
     },true);
     await this.lifecycle.cleanup(actor,binding,expectedCredentialRevision,retirement);
     return { connectorId: id,status: "retirement-scheduled" as const };
+  }
+
+  openRetirement() {
+    if (!this.storage.retirement) fail("unavailable");
+    return this.storage.retirement();
+  }
+
+  acceptanceEnrollmentDigest(who: Attribution,id: string) {
+    const actor = actorOf(who);
+    return this.run(actor,async state => {
+      const setup = await this.fetch(state,id);
+      const operation = await state.one("connector_credential_operations",{ credentialId: setup.ref.credentialId,operationId: setup.command.operationId });
+      const credential = await state.one("connector_credentials",{ credentialId: setup.ref.credentialId,revokedAt: null });
+      if (!operation || operation.state !== "activated" || credential?.activeVersion !== setup.ref.versionId || setup.data.mode !== "live") fail("not_found");
+      const enrolled = currentAwsEnrollment(this.key,setup,operation);
+      if (enrolled.workspaceId !== actor.workspaceId) fail("not_found");
+      return { connectorId: id,enrollmentDigest: awsEnrollmentDigest(setup,operation) };
+    },false,undefined,"aws-acceptance-enrollment");
   }
 
   async activateEnrollment(who: Attribution,id: string,cancellation?: AbortSignal) {

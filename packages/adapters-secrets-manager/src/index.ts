@@ -33,8 +33,9 @@ const operations = ["CreateSecret","PutSecretValue","GetSecretValue","DescribeSe
 export type SecretDiagnostic = { operation: typeof operations[number]; outcome: "success" | "failure"; durationMs: number };
 type Observer = (event: SecretDiagnostic) => void;
 /** Pre-authorised live pilot transport. One captured temporary session signs all requests in this phase. */
+type ExplicitSession = { accessKeyId: string; secretAccessKey: string; sessionToken: string };
 export interface PilotTransport {
-  session: { accessKeyId: string; secretAccessKey: string; sessionToken: string };
+  session: ExplicitSession | (() => Promise<ExplicitSession>);
   reserve(operation: SecretDiagnostic["operation"]): (outcome: "success" | "denied" | "error",requestId?: string) => void;
 }
 function requestId(result: unknown) {
@@ -55,7 +56,7 @@ function scoped(configured: Settings, observe?: Observer,pilot?: PilotTransport)
   if (pilot && c.mode !== "live") throw new SecretFailure("invalid-configuration");
   const client = new SecretsManagerClient({ region: c.region, maxAttempts: 1,
     endpoint: c.mode === "live" ? "https://secretsmanager."+c.region+".amazonaws.com" : "http://127.0.0.1:51161",
-    ...(pilot && { credentials: { ...pilot.session } }),
+    ...(pilot && { credentials: typeof pilot.session === "function" ? pilot.session : { ...pilot.session } }),
     ...(c.mode === "local-test" && { credentials: { accessKeyId: "testing",secretAccessKey: "testing" } }) });
   if (pilot) client.middlewareStack.add((next,context) => async args => {
     const operation = operations.find(op => op+"Command" === context.commandName);
