@@ -4,6 +4,7 @@ import { canonicalJson } from "@agentcontext/domain";
 import { z } from "zod";
 import { githubObservedHost,verifyGitHubDeployment,verifyGitHubDeploymentApprovalKey,verifyGitHubObservedHost,type GitHubObservedHost } from "./acceptance-deployment";
 import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
+import { githubIsolationConfirmation } from "./workload-requests";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const id = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u);
@@ -16,9 +17,9 @@ const denials = z.object({
   browserChannel: z.literal("denied"),ordinaryPat: z.literal("denied"),normalRead: z.literal("denied")
 }).strict();
 export const githubActivationEvidence = z.object({
-  version: z.literal(1),deploymentDigest: hash,bootNonce: hash,approvalId: id,phase: id,runId: id,
+  version: z.literal(2),deploymentDigest: hash,bootNonce: hash,approvalId: id,phase: id,runId: id,
   bootStartedAt: time,observedAt: time,expiresAt: time,prestartDigest: hash,host: githubObservedHost,
-  selectedProviderDigest: hash,active: denials
+  selectedProviderDigest: hash,active: denials,authenticated:githubIsolationConfirmation
 }).strict();
 const signedEvidence = githubActivationEvidence.extend({ signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/u) });
 
@@ -26,7 +27,7 @@ const unavailable = () => new Error("GitHub deployment activation evidence unava
 
 export const gitHubObservedActivationIdentity = z.object({
   bootstrap: z.object({ nonce: hash,startedAt: time,prestartDigest: hash }).strict(),
-  verifiedProviderDigest: hash
+  verifiedProviderDigest: hash,authenticatedIsolationDigest:hash
 }).strict();
 
 export type GitHubActivationProof = z.output<typeof gitHubObservedActivationIdentity> & {
@@ -53,7 +54,7 @@ export function verifyGitHubActivation(input: ActivationInput) {
   const { signature,...evidence } = signedEvidence.parse(input.evidence);
   if (reviewer.type !== "public" || reviewer.asymmetricKeyType !== "ed25519" ||
     createHash("sha256").update(reviewer.export({ type: "spki",format: "der" })).digest("hex") !== manifest.isolationKey ||
-    !verify(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",evidence])),
+    !verify(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v3",evidence])),
       reviewer,Buffer.from(signature,"base64url"))) throw unavailable();
 
   verifyGitHubObservedHost(evidence.host,manifest,input.hostMode);
@@ -61,6 +62,7 @@ export function verifyGitHubActivation(input: ActivationInput) {
   if (evidence.deploymentDigest !== digest || evidence.bootNonce !== bootstrap.nonce ||
     evidence.bootStartedAt !== bootstrap.startedAt || evidence.prestartDigest !== bootstrap.prestartDigest ||
     evidence.selectedProviderDigest !== input.verifiedProviderDigest ||
+    evidence.authenticated.bootNonce !== bootstrap.nonce || evidence.authenticated.digest !== input.authenticatedIsolationDigest ||
     evidence.approvalId !== grant.approvalId || evidence.phase !== grant.phase || evidence.runId !== grant.runId ||
     !(bootstrap.startedAt <= evidence.observedAt && evidence.observedAt <= now &&
       now < evidence.expiresAt && evidence.expiresAt <= grant.expiresAt)) throw unavailable();

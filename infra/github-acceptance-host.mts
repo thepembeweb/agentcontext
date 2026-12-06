@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createPrivateKey,sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { realpathSync,statSync } from "node:fs";
 import { isIPv4 } from "node:net";
+import { posix,win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "../apps/api/node_modules/zod/index.js";
 import { canonicalJson } from "../packages/domain/src/model-gateway";
@@ -60,6 +62,58 @@ const destinations = {
   protectedWorker:["/run/github-acceptance","/run/github-channel.token","/run/github-scope","/run/github-worker","/var/lib/github-acceptance"]
 } as const;
 
+type Mount = z.output<typeof inspectedContainer>["Mounts"][number];
+const sharedSources = new Set(["/run/github-scope","/run/github-channel.token","/run/github-acceptance"]);
+const fixtureSources = ["/opt/agentcontext/apps/api/test/github-deployment-image-fixture.ts",
+  "/opt/agentcontext/apps/credential-worker/test/github-read-fixture.ts"];
+
+function sourceIdentity(path:string) {
+  const { dev,ino } = statSync(path,{ bigint:true });
+  return dev+":"+ino;
+}
+
+export function verifyGitHubMountSources(groups: readonly (readonly Mount[])[],mode: GitHubObservedHost["mode"],
+  resolve: (path: string) => string = realpathSync.native,identify:(path:string)=>string = sourceIdentity) {
+  const shared = new Map<string,string>();
+  const seen: { source: string; target: string; ancestry:string[] }[] = [];
+  const identities = new Map<string,string>();
+  const ancestryOf = (path:string) => {
+    const ancestry: string[] = [];
+    for (let entry = path; ; entry = posix.dirname(entry)) {
+      let identity = identities.get(entry);
+      if (!identity) { identity = identify(entry); identities.set(entry,identity); }
+      ancestry.push(identity);
+      if (entry === "/") return ancestry;
+    }
+  };
+  const overlaps = (parent: string,child: string) => {
+    const relative = posix.relative(parent,child);
+    return relative === "" || (relative !== ".." && !relative.startsWith("../") && !posix.isAbsolute(relative));
+  };
+  return groups.map(mounts => mounts.map(mount => {
+    if (!["bind","volume"].includes(mount.Type)) return unavailable();
+    const dockerDesktopPath = mode === "isolated-fixture" && win32.isAbsolute(mount.Source) && !posix.isAbsolute(mount.Source);
+    if (!dockerDesktopPath && !posix.isAbsolute(mount.Source)) return unavailable();
+    const source = mode === "linux-filtered" ? resolve(mount.Source) : dockerDesktopPath
+      ? "/"+win32.normalize(mount.Source).replaceAll("\\","/").toLowerCase() : posix.normalize(mount.Source);
+    if (!posix.isAbsolute(source)) return unavailable();
+    const target = mount.Destination;
+    if (sharedSources.has(target) || (mode === "isolated-fixture" && fixtureSources.includes(target))) {
+      const first = shared.get(target);
+      if (first && first !== source) return unavailable();
+      shared.set(target,source);
+    }
+    const ancestry = mode === "linux-filtered" ? ancestryOf(source) : [source];
+    for (const prior of seen) {
+      const sameShared = source === prior.source && target === prior.target && shared.has(target);
+      if (!sameShared && (overlaps(prior.source,source) || overlaps(source,prior.source) ||
+          ancestry.includes(prior.ancestry[0]!) || prior.ancestry.includes(ancestry[0]!))) return unavailable();
+    }
+    seen.push({ source,target,ancestry });
+    return { ...mount,Source: source };
+  }));
+}
+
 function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObservedHost["mode"],execute:Run,checkFirewall:boolean) {
   const ids = names.parse(input), scope = policy.parse(policyInput);
   if (new Set(Object.values(ids)).size !== 4) return unavailable();
@@ -89,7 +143,20 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
     if (checkFirewall) verifyGitHubFirewall(rules,execute);
   } else if (!provider.Internal || scope.destinations.length) return unavailable();
 
-  const workload = (name:keyof typeof destinations,item:typeof edge) => {
+  const volumePaths = new Map<string,string>();
+  const mountsFor = (container:typeof edge) => container.Mounts.map(mount => {
+    if (mount.Type !== "volume" || posix.isAbsolute(mount.Source)) return mount;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/u.test(mount.Source)) return unavailable();
+    let source = volumePaths.get(mount.Source);
+    if (!source) {
+      source = execute("docker","volume","inspect","--format","{{.Mountpoint}}",mount.Source);
+      if (!posix.isAbsolute(source)) return unavailable();
+      volumePaths.set(mount.Source,source);
+    }
+    return { ...mount,Source:source };
+  });
+  const [edgeMounts,ordinaryMounts,workerMounts] = verifyGitHubMountSources([edge,ordinary,worker].map(mountsFor),mode);
+  const workload = (name:keyof typeof destinations,item:typeof edge,mounted:Mount[]) => {
     const config = item.HostConfig;
     const ports = Object.keys(config.PortBindings ?? {});
     if (!item.State.Running || !config.ReadonlyRootfs || config.Privileged || config.PidMode === "host" ||
@@ -111,12 +178,13 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
     if (target.size !== item.Mounts.length || [...declared].some(path=>!target.has(path)) ||
         item.Mounts.some(mount=>(!declared.has(mount.Destination) && !extras.includes(mount.Destination)) ||
           mount.RW !== (name==="protectedWorker" && ["/run/github-acceptance","/var/lib/github-acceptance"].includes(mount.Destination)))) return unavailable();
-    const mounts = item.Mounts.map(mount=>[mount.Destination,mount.Type,hash(mount.Source),mount.RW] as const)
+    const mounts = mounted.map(mount=>[mount.Destination,mount.Type,hash(mount.Source),mount.RW] as const)
       .sort((a,b)=>a[0].localeCompare(b[0]));
     return { container:item.Id,image:item.Image,uid:item.Config.User,mounts:hash(mounts) };
   };
   const host = githubObservedHost.parse({
-    mode,edge:workload("edge",edge),ordinary:workload("ordinary",ordinary),protectedWorker:workload("protectedWorker",worker),
+    mode,edge:workload("edge",edge,edgeMounts!),ordinary:workload("ordinary",ordinary,ordinaryMounts!),
+    protectedWorker:workload("protectedWorker",worker,workerMounts!),
     networkPolicyDigest:hash([mode,...[ingress,edgeOrdinary,edgeProtected,authority,provider].map(net=>[net.Id,net.Internal,bridgeName(net)]),rules ?? null])
   });
   return { host,rules };
@@ -143,7 +211,7 @@ async function main() {
   const evidence = githubActivationEvidence.parse({
     ...z.record(z.unknown()).parse(await read(evidenceFile)),host,observedAt:Date.now()
   });
-  const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",evidence])),key).toString("base64url");
+  const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v3",evidence])),key).toString("base64url");
   console.log(JSON.stringify({ ...evidence,signature }));
 }
 

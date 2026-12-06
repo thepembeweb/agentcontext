@@ -235,6 +235,9 @@ export class GitHubCredentialAction {
         invalidate?.();
       }
       if (error instanceof GitHubFailure) throw error;
+      if (error instanceof PersistenceError && ["network","timeout","unavailable","transient"].includes(error.code)) {
+        throw new GitHubFailure("unavailable");
+      }
       throw new GitHubFailure("authority-denied");
     }
   }

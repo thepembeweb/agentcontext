@@ -18,6 +18,10 @@ export class GitHubFailure extends Error {
   }
 }
 
+export class GitHubLocalCredentialExpiry extends GitHubFailure {
+  constructor() { super("invalid-credential"); }
+}
+
 export type GitHubFetch = (url: URL, request: RequestInit) => Promise<Response>;
 
 export interface VerificationAuthority {
@@ -145,7 +149,7 @@ export class GitHubTransport {
         await requireCurrent(authority, signal);
 
         if (request.credentialDeadline !== undefined && !(this.clock.now().getTime() < request.credentialDeadline)) {
-          throw new GitHubFailure("invalid-credential");
+          throw new GitHubLocalCredentialExpiry();
         }
         authority.beforeDispatch?.();
         this.reservePhysicalRequest?.();

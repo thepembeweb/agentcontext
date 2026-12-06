@@ -72,7 +72,9 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
         const saved = row && await state.one("source_binding_versions",{ workspaceId,id: sourceId,revision: row.revision });
         if (!saved || fingerprint(saved.value) !== fingerprint(row?.value) || !workspace || workspace.type !== "knowledge" || workspace.status !== "active" || !organisation || !account || !session ||
           session.credentialVersion !== account.credential.credentialVersion || !membership || !mode || row?.value.type !== "git" ||
-          row.value.connectorId !== connectorId || (sourceRevision !== undefined && row.revision !== sourceRevision)) return deny();
+          row.value.connectorId !== connectorId || (sourceRevision !== undefined && row.revision !== sourceRevision)) {
+          throw new PersistenceError("not_found");
+        }
         const repositoryId = githubId.safeParse(Number(row.value.configuration.repository));
         if (!repositoryId.success || String(repositoryId.data) !== row.value.configuration.repository || !allowedRepository(repositoryId.data)) return deny();
         const grants = (await state.bounded("iam_grants",{ workspaceId },256)).map(r => r.value);
@@ -85,7 +87,10 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
         }
         const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode.authorityRevision,mode.dependencyRevision,validUntil);
         return { request,row,repositoryId: repositoryId.data,configuration: row.value.configuration };
-      },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS }));
+      },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS })).catch((error:unknown) => {
+        if (error instanceof PersistenceError && error.code === "not_found") return deny();
+        throw error;
+      });
       const { request,row,repositoryId,configuration } = admitted;
       const rootPath = githubPath.safeParse(configuration.directory.startsWith("/")
         ? configuration.directory : configuration.directory.replace(/\/$/u,""));

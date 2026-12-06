@@ -4,7 +4,7 @@ import { canonicalJson } from "@agentcontext/domain";
 import { githubId } from "@agentcontext/contracts/github-setup";
 import { githubDeploymentConfigurationHash } from "./acceptance-deployment";
 import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
-import { GitHubFailure,GitHubTransport,type GitHubFetch } from "./transport";
+import { GitHubFailure,GitHubLocalCredentialExpiry,GitHubTransport,type GitHubFetch } from "./transport";
 import { githubContentsProbe,repository } from "./verification";
 import type { Clock } from "@agentcontext/ports";
 
@@ -20,7 +20,7 @@ const mechanisms = z.enum(["installation-token-revoked","installation-suspended"
   "repository-removed","pat-revoked","pat-expired","installation-token-expired"]);
 const signed = z.object({ version:z.literal(1),campaign:id,deploymentDigest:hash,approvalId:id,runId:id,
   mechanism:mechanisms,operatorActionReference:id,original:retained,providerExpiresAt:time.optional(),
-  deadline:time,maxAttempts:z.number().int().min(1).max(2),
+  deadline:time,maxAttempts:z.number().int().min(1).max(3),
   signature:z.string().regex(/^[a-zA-Z0-9_-]{86}$/u) }).strict();
 export type OriginalGitHubObservation = z.output<typeof retained>;
 const unavailable = () => new GitHubFailure("authority-denied");
@@ -40,7 +40,7 @@ export function verifyGitHubObservation(input: { plan: GitHubDeploymentPlan; dep
       original.workspaceId !== scope.agentWorkspaceId || original.accountId !== scope.accountId ||
       original.identityId !== (installation ? scope.installationId : scope.patUserId) ||
       !scope.repositoryIds.includes(original.repositoryId) || original.observedAt >= original.expiresAt ||
-      (original.partition === "contents" && value.maxAttempts < 2) ||
+      (original.partition === "contents" ? value.maxAttempts !== 3 : value.maxAttempts > 2) ||
       (mechanism === "pat-expired" ? providerExpiresAt === undefined || providerExpiresAt <= original.observedAt ||
         providerExpiresAt >= original.expiresAt : providerExpiresAt !== undefined) ||
       (installation ? mechanism.startsWith("pat-") : !mechanism.startsWith("pat-") && mechanism !== "repository-removed") ||
@@ -100,12 +100,16 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
       if (data.id !== entry.original.repositoryId || data.ownerId !== entry.original.accountId || data.visibility !== "private" || data.disabled === true)
         return { outcome:"inconclusive" as const,dispatched };
       if (entry.original.partition === "contents") {
-        const path = "/repos/"+encodeURIComponent(data.owner)+"/"+encodeURIComponent(data.name)+"/branches";
-        await transport.request(githubContentsProbe,{ ...request,path,query:{ per_page:"1" } },authority);
+        const path = "/repos/"+encodeURIComponent(data.owner)+"/"+encodeURIComponent(data.name);
+        await transport.request(githubContentsProbe,{ ...request,path:path+"/branches",query:{ per_page:"1" } },authority);
+        const { data: pinned } = await transport.request(repository,{ ...request,path },authority);
+        if (pinned.id !== data.id || pinned.ownerId !== data.ownerId || pinned.fullName !== data.fullName ||
+            pinned.visibility !== "private" || pinned.disabled === true) return { outcome:"inconclusive" as const,dispatched };
       }
       await current();
       return { outcome:"accepted" as const,dispatched };
     } catch (error) {
+      if (error instanceof GitHubLocalCredentialExpiry) return { outcome:"local-authority-denied" as const,dispatched };
       const code = error instanceof GitHubFailure ? error.code : "authority-denied";
       const outcomes: Partial<Record<GitHubFailure["code"],string>> = {
         "authority-denied":"local-authority-denied","invalid-credential":providerExpiry !== undefined ? "expired-credential" : "invalid-credential",

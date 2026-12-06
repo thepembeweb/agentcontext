@@ -12,6 +12,7 @@ const mongoRequire = createRequire(new URL("../packages/adapters-mongodb/package
 const { MongoClient } = mongoRequire("mongodb") as typeof import("../packages/adapters-mongodb/node_modules/mongodb");
 import { canonicalJson,type ModelJson } from "../packages/domain/src/model-gateway";
 import { apiContract } from "../packages/contracts/src/index";
+import { readSessionCookie } from "../packages/transport/src/cookies";
 import { githubAcceptanceRoleDigest } from "../packages/adapters-mongodb/src/github-acceptance-roles";
 import { observeGitHubHost } from "./github-acceptance-host.mjs";
 import { githubActivationEvidence } from "../apps/credential-worker/src/github/acceptance-activation";
@@ -25,7 +26,9 @@ const volume = (name: typeof volumeNames[number]) => project+"-"+name;
 const stage = { name:"inputs" };
 const docker = (...args: string[]) => execFileSync("docker",args,{ cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"],windowsHide:true,timeout:120_000 }).trim();
 const localImage = "mongo:8.0.16";
-const images = Object.fromEntries(["edge","ordinary","protected"].map(task => [task,"agentcontext-github-"+task+":m69e-local-check"]));
+const imageTag = process.env.GITHUB_FIXTURE_IMAGE_TAG ?? "m69e-local-check";
+if (!/^[a-z0-9][a-z0-9._-]{0,79}$/u.test(imageTag)) throw new Error("Invalid local fixture image tag");
+const images = Object.fromEntries(["edge","ordinary","protected"].map(task => [task,"agentcontext-github-"+task+":"+imageTag]));
 const hostPort = async () => {
   const server = createServer();
   await new Promise<void>(done => server.listen(0,"127.0.0.1",done));
@@ -56,9 +59,11 @@ const certHash = (key: string) => sha(new X509Certificate(key).raw);
 const put = async (target: string,value: string | Uint8Array | object) => {
   const file = join(temporary,"upload");
   await writeFile(file, typeof value === "string" || value instanceof Uint8Array ? value : JSON.stringify(value));
-  docker("cp",file,box+":/fixture/"+target);
-  docker("exec",box,"chmod",target.startsWith("vault/") ? "0440" : "0444","/fixture/"+target);
-  if (target.startsWith("vault/")) docker("exec",box,"chown","10002:10001","/fixture/"+target);
+  const destination = "/fixture/"+target, staging = destination+".incoming";
+  docker("cp",file,box+":"+staging);
+  const owner = target.startsWith("vault/");
+  docker("exec",box,"sh","-ec",'chmod "$1" "$3"; if [ "$2" = vault ]; then chown 10002:10001 "$3"; fi; mv -f -- "$3" "$4"',
+    "fixture-put",owner ? "0440" : "0444",owner ? "vault" : "unchanged",staging,destination);
 };
 const get = (name:string) => docker("exec",box,"cat","/fixture/"+name);
 const env = async (key: string,value: string) => { process.env["GITHUB_ACCEPTANCE_"+key] = value; };
@@ -185,6 +190,8 @@ try {
   config.volumes = {};
   const targets = new Map([["/run/github-scope","common"],["/run/github-edge","edge"],["/run/github-ordinary","ordinary"],["/run/github-worker","worker"],
     ["/run/github-acceptance","socket"],["/var/lib/github-acceptance","ledger"]]);
+  // Bind the Linux daemon's private volume file so Docker Desktop preserves its restrictive mode.
+  const tokenSource = docker("volume","inspect","--format","{{.Mountpoint}}",volume("channel"))+"/token";
   function named(name:typeof volumeNames[number],target:string,read_only:boolean) {
     config.volumes[name] = { external:true,name:volume(name) };
     return { type:"volume",source:name,target,read_only };
@@ -193,19 +200,15 @@ try {
     delete spec.build;
     spec.image = images[service]!;
     spec.volumes = spec.volumes.map(item => item.target === "/run/github-channel.token"
-      ? named("channel","/run/github-fixture-channel",true)
+      ? fixtureMount(tokenSource,item.target)
       : named(targets.get(item.target) as typeof volumeNames[number],item.target,item.read_only));
     if (service !== "edge") {
       const entry = service === "ordinary" ? "ordinary" : "protected";
       spec.entrypoint = [...spec.entrypoint!.slice(0,4),"node","--import","tsx/esm",scriptTarget,entry];
       spec.volumes.push(fixtureMount(script,scriptTarget),fixtureMount(readFixture,sourceTarget));
-      // The fixture token is mounted at the same absolute file location as production.
-      spec.volumes = spec.volumes.map(item => item.target === "/run/github-fixture-channel" ?
-        fixtureMount(join(temporary,"channel.token"),"/run/github-channel.token") : item);
       if (service === "protected") spec.volumes.push(named("vault","/run/vault",true));
     }
   }
-  await writeFile(join(temporary,"channel.token"),channelToken);
   await writeFile(fixtureConfig,JSON.stringify(config));
   composeReady = true;
   stage.name = "observed fixture host";
@@ -271,16 +274,26 @@ try {
   },"Authentication issuer unavailable over mutual TLS");
   const cookie = login.cookies.map(value => value.split(";",1)[0]).join("; ");
   const headers = { cookie,"x-csrf-token":apiContract.login.responses[200].parse(login.data).data.csrfToken };
-  assert.ok(cookie && headers["x-csrf-token"]);
+  const sessionToken = readSessionCookie(cookie);
+  assert.ok(sessionToken && headers["x-csrf-token"]);
+  const credentials = JSON.stringify({ sessionToken,csrfToken:headers["x-csrf-token"] });
+  const probeAuthenticated = () => JSON.parse(execFileSync("docker",[
+    "compose","-p",project,"-f",fixtureConfig,"exec","-T","ordinary",
+    "node","--import","tsx/esm","apps/api/src/github-acceptance-ordinary.ts","authenticated-isolation"
+  ],{ cwd:root,input:credentials,encoding:"utf8",stdio:["pipe","pipe","pipe"],windowsHide:true,timeout:45000 }));
   const log = (event:string,service = "protected") => {
     const line = compose("logs","--no-log-prefix",service).split("\n").reverse().find(line => line.includes('"event":"'+event+'"'));
     if (!line) throw new Error("Protected fixture has not emitted its current stage");
     return JSON.parse(line);
   };
   let boot = await eventually(() => log("github-protected-bootstrap"),"Protected bootstrap unavailable");
-  const active = probe("active-isolation");
+  let active = probe("active-isolation");
   assert.ok(Object.values(active.active).every(value => value === "denied"));
   assert.equal(active.bootNonce,boot.bootstrap.nonce);
+  stage.name = "boot-bound authenticated isolation";
+  let authenticated = probeAuthenticated();
+  assert.equal(authenticated.bootNonce,boot.bootstrap.nonce);
+  assert.equal(Object.keys(authenticated.authenticated).length,4);
   assert.ok(!compose("logs","protected").includes("fixture-transport"));
   stage.name = "selected provider and signed activation";
   await put("worker/provider-approval.json",approve("selected-provider"));
@@ -291,16 +304,15 @@ try {
     cert:f.readFileSync("/run/github-edge/upstream.crt"),key:f.readFileSync("/run/github-edge/upstream.key"),
     ca:f.readFileSync("/run/github-edge/ordinary-ca.crt")},r=>{r.resume();process.stdout.write(String(r.statusCode))});x.end("{}");`);
   assert.equal(directPat,"404");
-  const { normalRead,...channelDenials } = active.active;
-  const denials = { ...channelDenials,ordinaryPat:"denied",normalRead };
+  let denials = { ...active.active,ordinaryPat:"denied" };
   async function activate(phase: "independent-pat" | "agent-execution" | "knowledge-ingestion" | "restart-recovery") {
     const approval = approve(phase);
     const host = inspectHost();
-    const at = Date.now(), recorded = githubActivationEvidence.parse({ version:1,deploymentDigest:deployment.digest,
+    const at = Date.now(), recorded = githubActivationEvidence.parse({ version:2,deploymentDigest:deployment.digest,
       bootNonce:boot.bootstrap.nonce,approvalId:approval.approvalId,phase:approval.phase,runId:approval.runId,
       bootStartedAt:boot.bootstrap.startedAt,observedAt:at,expiresAt:at+300_000,
-      prestartDigest:boot.bootstrap.prestartDigest,host,selectedProviderDigest:selected.digest,active:denials });
-    const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",recorded])),
+      prestartDigest:boot.bootstrap.prestartDigest,host,selectedProviderDigest:selected.digest,active:denials,authenticated });
+    const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v3",recorded])),
       reviewer.privateKey).toString("base64url");
     await put("worker/activation.json",{ ...recorded,signature });
     await put("worker/phase-approval.json",approval);
@@ -356,6 +368,15 @@ try {
   assert.equal(knowledgePat.status,200);
   const knowledgeConnector = await connector(fixed.knowledgeWorkspaceId,
     apiContract.submitGitHubPat.responses[200].parse(knowledgePat.data).data);
+  stage.name = "permanent withdrawal after an applicable key changes";
+  const pinnedKey = get("worker/source.key");
+  const pinnedStatus = "/api/v1/github-setups/"+agentConnector+query;
+  assert.equal((await browser(pinnedStatus,undefined,headers)).status,200);
+  await put("worker/source.key",("changed synthetic signing key"));
+  await eventually(async()=>assert.equal((await browser(pinnedStatus,undefined,headers)).status,404),
+    "A changed signing key did not withdraw the phase");
+  await put("worker/source.key",pinnedKey+"\n");
+  assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
   stage.name = "protected Agent Builder and execution";
   await activate("agent-execution");
   const agent = { id:fixed.agentWorkspaceId };
@@ -373,7 +394,13 @@ try {
     void operation.catch(()=>{});
     await Promise.race([
       eventually(()=>log(event,"ordinary"),"Authenticated scope probes unavailable"),
-      operation.then(()=>{ throw new Error("Fixture action completed before its scope probes"); })
+      operation.then(value => {
+        const execution = apiContract.startAgentRun.responses[202].safeParse(value);
+        const observed = compose("logs","--no-log-prefix","ordinary").split("\n")
+          .filter(line=>line.includes('"event":"fixture-agent-scope-probe"')).slice(-3);
+        const status = execution.success ? { status:execution.data.data.status,failure:execution.data.data.failureCode } : null;
+        assert.fail(JSON.stringify({ stage:"action completed before scope probes",status,observed }));
+      })
     ]);
     assert.equal(physical(),before,"A rejected authenticated request entered the provider");
     await put("common/"+event,"verified");
@@ -472,7 +499,7 @@ try {
   const approval = approve("upstream-observation");
   const observation = { version:1,campaign:plan.campaign,deploymentDigest:deployment.digest,approvalId:approval.approvalId,
     runId:approval.runId,mechanism:"pat-expired",operatorActionReference:"synthetic-pat-expiry",original,
-    providerExpiresAt:original.observedAt+1,deadline:Date.now()+120_000,maxAttempts:2 };
+    providerExpiresAt:original.observedAt+1,deadline:Date.now()+120_000,maxAttempts:original.partition === "contents" ? 3 : 1 };
   const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-upstream-observation-v1",observation as ModelJson])),
     operator.privateKey).toString("base64url");
   await put("worker/observation.json",{ ...observation,signature });
@@ -480,13 +507,16 @@ try {
   const observed = await eventually(() => log("github-upstream-observation"),"Dedicated observation did not complete");
   assert.deepEqual(observed.result,{ outcome:"expired-credential",dispatched:1 });
   assert.equal(observed.counts.github,1);
-  stage.name = "operator-authorized recovery after a worker restart";
-  const originalBoot = boot.bootstrap.nonce;
+  stage.name = "operator-authorized recovery after an unclean worker exit";
+  const originalBoot = boot.bootstrap.nonce, beforeRecovery = physical();
   docker("exec",box,"rm","--","/fixture/worker/phase-approval.json","/fixture/worker/activation.json",
     "/fixture/worker/observation.json","/fixture/worker/observation-approval.json");
+  compose("kill","-s","SIGKILL","protected");
+  docker("exec",box,"test","-S","/fixture/socket/worker.sock");
+  await put("common/prestart.json",probe("prestart-isolation"));
   await put("worker/bootstrap-approval.json",approve("recovery-bootstrap"));
   await put("worker/provider-approval.json",approve("recovery-provider"));
-  compose("restart","protected");
+  compose("start","protected");
   boot = await eventually(() => {
     const recovered = log("github-protected-bootstrap");
     assert.notEqual(recovered.bootstrap.nonce,originalBoot);
@@ -498,13 +528,22 @@ try {
     assert.notEqual(recovered.digest,oldCanary);
     return recovered;
   },"The restarted worker did not verify its selected provider");
+  active = probe("active-isolation");
+  assert.equal(active.bootNonce,boot.bootstrap.nonce);
+  assert.ok(Object.values(active.active).every(value => value === "denied"));
+  denials = { ...active.active,ordinaryPat:"denied" };
+  const recoveredAuthentication = probeAuthenticated();
+  assert.equal(recoveredAuthentication.bootNonce,boot.bootstrap.nonce);
+  assert.notEqual(recoveredAuthentication.digest,authenticated.digest);
+  authenticated = recoveredAuthentication;
   await activate("restart-recovery");
   const recovered = apiContract.getRepositoryInvestigation.responses[200].parse(
     await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
   assert.deepEqual(recovered,report);
+  assert.equal(physical(),beforeRecovery);
   console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",observedHost:"verified",boot:"verified",provider:"mongodb-fixture",
     bootstrapDenials:Object.keys(denials).length,authenticatedDenials:4,protectedPatAdmission:"verified",agent:"verified",
-    signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",originalObservation:observed.result,
+    signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",keyWithdrawal:"verified",originalObservation:observed.result,
     restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {
   console.error("Local GitHub deployment fixture stopped during "+stage.name,

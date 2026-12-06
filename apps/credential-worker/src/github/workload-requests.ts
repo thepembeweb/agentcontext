@@ -16,3 +16,22 @@ export const githubRetrievalRequest = githubToolReadRequest.omit({ arguments: tr
 export const githubSourceRequest = z.object({ workspaceId: internalId,sourceId: internalId,connectorId: internalId }).strict();
 export const githubInventoryRequest = githubSourceRequest.omit({ sourceId: true });
 export const githubSnapshotRequest = githubSourceRequest.extend({ sourceRevision: z.number().int().positive().safe() });
+
+export const githubIsolationCheck = z.discriminatedUnion("kind",[
+  z.object({ kind:z.literal("challenge") }).strict(),
+  z.object({ kind:z.literal("execute"),input:githubToolReadRequest }).strict(),
+  z.object({ kind:z.literal("snapshot"),input:githubSnapshotRequest }).strict()
+]);
+export const githubIsolationChallenge = z.object({
+  bootNonce:z.string().regex(/^[a-f0-9]{64}$/u),
+  execute:githubToolReadRequest,snapshot:githubSnapshotRequest
+}).strict();
+export const githubIsolationDenials = z.object({
+  wrongConnector:z.literal("denied"),wrongRepository:z.literal("denied"),
+  wrongAttempt:z.literal("denied"),wrongSourceRevision:z.literal("denied")
+}).strict();
+export const githubIsolationConfirmation = z.object({
+  bootNonce:githubIsolationChallenge.shape.bootNonce,
+  authenticated:githubIsolationDenials,digest:githubIsolationChallenge.shape.bootNonce
+}).strict();
+export type GitHubIsolationCheck = z.output<typeof githubIsolationCheck>;

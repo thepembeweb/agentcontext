@@ -13,6 +13,7 @@ import { approvedGitHubProviderSession,createGitHubAcceptanceWorker,offlineGitHu
 import { compositionSeed } from "@agentcontext/demo-runtime/agent-composition";
 import { executionAuthority } from "./durable-execution";
 import { openDurableIam } from "./durable-iam";
+import { pinGitHubAuthorityFile,prepareGitHubSocket } from "./github-acceptance-authority";
 
 const clock = { now: () => new Date() };
 const ids = { next: (kind: string) => kind+"-"+randomUUID() };
@@ -60,13 +61,24 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
   const providerFile = acceptanceSnapshot(files+"provider.json");
   const configuration = verifyGitHubProviderConfiguration(providerFile.value,manifest,env);
   const enrollment = acceptanceSnapshot(files+"enrollment.json");
-  const verifier = createPublicKey(await readFile(shared+"operator.pub","utf8"));
-  const reviewer = createPublicKey(await readFile(shared+"isolation.pub","utf8"));
+  const operatorKey = pinGitHubAuthorityFile(shared+"operator.pub"), isolationKey = pinGitHubAuthorityFile(shared+"isolation.pub");
+  const sourcePublicKey = pinGitHubAuthorityFile(shared+"source.pub");
+  const appKey = pinGitHubAuthorityFile(files+"app.key");
+  const channel = pinGitHubAuthorityFile("/run/github-channel.token"), receipt = pinGitHubAuthorityFile(files+"receipt.key");
+  const sourceKey = pinGitHubAuthorityFile(files+"source.key"), evidenceKey = pinGitHubAuthorityFile(files+"evidence.key");
+  const key = pinGitHubAuthorityFile(files+"listener.key"), cert = pinGitHubAuthorityFile(files+"listener.crt");
+  const edgeClientCa = pinGitHubAuthorityFile(files+"edge-client-ca.crt");
+  const pins = [operatorKey,isolationKey,sourcePublicKey,appKey,channel,receipt,sourceKey,evidenceKey,key,cert,edgeClientCa];
+  if (configuration.type === "aws-secrets-manager") pins.push(pinGitHubAuthorityFile(files+"aws-workload.json"));
+  const verifier = createPublicKey(operatorKey.value);
+  const reviewer = createPublicKey(isolationKey.value);
+  await prepareGitHubSocket(manifest.channel.socket);
   const bootstrapApproval = acceptanceSnapshot(files+"bootstrap-approval.json");
   const shutdown = new AbortController();
   const gate = await openGitHubAcceptanceRuntime({ plan,verifier,reviewer,prestart,bootstrapApproval,clock,hostMode,
     nonce: () => randomBytes(32).toString("hex"),manifest: { value: deployment.value,
-      current: () => !shutdown.signal.aborted && deployment.current() && scope.current() && providerFile.current() && enrollment.current() } });
+      current: () => !shutdown.signal.aborted && deployment.current() && scope.current() && providerFile.current() &&
+        enrollment.current() && pins.every(pin => pin.current()) } });
 
   const uris = await Promise.all(["management.mongo","action.mongo","authentication.mongo"].map(name => readFile(files+name,"utf8")));
   const [managementIdentity,actionIdentity,authenticationIdentity] = uris.map(uri => ({
@@ -88,11 +100,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
       const actionRole = await verifyGitHubAcceptanceDatabaseRoles(actions.db,[
         "github-acceptance-action",...(vault ? ["github-acceptance-vault-reader"] : [])
       ]);
-      const [channelToken,receiptKey,sourceKey,evidenceKey,key,cert,edgeClientCa] = await Promise.all([
-        readFile("/run/github-channel.token","utf8"),readFile(files+"receipt.key","utf8"),
-        readFile(files+"source.key","utf8"),readFile(files+"evidence.key","utf8"),
-        readFile(files+"listener.key"),readFile(files+"listener.crt"),readFile(files+"edge-client-ca.crt")
-      ]);
+      const channelToken = channel.value.toString("utf8"), receiptKey = receipt.value.toString("utf8");
       const workerEnv = { ...env,CREDENTIAL_RECEIPT_KEY: receiptKey.trim() };
       let providerTransport: ControlledGitHubWorkload["storageTransport"];
       const explicit: ControlledGitHubWorkload["storageTransport"] = configuration.type === "aws-secrets-manager" ? {
@@ -105,15 +113,15 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
           return providerTransport.reserve(operation);
         }
       } : undefined;
-      const tls = { key,cert,ca: edgeClientCa,requestCert: true,rejectUnauthorized: true };
+      const tls = { key:key.value,cert:cert.value,ca:edgeClientCa.value,requestCert: true,rejectUnauthorized: true };
       const retained = plan.allocations.some(allocation => allocation.phase === "upstream-observation") ?
         retainGitHubObservations(clock,Date.parse(plan.deadline),original =>
           console.log(JSON.stringify({ event: "github-observation-baseline",deploymentDigest: digest,original }))) : undefined;
       const servers = await createGitHubAcceptanceWorker({
         gate,plan,enrollment: enrollment.value,management,actions,clock,ids,env: workerEnv,
         tls,
-        channelToken: channelToken.trim(),sourceSigningKey: createPrivateKey(sourceKey),evidenceSigningKey: createPrivateKey(evidenceKey),
-        executionAuthority: protectedExecution(plan),readApprovedAppKey: () => readFile(files+"app.key","utf8"),
+        channelToken: channelToken.trim(),sourceSigningKey: createPrivateKey(sourceKey.value),evidenceSigningKey: createPrivateKey(evidenceKey.value),
+        executionAuthority: protectedExecution(plan),readApprovedAppKey: async () => appKey.value.toString("utf8"),
         send,...(explicit && { storageTransport: explicit }),...(retained && { observation: retained })
       });
       const authentication = await openDurableIam(authenticationIdentity,{ clock,ids,tls,
@@ -160,7 +168,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
           if (verified && phase && evidence) {
             const phaseDigest = githubDeploymentConfigurationHash(phase.value);
             if (!processed.has(phaseDigest)) {
-              const enabled = await gate.activate(phase,evidence);
+              const enabled = await gate.activate(phase,evidence,servers.isolationConfirmation()?.digest);
               processed.add(phaseDigest);
               console.log(JSON.stringify({ event: "github-acceptance-phase",phase: enabled,deploymentDigest: digest }));
             }

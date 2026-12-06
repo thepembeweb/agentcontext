@@ -8,10 +8,10 @@ const { publicKey,privateKey } = generateKeyPairSync("ed25519");
 const initial = Date.parse("2027-01-01T00:00:00Z"), deadline = initial+15_000;
 const plan: GitHubDeploymentPlan = {
   version:2,candidate:"a".repeat(40),baseline:"b".repeat(40),campaign:"fixture",deployment:"fixture",
-  provider:"mongodb",deploymentManifestDigest:"1".repeat(64),maxRequests:2,deadline:new Date(deadline).toISOString(),
+  provider:"mongodb",deploymentManifestDigest:"1".repeat(64),maxRequests:3,deadline:new Date(deadline).toISOString(),
   scope:{ organisationId:"fixture",accountId:40,repositoryIds:[60],excludedRepositoryId:61,installationId:30,patUserId:50,
     agentWorkspaceId:"agents",knowledgeWorkspaceId:"knowledge",appId:20,appKeyFingerprint:"2".repeat(64),executionStrategy:"scripted-repository-investigator" },
-  allocations:[{ phase:"upstream-observation",runId:"observe",maxRequests:2 }]
+  allocations:[{ phase:"upstream-observation",runId:"observe",maxRequests:3 }]
 };
 const clock = { now: () => new Date(initial) };
 const original: OriginalGitHubObservation = {
@@ -128,20 +128,30 @@ it("uses the approved upstream PAT expiry while the ordinary local PAT authority
   await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
   expect(token).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledTimes(1);
+  now = initial;
+  let checks = 0;
+  capture.remember({ ...entry,current:async () => {
+    await current();
+    if (++checks === 2) now = pat.expiresAt;
+  } });
+  await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("requires a Contents request before reporting the retained Contents partition as accepted",async () => {
   const contents = { ...original,partition:"contents" as const };
   expect(() => verifyGitHubObservation(authorize(contents))).toThrow();
-  const approved = verifyGitHubObservation(authorize(contents,"installation-token-revoked",2));
+  expect(() => verifyGitHubObservation(authorize(contents,"installation-token-revoked",2))).toThrow();
+  const approved = verifyGitHubObservation(authorize(contents,"installation-token-revoked",3));
   const capture = retainGitHubObservations(clock,deadline,()=>{});
   const entry = { original:contents,current:async()=>{},token:async()=>"synthetic-original" };
   const physical: string[] = [];
-  let permitted = false;
+  let permitted = false,reassigned = false;
+  const repository = { id:60,name:"repo",owner:{ id:40,login:"team" },private:true,visibility:"private",default_branch:"main",archived:false };
   const send = async (url:URL) => {
     physical.push(url.pathname+url.search);
-    if (url.pathname === "/repositories/60") return Response.json({ id:60,name:"repo",owner:{ id:40,login:"team" },
-      private:true,visibility:"private",default_branch:"main",archived:false });
+    if (url.pathname === "/repositories/60") return Response.json(repository);
+    if (url.pathname === "/repos/team/repo") return Response.json({ ...repository,id:reassigned ? 61 : repository.id });
     return permitted ? Response.json([{ name:"main" }]) : new Response(null,{ status:403 });
   };
   const deps = { send,current:()=>{},reserve:vi.fn() };
@@ -149,9 +159,13 @@ it("requires a Contents request before reporting the retained Contents partition
   await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:2 });
   permitted = true;
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:2 });
-  expect(physical).toEqual(Array(2).fill(["/repositories/60","/repos/team/repo/branches?per_page=1"]).flat());
-  expect(deps.reserve).toHaveBeenCalledTimes(4);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:3 });
+  reassigned = true;
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
+  const probes = ["/repositories/60","/repos/team/repo/branches?per_page=1"];
+  expect(physical).toEqual([...probes,...probes,"/repos/team/repo",...probes,"/repos/team/repo"]);
+  expect(deps.reserve).toHaveBeenCalledTimes(8);
 });
 
 it("refuses a retry over budget and keeps physical ownership through late completion",async () => {
@@ -160,7 +174,7 @@ it("refuses a retry over budget and keeps physical ownership through late comple
   const second = { ...first,original:{ ...original,baselineAttemptId:"second-attempt" } };
   const approval = verifyGitHubObservation(authorize());
   const next = verifyGitHubObservation(authorize(second.original));
-  const partition = verifyGitHubObservation(authorize({ ...original,partition:"contents" },"installation-token-revoked",2));
+  const partition = verifyGitHubObservation(authorize({ ...original,partition:"contents" },"installation-token-revoked",3));
   const reserve = vi.fn(),current = () => {};
   capture.remember(first);
   capture.remember(second);

@@ -1,6 +1,7 @@
 import { createHash,createPublicKey,type KeyObject } from "node:crypto";
 import type { ServerOptions } from "node:https";
-import { IamState,type ExecutionAuthority,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { IamState,PersistenceError,type ExecutionAuthority,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { SecretFailure } from "@agentcontext/credential-management";
 import type { GitHubManagementCommand } from "@agentcontext/contracts";
 import type { Clock,IdGenerator } from "@agentcontext/ports";
 import { z } from "zod";
@@ -11,11 +12,12 @@ import { githubManagementContext } from "./management";
 import { createGitHubManagementHttps } from "./management-https";
 import { composeGitHubCredentialWorkload,githubWorkloadEnrollment,type ControlledGitHubWorkload } from "./onboarding";
 import { githubInventoryRequest,githubSnapshotRequest } from "./source-access";
-import { githubDisclosureRequest } from "@agentcontext/contracts/github-reads";
+import { githubDisclosureRequest,githubReadCatalogue,type GitHubReadId } from "@agentcontext/contracts/github-reads";
 import { githubToolReadRequest } from "./action";
 import { githubRetrievalRequest } from "./tool-access";
 import { GitHubFailure,type GitHubFetch } from "./transport";
 import { protectedGitHubServer } from "./workload-channel";
+import { githubBootstrapIsolation } from "./acceptance-isolation";
 import type { OriginalGitHubObservation,retainGitHubObservations } from "./acceptance-observation";
 
 export const gitHubAcceptanceEnrollment = z.object({
@@ -113,7 +115,7 @@ export async function createGitHubAcceptanceWorker(input: {
     const owner = await input.actions.transaction("github-protected-connector",async tx => {
       const state = new IamState(tx,scope.organisationId);
       const row = await state.one("github_connector_setups",{ id: connectorId });
-      if (!row) return deny();
+      if (!row) throw new PersistenceError("not_found");
       return { workspace: row.data.ownership.type === "workspace" ? row.data.ownership.workspaceId : null,
         owner: row.data.ownership.type === "workspace" ? row.data.createdBy : null,configurationId: row.configurationId };
     });
@@ -133,12 +135,16 @@ export async function createGitHubAcceptanceWorker(input: {
     });
   }
 
+  const isolation = githubBootstrapIsolation(input.actions,clock,scope,gate.deploymentDigest,gate.bootstrap.nonce);
   const channel = protectedGitHubServer({
     socketPath: manifest.channel.socket,token: input.channelToken,authenticationDigest: manifest.channel.authenticationDigest,
     deploymentDigest: gate.deploymentDigest,scopeDigest: manifest.scopeDigest,organisationId: scope.organisationId,
     agentWorkspaceId: scope.agentWorkspaceId,knowledgeWorkspaceId: scope.knowledgeWorkspaceId
   },clock,{
-    health: gate.health,
+    health: gate.health,isolate:isolation.check,
+    authorityDenied: error => (error instanceof GitHubFailure && error.code === "authority-denied") ||
+      (error instanceof PersistenceError && error.code === "not_found") ||
+      (error instanceof SecretFailure && error.code === "access-denied"),
     current: operation => {
       const phase = gate.livePhase();
       if (!phase) return false;
@@ -149,6 +155,8 @@ export async function createGitHubAcceptanceWorker(input: {
     tools: {
       execute: (proof,value,control) => gate.run(agentPhases,async () => {
         const request = githubToolReadRequest.parse(value);
+        const { repositoryId } = githubReadCatalogue[request.tool.id as GitHubReadId].args.parse(request.arguments);
+        if (!scope.repositoryIds.includes(repositoryId)) return deny();
         return (await forConnector(request.workspaceId,request.connectorId)).tools.execute(proof,request,control);
       }),
       retrieve: (proof,value,control) => gate.run(agentPhases,async () => {
@@ -173,5 +181,6 @@ export async function createGitHubAcceptanceWorker(input: {
       })
     }
   });
-  return { channel,management: createGitHubManagementHttps({ tls: input.tls,origin: manifest.edge.origin,ids,context: management }) };
+  return { channel,isolationConfirmation:isolation.confirmation,
+    management: createGitHubManagementHttps({ tls: input.tls,origin: manifest.edge.origin,ids,context: management }) };
 }

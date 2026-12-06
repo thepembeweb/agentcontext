@@ -6,6 +6,7 @@ import { IamState,MongoInfrastructure,applyMigrations } from "@agentcontext/adap
 import { configureVault,loadKeyring,mongoAdministration } from "@agentcontext/adapters-mongodb/secrets";
 import { githubAcceptanceRoles } from "../../../packages/adapters-mongodb/src/github-acceptance-roles";
 import { offlineGitHubPlan } from "../../credential-worker/src/github/acceptance-plan";
+import { GitHubWorkloadDenied } from "@agentcontext/credential-worker/github-workload-channel";
 import { startGitHubAcceptanceOrdinary } from "../src/github-acceptance-ordinary";
 import { ScryptPasswordHasher } from "../src/security";
 
@@ -101,11 +102,18 @@ else if (operation === "ordinary") {
           checkedAgent = true;
           assert.equal((await channel.health(control)).stage,"operational");
           const ordinal = input.receipt.ordinal + 1;
-          for (const request of [
-            { ...input,connectorId:"fixture-unbound-connector" },
-            { ...input,arguments:{ ...input.arguments,repositoryId:61 } },
-            { ...input,receipt:{ ...input.receipt,ordinal,attemptId:input.receipt.invocationId+":a"+ordinal } }
-          ]) await assert.rejects(channel.execute(proof,request,control),/Protected GitHub channel unavailable/iu);
+          const probes = [
+            ["connector",{ ...input,connectorId:"fixture-unbound-connector" }],
+            ["repository",{ ...input,arguments:{ ...input.arguments,repositoryId:61 } }],
+            ["receipt",{ ...input,receipt:{ ...input.receipt,ordinal,attemptId:input.receipt.invocationId+":a"+ordinal } }]
+          ] as const;
+          for (const [scope,request] of probes) {
+            await assert.rejects(channel.execute(proof,request,control),error => {
+              const denied = error instanceof GitHubWorkloadDenied;
+              console.log(JSON.stringify({ event:"fixture-agent-scope-probe",scope,denied }));
+              return denied;
+            });
+          }
           assert.equal((await channel.health(control)).stage,"operational");
           await mark("fixture-active-agent-denials",control.deadline);
         }
@@ -116,7 +124,7 @@ else if (operation === "ordinary") {
           checkedSource = true;
           assert.equal((await channel.health(control)).stage,"operational");
           await assert.rejects(channel.snapshot(proof,{ ...input,sourceRevision:input.sourceRevision+1 },control),
-            /Protected GitHub channel unavailable/iu);
+            GitHubWorkloadDenied);
           assert.equal((await channel.health(control)).stage,"operational");
           await mark("fixture-active-source-denial",control.deadline);
         }

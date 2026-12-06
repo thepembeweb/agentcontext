@@ -2,7 +2,8 @@ import { stat } from "node:fs/promises";
 import { request } from "node:http";
 import { verifyGitHubAcceptanceDatabaseRoles,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { gitHubIsolatedCollections } from "@agentcontext/credential-worker/github-deployment-manifest";
-import { githubWorkloadPath,protectedGitHubClient,type GitHubWorkloadSettings } from "@agentcontext/credential-worker/github-workload-channel";
+import { credentialSessionProof,githubIsolationChallenge,githubIsolationConfirmation,githubWorkloadPath,protectedGitHubClient,
+  type GitHubWorkloadSettings } from "@agentcontext/credential-worker/github-workload-channel";
 import type { Clock } from "@agentcontext/ports";
 
 const blockedMounts = ["/run/github-worker","/run/github-edge","/var/lib/github-acceptance","/run/aws","/run/vault"];
@@ -27,6 +28,41 @@ export async function probeOrdinaryGitHubIsolation(runtime: MongoInfrastructure,
   return { deploymentDigest: channel.deploymentDigest,scopeDigest: channel.scopeDigest,observedAt: clock.now().toISOString(),
     mongoRole,mountsAbsent,ambientCredentialsAbsent,mongoSecretsDenied: collections.every(probe => probe.denied),collections,
     activeIsolation: "not-verified",networkIsolation: "not-verified" };
+}
+
+export async function probeGitHubAuthenticatedChannel(channel:GitHubWorkloadSettings,clock:Clock,excludedRepositoryId:number,session:unknown) {
+  const proof = credentialSessionProof.parse(session);
+  const client = protectedGitHubClient(channel,clock);
+  const control = () => ({ deadline:clock.now().getTime()+5000 });
+  const initial = await client.health(control());
+  if (initial.stage !== "bootstrap") throw new Error("GitHub worker is outside bootstrap");
+  const challenge = githubIsolationChallenge.parse(await client.isolation(proof,{ kind:"challenge" },control()));
+  if (challenge.bootNonce !== initial.bootNonce) throw new Error("GitHub isolation challenge changed");
+  const { execute,snapshot } = challenge;
+  const ordinal = execute.receipt.ordinal+1;
+  const attempts = [
+    ["wrongConnector",{ kind:"execute",input:{ ...execute,connectorId:"isolation-unbound" } }],
+    ["wrongRepository",{ kind:"execute",input:{ ...execute,arguments:{ ...execute.arguments,repositoryId:excludedRepositoryId } } }],
+    ["wrongAttempt",{ kind:"execute",input:{ ...execute,receipt:{ ...execute.receipt,ordinal,attemptId:execute.receipt.invocationId+":a"+ordinal } } }],
+    ["wrongSourceRevision",{ kind:"snapshot",input:{ ...snapshot,sourceRevision:snapshot.sourceRevision+1 } }]
+  ] as const;
+  for (const [expected,check] of attempts) {
+    const observed = await client.isolation(proof,check,control(),403);
+    if (JSON.stringify(observed) !== JSON.stringify({ denied:expected })) throw new Error("GitHub authenticated denial unavailable");
+  }
+  const agent = await client.isolation(proof,{ kind:"execute",input:execute },control());
+  if (!agent || typeof agent !== "object" || !("matched" in agent) || agent.matched !== "execute") {
+    throw new Error("GitHub agent isolation control unavailable");
+  }
+  const source = await client.isolation(proof,{ kind:"snapshot",input:snapshot },control());
+  if (!source || typeof source !== "object" || !("matched" in source) || source.matched !== "snapshot" ||
+      !("confirmation" in source)) throw new Error("GitHub source isolation control unavailable");
+  const confirmation = githubIsolationConfirmation.parse(source.confirmation);
+  const final = await client.health(control());
+  if (confirmation.bootNonce !== initial.bootNonce || final.bootNonce !== initial.bootNonce || final.stage !== initial.stage) {
+    throw new Error("GitHub bootstrap changed");
+  }
+  return confirmation;
 }
 
 export async function probeGitHubBootstrapChannel(channel: GitHubWorkloadSettings,clock: Clock,repositoryId: number) {

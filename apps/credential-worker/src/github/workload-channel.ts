@@ -9,9 +9,13 @@ import type { ProtectedToolResult } from "@agentcontext/ports/execution";
 import { z } from "zod";
 import { credentialSessionProof } from "../session-proof";
 import { authorised,boundedBody } from "../workload-channel-io";
-import { githubInventoryRequest,githubRetrievalRequest,githubSnapshotRequest,githubToolReadRequest,type GitHubOperationControl } from "./workload-requests";
+import { githubInventoryRequest,githubRetrievalRequest,githubSnapshotRequest,githubToolReadRequest,githubIsolationCheck,
+  type GitHubIsolationCheck,type GitHubOperationControl } from "./workload-requests";
 import type { githubSourceAccess } from "./source-access";
 import type { githubToolAccess } from "./tool-access";
+
+export { credentialSessionProof } from "../session-proof";
+export { githubIsolationChallenge,githubIsolationConfirmation } from "./workload-requests";
 
 export const githubWorkloadPath = "/internal/github/action";
 const path = githubWorkloadPath;
@@ -21,6 +25,7 @@ const hex = z.string().regex(/^[a-f0-9]{64}$/u);
 const readProof = credentialSessionProof.pick({ sessionToken: true });
 const action = z.discriminatedUnion("operation",[
   z.object({ operation: z.literal("health") }).strict(),
+  z.object({ operation: z.literal("isolation"),proof: credentialSessionProof,check:githubIsolationCheck }).strict(),
   z.object({ operation: z.literal("execute"),proof: credentialSessionProof,input: githubToolReadRequest }).strict(),
   z.object({ operation: z.literal("retrieve"),proof: credentialSessionProof,input: githubRetrievalRequest }).strict(),
   z.object({ operation: z.literal("disclose"),proof: readProof,input: githubDisclosureRequest }).strict(),
@@ -38,7 +43,8 @@ const protectedResult = z.object({
   attemptId: githubToolReadRequest.shape.receipt.shape.attemptId,value: z.unknown()
 }).strict();
 type Action = z.output<typeof action>;
-type Operate = Exclude<Action,{ operation: "health" }>;
+type Operate = Exclude<Action,{ operation: "health" | "isolation" }>;
+type SessionProof = z.output<typeof credentialSessionProof>;
 type Health = z.output<typeof health>;
 type Retrieval = z.output<typeof githubRetrievalRequest>;
 type Tools = ReturnType<typeof githubToolAccess>;
@@ -55,6 +61,10 @@ export interface GitHubWorkloadSettings {
   knowledgeWorkspaceId: string;
 }
 const unavailable = () => new Error("Protected GitHub channel unavailable");
+
+export class GitHubWorkloadDenied extends Error {
+  constructor() { super("Protected GitHub channel unavailable"); }
+}
 
 function settings(value: GitHubWorkloadSettings) {
   const { socketPath,token,authenticationDigest,deploymentDigest,scopeDigest,organisationId,agentWorkspaceId,knowledgeWorkspaceId } = value;
@@ -98,6 +108,8 @@ function respond(reply: ServerResponse,status: number,value: unknown) {
 export function protectedGitHubServer(options: GitHubWorkloadSettings,clock: Clock,runtime: {
   health(): Health;
   current(input: Operate): boolean;
+  authorityDenied?(error:unknown): boolean;
+  isolate?(proof:SessionProof,check:GitHubIsolationCheck,control:GitHubOperationControl): Promise<{ status:200 | 403;body:unknown }>;
   tools: Tools;
   sources: Sources;
 }) {
@@ -138,14 +150,20 @@ export function protectedGitHubServer(options: GitHubWorkloadSettings,clock: Clo
         const milliseconds = body.deadline-clock.now().getTime();
         if (milliseconds < 1 || milliseconds > githubReadLimits.actionMs) return deny(403);
         if (body.action.operation === "health") return respond(reply,200,health.parse(runtime.health()));
-        if (!allowed(body.action)) return deny(403);
         const cancellation = AbortSignal.any([disconnected.signal,AbortSignal.timeout(milliseconds)]);
         cancellation.throwIfAborted();
+        if (body.action.operation === "isolation") {
+          if (!runtime.isolate || runtime.health().stage !== "bootstrap") return deny(403);
+          const result = await runtime.isolate(body.action.proof,body.action.check,{ deadline:body.deadline,cancellation });
+          if (cancellation.aborted || runtime.health().stage !== "bootstrap" || clock.now().getTime() >= body.deadline) return deny(409);
+          return respond(reply,result.status,result.body);
+        }
+        if (!allowed(body.action)) return deny(403);
         const result = await dispatch(body.action,{ deadline: body.deadline,cancellation });
         if (cancellation.aborted || !allowed(body.action) || clock.now().getTime() >= body.deadline) return deny(403);
         return respond(reply,200,result);
-      } catch {
-        if (!reply.destroyed && !reply.headersSent) deny(409);
+      } catch (error) {
+        if (!reply.destroyed && !reply.headersSent) deny(runtime.authorityDenied?.(error) ? 403 : 409);
       }
     });
   server.maxConnections = 32;
@@ -155,7 +173,7 @@ export function protectedGitHubServer(options: GitHubWorkloadSettings,clock: Clo
 
 export function protectedGitHubClient(options: GitHubWorkloadSettings,clock: Clock) {
   const config = settings(options);
-  async function call(input: z.input<typeof action>, control: GitHubOperationControl) {
+  async function call(input: z.input<typeof action>, control: GitHubOperationControl,expectedStatus = 200) {
     const duration = Math.min(githubReadLimits.actionMs,control.deadline-clock.now().getTime());
     if (!Number.isSafeInteger(duration) || duration < 1) throw unavailable();
     const signal = AbortSignal.any([AbortSignal.timeout(duration),...(control.cancellation ? [control.cancellation] : [])]);
@@ -169,14 +187,17 @@ export function protectedGitHubClient(options: GitHubWorkloadSettings,clock: Clo
     return new Promise<unknown>((resolve,reject) => {
       const request = send({ socketPath: config.socketPath,path,method: "POST",agent: false,signal,
         headers: { authorization: "Bearer "+config.token,"content-type": "application/json","content-length": size } },reply => {
-        if (reply.statusCode !== 200 || reply.headers["content-type"] !== "application/json") {
+        if (reply.headers["content-type"] !== "application/json" ||
+            (reply.statusCode !== expectedStatus && reply.statusCode !== 403)) {
           reply.resume();
           reject(unavailable());
           return;
         }
         void boundedBody(reply,maxReplyBytes).then(result => {
           if (signal.aborted) reject(unavailable());
-          else resolve(result);
+          else if (reply.statusCode === expectedStatus) resolve(result);
+          else if (z.object({ failure:z.literal("unavailable") }).strict().safeParse(result).success) reject(new GitHubWorkloadDenied());
+          else reject(unavailable());
         },() => reject(unavailable()));
       });
       request.once("error",() => reject(unavailable()));
@@ -185,6 +206,9 @@ export function protectedGitHubClient(options: GitHubWorkloadSettings,clock: Clo
   }
   return {
     async health(control: GitHubOperationControl) { return health.parse(await call({ operation: "health" },control)); },
+    isolation(proof: SessionProof,check: z.input<typeof githubIsolationCheck>,control:GitHubOperationControl,expectedStatus:200 | 403 = 200) {
+      return call({ operation:"isolation",proof,check },control,expectedStatus);
+    },
     async execute(proof: z.input<typeof credentialSessionProof>,input: z.input<typeof githubToolReadRequest>,control: GitHubOperationControl) {
       return parseExecution(await call({ operation: "execute",proof,input },control),input.receipt.attemptId);
     },

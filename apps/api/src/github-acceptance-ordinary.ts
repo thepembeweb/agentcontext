@@ -8,7 +8,7 @@ import { verifyGitHubDeployment } from "@agentcontext/credential-worker/github-d
 import { protectedGitHubClient } from "@agentcontext/credential-worker/github-workload-channel";
 import { MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { openDurableIam } from "./durable-iam";
-import { probeGitHubBootstrapChannel,probeOrdinaryGitHubIsolation } from "./github-acceptance-isolation";
+import { probeGitHubAuthenticatedChannel,probeGitHubBootstrapChannel,probeOrdinaryGitHubIsolation } from "./github-acceptance-isolation";
 
 const common = "/run/github-scope/";
 const files = "/run/github-ordinary/";
@@ -39,7 +39,16 @@ export async function startGitHubAcceptanceOrdinary(observations: "provider" | "
     agentWorkspaceId: scope.agentWorkspaceId,knowledgeWorkspaceId: scope.knowledgeWorkspaceId
   };
   const [operation,...rest] = process.argv.slice(2);
-  if (rest.length || (operation && operation !== "prestart-isolation" && operation !== "active-isolation")) throw unavailable();
+  if (rest.length || (operation && !["prestart-isolation","active-isolation","authenticated-isolation"].includes(operation))) throw unavailable();
+  if (operation === "authenticated-isolation") {
+    let input = "";
+    for await (const chunk of process.stdin.setEncoding("utf8")) {
+      input += String(chunk);
+      if (Buffer.byteLength(input) > 4096) throw unavailable();
+    }
+    console.log(JSON.stringify(await probeGitHubAuthenticatedChannel(settings,clock,scope.excludedRepositoryId,JSON.parse(input))));
+    return;
+  }
   const config = { uri: authenticatedMongoUri(mongo.trim()),database,environment: "production" as const,retries:8 };
   if (operation === "prestart-isolation") {
     const runtime = await MongoInfrastructure.open(config);

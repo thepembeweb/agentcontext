@@ -103,7 +103,7 @@ export async function openGitHubAcceptanceRuntime(input: {
       } finally { changing = false; }
     },
 
-    async activate(approval: CurrentRecord, evidence: CurrentRecord) {
+    async activate(approval: CurrentRecord,evidence: CurrentRecord,authenticatedIsolationDigest?:string) {
       if (!provider || changing) return deny();
       const verified = provider;
       const phase = verifyGitHubApproval(approval.value,plan,clock.now(),verifier).phase;
@@ -115,7 +115,8 @@ export async function openGitHubAcceptanceRuntime(input: {
           ...claim,approval: approval.value,
           current: () => current() && approval.current() && evidence.current() && verified.current(),
           ...(phase !== "local-withdrawal" && { activation: {
-            reviewer,evidence: evidence.value,bootstrap,verifiedProviderDigest: verified.digest,hostMode: input.hostMode
+            reviewer,evidence: evidence.value,bootstrap,verifiedProviderDigest: verified.digest,hostMode: input.hostMode,
+            authenticatedIsolationDigest: authenticatedIsolationDigest ?? deny()
           } })
         });
         candidate.assertCurrent();

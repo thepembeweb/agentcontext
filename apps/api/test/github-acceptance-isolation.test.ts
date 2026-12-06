@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect,it,vi } from "vitest";
 import { protectedGitHubServer } from "@agentcontext/credential-worker/github-workload-channel";
 import { probeGitHubBootstrapChannel } from "../src/github-acceptance-isolation";
-import { githubFirewallRules,verifyGitHubFirewall } from "../../../infra/github-acceptance-host.mjs";
+import { githubFirewallRules,verifyGitHubFirewall,verifyGitHubMountSources } from "../../../infra/github-acceptance-host.mjs";
 
 it("reports only observed bootstrap denials and rejects an unavailable listener",async () => {
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\github-acceptance-"+randomUUID() : join(tmpdir(),"github-acceptance-"+randomUUID()+".sock");
@@ -52,4 +52,20 @@ it("requires the host firewall to enforce exact protected forwarding and host-ac
   }
   chains.M69E_GITHUB_EGRESS = rules.egress.slice(0,-1);
   expect(()=>verifyGitHubFirewall(rules,observed)).toThrow();
+});
+
+it("rejects equal, nested and aliased private mount sources while permitting the declared shared mounts",() => {
+  const mount = (Source:string,Destination:string) => ({ Source,Destination,Type:"bind",RW:false });
+  const ordinary = mount("/srv/ordinary","/run/github-ordinary");
+  const worker = mount("/srv/protected","/run/github-worker");
+  const shared = mount("/srv/scope","/run/github-scope");
+  const canonical = (path:string) => path === "/srv/alias" ? "/srv/protected" : path;
+  const inode = (path:string) => path === "/mnt/alias" ? "/srv/protected" : path;
+  const verify = (source:string) => verifyGitHubMountSources([[{ ...ordinary,Source:source },shared],[worker,shared]],"linux-filtered",canonical,inode);
+  expect(()=>verify(ordinary.Source)).not.toThrow();
+  for (const overlap of ["/srv/protected","/srv/protected/private","/srv","/srv/alias","/mnt/alias/private"]) expect(()=>verify(overlap)).toThrow();
+  expect(()=>verifyGitHubMountSources([[ordinary,shared],[worker,{ ...shared,Source:"/srv/other" }]],"linux-filtered",canonical,inode)).toThrow();
+  const windows = mount("C:\\fixture\\data","/run/github-ordinary");
+  expect(()=>verifyGitHubMountSources([[windows],[worker]],"isolated-fixture")).not.toThrow();
+  expect(()=>verifyGitHubMountSources([[windows],[{ ...worker,Source:"c:\\fixture\\data\\vault" }]],"isolated-fixture")).toThrow();
 });
