@@ -3,6 +3,7 @@ import { canonicalJson,connectorAuthorityEvidence } from "@agentcontext/domain";
 import { expect,it,vi } from "vitest";
 import { retainGitHubObservations,verifyGitHubObservation,type OriginalGitHubObservation } from "./acceptance-observation";
 import { offlineGitHubPlan,type GitHubDeploymentPlan } from "./acceptance-plan";
+import { GitHubFailure } from "./transport";
 
 const { publicKey,privateKey } = generateKeyPairSync("ed25519");
 const initial = Date.parse("2027-01-01T00:00:00Z"), deadline = initial+15_000;
@@ -136,6 +137,14 @@ it("uses the approved upstream PAT expiry while the ordinary local PAT authority
   } });
   await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
   expect(send).toHaveBeenCalledTimes(1);
+
+  now = initial;
+  capture.remember({ ...entry,token:async () => {
+    now = pat.expiresAt;
+    throw new GitHubFailure("authority-denied");
+  } });
+  await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("requires a Contents request before reporting the retained Contents partition as accepted",async () => {
@@ -146,26 +155,34 @@ it("requires a Contents request before reporting the retained Contents partition
   const capture = retainGitHubObservations(clock,deadline,()=>{});
   const entry = { original:contents,current:async()=>{},token:async()=>"synthetic-original" };
   const physical: string[] = [];
-  let permitted = false,reassigned = false;
+  let permitted = false,reassigned = false,missing = false;
   const repository = { id:60,name:"repo",owner:{ id:40,login:"team" },private:true,visibility:"private",default_branch:"main",archived:false };
   const send = async (url:URL) => {
     physical.push(url.pathname+url.search);
     if (url.pathname === "/repositories/60") return Response.json(repository);
-    if (url.pathname === "/repos/team/repo") return Response.json({ ...repository,id:reassigned ? 61 : repository.id });
+    if (url.pathname === "/repos/team/repo") {
+      return missing ? new Response(null,{ status:404 }) : Response.json({ ...repository,id:reassigned ? 61 : repository.id });
+    }
     return permitted ? Response.json([{ name:"main" }]) : new Response(null,{ status:403 });
   };
   const deps = { send,current:()=>{},reserve:vi.fn() };
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:2 });
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:3 });
   permitted = true;
   capture.remember(entry);
   await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:3 });
   reassigned = true;
   capture.remember(entry);
   await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
-  const probes = ["/repositories/60","/repos/team/repo/branches?per_page=1"];
-  expect(physical).toEqual([...probes,...probes,"/repos/team/repo",...probes,"/repos/team/repo"]);
-  expect(deps.reserve).toHaveBeenCalledTimes(8);
+  permitted = false;
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
+  missing = true;
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
+  const probes = ["/repositories/60","/repos/team/repo/branches?per_page=1","/repos/team/repo"];
+  expect(physical).toEqual(Array.from({ length:5 },()=>probes).flat());
+  expect(deps.reserve).toHaveBeenCalledTimes(15);
 });
 
 it("refuses a retry over budget and keeps physical ownership through late completion",async () => {

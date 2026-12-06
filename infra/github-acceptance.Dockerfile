@@ -34,4 +34,4 @@ ENTRYPOINT ["node", "--import", "tsx/esm", "apps/api/src/github-acceptance-edge.
 FROM node:22.19.0-bookworm AS protected
 WORKDIR /opt/agentcontext
 COPY --from=workspace /opt/agentcontext/ ./
-ENTRYPOINT ["node", "--import", "tsx/esm", "apps/api/src/github-acceptance-worker.ts"]
+ENTRYPOINT ["flock", "--nonblock", "--no-fork", "/run/github-acceptance/worker.lock", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-worker.ts"]

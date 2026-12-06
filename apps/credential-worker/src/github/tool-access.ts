@@ -44,14 +44,22 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
     const store = new MongoExecutionStore(runtime,actor,fence.simulationGeneration,authority,clock,ids,budget.signal);
     return { actor,effects: effectsFor(store,fence),budget };
   };
+  async function admit(proof: z.input<typeof credentialSessionProof>,input: unknown,control:GitHubOperationControl) {
+    const request = githubToolReadRequest.safeParse(input);
+    if (!request.success) throw new GitHubFailure("authority-denied");
+    const { workspaceId,receipt,principalId,sessionId } = request.data;
+    const { actor,effects,budget } = await open(proof,workspaceId,receipt.fence,control);
+    if (principalId !== actor.principalId || sessionId !== actor.sessionId) throw new GitHubFailure("authority-denied");
+    return { effects,data:request.data,budget };
+  }
   return {
+    async inspectExecution(proof:z.input<typeof credentialSessionProof>,input:unknown,control:GitHubOperationControl) {
+      const { effects,data,budget } = await admit(proof,input,control);
+      await action.inspectRead(effects,data,budget);
+    },
     async execute(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
-      const request = githubToolReadRequest.safeParse(input);
-      if (!request.success) throw new GitHubFailure("authority-denied");
-      const { workspaceId,receipt,principalId,sessionId } = request.data;
-      const { actor,effects,budget } = await open(proof,workspaceId,receipt.fence,control);
-      if (principalId !== actor.principalId || sessionId !== actor.sessionId) throw new GitHubFailure("authority-denied");
-      return action.executeRead(effects,request.data,budget);
+      const { effects,data,budget } = await admit(proof,input,control);
+      return action.executeRead(effects,data,budget);
     },
     async retrieve(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
       const request = githubRetrievalRequest.safeParse(input);

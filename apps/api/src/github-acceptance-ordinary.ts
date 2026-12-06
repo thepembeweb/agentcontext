@@ -26,7 +26,7 @@ export async function startGitHubAcceptanceOrdinary(observations: "provider" | "
   const database = process.env.GITHUB_ACCEPTANCE_DATABASE;
   if (!database || !/^ac_m69e_[a-z0-9_]{1,50}$/u.test(database)) throw unavailable();
   const [source,token,mongo,key,cert,ca] = await Promise.all([
-    readFile(common+"source.pub","utf8"),readFile("/run/github-channel.token","utf8"),readFile(files+"ordinary.mongo","utf8"),
+    readFile(common+"source.pub","utf8"),readFile("/run/github-channel/token","utf8"),readFile(files+"ordinary.mongo","utf8"),
     readFile(files+"listener.key"),readFile(files+"listener.crt"),readFile(files+"edge-client-ca.crt")
   ]);
   const sourceKey = createPublicKey(source);

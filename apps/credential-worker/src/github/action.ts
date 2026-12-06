@@ -83,7 +83,7 @@ export class GitHubCredentialAction {
     });
   }
 
-  async executeRead(tools: MongoExecutionTools,input: GitHubToolReadRequest,budget: OperationBudget) {
+  private readAdmission(tools: MongoExecutionTools,input: GitHubToolReadRequest) {
     const request = githubToolReadRequest.safeParse(input);
     const reads = this.reads;
     if (!reads || !request.success || request.data.organisationId !== this.configuration.organisationId ||
@@ -94,8 +94,20 @@ export class GitHubCredentialAction {
     if (!parsed.success) throw new GitHubFailure("invalid-configuration");
     const repositoryId = parsed.data.repositoryId,contents = githubReadCatalogue[id].permission === "contents";
     const source = tools.githubReadAction(this.credentials,connectorId,id,tool.version,parsed.data,this.configuration.configurationPin);
+    return { source,identity,connectorId,repositoryId,contents,reads,id,args:parsed.data };
+  }
+
+  async inspectRead(tools:MongoExecutionTools,input:GitHubToolReadRequest,budget:OperationBudget) {
+    const { source,identity } = this.readAdmission(tools,input);
+    this.assertDeployment?.();
+    await budget.run(() => source.current(identity,"inspect",{ signal:budget.signal,remainingMS:budget.remainingMS }));
+    this.assertDeployment?.();
+  }
+
+  async executeRead(tools: MongoExecutionTools,input: GitHubToolReadRequest,budget: OperationBudget) {
+    const { source,identity,connectorId,repositoryId,contents,reads,id,args } = this.readAdmission(tools,input);
     await this.run(source,identity,connectorId,repositoryId,contents,budget,
-      (material,authority,acquire) => reads.read(id,parsed.data,this.configuration.connection,material,authority,acquire),result => {
+      (material,authority,acquire) => reads.read(id,args,this.configuration.connection,material,authority,acquire),result => {
         const decision = inspectJson(result,githubReadLimits.resultBytes,{ content: true });
         if (decision !== "allow" && decision !== "instruction-like") throw new GitHubFailure("unsupported-content");
         return result;
@@ -111,7 +123,11 @@ export class GitHubCredentialAction {
     if (!observation || !github || expiresAt === null || (connection.authentication === "github-installation" && !installation)) return;
     const { organisationId,workspaceId,principalId,sessionId } = actor;
     const current = async () => {
-      const active = await observation.current({ organisationId,workspaceId,principalId,sessionId },connectorId,repositoryId);
+      const active = await observation.current({ organisationId,workspaceId,principalId,sessionId },connectorId,repositoryId)
+        .catch((error:unknown) => {
+          if (error instanceof PersistenceError && error.code === "not_found") throw new GitHubFailure("authority-denied");
+          throw error;
+        });
       if (fingerprint(active.reference) !== fingerprint(baseline.reference) || fingerprint(active.github) !== fingerprint(github))
         throw new GitHubFailure("authority-denied");
       return active;
@@ -126,7 +142,7 @@ export class GitHubCredentialAction {
         const active = await current();
         const material = await this.readCustody(active,githubOperationBudget(this.clock,{
           deadline:this.clock.now().getTime()+githubReadLimits.actionMs,cancellation:signal
-        }));
+        })).catch(() => { throw new GitHubFailure("unavailable"); });
         if (installation && material.authentication === "github-installation") return installation.token;
         if (!installation && material.authentication === "github-fine-grained-token") return material.token;
         throw new GitHubFailure("authority-denied");

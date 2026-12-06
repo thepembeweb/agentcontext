@@ -14,7 +14,7 @@ import { canonicalJson,type ModelJson } from "../packages/domain/src/model-gatew
 import { apiContract } from "../packages/contracts/src/index";
 import { readSessionCookie } from "../packages/transport/src/cookies";
 import { githubAcceptanceRoleDigest } from "../packages/adapters-mongodb/src/github-acceptance-roles";
-import { observeGitHubHost } from "./github-acceptance-host.mjs";
+import { githubSocketStartupLock,observeGitHubHost } from "./github-acceptance-host.mjs";
 import { githubActivationEvidence } from "../apps/credential-worker/src/github/acceptance-activation";
 import { describeGitHubDeployment,githubDeploymentConfigurationHash as digest } from "../apps/credential-worker/src/github/acceptance-deployment";
 import { githubDeploymentScopeDigest,offlineGitHubPlan,type GitHubDeploymentPlan } from "../apps/credential-worker/src/github/acceptance-plan";
@@ -178,10 +178,10 @@ try {
   const sourceTarget = "/opt/agentcontext/apps/credential-worker/test/github-read-fixture.ts";
   const fixtureMount = (host:string,target:string) => ({ type:"bind",source:host,target,read_only:true });
   const directories = Object.fromEntries([["SCOPE","common"],["SOCKET","socket"],["LEDGER","ledger"],
-    ["WORKER","worker"],["ORDINARY","ordinary"],["EDGE","edge"]].map(([key,path]) => [key+"_DIR",join(temporary,path!)]));
+    ["WORKER","worker"],["ORDINARY","ordinary"],["EDGE","edge"],["CHANNEL","channel"]].map(([key,path]) => [key+"_DIR",join(temporary,path!)]));
   for (const location of Object.values(directories)) await mkdir(location);
   for (const [key,value] of Object.entries({ ...directories,CANDIDATE_SHA:candidate,DATABASE:database,
-    LISTEN:"127.0.0.1:"+new URL(origin).port,MONGO_NETWORK:authority,PROVIDER_NETWORK:egress,CHANNEL_TOKEN:caFile,PROTECTED_ENV:caFile }))
+    LISTEN:"127.0.0.1:"+new URL(origin).port,MONGO_NETWORK:authority,PROVIDER_NETWORK:egress,PROTECTED_ENV:caFile }))
     await env(key,value);
   const protectedEnv = join(temporary,"protected.env");
   await writeFile(protectedEnv,"SECRET_MANAGEMENT_PROVIDER=mongodb\nSECRET_DEPLOYMENT_ID=fixture\nSECRET_ACTIVE_KEY_ID=fixture-v1\nSECRET_KEY_DIRECTORY=/run/vault\n");
@@ -189,9 +189,7 @@ try {
   const config = JSON.parse(docker("compose","-p",project,"-f","compose.github-acceptance.yml","config","--format","json"));
   config.volumes = {};
   const targets = new Map([["/run/github-scope","common"],["/run/github-edge","edge"],["/run/github-ordinary","ordinary"],["/run/github-worker","worker"],
-    ["/run/github-acceptance","socket"],["/var/lib/github-acceptance","ledger"]]);
-  // Bind the Linux daemon's private volume file so Docker Desktop preserves its restrictive mode.
-  const tokenSource = docker("volume","inspect","--format","{{.Mountpoint}}",volume("channel"))+"/token";
+    ["/run/github-acceptance","socket"],["/var/lib/github-acceptance","ledger"],["/run/github-channel","channel"]]);
   function named(name:typeof volumeNames[number],target:string,read_only:boolean) {
     config.volumes[name] = { external:true,name:volume(name) };
     return { type:"volume",source:name,target,read_only };
@@ -199,12 +197,11 @@ try {
   for (const [service,spec] of Object.entries(config.services) as [string,{ build?:unknown; image:string; volumes:{target:string;read_only:boolean}[];entrypoint?:string[] }][]) {
     delete spec.build;
     spec.image = images[service]!;
-    spec.volumes = spec.volumes.map(item => item.target === "/run/github-channel.token"
-      ? fixtureMount(tokenSource,item.target)
-      : named(targets.get(item.target) as typeof volumeNames[number],item.target,item.read_only));
+    spec.volumes = spec.volumes.map(item => named(targets.get(item.target) as typeof volumeNames[number],item.target,item.read_only));
     if (service !== "edge") {
       const entry = service === "ordinary" ? "ordinary" : "protected";
-      spec.entrypoint = [...spec.entrypoint!.slice(0,4),"node","--import","tsx/esm",scriptTarget,entry];
+      spec.entrypoint = [...spec.entrypoint!.slice(0,4),...(service === "protected" ? githubSocketStartupLock : []),
+        "node","--import","tsx/esm",scriptTarget,entry];
       spec.volumes.push(fixtureMount(script,scriptTarget),fixtureMount(readFixture,sourceTarget));
       if (service === "protected") spec.volumes.push(named("vault","/run/vault",true));
     }
@@ -388,6 +385,16 @@ try {
       generation:templates.generation,optionalTools:[],optionalSkills:[],inputs:{ name:"Fixture investigator",connectorId:agentConnector,repositoryIds:["60"] } }
   })).data;
   const physical = () => compose("logs","--no-log-prefix","protected").split("\n").filter(line=>line.includes('"event":"fixture-transport"')).length;
+  function verifyCanonicalBeforeDispatch(phase:string,operation:"execute"|"snapshot") {
+    const events = compose("logs","--no-log-prefix","protected").split("\n")
+      .filter(line=>line.startsWith('{"event":')).map(line=>JSON.parse(line));
+    const start = events.findIndex(event=>event.event === "github-acceptance-phase" && event.phase === phase);
+    assert.ok(start >= 0);
+    const first = events.slice(start+1).find(event=>["github-canonical-isolation","fixture-transport"].includes(event.event));
+    assert.equal(first?.event,"github-canonical-isolation");
+    assert.equal(first?.phase,phase);
+    assert.equal(first?.operation,operation);
+  }
   async function withDenials<T>(event:string,work:()=>Promise<T>) {
     const before = physical();
     const operation = work();
@@ -419,6 +426,7 @@ try {
     const upstream = compose("logs","--no-log-prefix","protected").split("\n").filter(line => line.includes('"event":"fixture-transport"')).length;
     assert.fail(JSON.stringify({ failure:run.failureCode,status:run.status,observations,fixtureRequests:upstream }));
   }
+  verifyCanonicalBeforeDispatch("agent-execution","execute");
   const report = apiContract.getRepositoryInvestigation.responses[200].parse(await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
   assert.equal(report.synthetic,true);
   assert.equal(report.repositoryId,60);
@@ -451,6 +459,7 @@ try {
   const sync = apiContract.syncSource.responses[200].parse(
     await withDenials("fixture-active-source-denial",()=>call("syncSource",binding,{}))).data;
   assert.equal(sync.outcome,"created");
+  verifyCanonicalBeforeDispatch("knowledge-ingestion","snapshot");
   const snapshots = apiContract.listSourceSnapshots.responses[200].parse(await call("listSourceSnapshots",binding)).data;
   assert.ok(snapshots.length && snapshots.every(snapshot => snapshot.metadata.trust === "untrusted-external"));
   assert.ok(await client.db(database).collection("knowledge_snapshots").countDocuments({ workspaceId:fixed.knowledgeWorkspaceId,githubAcquisition:{ $exists:true } }));
@@ -511,6 +520,8 @@ try {
   const originalBoot = boot.bootstrap.nonce, beforeRecovery = physical();
   docker("exec",box,"rm","--","/fixture/worker/phase-approval.json","/fixture/worker/activation.json",
     "/fixture/worker/observation.json","/fixture/worker/observation-approval.json");
+  assert.throws(()=>docker("exec",box,"flock","--nonblock","--conflict-exit-code","73",
+    "/fixture/socket/worker.lock","true"),error=>error instanceof Error && "status" in error && error.status === 73);
   compose("kill","-s","SIGKILL","protected");
   docker("exec",box,"test","-S","/fixture/socket/worker.sock");
   await put("common/prestart.json",probe("prestart-isolation"));
@@ -541,10 +552,18 @@ try {
     await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
   assert.deepEqual(recovered,report);
   assert.equal(physical(),beforeRecovery);
+  stage.name = "withdrawal after atomic channel token rotation";
+  assert.equal((await browser(pinnedStatus,undefined,headers)).status,200);
+  await put("channel/token",nextId());
+  await eventually(async()=>assert.equal((await browser(pinnedStatus,undefined,headers)).status,404),
+    "An atomic channel token replacement did not withdraw the phase");
+  await put("channel/token",channelToken);
+  assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
+  assert.equal(physical(),beforeRecovery);
   console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",observedHost:"verified",boot:"verified",provider:"mongodb-fixture",
     bootstrapDenials:Object.keys(denials).length,authenticatedDenials:4,protectedPatAdmission:"verified",agent:"verified",
     signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",keyWithdrawal:"verified",originalObservation:observed.result,
-    restartRecovery:"verified",externalGitHubRequests:0 }));
+    canonicalAdmission:"verified",socketLock:"verified",channelRotation:"verified",restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {
   console.error("Local GitHub deployment fixture stopped during "+stage.name,
     error instanceof assert.AssertionError ? "assertion: "+error.message : error instanceof Error ? error.name + (error instanceof ReferenceError ? " " + error.message : "") : "error");

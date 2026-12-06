@@ -42,7 +42,7 @@ services:
     volumes:
       - "${GITHUB_ACCEPTANCE_SCOPE_DIR:?required}:/run/github-scope:ro"
       - "${GITHUB_ACCEPTANCE_ORDINARY_DIR:?required}:/run/github-ordinary:ro"
-      - "${GITHUB_ACCEPTANCE_CHANNEL_TOKEN:?required}:/run/github-channel.token:ro"
+      - "${GITHUB_ACCEPTANCE_CHANNEL_DIR:?required}:/run/github-channel:ro"
       - "${GITHUB_ACCEPTANCE_SOCKET_DIR:?required}:/run/github-acceptance:ro"
     networks: [edge_ordinary, authority]
 
@@ -53,7 +53,7 @@ services:
       dockerfile: infra/github-acceptance.Dockerfile
       target: protected
     image: agentcontext-github-protected:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
-    entrypoint: ["/bin/sh", "-ec", *hold, "github-protected", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-worker.ts"]
+    entrypoint: ["/bin/sh", "-ec", *hold, "github-protected", "flock", "--nonblock", "--no-fork", "/run/github-acceptance/worker.lock", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-worker.ts"]
     user: "10002:10001"
     env_file:
       - ${GITHUB_ACCEPTANCE_PROTECTED_ENV:?required}
@@ -64,7 +64,7 @@ services:
     volumes:
       - "${GITHUB_ACCEPTANCE_SCOPE_DIR:?required}:/run/github-scope:ro"
       - "${GITHUB_ACCEPTANCE_WORKER_DIR:?required}:/run/github-worker:ro"
-      - "${GITHUB_ACCEPTANCE_CHANNEL_TOKEN:?required}:/run/github-channel.token:ro"
+      - "${GITHUB_ACCEPTANCE_CHANNEL_DIR:?required}:/run/github-channel:ro"
       - "${GITHUB_ACCEPTANCE_SOCKET_DIR:?required}:/run/github-acceptance"
       - "${GITHUB_ACCEPTANCE_LEDGER_DIR:?required}:/var/lib/github-acceptance"
     networks: [edge_protected, authority, provider_egress]

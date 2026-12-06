@@ -9,6 +9,7 @@ import { GitHubFailure } from "./transport";
 
 export type GitHubAcceptancePhase = GitHubDeploymentPlan["allocations"][number]["phase"];
 type Budget = Awaited<ReturnType<typeof claimGitHubAcceptanceBudget>>;
+type CanonicalOperation = "execute" | "snapshot";
 type CurrentRecord = { value: unknown; current(): boolean };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const deny = (): never => { throw new GitHubFailure("authority-denied"); };
@@ -42,6 +43,8 @@ export async function openGitHubAcceptanceRuntime(input: {
   const bootstrap = Object.freeze({ nonce,startedAt: clock.now().getTime(),prestartDigest });
   const scope = new AsyncLocalStorage<Budget>();
   const diagnosticScope = new AsyncLocalStorage<Budget>();
+  const admissionScope = new AsyncLocalStorage<CanonicalOperation | "inspection">();
+  const canonicalAdmissions = new WeakMap<Budget,Set<CanonicalOperation>>();
   let provider: { digest: string; current(): boolean } | undefined;
   let active: Budget | undefined;
   let changing = false;
@@ -59,7 +62,11 @@ export async function openGitHubAcceptanceRuntime(input: {
     return phase;
   };
   function reserve(provider: "github" | "selected-provider-aws") {
-    assertCurrent().reserve(provider);
+    const budget = assertCurrent(), operation = admissionScope.getStore();
+    if (operation === "inspection") return deny();
+    if (provider === "github" && ["agent-execution","knowledge-ingestion","restart-recovery"].includes(budget.phase) &&
+        (!operation || !canonicalAdmissions.get(budget)?.has(operation))) deny();
+    budget.reserve(provider);
   }
 
   return {
@@ -149,6 +156,24 @@ export async function openGitHubAcceptanceRuntime(input: {
         budget.assertCurrent();
         return { result,counts: budget.counts };
       } finally { changing = false; }
+    },
+
+    async withCanonicalAdmission<T>(operation:CanonicalOperation,verify:()=>Promise<void>,work:()=>Promise<T>) {
+      const budget = assertCurrent();
+      if (admissionScope.getStore() !== undefined ||
+          (budget.phase !== "restart-recovery" && budget.phase !== (operation === "execute" ? "agent-execution" : "knowledge-ingestion"))) deny();
+      let completed = canonicalAdmissions.get(budget);
+      if (!completed) {
+        completed = new Set<CanonicalOperation>();
+        canonicalAdmissions.set(budget,completed);
+      }
+      if (!completed.has(operation)) {
+        await admissionScope.run("inspection",verify);
+        assertCurrent();
+        completed.add(operation);
+        console.log(JSON.stringify({ event:"github-canonical-isolation",phase:budget.phase,operation }));
+      }
+      return admissionScope.run(operation,work);
     },
 
     async run<T>(phases: readonly GitHubAcceptancePhase[],work: () => Promise<T>): Promise<T> {

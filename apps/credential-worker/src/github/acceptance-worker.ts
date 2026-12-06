@@ -1,7 +1,6 @@
 import { createHash,createPublicKey,type KeyObject } from "node:crypto";
 import type { ServerOptions } from "node:https";
 import { IamState,PersistenceError,type ExecutionAuthority,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
-import { SecretFailure } from "@agentcontext/credential-management";
 import type { GitHubManagementCommand } from "@agentcontext/contracts";
 import type { Clock,IdGenerator } from "@agentcontext/ports";
 import { z } from "zod";
@@ -17,7 +16,7 @@ import { githubToolReadRequest } from "./action";
 import { githubRetrievalRequest } from "./tool-access";
 import { GitHubFailure,type GitHubFetch } from "./transport";
 import { protectedGitHubServer } from "./workload-channel";
-import { githubBootstrapIsolation } from "./acceptance-isolation";
+import { githubAuthorityDenied,githubBootstrapIsolation,verifyGitHubCanonicalAdmission } from "./acceptance-isolation";
 import type { OriginalGitHubObservation,retainGitHubObservations } from "./acceptance-observation";
 
 export const gitHubAcceptanceEnrollment = z.object({
@@ -135,6 +134,12 @@ export async function createGitHubAcceptanceWorker(input: {
     });
   }
 
+  async function executionFor(request:z.output<typeof githubToolReadRequest>) {
+    const { repositoryId } = githubReadCatalogue[request.tool.id as GitHubReadId].args.parse(request.arguments);
+    if (!scope.repositoryIds.includes(repositoryId)) return deny();
+    return (await forConnector(request.workspaceId,request.connectorId)).tools;
+  }
+
   const isolation = githubBootstrapIsolation(input.actions,clock,scope,gate.deploymentDigest,gate.bootstrap.nonce);
   const channel = protectedGitHubServer({
     socketPath: manifest.channel.socket,token: input.channelToken,authenticationDigest: manifest.channel.authenticationDigest,
@@ -142,9 +147,7 @@ export async function createGitHubAcceptanceWorker(input: {
     agentWorkspaceId: scope.agentWorkspaceId,knowledgeWorkspaceId: scope.knowledgeWorkspaceId
   },clock,{
     health: gate.health,isolate:isolation.check,
-    authorityDenied: error => (error instanceof GitHubFailure && error.code === "authority-denied") ||
-      (error instanceof PersistenceError && error.code === "not_found") ||
-      (error instanceof SecretFailure && error.code === "access-denied"),
+    authorityDenied: githubAuthorityDenied,
     current: operation => {
       const phase = gate.livePhase();
       if (!phase) return false;
@@ -155,9 +158,14 @@ export async function createGitHubAcceptanceWorker(input: {
     tools: {
       execute: (proof,value,control) => gate.run(agentPhases,async () => {
         const request = githubToolReadRequest.parse(value);
-        const { repositoryId } = githubReadCatalogue[request.tool.id as GitHubReadId].args.parse(request.arguments);
-        if (!scope.repositoryIds.includes(repositoryId)) return deny();
-        return (await forConnector(request.workspaceId,request.connectorId)).tools.execute(proof,request,control);
+        return gate.withCanonicalAdmission("execute",async () => {
+          const ordinal = request.receipt.ordinal === 1 ? 2 : 1;
+          await verifyGitHubCanonicalAdmission(async value => (await executionFor(value)).inspectExecution(proof,value,control),request,[
+            { ...request,connectorId:"isolation-"+gate.bootstrap.nonce },
+            { ...request,arguments:{ ...request.arguments,repositoryId:scope.excludedRepositoryId } },
+            { ...request,receipt:{ ...request.receipt,ordinal,attemptId:request.receipt.invocationId+":a"+ordinal } }
+          ]);
+        },async () => (await executionFor(request)).execute(proof,request,control));
       }),
       retrieve: (proof,value,control) => gate.run(agentPhases,async () => {
         const request = githubRetrievalRequest.parse(value);
@@ -177,7 +185,11 @@ export async function createGitHubAcceptanceWorker(input: {
       },
       snapshot: (proof,value,control) => gate.run(knowledgePhases,async () => {
         const request = githubSnapshotRequest.parse(value);
-        return (await forConnector(request.workspaceId,request.connectorId)).sources.snapshot(proof,request,control);
+        const sources = (await forConnector(request.workspaceId,request.connectorId)).sources;
+        return gate.withCanonicalAdmission("snapshot",async () => {
+          const sourceRevision = request.sourceRevision === 1 ? 2 : request.sourceRevision-1;
+          await verifyGitHubCanonicalAdmission(value => sources.inspectSnapshot(proof,value,control),request,[{ ...request,sourceRevision }]);
+        },() => sources.snapshot(proof,request,control));
       })
     }
   });

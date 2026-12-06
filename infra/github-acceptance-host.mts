@@ -18,11 +18,11 @@ const network = z.object({
 });
 const inspectedContainer = z.object({
   Id:id,Image:z.string(),Config:z.object({ User:z.string(),Entrypoint:z.array(z.string()).nullable() }),
-  State:z.object({ Running:z.boolean() }),
+  State:z.object({ Running:z.boolean(),Pid:z.number().int().nonnegative().optional() }),
   HostConfig:z.object({ ReadonlyRootfs:z.boolean(),Privileged:z.boolean(),NetworkMode:z.string(),PidMode:z.string(),
     CapAdd:z.array(z.string()).nullable(),CapDrop:z.array(z.string()).nullable(),SecurityOpt:z.array(z.string()).nullable(),
     PortBindings:z.record(z.unknown()).nullable() }),
-  Mounts:z.array(z.object({ Type:z.string(),Source:z.string(),Destination:z.string(),RW:z.boolean() })),
+  Mounts:z.array(z.object({ Type:z.string(),Source:z.string(),Destination:z.string(),RW:z.boolean(),Propagation:z.string().optional() })),
   NetworkSettings:z.object({ Networks:z.record(z.object({ NetworkID:id })) })
 });
 const policy = z.object({
@@ -58,12 +58,29 @@ export function verifyGitHubFirewall(rules: ReturnType<typeof githubFirewallRule
 
 const destinations = {
   edge:["/run/github-edge","/run/github-scope"],
-  ordinary:["/run/github-acceptance","/run/github-channel.token","/run/github-ordinary","/run/github-scope"],
-  protectedWorker:["/run/github-acceptance","/run/github-channel.token","/run/github-scope","/run/github-worker","/var/lib/github-acceptance"]
+  ordinary:["/run/github-acceptance","/run/github-channel","/run/github-ordinary","/run/github-scope"],
+  protectedWorker:["/run/github-acceptance","/run/github-channel","/run/github-scope","/run/github-worker","/var/lib/github-acceptance"]
 } as const;
 
 type Mount = z.output<typeof inspectedContainer>["Mounts"][number];
-const sharedSources = new Set(["/run/github-scope","/run/github-channel.token","/run/github-acceptance"]);
+const sharedSources = new Set(["/run/github-scope","/run/github-channel","/run/github-acceptance"]);
+export const githubSocketStartupLock = ["flock","--nonblock","--no-fork","/run/github-acceptance/worker.lock"] as const;
+
+export function verifyGitHubEffectiveMounts(mountinfo:string,targets:readonly string[],mode:GitHubObservedHost["mode"] = "linux-filtered") {
+  const effective = mountinfo.trim().split(/\r?\n/u).map(line => {
+    const fields = line.split(" ");
+    const separator = fields.indexOf("-");
+    if (!/^\d+$/u.test(fields[0] ?? "") || separator < 6 || !fields[4]) return unavailable();
+    const target = fields[4].replace(/\\([0-7]{3})/gu,(_match,octal:string) => String.fromCharCode(Number.parseInt(octal,8)));
+    if (!posix.isAbsolute(target)) return unavailable();
+    return { target,propagates:fields.slice(6,separator).some(field=>/^(?:shared|master|propagate_from):/u.test(field)) };
+  });
+  for (const target of targets) {
+    const mounts = effective.filter(entry=>entry.target === target || entry.target.startsWith(target+"/"));
+    if (mounts.length !== 1 || mounts[0]?.target !== target ||
+        (mode === "linux-filtered" && mounts[0].propagates)) return unavailable();
+  }
+}
 const fixtureSources = ["/opt/agentcontext/apps/api/test/github-deployment-image-fixture.ts",
   "/opt/agentcontext/apps/credential-worker/test/github-read-fixture.ts"];
 
@@ -167,7 +184,8 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
       const entry = name === "protectedWorker" ? "worker" : name;
       const role = name === "protectedWorker" ? "protected" : name;
       const expected = ["/bin/sh","-ec",'while [ ! -f /run/github-scope/start ]; do sleep 1; done; exec "$@"',
-        "github-"+role,"node","--import","tsx/esm","apps/api/src/github-acceptance-"+entry+".ts"];
+        "github-"+role,...(name === "protectedWorker" ? githubSocketStartupLock : []),
+        "node","--import","tsx/esm","apps/api/src/github-acceptance-"+entry+".ts"];
       if (JSON.stringify(item.Config.Entrypoint) !== JSON.stringify(expected)) return unavailable();
     }
     const declared = new Set<string>(destinations[name]);
@@ -177,7 +195,12 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
     const target = new Set(item.Mounts.map(mount=>mount.Destination));
     if (target.size !== item.Mounts.length || [...declared].some(path=>!target.has(path)) ||
         item.Mounts.some(mount=>(!declared.has(mount.Destination) && !extras.includes(mount.Destination)) ||
-          mount.RW !== (name==="protectedWorker" && ["/run/github-acceptance","/var/lib/github-acceptance"].includes(mount.Destination)))) return unavailable();
+          mount.RW !== (name==="protectedWorker" && ["/run/github-acceptance","/var/lib/github-acceptance"].includes(mount.Destination)) ||
+          (mode === "linux-filtered" && mount.Type === "bind" && !["private","rprivate"].includes(mount.Propagation ?? "")))) return unavailable();
+    const mountinfo = mode === "isolated-fixture"
+      ? execute("docker","exec",item.Id,"cat","/proc/self/mountinfo")
+      : execute("cat","/proc/"+(item.State.Pid || unavailable())+"/mountinfo");
+    verifyGitHubEffectiveMounts(mountinfo,[...target],mode);
     const mounts = mounted.map(mount=>[mount.Destination,mount.Type,hash(mount.Source),mount.RW] as const)
       .sort((a,b)=>a[0].localeCompare(b[0]));
     return { container:item.Id,image:item.Image,uid:item.Config.User,mounts:hash(mounts) };

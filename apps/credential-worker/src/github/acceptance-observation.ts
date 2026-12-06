@@ -85,7 +85,13 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
     inFlight = true;
     try {
       await current();
-      const token = await entry.token(signal).catch(() => { throw new GitHubFailure("unavailable"); });
+      const token = await entry.token(signal).catch(async (error:unknown) => {
+        if (error instanceof GitHubFailure && error.code === "authority-denied") throw error;
+        await current();
+        if (entry.original.authentication === "github-fine-grained-token" &&
+            clock.now().getTime() >= entry.original.expiresAt) throw new GitHubLocalCredentialExpiry();
+        throw new GitHubFailure("unavailable");
+      });
       const request = { token,missing:"repository-inaccessible" as const,
         ...(!installationExpiry && { credentialDeadline:entry.original.expiresAt }) };
       const authority = { signal,assertCurrent:current,trackTransport(work: Promise<unknown>) {
@@ -101,10 +107,29 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
         return { outcome:"inconclusive" as const,dispatched };
       if (entry.original.partition === "contents") {
         const path = "/repos/"+encodeURIComponent(data.owner)+"/"+encodeURIComponent(data.name);
-        await transport.request(githubContentsProbe,{ ...request,path:path+"/branches",query:{ per_page:"1" } },authority);
-        const { data: pinned } = await transport.request(repository,{ ...request,path },authority);
+        let contentsDenial: GitHubFailure | undefined;
+        try {
+          await transport.request(githubContentsProbe,{ ...request,path:path+"/branches",query:{ per_page:"1" } },authority);
+        } catch (error) {
+          if (!(error instanceof GitHubFailure) ||
+              !["insufficient-permissions","repository-inaccessible"].includes(error.code)) throw error;
+          contentsDenial = error;
+        }
+        let pinned;
+        try {
+          ({ data:pinned } = await transport.request(repository,{ ...request,path },authority));
+        } catch (error) {
+          if (!(error instanceof GitHubFailure) ||
+              !["insufficient-permissions","repository-inaccessible"].includes(error.code)) throw error;
+          await current();
+          return { outcome:"inconclusive" as const,dispatched };
+        }
         if (pinned.id !== data.id || pinned.ownerId !== data.ownerId || pinned.fullName !== data.fullName ||
             pinned.visibility !== "private" || pinned.disabled === true) return { outcome:"inconclusive" as const,dispatched };
+        if (contentsDenial) {
+          await current();
+          throw contentsDenial;
+        }
       }
       await current();
       return { outcome:"accepted" as const,dispatched };

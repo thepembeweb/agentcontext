@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect,it,vi } from "vitest";
 import { protectedGitHubServer } from "@agentcontext/credential-worker/github-workload-channel";
 import { probeGitHubBootstrapChannel } from "../src/github-acceptance-isolation";
-import { githubFirewallRules,verifyGitHubFirewall,verifyGitHubMountSources } from "../../../infra/github-acceptance-host.mjs";
+import { githubFirewallRules,verifyGitHubEffectiveMounts,verifyGitHubFirewall,verifyGitHubMountSources } from "../../../infra/github-acceptance-host.mjs";
 
 it("reports only observed bootstrap denials and rejects an unavailable listener",async () => {
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\github-acceptance-"+randomUUID() : join(tmpdir(),"github-acceptance-"+randomUUID()+".sock");
@@ -68,4 +68,18 @@ it("rejects equal, nested and aliased private mount sources while permitting the
   const windows = mount("C:\\fixture\\data","/run/github-ordinary");
   expect(()=>verifyGitHubMountSources([[windows],[worker]],"isolated-fixture")).not.toThrow();
   expect(()=>verifyGitHubMountSources([[windows],[{ ...worker,Source:"c:\\fixture\\data\\vault" }]],"isolated-fixture")).toThrow();
+});
+
+it("rejects effective child mounts, duplicate roots and mount propagation",() => {
+  const base = "68 31 0:31 /private /run/github-ordinary ro - tmpfs tmpfs ro";
+  const unrelated = "69 31 0:32 /extra /run/github-ordinary-other ro - tmpfs tmpfs ro";
+  const child = "70 68 0:32 /nested /run/github-ordinary/a\\040path ro - tmpfs tmpfs ro";
+  const shared = base.replace(" ro -"," ro master:2 -");
+  const targets = ["/run/github-ordinary"];
+  expect(()=>verifyGitHubEffectiveMounts([base,unrelated].join("\n"),targets)).not.toThrow();
+  for (const mounts of [[base,child],[base,base],[shared],[unrelated]]) {
+    expect(()=>verifyGitHubEffectiveMounts(mounts.join("\n"),targets)).toThrow();
+  }
+  expect(()=>verifyGitHubEffectiveMounts(shared,targets,"isolated-fixture")).not.toThrow();
+  expect(()=>verifyGitHubEffectiveMounts([shared,child].join("\n"),targets,"isolated-fixture")).toThrow();
 });

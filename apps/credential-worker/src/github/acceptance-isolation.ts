@@ -1,4 +1,5 @@
-import { IamState,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { IamState,PersistenceError,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { SecretFailure } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import type { z } from "zod";
 import { credentialActor,type credentialSessionProof } from "../session";
@@ -6,6 +7,24 @@ import { githubDeploymentConfigurationHash as digest } from "./acceptance-deploy
 import type { GitHubDeploymentPlan } from "./acceptance-plan";
 import { GitHubFailure } from "./transport";
 import { githubIsolationChallenge,githubIsolationDenials,type GitHubIsolationCheck,type GitHubOperationControl } from "./workload-requests";
+
+export function githubAuthorityDenied(error:unknown) {
+  return (error instanceof GitHubFailure && error.code === "authority-denied") ||
+    (error instanceof PersistenceError && error.code === "not_found") ||
+    (error instanceof SecretFailure && error.code === "access-denied");
+}
+
+export async function verifyGitHubCanonicalAdmission<T>(admit:(request:T)=>Promise<void>, valid:T, invalid:readonly T[]) {
+  await admit(valid);
+  for (const request of invalid) {
+    try { await admit(request); }
+    catch (error) {
+      if (githubAuthorityDenied(error)) continue;
+      throw error;
+    }
+    throw new GitHubFailure("unavailable");
+  }
+}
 
 export function githubBootstrapIsolation(runtime:MongoInfrastructure,clock:Clock,scope:GitHubDeploymentPlan["scope"],
   deploymentDigest:string,bootNonce:string) {

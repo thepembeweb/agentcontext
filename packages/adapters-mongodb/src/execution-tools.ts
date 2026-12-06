@@ -512,8 +512,9 @@ export class MongoExecutionTools implements DurableToolEffects {
     let continuation: { proof: string; revision: number } | undefined;
     let resolvedAuthority: string | undefined;
     return { current: async (identity: Omit<ActionIdentity,"credentialRevision"> & { credentialRevision?: number },
-      phase: "resolve" | "issue" | "continue",budget?: TransactionBudget,
+      phase: "inspect" | "resolve" | "issue" | "continue",budget?: TransactionBudget,
       publication?: ModelJson) => {
+      if (phase === "inspect" && scope?.provider !== "github") fail("invalid_input");
       if (publication !== undefined && (phase !== "continue" || scope?.provider !== "github" || !protectedGitHubRead(tool))) fail("invalid_input");
       const receipt = parse(ToolAttemptReceiptDto,identity.receipt),actor = this.store.actor,requestedRevision = identity.credentialRevision;
       if (identity.organisationId !== actor.organisationId || identity.workspaceId !== actor.workspaceId ||
@@ -547,7 +548,7 @@ export class MongoExecutionTools implements DurableToolEffects {
           const epoch = await policyEpoch(u.tx,u.scope);
           const authorityPin = sdk ? awsResultPin(r,epoch,approval?.id ?? null,selected) :
             protectedAuthority ? fingerprint([protectedAuthority,reference,active,policy,use,epoch,approval?.id ?? null]) : undefined;
-          if (scope && (!authorityPin || (phase !== "resolve" && resolvedAuthority !== resolutionBinding(authorityPin,r.revision))))
+          if (scope && (!authorityPin || ((phase === "issue" || phase === "continue") && resolvedAuthority !== resolutionBinding(authorityPin,r.revision))))
             fail("conflict");
           // Persist only a digest of metadata identity. Every later attempt for this invocation must use the original version.
           const identity = [selected.credentialId,selected.revision,selected.reference.versionId];
@@ -566,10 +567,14 @@ export class MongoExecutionTools implements DurableToolEffects {
           } else {
             const pending = await u.tx.collection("exec_attempts").findOne({ ...u.scope,"value.attemptId": receipt.attemptId,issuedAt: null,outcome: null });
             if (!pending) fail("conflict");
-            const pinned = await u.tx.collection("exec_invocations").updateOne({ ...invocationKey,
-              $or: [{ credentialPin: { $exists: false } },{ credentialPin: pin }] },{ $set: { credentialPin: pin } });
-            if (!pinned.matchedCount) fail("conflict");
-            await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
+            if (phase === "inspect") {
+              if (admitted.credentialPin !== undefined && admitted.credentialPin !== pin) fail("conflict");
+            } else {
+              const pinned = await u.tx.collection("exec_invocations").updateOne({ ...invocationKey,
+                $or: [{ credentialPin: { $exists: false } },{ credentialPin: pin }] },{ $set: { credentialPin: pin } });
+              if (!pinned.matchedCount) fail("conflict");
+              await auditTool(u,r,receipt,"credential:resolution-authorized",this.store.ids.next("credential-resolution"));
+            }
           }
           if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
           if (!Number.isSafeInteger(u.dispatchUntil)) fail("not_found");

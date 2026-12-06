@@ -11,7 +11,8 @@ import { claimGitHubAcceptanceBudget } from "./acceptance-budget";
 import { verifyGitHubActivation } from "./acceptance-activation";
 import { githubDeploymentScopeDigest, offlineGitHubPlan, type GitHubDeploymentPlan } from "./acceptance-plan";
 import { describeGitHubDeployment, verifyGitHubDeployment } from "./acceptance-deployment";
-import { GitHubTransport } from "./transport";
+import { GitHubFailure,GitHubTransport } from "./transport";
+import { verifyGitHubCanonicalAdmission } from "./acceptance-isolation";
 import { openGitHubAcceptanceRuntime } from "./acceptance-runtime";
 
 const draft: GitHubDeploymentPlan = {
@@ -328,10 +329,31 @@ it("boots recovery only under unused startup and provider claims without restori
   const recovery = approval("restart-recovery");
   await expect(restarted.activate(record(recovery),record(attestation(recovery,bound.manifest,first.bootstrap,verified.digest)),authenticatedDigest)).rejects.toThrow();
   await restarted.activate(record(recovery),record(attestation(recovery,bound.manifest,restarted.bootstrap,verified.digest)),authenticatedDigest);
-  await restarted.run(["restart-recovery"],async()=>restarted.reserveGitHub());
-  await expect(restarted.run(["restart-recovery"],async()=>restarted.reserveGitHub())).rejects.toThrow("allocation exhausted");
+  const reserve = async () => restarted.reserveGitHub();
+  await expect(restarted.run(["restart-recovery"],reserve)).rejects.toThrow();
+  await expect(restarted.run(["restart-recovery"],()=>restarted.withCanonicalAdmission("execute",reserve,reserve))).rejects.toThrow();
+  await expect(restarted.run(["restart-recovery"],()=>restarted.withCanonicalAdmission("execute",
+    async () => restarted.reserveSelectedProvider(),reserve))).rejects.toThrow();
+  await restarted.run(["restart-recovery"],()=>restarted.withCanonicalAdmission("execute",async()=>{},reserve));
+  await expect(restarted.run(["restart-recovery"],()=>restarted.withCanonicalAdmission("execute",async()=>{},reserve)))
+    .rejects.toThrow("allocation exhausted");
   await expect(startup("recovery-bootstrap","4")).rejects.toThrow();
   restarted.close();
+});
+
+it("requires explicit canonical denials and a successful positive admission",async () => {
+  const admit = vi.fn(async (value:string) => {
+    if (value === "unavailable") throw new GitHubFailure("unavailable");
+    if (value === "denied") throw new GitHubFailure("authority-denied");
+  });
+  await expect(verifyGitHubCanonicalAdmission(admit,"valid",["denied"])).resolves.toBeUndefined();
+  expect(admit.mock.calls).toEqual([["valid"],["denied"]]);
+  admit.mockClear();
+  await expect(verifyGitHubCanonicalAdmission(admit,"valid",["unexpectedly admitted"])).rejects.toThrow("unavailable");
+  await expect(verifyGitHubCanonicalAdmission(admit,"valid",["unavailable"])).rejects.toThrow("unavailable");
+  admit.mockClear();
+  await expect(verifyGitHubCanonicalAdmission(admit,"denied",["mutation"])).rejects.toThrow("authority-denied");
+  expect(admit.mock.calls).toEqual([["denied"]]);
 });
 
 it("withdraws bootstrap health when the signed bootstrap authorization expires",async () => {

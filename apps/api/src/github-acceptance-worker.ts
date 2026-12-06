@@ -64,7 +64,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
   const operatorKey = pinGitHubAuthorityFile(shared+"operator.pub"), isolationKey = pinGitHubAuthorityFile(shared+"isolation.pub");
   const sourcePublicKey = pinGitHubAuthorityFile(shared+"source.pub");
   const appKey = pinGitHubAuthorityFile(files+"app.key");
-  const channel = pinGitHubAuthorityFile("/run/github-channel.token"), receipt = pinGitHubAuthorityFile(files+"receipt.key");
+  const channel = pinGitHubAuthorityFile("/run/github-channel/token"), receipt = pinGitHubAuthorityFile(files+"receipt.key");
   const sourceKey = pinGitHubAuthorityFile(files+"source.key"), evidenceKey = pinGitHubAuthorityFile(files+"evidence.key");
   const key = pinGitHubAuthorityFile(files+"listener.key"), cert = pinGitHubAuthorityFile(files+"listener.crt");
   const edgeClientCa = pinGitHubAuthorityFile(files+"edge-client-ca.crt");

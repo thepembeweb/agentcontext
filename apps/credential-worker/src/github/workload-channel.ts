@@ -47,7 +47,7 @@ type Operate = Exclude<Action,{ operation: "health" | "isolation" }>;
 type SessionProof = z.output<typeof credentialSessionProof>;
 type Health = z.output<typeof health>;
 type Retrieval = z.output<typeof githubRetrievalRequest>;
-type Tools = ReturnType<typeof githubToolAccess>;
+type Tools = Pick<ReturnType<typeof githubToolAccess>,"execute" | "retrieve" | "disclose">;
 type Sources = Pick<ReturnType<typeof githubSourceAccess>,"inventory" | "snapshot">;
 
 export interface GitHubWorkloadSettings {
