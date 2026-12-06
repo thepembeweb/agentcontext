@@ -1075,7 +1075,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listMembers", "addMember", "updateMember", "removeMember",
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
-        "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult","getMonitoringResult",
+        "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult","getMonitoringResult","getRepositoryInvestigation",
         "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "changeScenarioLab", "listDemoScenarios", "loadDemoScenario",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
@@ -1115,6 +1115,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "convertRefinementSession", "cancelRefinementSession"
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
+      await check("getRepositoryInvestigation", 401);
       expect(await check("health", 200)).toMatchObject({ status: "ok", mode });
       await check("listAgents", 200, { principal: owner });
       await check("getAgent", 200, { principal: owner });
