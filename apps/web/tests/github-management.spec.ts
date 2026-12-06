@@ -176,7 +176,6 @@ test("creates and activates an Independent connector without collecting a real t
   await action("Enroll workspace").click();
   await action("Activate GitHub connector").click();
   await expect(panel.getByRole("status").filter({ hasText: "Active · 1 selected" })).toBeVisible();
-  page.once("dialog", dialog => { void dialog.accept(); });
   const id = (await panel.getByRole("heading", { name: /^GitHub setup / }).innerText()).slice("GitHub setup ".length);
   const base = "/api/v1/github-setups/" + id;
   const query = "?workspaceId=workspace-checkout";
@@ -184,6 +183,15 @@ test("creates and activates an Independent connector without collecting a real t
   const operation = { operation: "revoke", workspaceId: "workspace-checkout", setupRevision: active.setupRevision,
     accessRevision: active.accessRevision, credentialRevision: active.credentialRevision };
   expect((await request(page, base + "/operations" + query, { ...operation, setupRevision: active.setupRevision + 10 })).status).toBe(409);
+  const governancePath = "/api/v1/workspaces/workspace-checkout/connectors/" + id + "/governance";
+  const governance = apiContract.inspectConnectorGovernance.responses[200].parse((await request(page, governancePath)).body).data;
+  expect((await request(page, governancePath + "/revoke", { expectedRevision: governance.revision })).status).toBe(200);
+  await action("Reload current status").click();
+  await expect(panel.getByRole("status").filter({ hasText: "Credential revoked · 1 selected" })).toBeVisible();
+  await expect(panel.getByText("Workspace scope revoked", { exact: true })).toBeVisible();
+  expect((await request(page, base + "/operations" + query, { operation: "activate", workspaceId: "workspace-checkout",
+    setupRevision: active.setupRevision, accessRevision: active.accessRevision })).status).toBe(409);
+  page.once("dialog", dialog => { void dialog.accept(); });
   await action("Withdraw connector access").click();
   await expect(panel.getByRole("status").filter({ hasText: "Disabled · 1 selected" })).toBeVisible();
   const replay = await request(page, base + "/operations" + query, operation);

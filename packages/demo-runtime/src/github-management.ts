@@ -1,15 +1,11 @@
 import type { InMemoryPlatformStore } from "@agentcontext/adapters-mock";
-import type { Connector, ConnectorResource, ConnectorWorkspaceShare } from "@agentcontext/domain";
-import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "@agentcontext/application";
+import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type ConnectorGovernance, type RequestActor } from "@agentcontext/application";
 import type { GitHubManagement, GitHubManagementCommand, GitHubManagementOutcome, GitHubManagementScope,
   GitHubManagedStatus } from "@agentcontext/contracts";
-import { defaultConnectorRestrictions, permitsCredential } from "@agentcontext/domain";
-import type { AuthorisationService, Clock, IdGenerator, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
+import { credentialStatus, defaultConnectorRestrictions, matchesConnectorOwner, permitsCredential } from "@agentcontext/domain";
+import type { AuthorisationService, Clock, ConnectorGovernanceDirectory, IdGenerator, OrganisationRepository, WorkspaceDirectory } from "@agentcontext/ports";
+import { exactConnector, exactInventory, exactProjection, exactTargets, exactWorkspaceScope, fixtureProjection, fixtureRepositories } from "./github-management-projection";
 
-const fixtureRepositories = ["checkout", "runbooks"].map((name, index) => ({
-  id: 60 + index, name, fullName: "fixture-org/" + name, owner: "fixture-org",
-  visibility: "private" as const, archived: false, defaultBranch: "main"
-}));
 const fixtureInstallation = 30;
 const unavailable = () => new PlatformNotFoundError("GitHub setup unavailable");
 const stale = () => new PlatformConflictError("GitHub setup or scope changed. Reload and retry.");
@@ -26,7 +22,9 @@ interface Setup {
 }
 
 export function fixtureGitHubManagement(deps: {
-  platform: InMemoryPlatformStore; clock: Clock; ids: IdGenerator; iam: AuthorisationService; workspaces: WorkspaceDirectory; organisations: OrganisationRepository
+  platform: InMemoryPlatformStore; clock: Clock; ids: IdGenerator; iam: AuthorisationService; workspaces: WorkspaceDirectory; organisations: OrganisationRepository;
+  directory: Pick<ConnectorGovernanceDirectory, "credential" | "revoked">;
+  governance: Pick<ConnectorGovernance, "prepare">;
 }) {
   const setups = new Map<string, Setup>();
   let callbackSequence = 0;
@@ -58,62 +56,108 @@ export function fixtureGitHubManagement(deps: {
       if (!entry || !inScope(entry, scope)) throw unavailable();
       return entry;
     }
-    const projectedResources = (view: GitHubManagedStatus, installationId: string): ConnectorResource[] =>
-      fixtureRepositories.filter(repo => view.verifiedRepositoryIds.includes(repo.id)).map(repo => ({
-        id: view.id + ":repository:" + repo.id, connectorId: view.id, installationId, providerResourceId: String(repo.id),
-        kind: "repository", name: repo.fullName, capabilities: ["read"]
-      }));
+    function capture(entry: Setup) {
+      const view = entry.view, projected = entry.projected, revision = deps.platform.currentAccessRevision();
+      const expected = fixtureProjection(view, entry.owner), actual = deps.platform.fixtureGitHubProjection(view.id);
+      const current = () => entry.view === view && entry.projected === projected && deps.platform.currentAccessRevision() === revision;
+      const exact = () => current() && exactProjection(deps.platform.fixtureGitHubProjection(view.id), expected, projected);
+      return { view, projected, expected, actual, current, exact };
+    }
     async function project(entry: Setup, previous: GitHubManagedStatus, view: GitHubManagedStatus, scope: GitHubManagementScope,
-      action: "connector:create" | "connector:share:update" | "connector:disable", workspaceId: string | null) {
-      const { id, ownership } = view;
+      action: "connector:create" | "connector:share:update" | "connector:disable", workspaceId: string | null, relatedCurrent = () => true) {
+      const guard = capture(entry);
+      if (guard.view !== previous || !guard.exact() || !relatedCurrent()) throw stale();
+      const { id } = view;
       const proof = await deps.iam.requireForWrite(scope.workspaceId ?
         { ...actor, workspaceId: scope.workspaceId, action: "connector:update", independentConnectorUse: true,
           resource: { id, workspaceId: scope.workspaceId, type: "connector" } } : { ...actor, action: "organisation:connector:manage" });
-      const connector: Connector = { id, ...(ownership.type === "workspace" ? { ownership, workspaceId: ownership.workspaceId } : { ownership, workspaceId: null }),
-        provider: "github", status: view.progress === "activated" ? "active" : "disabled",
-        name: "GitHub " + id, configuration: { accountLabel: "fixture-org" }, credentialReference: null,
-        createdBy: entry.owner, createdAt: view.createdAt, updatedAt: stamp() };
-      const installation = { id: id + ":installation", connectorId: id, providerInstallationId: String(view.installationId ?? id) };
-      const resources = projectedResources(view, installation.id).filter(resource => ownership.type === "organisation" ||
-        view.shares.some(share => share.workspaceId === ownership.workspaceId && share.status === "active" &&
-          share.repositoryIds.includes(Number(resource.providerResourceId))));
-      const shares: ConnectorWorkspaceShare[] = ownership.type === "organisation" ? view.shares.map(share => ({
-        id: id + ":share:" + share.workspaceId, organisationId: actor.organisationId, connectorId: id, workspaceId: share.workspaceId,
-        status: share.status === "active" && view.progress === "activated" ? "active" : "revoked",
-        revision: share.shareRevision ?? share.revision, capabilities: ["read"],
-        resourceIds: resources.filter(resource => share.repositoryIds.includes(Number(resource.providerResourceId))).map(resource => resource.id)
-      })) : [];
-      const result = await deps.platform.projectFixtureGitHub({ connector, installation, resources, shares, expiresAt: view.expiresAt,
+      const result = await deps.platform.projectFixtureGitHub({ ...fixtureProjection(view, entry.owner, stamp()),
         audit: { id: deps.ids.next("github-fixture-audit"), actorId: actor.principalId, organisationId: actor.organisationId, workspaceId,
           action, resourceId: id, resourceType: "connector", outcome: "success", requestId: actor.requestId, timestamp: stamp(), metadata: {} }
-      }, proof, deps.clock, () => entry.view === previous, () => {
+      }, proof, deps.clock, () => guard.exact() && relatedCurrent() &&
+        (action === "connector:disable" || ((!guard.projected || !deps.directory.revoked(id, 1)) &&
+          (view.expiresAt === null || view.expiresAt > now()))), () => {
         entry.projected = true;
         entry.view = view;
       });
       if (result === "not_found") throw unavailable();
       if (result !== "created" && result !== "updated") throw stale();
     }
-    async function inspect(entry: Setup): Promise<GitHubManagedStatus> {
-      const view = structuredClone(entry.view);
-      const expired = view.expiresAt !== null && view.expiresAt <= now();
-      view.credentialStatus = view.progress === "disabled" ? "revoked" : expired ? "expired" :
-        view.progress === "activated" ? "active" : "pending";
+    async function observe(entry: Setup) {
+      const guard = capture(entry), { view, expected, actual } = guard;
       const managed = view.ownership.type === "organisation";
-      const projected = entry.projected && managed ? await deps.platform.sources.listConnectorShares(view.id) : [];
-      view.sharesComplete = view.shares.length <= 100;
-      view.replacementAvailable = view.progress === "disabled" && view.shares.some(share => share.status === "active" && share.repositoryIds.length > 0) &&
-        (managed ? entry.released : entry.cleanupScheduled);
-      view.shares = await Promise.all(view.shares.slice(0,100).map(async (share) => {
+      const exactBase = guard.projected && exactConnector(actual, expected);
+      const retired = guard.projected && deps.directory.revoked(view.id, 1);
+      const org = await deps.organisations.findById(view.ownership.organisationId);
+      const allowed = org?.status === "active" && permitsCredential(org.connectorPolicy, "github", view.authentication, !managed);
+      const expiresAt = actual.expiresAt ?? view.expiresAt;
+      const deadline = Math.min(expiresAt ?? Infinity, managed ? Infinity :
+        Date.parse(view.createdAt) + (org?.connectorPolicy.restrictions ?? defaultConnectorRestrictions).maxPersonalLifetimeMs);
+      const statusNow = (): GitHubManagedStatus["credentialStatus"] => view.progress === "disabled" || retired ? "revoked" :
+        view.progress !== "activated" ? (deadline <= now() ? "expired" : "pending") :
+        !exactBase || !allowed ? "unavailable" : deadline <= now() ? "expired" : "active";
+      const status = statusNow();
+      const inventoryMatches = exactInventory(actual, expected);
+      const unexpectedShare = actual.shares.some(share => !view.shares.some(item => item.workspaceId === share.workspaceId));
+      const listed = view.shares.slice(0, 100);
+      const ceiling = new Map<string, readonly number[]>();
+      const shares = await Promise.all(listed.map(async (share): Promise<GitHubManagedStatus["shares"][number]> => {
         const workspace = await deps.workspaces.findById(share.workspaceId);
-        const wire = projected.find(item => item.workspaceId === share.workspaceId);
-        const revoked = share.status === "revoked" || view.credentialStatus === "revoked";
-        const consistent = workspace?.status === "active" && workspace.connectorAccessMode === (managed ? "managed" : "independent") &&
-          (!managed || view.progress !== "activated" || (wire?.status === "active" && wire.revision === share.shareRevision));
-        return { ...share, status: revoked ? "revoked" : consistent ? "active" : "unavailable",
-          repositoryIds: revoked || !consistent ? [] : share.repositoryIds,
-          usable: !revoked && consistent && view.credentialStatus === "active" };
+        const workspaceEligible = workspace?.status === "active" && matchesConnectorOwner(workspace, view.ownership);
+        const matchesScope = !guard.projected || (exactBase && inventoryMatches && exactWorkspaceScope(actual, expected, share));
+        const consistent = workspaceEligible && matchesScope;
+        const wire = actual.shares.find(item => item.workspaceId === share.workspaceId && item.organisationId === view.ownership.organisationId);
+        const shareRevision = managed && guard.projected ? wire?.revision ?? null : share.shareRevision;
+        if (consistent && share.status === "active" && share.repositoryIds.length) ceiling.set(share.workspaceId, share.repositoryIds);
+        if (status === "revoked" || (matchesScope && share.status === "revoked")) {
+          return { ...share, shareRevision, status: "revoked", repositoryIds: [], usable: false };
+        }
+        let usable = false;
+        if (consistent && status === "active") {
+          const authority = managed ? null : await deps.governance.prepare(actor, share.workspaceId, view.id);
+          const credential = managed ? await deps.directory.credential(share.workspaceId, view.id) : authority?.credential;
+          usable = !!credential && credential.provider === "github" && credential.connectorId === view.id &&
+            credential.ownerId === (managed ? null : entry.owner) && credential.ownership.type === view.ownership.type &&
+            credential.authentication === view.authentication && credential.version === 1 &&
+            exactTargets(share.repositoryIds, credential.targets) && !!org &&
+            credentialStatus(credential, org.connectorPolicy, retired, now()) === "active" &&
+            (managed || (!!authority && share.repositoryIds.every(id => authority.validity({
+              providerResourceId: String(id), region: null, capability: "read", purpose: "interactive"
+            }) !== null)));
+        }
+        const available = consistent && (!guard.projected || usable);
+        return { ...share, shareRevision, status: available ? "active" : "unavailable",
+          repositoryIds: available ? share.repositoryIds : [], usable };
       }));
-      return view;
+      if (!guard.current() || statusNow() !== status) throw stale();
+      const sharesComplete = view.shares.length <= 100 && !unexpectedShare;
+      const replacementAvailable = view.progress === "disabled" && sharesComplete && !!ceiling.size &&
+        !!allowed && guard.projected && guard.exact() && (managed ? entry.released : entry.cleanupScheduled);
+      const data: GitHubManagedStatus = { ...structuredClone(view), expiresAt, credentialStatus: status,
+        sharesComplete, shares: structuredClone(shares), replacementAvailable };
+      const currentStatus = (expected: GitHubManagedStatus["credentialStatus"]) =>
+        guard.exact() && allowed && statusNow() === expected;
+      return { data, ceiling, exact: guard.exact, currentStatus };
+    }
+    async function inspect(entry: Setup): Promise<GitHubManagedStatus> { return (await observe(entry)).data; }
+
+    async function activeFence(entry: Setup, view: GitHubManagedStatus) {
+      const observed = await observe(entry);
+      if (entry.view !== view || !observed.exact() || observed.data.credentialStatus !== "active" ||
+        observed.data.shares.some(share => share.status === "unavailable")) throw stale();
+      return () => observed.currentStatus("active");
+    }
+    async function replacementFence(entry: Setup) {
+      if (!entry.ceiling || !entry.view.replacesId) return () => true;
+      const predecessor = setups.get(entry.view.replacesId);
+      if (!predecessor) throw stale();
+      const observed = await observe(predecessor);
+      if (!observed.data.replacementAvailable || observed.ceiling.size !== entry.ceiling.size ||
+        [...entry.ceiling].some(([id, ids]) => {
+          const actual = observed.ceiling.get(id);
+          return !actual || ids.length !== actual.length || ids.some(repository => !actual.includes(repository));
+        })) throw stale();
+      return observed.exact;
     }
     const result = async (entry: Setup): Promise<GitHubManagementOutcome> => ({ kind: "status", setup: await inspect(entry) });
     function advance(entry: Setup, changes: Partial<GitHubManagedStatus>) {
@@ -132,12 +176,10 @@ export function fixtureGitHubManagement(deps: {
           return result(prior);
         }
         exact(view, command);
-        if (!(await inspect(entry)).replacementAvailable || entry.view !== view) throw stale();
-        const ceiling = new Map(view.shares.filter(share => share.status === "active" && share.repositoryIds.length)
-          .map(share => [share.workspaceId, share.repositoryIds] as const));
-        if (!ceiling.size) throw stale();
-        const replacement = await create(scope, command.operationId, view.authentication, command.expiresAt, id, ceiling, () =>
-          entry.view === view && ![...setups.values()].some(candidate => candidate.view.replacesId === id && candidate.view.progress !== "disabled"));
+        const observed = await observe(entry);
+        if (!observed.data.replacementAvailable || entry.view !== view) throw stale();
+        const replacement = await create(scope, command.operationId, view.authentication, command.expiresAt, id, observed.ceiling, () =>
+          observed.exact() && ![...setups.values()].some(candidate => candidate.view.replacesId === id && candidate.view.progress !== "disabled"));
         return result(replacement);
       }
       if ("setupRevision" in command) {
@@ -182,12 +224,14 @@ export function fixtureGitHubManagement(deps: {
         case "discover":
           live();
           requireProgress("selecting", "verified_inactive", "reverification_required");
+          if (!(await replacementFence(entry))() || entry.view !== view) throw stale();
           return { kind: "discovery", result: { repositories: command.page === 1 ? fixtureRepositories.filter(repo => !entry.ceiling ||
             [...entry.ceiling.values()].some(ids => ids.includes(repo.id))) : [],
             page: command.page, next: null, complete: true } };
         case "select":
           live();
           requireProgress("selecting", "verified_inactive", "reverification_required");
+          if (!(await replacementFence(entry))() || entry.view !== view) throw stale();
           if (command.repositoryIds.some(id => !fixtureRepositories.some(repo => repo.id === id) ||
             (entry.ceiling && ![...entry.ceiling.values()].some(ids => ids.includes(id)))) || view.shares.length) throw stale();
           advance(entry, { selected: [...command.repositoryIds].sort(), accessRevision: view.accessRevision + 1,
@@ -196,14 +240,16 @@ export function fixtureGitHubManagement(deps: {
         case "verify":
           live();
           requireProgress("selecting");
-          if (!view.selected.length) throw stale();
+          if (!view.selected.length || !(await replacementFence(entry))() || entry.view !== view) throw stale();
           advance(entry, { progress: "verified_inactive", verifiedAt: stamp(), verifiedRepositoryIds: view.selected });
           break;
         case "enroll": {
           live();
           requireProgress("verified_inactive", "enrolled", "activated");
+          const retained = await replacementFence(entry);
+          const active = entry.projected ? await activeFence(entry, view) : () => true;
           const workspace = await deps.workspaces.findById(command.workspaceId);
-          if (entry.view !== view || !workspace || workspace.organisationId !== actor.organisationId || workspace.status !== "active" ||
+          if (entry.view !== view || !retained() || !active() || !workspace || workspace.organisationId !== actor.organisationId || workspace.status !== "active" ||
             workspace.connectorAccessMode !== (managed ? "managed" : "independent") || (!managed && scope.workspaceId !== workspace.id)) throw unavailable();
           const prior = view.shares.find(share => share.workspaceId === workspace.id);
           const allowed = entry.ceiling?.get(workspace.id);
@@ -217,21 +263,29 @@ export function fixtureGitHubManagement(deps: {
           const next: GitHubManagedStatus = { ...view, progress: view.progress === "activated" ? "activated" : "enrolled", shares: [...view.shares,
             { workspaceId: workspace.id, repositoryIds: [...command.repositoryIds].sort(), status: "active", revision: 1,
               kind: managed ? "managed-share" : "independent-enrollment", shareRevision: managed ? 1 : null, usable: false }] };
-          if (entry.projected) await project(entry,view,next,scope,"connector:share:update",workspace.id);
+          if (entry.projected) await project(entry, view, next, scope, "connector:share:update", workspace.id, () => retained() && active());
           else entry.view = next;
           break;
         }
-        case "activate":
+        case "activate": {
           live();
           requireProgress("enrolled", "activated");
           if (!view.shares.some(share => share.workspaceId === command.workspaceId && share.status === "active")) throw unavailable();
-          if (view.progress === "enrolled") await project(entry,view,{ ...view, progress: "activated", credentialRevision: 1 },scope,
-            "connector:create",command.workspaceId);
+          if (view.progress === "activated") await activeFence(entry, view);
+          else {
+            const retained = await replacementFence(entry);
+            const observed = await observe(entry);
+            if (!observed.data.shares.some(share => share.workspaceId === command.workspaceId && share.status === "active")) throw stale();
+            await project(entry, view, { ...view, progress: "activated", credentialRevision: 1 }, scope,
+              "connector:create", command.workspaceId, () => retained() && observed.currentStatus("pending"));
+          }
           break;
+        }
         case "restrict": {
           requireProgress("activated", "enrolled");
+          const active = entry.projected ? await activeFence(entry, view) : () => true;
           const share = view.shares.find(share => share.workspaceId === command.workspaceId);
-          if (!share || command.repositoryIds.some(id => !share.repositoryIds.includes(id))) throw stale();
+          if (!active() || !share || command.repositoryIds.some(id => !share.repositoryIds.includes(id))) throw stale();
           const unchanged = command.repositoryIds.length === share.repositoryIds.length;
           if (share.revision === command.expectedRevision + 1 && unchanged) break;
           if (share.revision !== command.expectedRevision || share.status !== "active") throw stale();
@@ -239,7 +293,7 @@ export function fixtureGitHubManagement(deps: {
             const next: GitHubManagedStatus = { ...view, shares: view.shares.map(item => item === share ? { ...share,
               revision: share.revision + 1, shareRevision: share.shareRevision === null ? null : share.shareRevision + 1,
               repositoryIds: command.repositoryIds, status: command.repositoryIds.length ? "active" : "revoked" } : item) };
-            if (entry.projected) await project(entry,view,next,scope,"connector:share:update",command.workspaceId);
+            if (entry.projected) await project(entry, view, next, scope, "connector:share:update", command.workspaceId, active);
             else entry.view = next;
           }
           break;
@@ -254,14 +308,14 @@ export function fixtureGitHubManagement(deps: {
           if (view.credentialRevision !== command.credentialRevision ||
             !view.shares.some(share => share.workspaceId === command.workspaceId)) throw stale();
           const disabled: GitHubManagedStatus = { ...view, progress: "disabled", credentialRevision: command.credentialRevision + 1 };
-          if (entry.projected) await project(entry,view,disabled,scope,"connector:disable",command.workspaceId);
+          if (entry.projected) await project(entry, view, disabled, scope, "connector:disable", command.workspaceId);
           else entry.view = disabled;
           break;
         }
         case "cleanup":
         case "release":
           requireProgress("disabled");
-          if (view.credentialRevision !== command.credentialRevision) throw stale();
+          if (view.credentialRevision !== command.credentialRevision || !capture(entry).exact()) throw stale();
           if (command.operation === "cleanup") entry.cleanupScheduled = true;
           if (command.operation === "release") {
             if (!managed || !entry.cleanupScheduled) throw stale();

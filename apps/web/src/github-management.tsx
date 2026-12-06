@@ -14,6 +14,20 @@ const statusLabel: Record<GitHubManagedStatus["progress"], string> = {
   verified_inactive: "Verified, awaiting workspace enrollment", enrolled: "Enrolled, awaiting activation", activated: "Active",
   reverification_required: "Verification required", disabled: "Disabled"
 };
+function setupLabel(setup: GitHubManagedStatus) {
+  if (setup.credentialStatus === "expired") return "Credential expired";
+  if (setup.progress !== "activated") return statusLabel[setup.progress];
+  if (setup.credentialStatus === "revoked") return "Credential revoked";
+  if (setup.credentialStatus === "unavailable") return "Operational connector unavailable";
+  return setup.shares.some(share => share.usable) ? statusLabel.activated : "No usable workspace scope";
+}
+
+function scopeLabel(share: GitHubManagedStatus["shares"][number]) {
+  if (share.status !== "active") return share.status;
+  if (!share.usable) return "enrolled";
+  return share.revision > 1 ? "restricted" : "active";
+}
+
 const pin = (setup: GitHubManagedStatus) => ({ setupRevision: setup.setupRevision, accessRevision: setup.accessRevision });
 
 /** The protected callback redirects to this fixed fragment. Remove it before any API request. */
@@ -87,7 +101,7 @@ export default function GitHubManagementPanel({ client, workspace, workspaces, l
     {failure != null && <p role="status">Check the setup list before starting a different request. Retrying the same expiry recovers this attempt.</p>}
     <ErrorMessage error={failure || list.error || current.error} />
     {list.data?.setups.map(setup => <button type="button" className="secondary" key={setup.id} aria-pressed={selected === setup.id}
-      onClick={() => select(setup.id)}>{setup.id} · {setup.credentialStatus === "expired" ? "Credential expired" : statusLabel[setup.progress]}</button>)}
+      onClick={() => select(setup.id)}>{setup.id} · {setupLabel(setup)}</button>)}
     <div>{after && <button type="button" onClick={() => setAfter(undefined)}>First page</button>}
       {list.data?.next && <button type="button" onClick={() => setAfter(list.data?.next ?? undefined)}>Next page</button>}</div>
     {current.data && <SetupControls key={current.data.id} setup={current.data} client={client} live={live} refresh={refresh}
@@ -116,7 +130,10 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
   const choosing = ["selecting", "verified_inactive", "reverification_required"].includes(setup.progress);
   const enrolled = setup.progress === "enrolled" || setup.progress === "activated";
   const expired = setup.credentialStatus === "expired";
-  const retirementWorkspace = target || setup.shares[0]?.workspaceId;
+  const inconsistent = setup.progress === "activated" && (setup.credentialStatus === "unavailable" ||
+    (setup.credentialStatus === "active" && setup.shares.some(item => item.status === "unavailable")));
+  const scopeActions = setup.sharesComplete && !inconsistent && !expired && setup.credentialStatus !== "revoked";
+  const retirementWorkspace = share?.workspaceId ?? setup.shares[0]?.workspaceId;
   const execute = async (run: () => Promise<void>) => {
     if (busy.current) return;
     busy.current = true;
@@ -167,18 +184,19 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
       {discovery?.repositories.find(repo => repo.id === id)?.fullName ?? "Repository " + id}</label>);
   return <article className="stack">
     <h4>GitHub setup {setup.id}</h4>
-    <p role="status">{expired ? "Credential expired" : statusLabel[setup.progress]} · {setup.selected.length} selected</p>
+    <p role="status">{setupLabel(setup)} · {setup.selected.length} selected</p>
     <p>Credential status {setup.credentialStatus}. Current upstream reachability is unconfirmed.</p>
     {setup.selected.length > 0 && <p>Selected repositories {setup.selected.join(", ")}</p>}
     {setup.verifiedRepositoryIds.length > 0 && <p>Last verified coverage {setup.verifiedRepositoryIds.join(", ")}</p>}
     {!setup.sharesComplete && <p role="status">Additional workspace records exist. Scope changes require a complete view.</p>}
     {setup.shares.length > 0 && <ul aria-label="Workspace access">{setup.shares.map(item => <li key={item.workspaceId}>
       {workspaces.find(ws => ws.id === item.workspaceId)?.name ?? item.workspaceId} · {item.kind === "managed-share" ? "Managed share" : "Independent enrollment"} ·
-      {" "}{item.status} · {item.usable ? "Currently usable" : "Unavailable for use"} · Activation revision {item.revision}
+      {" "}{scopeLabel(item)} · {item.usable ? "Currently usable" : "Unavailable for use"} · Activation revision {item.revision}
       {item.shareRevision !== null && <> · Share revision {item.shareRevision}</>}
       {item.repositoryIds.length > 0 && <> · Repositories {item.repositoryIds.join(", ")}</>}
     </li>)}</ul>}
     {setup.replacesId && <p>Replacement for {setup.replacesId}. After activation, publish a new agent profile version with the replacement binding. Create a new Knowledge Source if the old source is unavailable.</p>}
+    {inconsistent && <p role="alert">Current operational scope disagrees with this setup. Reload current status before changing access.</p>}
     {expired && <p>Withdraw local access and schedule credential cleanup to prepare a replacement with fresh verification.</p>}
     {setup.progress === "reverification_required" && <p>Review repository access and verify the exact material before workspace enrollment.</p>}
     <button className="secondary" disabled={pending} onClick={() => void execute(refresh)}>Reload current status</button>
@@ -224,21 +242,21 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
         }}><option value="">Select workspace</option>{workspaces.filter(item => item.connectorAccessMode === "managed" && item.status === "active")
           .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
         {target && <>
-          <p>Workspace scope {share?.status ?? "pending"}</p>
+          <p>Workspace scope {share ? scopeLabel(share) : "pending"}</p>
           {!workspaceId && <fieldset><legend>Workspace repositories</legend>
             {checkboxList(share?.repositoryIds ?? setup.selected, shareChoice, setShareChoice)}
           </fieldset>}
-          {!share && <button disabled={!setup.sharesComplete || (!workspaceId && !shareChoice.length) || expired} onClick={() => void command({
+          {!share && <button disabled={!scopeActions || (!workspaceId && !shareChoice.length)} onClick={() => void command({
             operation: "enroll", ...pin(setup), workspaceId: target, repositoryIds: workspaceId ? setup.selected : shareChoice
           })}>Enroll workspace</button>}
           {share?.status === "active" && !workspaceId && shareRevision !== share.revision &&
             <button type="button" className="secondary" onClick={() => {
               setShareChoice(share.repositoryIds); setShareRevision(share.revision);
             }}>Reload changed workspace share</button>}
-          {share?.status === "active" && !workspaceId && <button disabled={!setup.sharesComplete || shareRevision !== share.revision}
+          {share?.status === "active" && !workspaceId && <button disabled={!scopeActions || shareRevision !== share.revision}
             onClick={() => void command({ operation: "restrict",
             workspaceId: target, expectedRevision: share.revision, repositoryIds: shareChoice })}>Restrict workspace share</button>}
-          {share?.status === "active" && setup.progress === "enrolled" && <button disabled={expired} onClick={() => void command({
+          {share?.status === "active" && setup.progress === "enrolled" && <button disabled={!scopeActions} onClick={() => void command({
             operation: "activate", ...pin(setup), workspaceId: target
           })}>Activate GitHub connector</button>}
         </>}
@@ -246,7 +264,7 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
       {!enrolled && setup.progress !== "disabled" && <button className="secondary" onClick={() => {
         if (window.confirm("Abandon this pending GitHub setup?")) void command({ operation: "abandon", ...pin(setup) });
       }}>Abandon setup</button>}
-      {enrolled && retirementWorkspace && setup.credentialRevision !== null && <button disabled={!setup.sharesComplete} className="secondary" onClick={() => {
+      {enrolled && retirementWorkspace && setup.credentialRevision !== null && <button disabled={!setup.sharesComplete || inconsistent} className="secondary" onClick={() => {
         if (window.confirm("Withdraw local GitHub connector access?")) void command({ operation: "revoke", ...pin(setup),
           workspaceId: retirementWorkspace, credentialRevision: setup.credentialRevision! });
       }}>Withdraw connector access</button>}

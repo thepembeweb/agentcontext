@@ -503,6 +503,7 @@ async function buildState(
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
   const githubManagement = fixtureGitHubManagement({ platform: identity, iam: authorisation, organisations: identity.organisations,
+    directory, governance: connectorGovernance,
     workspaces: identity.workspaces, clock: options.clock, ids });
   const awsSetup = simulatedAwsSetup({ iam: authorisation,organisations: identity.organisations,clock: options.clock,ids,
     current: proof => generationCurrent() && authorisationCurrent(proof) });

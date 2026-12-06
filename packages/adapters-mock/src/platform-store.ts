@@ -324,6 +324,24 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
+  private connectorInventory(id: string): readonly ConnectorResource[] {
+    const connector = this.state.connectors.get(id);
+    return connector?.ownership.type === "workspace" ? this.personalInventory.get(id) ?? [] :
+      [...this.state.connectorResources.values()].filter(resource => resource.connectorId === id);
+  }
+
+  /** A synchronous view of the same records used by the source and tool directories. */
+  fixtureGitHubProjection(id: string) {
+    return structuredClone({
+      registered: this.governedGitHub.has(id),
+      connector: this.state.connectors.get(id) ?? null,
+      installations: [...this.state.connectorInstallations.values()].filter(installation => installation.connectorId === id),
+      resources: this.connectorInventory(id),
+      shares: [...this.state.connectorShares.values()].filter(share => share.connectorId === id),
+      expiresAt: this.credentialExpiry.get(id) ?? null
+    });
+  }
+
   readonly sources: SourceDirectory = {
     findConnector: async (workspaceId, id) => {
       const item = this.state.connectors.get(id);
@@ -338,11 +356,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       const item = [...this.state.connectorInstallations.values()].find((installation) => installation.connectorId === connectorId);
       return item ? structuredClone(item) : null;
     },
-    listConnectorResources: async (connectorId) => {
-      const c = this.state.connectors.get(connectorId);
-      return c?.ownership.type === "workspace" ? structuredClone(this.personalInventory.get(c.id) ?? []) : [...this.state.connectorResources.values()]
-        .filter(row => row.connectorId === connectorId).map(row => structuredClone(row));
-    },
+    listConnectorResources: async (connectorId) => structuredClone(this.connectorInventory(connectorId)),
     listConnectorShares: async (connectorId) => [...this.state.connectorShares.values()]
       .filter((item) => item.connectorId === connectorId).map((item) => structuredClone(item)),
     listSharedResources: async (workspaceId, connectorId) => {
