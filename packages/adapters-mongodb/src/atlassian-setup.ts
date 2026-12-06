@@ -1,0 +1,502 @@
+import type { z } from "zod";
+import {
+  atlassianAuthorizationStart, atlassianProductForProfile, atlassianSetupCommand, atlassianSetupCreate,
+  atlassianSetupStatus, type atlassianSetupVersion
+} from "@agentcontext/contracts/atlassian-onboarding";
+import type { AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
+import type { AtlassianSelection, AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
+import { storeFor, versionReference } from "@agentcontext/credential-management";
+import type { StorageProvider } from "@agentcontext/credential-management";
+import { permitsCredential } from "@agentcontext/domain";
+import type { Clock, IdGenerator } from "@agentcontext/ports";
+import type { MongoInfrastructure } from "./connection";
+import type { CredentialPermission } from "./credential-lifecycle";
+import { fail, PersistenceError } from "./errors";
+import { IamState } from "./iam-state";
+import { actorOf, appendAudit } from "./records";
+import { decode, fingerprint, parse, type Attribution } from "./schema";
+import { atlassianSetupBinding, type AtlassianAttempt, type AtlassianSetup, type AtlassianSiteCandidate } from "./atlassian-setup-schema";
+import type { TransactionContext } from "./transaction";
+
+type Command = z.infer<typeof atlassianSetupCommand>;
+type Version = z.infer<typeof atlassianSetupVersion>;
+type Profile = AtlassianSetupStatus["profile"];
+type Grant = NonNullable<AtlassianAttempt["grant"]>;
+export interface AtlassianSetupConfiguration {
+  id: string;
+  applicationId: string;
+  assertCurrent(): void;
+  pin: string;
+  revision: number;
+  profiles: readonly Profile[];
+}
+export type AtlassianSetupSnapshot = {
+  row: AtlassianSetup; attempt: AtlassianAttempt | null; authority: string; deadline: number;
+};
+
+const authorizationMs = 10 * 60 * 1000;
+const exchangeMs = 30 * 1000;
+
+function exact(row: AtlassianSetup, version: Version) {
+  if (row.data.setupRevision !== version.setupRevision || row.data.accessRevision !== version.accessRevision) fail("conflict");
+}
+
+/** All writes use the protected session and a current transactional setup/authority fence. */
+export class MongoAtlassianSetup {
+  constructor(private readonly runtime: MongoInfrastructure, private readonly permission: CredentialPermission,
+    private readonly clock: Clock, private readonly ids: IdGenerator, private readonly provider: StorageProvider,
+    private readonly configuration: AtlassianSetupConfiguration) {}
+
+  async fence(tx: TransactionContext, actor: Attribution, row: AtlassianSetup, adoptConfiguration = false) {
+    this.configuration.assertCurrent();
+    const state = new IamState(tx, actor.organisationId);
+    const binding = atlassianSetupBinding(row, row.attemptId ?? row.id);
+    if (row.organisationId !== actor.organisationId || binding.workspaceId !== actor.workspaceId ||
+      binding.ownerId !== actor.principalId || row.configurationId !== this.configuration.id ||
+      (!adoptConfiguration && row.configurationPin !== this.configuration.pin)) fail("not_found");
+    const organisation = await state.orgRow();
+    const workspace = await state.one("workspace_modes", { workspaceId: actor.workspaceId });
+    if (!organisation || workspace?.mode !== "independent" || workspace.status !== "active" ||
+      !permitsCredential(organisation.connectorPolicy, row.data.product, row.data.authentication, true)) fail("not_found");
+    const deadline = await this.permission.fence(tx, actor, binding, "bind");
+    if (deadline <= this.clock.now().getTime()) fail("not_found");
+    this.configuration.assertCurrent();
+    const authority = fingerprint([actor, organisation.revision, workspace.authorityRevision, workspace.dependencyRevision, deadline]);
+    return { authority, deadline };
+  }
+
+  private async current(state: IamState, actor: Attribution, id: string, adoptConfiguration = false): Promise<AtlassianSetupSnapshot> {
+    const row = await state.one("atlassian_connector_setups", { id });
+    if (!row) fail("not_found");
+    const authority = await this.fence(state.tx, actor, row, adoptConfiguration);
+    const attempt = row.attemptId ? await state.one("atlassian_oauth_attempts", { id: row.attemptId }) : null;
+    if (row.attemptId && (!attempt || fingerprint(attempt.binding) !== fingerprint(atlassianSetupBinding(row, row.attemptId)) ||
+      attempt.configurationPin !== row.configurationPin)) fail("invalid_record");
+    return { row, attempt, ...authority };
+  }
+
+  private async audit(state: IamState, actor: Attribution, row: AtlassianSetup, event: string, auditId: string) {
+    await appendAudit(state.tx, {
+      id: auditId, organisationId: row.organisationId, workspaceId: actor.workspaceId, actorId: actor.principalId,
+      resourceType: "atlassian-setup", resourceId: row.id, action: "atlassian-setup:" + event, outcome: "success",
+      requestId: row.id, timestamp: this.clock.now().toISOString(), metadata: {
+        setupRevision: row.data.setupRevision, configurationRevision: row.data.configurationRevision,
+        connectorAccessRevision: row.data.accessRevision
+      }
+    });
+  }
+
+  private async change(state: IamState, actor: Attribution, row: AtlassianSetup, patch: Partial<AtlassianSetup>,
+    body: Partial<AtlassianSetupStatus>, event: string, auditId: string) {
+    const next = decode("atlassian_connector_setups", {
+      ...row, ...patch, data: { ...row.data, ...body, setupRevision: row.data.setupRevision + 1,
+        updatedAt: this.clock.now().toISOString() }
+    });
+    const result = await state.tx.collection("atlassian_connector_setups").replaceOne({
+      organisationId: row.organisationId, id: row.id, "data.setupRevision": row.data.setupRevision
+    }, next);
+    if (!result.modifiedCount) fail("conflict");
+    await this.audit(state, actor, next, event, auditId);
+    this.configuration.assertCurrent();
+    return next.data;
+  }
+
+  private async attemptChange(state: IamState, attempt: AtlassianAttempt, patch: Partial<AtlassianAttempt>) {
+    const next = decode("atlassian_oauth_attempts", { ...attempt, ...patch });
+    const result = await state.tx.collection("atlassian_oauth_attempts").replaceOne({
+      organisationId: attempt.organisationId, id: attempt.id, status: attempt.status
+    }, next);
+    if (!result.modifiedCount) fail("conflict");
+  }
+
+  private async operation(state: IamState, actor: Attribution, operationId: string, commandDigest: string, setupId?: string) {
+    const prior = await state.one("atlassian_setup_operations", { id: operationId });
+    if (prior && (prior.ownerId !== actor.principalId || prior.workspaceId !== actor.workspaceId)) fail("not_found");
+    if (prior && (prior.commandDigest !== commandDigest || (setupId && prior.setupId !== setupId))) fail("conflict");
+    return prior;
+  }
+
+  private receipt(state: IamState, actor: Attribution, id: string, setupId: string, commandDigest: string) {
+    return state.insert("atlassian_setup_operations", {
+      schemaVersion: 1, organisationId: actor.organisationId, id, setupId, commandDigest,
+      ownerId: actor.principalId, workspaceId: actor.workspaceId
+    });
+  }
+
+  async create(who: Attribution, raw: z.input<typeof atlassianSetupCreate>) {
+    const actor = actorOf(who), input = parse(atlassianSetupCreate, raw);
+    if (!this.configuration.profiles.includes(input.profile)) fail("not_found");
+    const id = this.ids.next("atlassian-setup"), auditId = this.ids.next("atlassian-audit");
+    const now = this.clock.now().toISOString();
+    const digest = fingerprint(["create", input, this.configuration.pin]);
+    const row = decode("atlassian_connector_setups", {
+      schemaVersion: 1, id, organisationId: actor.organisationId, configurationId: this.configuration.id,
+      configurationPin: this.configuration.pin, attemptId: null, grantKey: null, evidence: null,
+      data: { id, ownership: { type: "workspace", organisationId: actor.organisationId, workspaceId: actor.workspaceId },
+        ownerId: actor.principalId, authentication: "atlassian-delegated-oauth", product: atlassianProductForProfile(input.profile),
+        profile: input.profile, configurationRevision: this.configuration.revision,
+        setupRevision: 1, accessRevision: 1, progress: "pending", accountId: null, cloudId: null, selection: null,
+        accessExpiresAt: null, verifiedAt: null, retirement: "none", createdAt: now, updatedAt: now }
+    });
+    const run = () => this.runtime.transaction("atlassian-setup-create", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const prior = await this.operation(state, actor, input.operationId, digest);
+      if (prior) return (await this.current(state, actor, prior.setupId)).row.data;
+      await this.fence(tx, actor, row);
+      await state.insert("atlassian_connector_setups", row);
+      await this.receipt(state, actor, input.operationId, id, digest);
+      await this.audit(state, actor, row, "created", auditId);
+      this.configuration.assertCurrent();
+      return row.data;
+    });
+    return run().catch((error: unknown) => {
+      if (error instanceof PersistenceError && error.code === "duplicate") return run();
+      throw error;
+    });
+  }
+
+  load(who: Attribution, id: string, version?: Version, adoptConfiguration = false) {
+    const actor = actorOf(who);
+    return this.runtime.transaction("atlassian-setup-current", async tx => {
+      const current = await this.current(new IamState(tx, actor.organisationId), actor, id, adoptConfiguration);
+      if (version) exact(current.row, version);
+      return current;
+    });
+  }
+
+  async begin(who: Attribution, raw: Command, stateDigest: string, authorizationUrl: string, profile?: Profile) {
+    const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
+    const id = this.ids.next("atlassian-oauth-attempt"), auditId = this.ids.next("atlassian-audit");
+    const commandDigest = fingerprint(["authorize", input, profile]);
+    return this.runtime.transaction("atlassian-oauth-begin", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const { row, attempt, deadline } = await this.current(state, actor, input.id, true);
+      const prior = await this.operation(state, actor, input.operationId, commandDigest, row.id);
+      if (prior) return parse(atlassianAuthorizationStart, { setup: row.data, authorizationUrl: null, expiresAt: null });
+      exact(row, input);
+      const now = this.clock.now().getTime(), desired = profile ?? row.data.profile;
+      if (row.data.progress === "abandoned" || !this.configuration.profiles.includes(desired) ||
+        atlassianProductForProfile(desired) !== row.data.product ||
+        (attempt?.status === "claimed" && now < Math.min(attempt.expiresAt, (attempt.claimedAt ?? 0) + exchangeMs))) fail("conflict");
+      if (attempt?.grant && !["retiring", "retired"].includes(attempt.status)) fail("conflict");
+      if (row.configurationPin !== this.configuration.pin && row.data.configurationRevision >= this.configuration.revision) fail("conflict");
+      if (attempt && !attempt.grant) await this.attemptChange(state, attempt, { status: "superseded" });
+      const expiresAt = Math.min(now + authorizationMs, deadline);
+      if (expiresAt <= now) fail("not_found");
+      await state.insert("atlassian_oauth_attempts", {
+        schemaVersion: 1, organisationId: actor.organisationId, id, binding: atlassianSetupBinding(row, id),
+        configurationPin: this.configuration.pin, sessionId: actor.sessionId, createdRevision: row.data.setupRevision + 1,
+        stateDigest, issuedAt: now, expiresAt, status: "awaiting", claimedAt: null, grant: null, siteCandidate: null
+      });
+      const setup = await this.change(state, actor, row, { attemptId: id, configurationPin: this.configuration.pin, evidence: null },
+        { profile: desired, configurationRevision: this.configuration.revision, progress: "awaiting_authorization",
+          accessRevision: row.data.accessRevision + 1, cloudId: null, selection: null, verifiedAt: null,
+          accessExpiresAt: null, retirement: row.data.retirement === "due" ? "due" : "none" }, "authorization-issued", auditId);
+      await this.receipt(state, actor, input.operationId, row.id, commandDigest);
+      return parse(atlassianAuthorizationStart, { setup, authorizationUrl, expiresAt });
+    });
+  }
+
+  /** Read-only callback ingress check. Claim always repeats the test with the initiating session. */
+  checkCallback(organisationId: string, stateDigest: string) {
+    this.configuration.assertCurrent();
+    return this.runtime.transaction("atlassian-callback-ingress", async tx => {
+      const attempt = await new IamState(tx, organisationId).one("atlassian_oauth_attempts", { stateDigest });
+      if (!attempt || attempt.status !== "awaiting" || attempt.configurationPin !== this.configuration.pin ||
+        this.clock.now().getTime() >= attempt.expiresAt) fail("not_found");
+      return attempt.binding.connectorId;
+    });
+  }
+
+  claim(who: Attribution, setupId: string, stateDigest: string, denied: boolean) {
+    const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
+    return this.runtime.transaction("atlassian-oauth-claim", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const current = await this.current(state, actor, setupId);
+      const { row, attempt } = current, now = this.clock.now().getTime();
+      if (!attempt || attempt.stateDigest !== stateDigest || attempt.sessionId !== actor.sessionId ||
+        now >= attempt.expiresAt || attempt.status !== "awaiting" || row.data.progress !== "awaiting_authorization" ||
+        attempt.createdRevision !== row.data.setupRevision) fail("not_found");
+      await this.attemptChange(state, attempt, { claimedAt: now, status: denied ? "denied" : "claimed" });
+      const data = await this.change(state, actor, row, {},
+        { progress: denied ? "authorization_denied" : "exchanging" }, denied ? "authorization-denied" : "callback-claimed", auditId);
+      return { ...current, row: { ...row, data }, attempt: {
+        ...attempt, claimedAt: now, status: denied ? "denied" as const : "claimed" as const
+      }, deadline: Math.min(current.deadline, attempt.expiresAt, now + exchangeMs) };
+    });
+  }
+
+  async requireCurrent(who: Attribution, initial: AtlassianSetupSnapshot) {
+    const latest = await this.load(who, initial.row.id, initial.row.data);
+    if (latest.authority !== initial.authority || fingerprint(latest.attempt) !== fingerprint(initial.attempt) ||
+      this.clock.now().getTime() >= initial.deadline) fail("not_found");
+    return latest;
+  }
+
+  private assertSnapshot(latest: AtlassianSetupSnapshot, initial: AtlassianSetupSnapshot) {
+    exact(latest.row, initial.row.data);
+    if (latest.authority !== initial.authority || fingerprint(latest.attempt) !== fingerprint(initial.attempt) ||
+      this.clock.now().getTime() >= initial.deadline) fail("not_found");
+  }
+
+  recordExchange(who: Attribution, initial: AtlassianSetupSnapshot,
+    result: { kind: "admitting"; proof: string; accessExpiresAt: number } | { kind: "denied" | "unknown" }) {
+    const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
+    return this.runtime.transaction("atlassian-oauth-outcome", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const current = await this.current(state, actor, initial.row.id);
+      this.assertSnapshot(current, initial);
+      const { row, attempt } = current;
+      if (attempt?.status !== "claimed" || row.data.progress !== "exchanging") fail("conflict");
+      let grant: Grant | null = null;
+      if (result.kind === "admitting") {
+        const command = { connectorId: row.id, operationId: attempt.id, expectedRevision: 0, expiresAt: null };
+        grant = { command, ref: versionReference(attempt.binding, attempt.id, this.provider),
+          proof: result.proof, accessExpiresAt: result.accessExpiresAt };
+      }
+      await this.attemptChange(state, attempt, { status: result.kind, grant });
+      return this.change(state, actor, row, {},
+        { progress: result.kind === "admitting" ? "material_recovery_required" :
+          result.kind === "denied" ? "authorization_denied" : "exchange_unknown",
+          accessExpiresAt: grant?.accessExpiresAt ?? null }, "exchange-" + result.kind, auditId);
+    });
+  }
+
+  markInterrupted(who: Attribution, raw: Command) {
+    return this.mutate(who, raw, "recover-exchange", async (state, actor, { row, attempt }, auditId) => {
+      const now = this.clock.now().getTime();
+      if (attempt?.status !== "claimed" || attempt.claimedAt === null ||
+        now < Math.min(attempt.expiresAt, attempt.claimedAt + exchangeMs)) fail("conflict");
+      await this.attemptChange(state, attempt, { status: "unknown" });
+      return this.change(state, actor, row, {}, { progress: "exchange_unknown" }, "exchange-unknown", auditId);
+    });
+  }
+
+  async assertStored(state: IamState, attempt: AtlassianAttempt | null) {
+    if (!attempt?.grant || attempt.grant.ref.store !== storeFor(this.provider)) fail("not_found");
+    const { ref, command, proof } = attempt.grant, identity = { credentialId: ref.credentialId };
+    const credential = await state.one("connector_credentials", identity);
+    const op = await state.one("connector_credential_operations", { ...identity, operationId: command.operationId });
+    const version = await state.one("connector_credential_versions", { ...identity, operationId: command.operationId });
+    if (!credential || credential.activeVersion !== null || credential.revision !== 0 || credential.revokedAt !== null ||
+      !credential.pendingAtlassian || credential.cleanup !== "none" ||
+      credential.initialOperation !== command.operationId || fingerprint(credential.binding) !== fingerprint(attempt.binding) ||
+      op?.state !== "stored" || op.proof !== proof || fingerprint(op.ref) !== fingerprint(ref) ||
+      fingerprint(op.command) !== fingerprint(command) || op.original.sessionId !== attempt.sessionId ||
+      op.original.principalId !== attempt.binding.ownerId || op.original.workspaceId !== attempt.binding.workspaceId ||
+      !version || fingerprint(version.ref) !== fingerprint(ref) || version.createdBy !== attempt.binding.ownerId ||
+      version.expiresAt !== command.expiresAt) fail("not_found");
+    return attempt.grant;
+  }
+
+  confirmAdmission(who: Attribution, id: string, attemptId: string, hasAccess: boolean) {
+    const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
+    return this.runtime.transaction("atlassian-material-confirm", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const { row, attempt } = await this.current(state, actor, id);
+      if (attempt?.id !== attemptId || !["admitting", "stored"].includes(attempt.status)) fail("conflict");
+      const { accessExpiresAt } = await this.assertStored(state, attempt);
+      if (attempt.status === "stored") return row.data;
+      await this.attemptChange(state, attempt, { status: "stored" });
+      return this.change(state, actor, row, {}, {
+        progress: hasAccess && this.clock.now().getTime() < accessExpiresAt ? "site_selection" : "reauthorization_required"
+      }, "material-stored", auditId);
+    });
+  }
+
+  requireReauthorization(who: Attribution, command: Command) {
+    return this.mutate(who, command, "reauthorization-required", async (state, actor, { row, attempt }, auditId) => {
+      if (attempt?.status !== "stored" || !["site_selection", "resource_selection"].includes(row.data.progress)) fail("conflict");
+      await this.assertStored(state, attempt);
+      return this.change(state, actor, row, { evidence: null }, {
+        progress: "reauthorization_required", selection: null, verifiedAt: null
+      }, "reauthorization-required", auditId);
+    });
+  }
+
+  resume(who: Attribution, raw: Command, event: string, payload?: unknown, adoptConfiguration = false) {
+    const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
+    return this.runtime.transaction("atlassian-receipt-inspection", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const snapshot = await this.current(state, actor, input.id, adoptConfiguration);
+      const completed = !!await this.operation(state, actor, input.operationId, fingerprint([event, input, payload]), input.id);
+      if (!completed) exact(snapshot.row, input);
+      return { snapshot, completed };
+    });
+  }
+
+  private mutate(who: Attribution, raw: Command, event: string,
+    change: (state: IamState, actor: Attribution, current: AtlassianSetupSnapshot, auditId: string) => Promise<AtlassianSetupStatus>,
+    evidence?: AtlassianSetupSnapshot, payload?: unknown) {
+    const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
+    const auditId = this.ids.next("atlassian-audit"), commandDigest = fingerprint([event, input, payload]);
+    return this.runtime.transaction("atlassian-" + event, async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const current = await this.current(state, actor, input.id, ["abandoned", "retirement-requested", "retirement-finished"].includes(event));
+      if (await this.operation(state, actor, input.operationId, commandDigest, input.id)) return current.row.data;
+      exact(current.row, input);
+      if (evidence) this.assertSnapshot(current, evidence);
+      const result = await change(state, actor, current, auditId);
+      await this.receipt(state, actor, input.operationId, input.id, commandDigest);
+      return result;
+    });
+  }
+
+  reserveSiteIntent(who: Attribution, snapshot: AtlassianSetupSnapshot, candidate: AtlassianSiteCandidate) {
+    const actor = actorOf(who);
+    return this.runtime.transaction("atlassian-site-binding-intent", async tx => {
+      const state = new IamState(tx, actor.organisationId), current = await this.current(state, actor, snapshot.row.id);
+      this.assertSnapshot(current, snapshot);
+      const { row, attempt } = current;
+      if (attempt?.status !== "stored" || (row.data.accountId && row.data.accountId !== candidate.accountId) ||
+        (row.grantKey && row.grantKey !== candidate.grantKey) ||
+        (attempt.siteCandidate && fingerprint(attempt.siteCandidate) !== fingerprint(candidate))) fail("conflict");
+      await this.assertStored(state, attempt);
+      if (!attempt.siteCandidate) await this.attemptChange(state, attempt, { siteCandidate: candidate });
+      return { ...current, attempt: { ...attempt, siteCandidate: candidate } };
+    });
+  }
+
+  selectSite(who: Attribution, command: Command, snapshot: AtlassianSetupSnapshot, observed: AtlassianSiteCandidate) {
+    return this.mutate(who, command, "site-selected", async (state, actor, { row, attempt }, auditId) => {
+      if (attempt?.status !== "stored" || (row.data.accountId && row.data.accountId !== observed.accountId) ||
+        (row.grantKey && row.grantKey !== observed.grantKey) ||
+        fingerprint(attempt.siteCandidate) !== fingerprint(observed)) fail("conflict");
+      await this.assertStored(state, attempt);
+      await this.attemptChange(state, attempt, { siteCandidate: null });
+      return this.change(state, actor, row, { grantKey: observed.grantKey, evidence: null }, {
+        accountId: observed.accountId, cloudId: observed.cloudId, progress: "resource_selection",
+        selection: null, verifiedAt: null, accessRevision: row.data.accessRevision + 1
+      }, "site-selected", auditId);
+    }, snapshot, observed.cloudId);
+  }
+
+  selectResources(who: Attribution, command: Command, snapshot: AtlassianSetupSnapshot, selection: AtlassianSelection) {
+    return this.mutate(who, command, "resources-selected", async (state, actor, { row, attempt }, auditId) => {
+      if (!row.data.cloudId || attempt?.status !== "stored" || selection.product !== row.data.product) fail("conflict");
+      await this.assertStored(state, attempt);
+      return this.change(state, actor, row, { evidence: null }, {
+        selection, verifiedAt: null, progress: "resource_selection", accessRevision: row.data.accessRevision + 1
+      }, "resources-selected", auditId);
+    }, snapshot, selection);
+  }
+
+  verify(who: Attribution, command: Command, snapshot: AtlassianSetupSnapshot, observation: AtlassianVerificationResult) {
+    return this.mutate(who, command, "verified", async (state, actor, { row, attempt }, auditId) => {
+      if (attempt?.status !== "stored" || !row.data.selection || observation.coverage !== "complete" ||
+        this.clock.now().getTime() >= observation.expiresAt) fail("conflict");
+      const { ref, accessExpiresAt } = await this.assertStored(state, attempt);
+      const { identity, scope } = observation;
+      if (identity.applicationId !== this.configuration.applicationId || identity.authentication !== row.data.authentication ||
+        identity.accountId !== row.data.accountId || identity.cloudId !== row.data.cloudId ||
+        observation.site.cloudId !== row.data.cloudId || observation.product !== row.data.product ||
+        observation.expiresAt !== accessExpiresAt || scope.organisationId !== row.organisationId ||
+        scope.workspaceId !== row.data.ownership.workspaceId || scope.ownerId !== row.data.ownerId ||
+        scope.connectorId !== row.id || scope.configurationRevision !== row.data.configurationRevision) fail("conflict");
+      const selection = row.data.selection;
+      if (observation.product === "jira" && selection.product === "jira") {
+        if (fingerprint(observation.projects.map(project => project.id)) !== fingerprint(selection.projectIds)) fail("conflict");
+      } else if (observation.product === "confluence" && selection.product === "confluence") {
+        const scopeSelection = selection.selection;
+        const ids = scopeSelection.kind === "spaces" ? scopeSelection.spaceIds : [scopeSelection.spaceId];
+        if (fingerprint(observation.spaces.map(space => space.id)) !== fingerprint(ids) ||
+          (scopeSelection.kind === "spaces" ? observation.page !== null :
+            observation.page?.id !== scopeSelection.pageId || observation.page.spaceId !== scopeSelection.spaceId ||
+            observation.page.observation !== (scopeSelection.kind === "page" ? "page-metadata-visible" : "tree-root-metadata-visible"))) fail("conflict");
+      } else fail("conflict");
+      return this.change(state, actor, row, { evidence: {
+        attemptId: attempt.id, setupRevision: row.data.setupRevision + 1, accessRevision: row.data.accessRevision,
+        credential: ref, observation
+      } }, { progress: "verified_inactive", verifiedAt: observation.observedAt }, "verified-inactive", auditId);
+    }, snapshot);
+  }
+
+  async prepareRetirement(who: Attribution, command: Command, abandon: boolean) {
+    const event = abandon ? "abandoned" : "retirement-requested";
+    return this.mutate(who, command, event, async (state, actor, { row, attempt }, auditId) => {
+      if (abandon && row.data.progress === "abandoned") return row.data;
+      if (!abandon && row.data.progress === "abandoned") fail("conflict");
+      if (attempt?.grant && attempt.status !== "retired") {
+        const { ref } = attempt.grant;
+        const identity = { organisationId: actor.organisationId, credentialId: ref.credentialId };
+        const credential = await state.one("connector_credentials", identity);
+        if (credential && (credential.activeVersion || fingerprint(credential.binding) !== fingerprint(attempt.binding))) fail("conflict");
+        if (credential && credential.revokedAt === null) {
+          const changed = await state.tx.collection("connector_credentials").updateOne({
+            ...identity, revision: 0, activeVersion: null, revokedAt: null
+          }, { $inc: { revision: 1 }, $set: { revokedAt: this.clock.now().getTime(), cleanup: "due" } });
+          if (!changed.modifiedCount) fail("conflict");
+        }
+        await this.attemptChange(state, attempt, { status: "retiring" });
+      } else if (attempt && !attempt.grant) await this.attemptChange(state, attempt, { status: "superseded" });
+      return this.change(state, actor, row, { evidence: null }, {
+        progress: abandon ? "abandoned" : "reauthorization_required",
+        retirement: attempt?.grant && attempt.status !== "retired" ? "due" : row.data.retirement,
+        accessRevision: row.data.accessRevision + 1, accessExpiresAt: null, cloudId: null, selection: null, verifiedAt: null
+      }, event, auditId);
+    });
+  }
+
+  pendingRetirement(who: Attribution, id: string) {
+    const actor = actorOf(who);
+    return this.runtime.transaction("atlassian-pending-retirement", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const snapshot = await this.current(state, actor, id, true);
+      const attempt = await state.one("atlassian_oauth_attempts", { "binding.connectorId": id, status: "retiring" });
+      if (attempt && (attempt.binding.ownerId !== actor.principalId || attempt.binding.workspaceId !== actor.workspaceId)) fail("not_found");
+      return { snapshot, attempt };
+    });
+  }
+
+  finishRetirement(who: Attribution, command: Command, attemptId: string) {
+    return this.mutate(who, command, "retirement-finished", async (state, actor, { row }, auditId) => {
+      const attempt = await state.one("atlassian_oauth_attempts", { id: attemptId, "binding.connectorId": row.id });
+      if (!attempt || attempt.status === "retired") return row.data;
+      if (attempt.status !== "retiring" || !attempt.grant) fail("conflict");
+      const credential = await state.one("connector_credentials", { credentialId: attempt.grant.ref.credentialId });
+      if (credential && (credential.activeVersion !== null || credential.revokedAt === null || credential.cleanup !== "scheduled")) fail("conflict");
+      await this.attemptChange(state, attempt, { status: "retired" });
+      const other = await state.one("atlassian_oauth_attempts", { "binding.connectorId": row.id, status: "retiring" });
+      return this.change(state, actor, row, { evidence: null }, {
+        retirement: other ? "due" : "scheduled",
+        ...(row.evidence && { progress: "resource_selection" as const, verifiedAt: null })
+      }, "material-retirement-scheduled", auditId);
+    });
+  }
+
+  status(who: Attribution, id: string) {
+    return this.load(who, id).then(value => parse(atlassianSetupStatus, value.row.data));
+  }
+}
+
+/** Deployment-wide registry. Use one trusted database for each configured Atlassian application across local tenants. */
+export class MongoAtlassianGrantRegistry {
+  constructor(private readonly runtime: MongoInfrastructure) {}
+
+  async reserve(key: string, binding: Omit<AtlassianAttempt["binding"], "originId" | "provider" | "authentication">) {
+    const row = decode("atlassian_grant_reservations", {
+      schemaVersion: 1, id: key, organisationId: binding.organisationId, workspaceId: binding.workspaceId,
+      ownerId: binding.ownerId, setupId: binding.connectorId
+    });
+    const run = () => this.runtime.transaction("atlassian-grant-reserve", async tx => {
+      const collection = tx.collection("atlassian_grant_reservations");
+      const existing = await collection.findOne({ id: key });
+      if (existing) {
+        if (fingerprint(row) !== fingerprint(decode("atlassian_grant_reservations", existing))) fail("conflict");
+      } else await collection.insertOne(row);
+    });
+    return run().catch((error: unknown) => {
+      if (error instanceof PersistenceError && error.code === "duplicate") return run();
+      throw error;
+    });
+  }
+
+  release(key: string, binding: AtlassianAttempt["binding"]) {
+    return this.runtime.transaction("atlassian-grant-release", async tx => {
+      await tx.collection("atlassian_grant_reservations").deleteOne({
+        id: key, organisationId: binding.organisationId, workspaceId: binding.workspaceId,
+        ownerId: binding.ownerId, setupId: binding.connectorId
+      });
+    });
+  }
+}

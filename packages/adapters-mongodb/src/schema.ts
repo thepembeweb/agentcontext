@@ -16,6 +16,7 @@ import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
 import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 import { githubSetupSchemas } from "./github-setup-schema";
+import { atlassianSetupSchemas } from "./atlassian-setup-schema";
 import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
 import { githubObjectId } from "@agentcontext/contracts/github-reads";
 
@@ -72,6 +73,7 @@ export const schemas = {
   ...awsSetupSchemas,
   ...taskSchemas,
   ...githubSetupSchemas,
+  ...atlassianSetupSchemas,
   secret_material: materialRecord,
   secret_vault: vaultConfiguration,
   secret_vault_fence: vaultFenceRecord,

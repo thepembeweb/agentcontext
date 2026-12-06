@@ -272,13 +272,13 @@ it("upgrades an accepted registry through 011 and detects a malformed GitHub rec
   try {
     const registry = f.db.collection<{ _id: string; applied: { version: number }[] }>("schema_control");
     const initial = (await migrationStatus(f.db))!;
-    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: 11 } } });
+    await registry.updateOne({ _id: "registry" },{ $pull: { applied: { version: { $gte: 11 } } } });
     await f.db.collection("github_connector_setups").drop();
     await f.db.collection("github_verified_coverage").drop();
     await applyMigrations(f.runtime,clock);
     const after = (await migrationStatus(f.db))!;
     expect(after.applied.slice(0,10)).toEqual(initial.applied.slice(0,10));
-    expect(after.applied.at(-1)).toMatchObject({ version: 11,checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" });
+    expect(after.applied.at(10)).toMatchObject({ version: 11,checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" });
     await applyMigrations(f.runtime,clock);
     expect(await migrationStatus(f.db)).toEqual(after);
     await verifyIndexes(f.db);

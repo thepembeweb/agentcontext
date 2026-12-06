@@ -18,6 +18,7 @@ import type { VaultAccess } from "./secret-vault";
 import { githubSetupBinding, githubSetupSchemas, type GitHubSetup } from "./github-setup-schema";
 import { assertGitHubConfiguration, fenceGitHubSetup } from "./github-setup-authority";
 import { awsSetupBinding, awsSetupSchemas } from "./aws-setup-schema";
+import type { AtlassianAttempt } from "./atlassian-setup-schema";
 
 type Credential = Row<"connector_credentials">;
 type Operation = Row<"connector_credential_operations">;
@@ -25,8 +26,17 @@ type AwsSetup = Row<"aws_connector_setups">;
 type StorageContext = { tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding;
   key: { organisationId: string; credentialId: string }; credential: Credential | null; original?: Operation["original"] };
 type SetupFence = (tx: TransactionContext) => Promise<number>;
-type PendingSetupAdmission = { setup: AwsSetup | GitHubSetup; fence: SetupFence; disabledRecovery?: true };
-function pendingBinding(row: AwsSetup | GitHubSetup) {
+type AtlassianPending = {
+  atlassian: AtlassianAttempt;
+  id: string;
+  command: StorageCommand;
+  ref: SecretReference;
+  creatorSessionId: string;
+  data: { createdBy: string; setupRevision: number };
+};
+type PendingSetupAdmission = { setup: AwsSetup | GitHubSetup | AtlassianPending; fence: SetupFence; disabledRecovery?: true };
+function pendingBinding(row: AwsSetup | GitHubSetup | AtlassianPending) {
+  if ("atlassian" in row) return row.atlassian.binding;
   return "connection" in row ? githubSetupBinding(row) : awsSetupBinding(row);
 }
 type AwsSetupRecoveryAction = "inspect" | "reconcile" | "cleanup";
@@ -94,7 +104,7 @@ export class MongoCredentialLifecycle {
       if (!org || !workspace || workspace.status !== "active" || !Number.isFinite(validUntil)) fail("not_found");
       const { connectorPolicy: policy } = org;
       const credential = await state.one("connector_credentials",key);
-      if (credential && fingerprint(credential.binding) !== fingerprint(binding)) fail("not_found");
+      if (credential && (credential.pendingAtlassian || fingerprint(credential.binding) !== fingerprint(binding))) fail("not_found");
       const connector = await state.one("connector_activations",{ ...tenantOf(actor),id: binding.connectorId,originId: binding.originId,
         mode: workspace.mode,status: "active" });
       const managed = binding.workspaceId === null;
@@ -219,10 +229,67 @@ export class MongoCredentialLifecycle {
     const actor = actorOf(who);
     return this.recoverDisabledSetup(actor, this.githubAdmission(actor, raw, true), action, inspector, retirement);
   }
+  private atlassianAdmission(attempt: AtlassianAttempt, setupRevision: number, fence: SetupFence,
+    retiring = false): PendingSetupAdmission {
+    if (!attempt.grant) fail("not_found");
+    return { setup: {
+      atlassian: attempt, id: attempt.binding.connectorId, command: attempt.grant.command, ref: attempt.grant.ref,
+      creatorSessionId: attempt.sessionId, data: { createdBy: attempt.binding.ownerId, setupRevision }
+    }, fence, ...(retiring && { disabledRecovery: true }) };
+  }
+  prepareAtlassianSetup(who: Attribution, attempt: AtlassianAttempt, setupRevision: number,
+    material: SecretMaterial, writer: SecretWriter, inspector: SecretInspector, fence: SetupFence) {
+    const pending = this.atlassianAdmission(attempt, setupRevision, fence);
+    return this.submitMaterial(who, attempt.binding, pending.setup.command, material, writer, inspector, pending);
+  }
+  reconcileAtlassianSetup(who: Attribution, attempt: AtlassianAttempt, setupRevision: number,
+    inspector: SecretInspector, fence: SetupFence) {
+    const pending = this.atlassianAdmission(attempt, setupRevision, fence);
+    return this.reconcileStorage(who, attempt.binding, pending.setup.command.operationId, inspector, pending);
+  }
+  async retireAtlassianSetup(who: Attribution, attempt: AtlassianAttempt, setupRevision: number,
+    inspector: SecretInspector, retirement: SecretRetirement, fence: SetupFence) {
+    const pending = this.atlassianAdmission(attempt, setupRevision, fence, true);
+    const actor = actorOf(who);
+    await this.recoverDisabledSetup(actor, pending, "reconcile", inspector, retirement);
+    const result = await this.recoverDisabledSetup(actor, pending, "cleanup", inspector, retirement);
+    return result.status;
+  }
+  private atlassianStorage<T>(actor: Attribution, binding: CredentialBinding, intent: "manage" | "recover",
+    work: (ctx: StorageContext) => Promise<T>, pending: PendingSetupAdmission, setup: AtlassianPending) {
+    return this.runtime.transaction("atlassian-pending-credential-" + intent, async tx => {
+      const state = new IamState(tx, actor.organisationId), deadline = await pending.fence(tx);
+      const current = await state.one("atlassian_connector_setups", { id: setup.id });
+      const attempt = await state.one("atlassian_oauth_attempts", { id: setup.atlassian.id });
+      if (!current || !attempt || (!pending.disabledRecovery && current.attemptId !== attempt.id) ||
+        current.data.setupRevision !== setup.data.setupRevision ||
+        current.data.ownerId !== actor.principalId || current.data.ownerId !== binding.ownerId ||
+        current.data.ownership.workspaceId !== actor.workspaceId || binding.workspaceId !== actor.workspaceId ||
+        (pending.disabledRecovery ? attempt.status !== "retiring" : attempt.status !== "admitting") ||
+        fingerprint(attempt) !== fingerprint(setup.atlassian) || fingerprint(attempt.binding) !== fingerprint(binding) ||
+        fingerprint(setup.ref) !== fingerprint(versionReference(binding, setup.command.operationId, this.storageProvider))) fail("not_found");
+      const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
+      const credential = await state.one("connector_credentials", key);
+      const operation = await state.one("connector_credential_operations", { ...key, operationId: setup.command.operationId });
+      requireMatch(!credential || (credential.pendingAtlassian && credential.activeVersion === null &&
+        credential.initialOperation === setup.command.operationId && fingerprint(credential.binding) === fingerprint(binding)));
+      requireMatch(!operation || (operation.proof === attempt.grant?.proof &&
+        fingerprint(operation.ref) === fingerprint(setup.ref) && fingerprint(operation.command) === fingerprint(setup.command) &&
+        operation.original.sessionId === attempt.sessionId && operation.original.principalId === attempt.binding.ownerId));
+      assertLive(this.clock.now().getTime(), deadline);
+      const value = await work({ tx, state, actor, binding, key, credential, original: {
+        principalId: attempt.binding.ownerId, workspaceId: attempt.binding.workspaceId, sessionId: attempt.sessionId
+      } });
+      assertLive(this.clock.now().getTime(), deadline);
+      return value;
+    });
+  }
+
   private storageTransaction<T>(actor: Attribution,binding: CredentialBinding,intent: "manage" | "recover",
     work: (ctx: StorageContext) => Promise<T>,pending?: PendingSetupAdmission) {
     if (!pending) return this.transaction(actor,binding,intent,work);
     const { setup, fence } = pending;
+    if ("atlassian" in setup) return this.atlassianStorage(actor, binding, intent, work, pending, setup);
     const github = "connection" in setup;
     return this.runtime.transaction((github ? "github" : "aws")+"-pending-credential-"+intent,async tx => {
       const state = new IamState(tx,actor.organisationId);
@@ -307,6 +374,9 @@ export class MongoCredentialLifecycle {
       (material.authentication === "temporary-session" && command.expiresAt !== material.expiresAt)) fail("invalid_input");
     if (!this.receiptKey) fail("invalid_input");
     const proof = resubmissionProof(this.receiptKey,ref,material);
+    const atlassian = pending && "atlassian" in pending.setup ? pending.setup.atlassian : undefined;
+    const protectedGrant = "grantVersion" in material;
+    if (protectedGrant !== !!atlassian || (atlassian && proof !== atlassian.grant?.proof)) fail("invalid_input");
     const vault = await this.materialAuthority();
     const admitted = await this.storageTransaction(actor,binding,"manage",async ({ state,tx,key,credential,original }) => {
       await vault?.fence(tx);
@@ -334,7 +404,8 @@ export class MongoCredentialLifecycle {
         "command.expectedRevision": command.expectedRevision },16) < 16);
       if (!credential && !pending) assertLive(now,await this.permission.fence(tx,actor,binding,"bind"));
       if (!credential) await state.insert("connector_credentials",{ schemaVersion: 1,...key,binding,revision: 0,
-        activeVersion: null,initialOperation: command.operationId,createdBy: original?.principalId ?? actor.principalId,createdAt: now,revokedAt: null,cleanup: "none" });
+        activeVersion: null,initialOperation: command.operationId,createdBy: original?.principalId ?? actor.principalId,
+        createdAt: now,revokedAt: null,cleanup: "none", ...(atlassian && { pendingAtlassian: true }) });
       if (old) await this.update(tx,old,{ attempts: old.attempts+1,state: "admitted",failure: null,recoveredBy: attribution(actor) });
       else await state.insert("connector_credential_operations",{ schemaVersion: 1,...key,command,operationId: command.operationId,proof,
         original: original ?? attribution(actor),recoveredBy: original && original.principalId !== actor.principalId ? attribution(actor) : null,
