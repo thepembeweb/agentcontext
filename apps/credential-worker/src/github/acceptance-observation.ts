@@ -138,6 +138,7 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
           ...request,path:"/graphql",body:{ query:contentsQuery,variables:{ repositoryId:data.nodeId } }
         },authority);
         await current();
+        if (contents.errors?.some(error => error.type === "RATE_LIMITED")) throw new GitHubFailure("rate-limited");
         const node = contents.data?.node;
         if (node?.id !== data.nodeId || node.owner.id !== data.ownerNodeId || node.visibility !== "PRIVATE")
           return { outcome:"inconclusive" as const,dispatched };

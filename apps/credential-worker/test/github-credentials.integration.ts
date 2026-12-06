@@ -436,7 +436,8 @@ it.each([false,true])("GitHub R01 fences historical results, traces, and replay 
     })).resolves.toMatchObject({ status: "updated" });
     const measurement = { requests: first.calls.length,reads,started: performance.now() };
     await expect(protectedHost.content(executionId,"result")).resolves.toEqual(result);
-    expect(reads-measurement.reads).toBe(2);
+    // Both dependencies share the exact material reference and proof.
+    expect(reads-measurement.reads).toBe(1);
     expect(first.calls.length-measurement.requests).toBe(0);
     console.info(JSON.stringify({ githubR01Disclosure: { provider: testProvider,personal,dependencies: 2,
       ms: Math.round(performance.now()-measurement.started),materialReads: reads-measurement.reads,providerRequests: 0 } }));

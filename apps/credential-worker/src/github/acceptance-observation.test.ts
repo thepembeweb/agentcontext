@@ -211,6 +211,25 @@ it("probes the immutable Contents identity after its previous name has been reas
   expect(deps.reserve).toHaveBeenCalledTimes(7);
 });
 
+it.each([
+  { label:"HTTP 429",response:() => new Response(null,{ status:429 }) },
+  { label:"GraphQL RATE_LIMITED",response:() => Response.json({ data:null,errors:[{ type:"RATE_LIMITED" }] }) }
+])("reports Contents rate limits from $label without retrying",async ({ response }) => {
+  const contents = { ...original,partition:"contents" as const };
+  const approved = verifyGitHubObservation(authorize(contents,"installation-token-revoked",3));
+  const capture = retainGitHubObservations(clock,deadline,()=>{});
+  capture.remember({ original:contents,current:async()=>{},token:async()=>"synthetic-original" });
+  const send = vi.fn(async (url:URL) => url.pathname === "/repositories/60"
+    ? Response.json({ id:60,node_id:"approved-node",name:"repo",owner:{ id:40,login:"team",node_id:"approved-owner" },
+      private:true,visibility:"private",default_branch:"main",archived:false })
+    : response());
+  const reserve = vi.fn();
+  await expect(capture.observe(approved,{ send,current:()=>{},reserve })).resolves
+    .toEqual({ outcome:"rate-limited",dispatched:2 });
+  expect(send.mock.calls.map(([url]) => url.pathname)).toEqual(["/repositories/60","/graphql"]);
+  expect(reserve).toHaveBeenCalledTimes(2);
+});
+
 it("refuses a retry over budget and keeps physical ownership through late completion",async () => {
   const capture = retainGitHubObservations(clock,deadline,() => {});
   const first = { original,current:async () => {},token:async () => "synthetic-original" };
