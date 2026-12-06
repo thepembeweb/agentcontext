@@ -29,8 +29,15 @@ export class AtlassianFailure extends Error {
 export type AtlassianSender = (url: URL, init: RequestInit) => Promise<Response>;
 export interface VerificationAuthority {
   readonly signal: AbortSignal;
-  assertCurrent(): Promise<void>;
+  /**
+   * Verify the exact enrollment and requested operation, then return its local revocation signal.
+   * The protected caller must synchronously abort this signal when that validated authority becomes
+   * stale locally, including a configuration or exact credential change. Disclosure has its own check.
+   */
+  assertCurrent(operation: Readonly<Request> | "disclosure"): Promise<AbortSignal>;
+  /** Reserve a request slot. A successful reservation stays consumed if dispatch is then denied. */
   beforeDispatch(): void;
+  /** Register the physical work before it can invoke the sender and retain it through cleanup. */
   trackTransport(work: Promise<unknown>): void;
 }
 
@@ -157,7 +164,7 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
 export class AtlassianTransport {
   private readonly deadline: number;
   private readonly signal: AbortSignal;
-  private dispatches = 0;
+  private reservations = 0;
 
   constructor(private readonly send: AtlassianSender, private readonly clock: Clock,
     private readonly authority: VerificationAuthority, private readonly token: string,
@@ -166,22 +173,29 @@ export class AtlassianTransport {
     this.signal = AbortSignal.any([authority.signal, AbortSignal.timeout(operationMs)]);
   }
 
-  private check(signal = this.signal) {
+  private check(signal = this.signal, deadline = this.deadline) {
     if (this.authority.signal.aborted) throw new AtlassianFailure("cancelled");
     const now = this.clock.now().getTime();
-    if (signal.aborted || now >= this.deadline) throw new AtlassianFailure("timeout");
+    if (signal.aborted || now >= this.deadline || now >= deadline) throw new AtlassianFailure("timeout");
     if (now >= this.expiresAt) throw new AtlassianFailure("expired-credential");
   }
 
-  async requireCurrent(signal = this.signal) {
+  private async currentFence(operation: Readonly<Request> | "disclosure", signal = this.signal) {
     this.check(signal);
+    let fence: AbortSignal;
     try {
-      await interruptible(this.authority.assertCurrent(), signal);
+      fence = await interruptible(this.authority.assertCurrent(operation), signal);
     } catch {
       this.check(signal);
       throw new AtlassianFailure("authority-denied");
     }
     this.check(signal);
+    if (!(fence instanceof AbortSignal)) throw new AtlassianFailure("authority-denied");
+    return fence;
+  }
+
+  private requireFence(fence: AbortSignal) {
+    if (fence.aborted) throw new AtlassianFailure("authority-denied");
   }
 
   private async physical(url: URL, signal: AbortSignal) {
@@ -214,7 +228,9 @@ export class AtlassianTransport {
     if (!result.success || JSON.stringify(result.data).includes(this.token)) {
       throw new AtlassianFailure("malformed-response");
     }
-    await this.requireCurrent();
+    const fence = await this.currentFence("disclosure");
+    this.check();
+    this.requireFence(fence);
     return result.data;
   }
 
@@ -222,24 +238,27 @@ export class AtlassianTransport {
     Promise<{ data: T; link: string | null }> {
     const parsed = request.safeParse(operation);
     if (!parsed.success) throw new AtlassianFailure("invalid-configuration");
-    const url = endpoint(parsed.data);
+    const exactOperation = Object.freeze(parsed.data);
+    const url = endpoint(exactOperation);
     for (let attempt = 0; attempt < 2; attempt++) {
       const requestDeadline = this.clock.now().getTime() + requestMs;
       const signal = AbortSignal.any([this.signal, AbortSignal.timeout(requestMs)]);
-      await this.requireCurrent(signal);
-      if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
-      if (this.dispatches >= maxPhysicalRequests) throw new AtlassianFailure("pagination-limit");
-      // Reserve tracking before sending. The tracked work includes cleanup after local cancellation.
+      const fence = await this.currentFence(exactOperation, signal);
+      this.check(signal, requestDeadline);
+      this.requireFence(fence);
+      // Register before reserving a request. The registered work includes cleanup after local cancellation.
       let tracking = false;
       const physical = Promise.resolve().then(() => {
         if (!tracking) throw new AtlassianFailure("authority-denied");
-        this.check(signal);
-        if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+        this.check(signal, requestDeadline);
+        this.requireFence(fence);
+        if (this.reservations >= maxPhysicalRequests) throw new AtlassianFailure("pagination-limit");
         try { this.authority.beforeDispatch(); }
         catch { throw new AtlassianFailure("authority-denied"); }
-        this.check(signal);
-        if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
-        this.dispatches++;
+        this.reservations++;
+        this.check(signal, requestDeadline);
+        this.requireFence(fence);
+        // physical invokes the sender synchronously before its first await.
         return this.physical(url, signal);
       });
       void physical.catch(() => {});
@@ -247,15 +266,14 @@ export class AtlassianTransport {
       catch { throw new AtlassianFailure("authority-denied"); }
       tracking = true;
       const response = await interruptible(physical, signal).catch((error: unknown) => {
-        this.check(signal);
+        this.check(signal, requestDeadline);
         throw error;
       });
-      this.check(signal);
-      if (this.clock.now().getTime() >= requestDeadline) throw new AtlassianFailure("timeout");
+      this.check(signal, requestDeadline);
       if (response.status >= 200 && response.status < 300) {
         const result = schema.safeParse(response.data);
         if (!result.success) throw new AtlassianFailure("malformed-response");
-        this.check(signal);
+        this.check(signal, requestDeadline);
         return { data: result.data, link: response.link };
       }
       const wait = response.retryAt === null ? Infinity : Math.max(0, response.retryAt - this.clock.now().getTime());

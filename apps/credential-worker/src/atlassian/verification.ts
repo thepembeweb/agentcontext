@@ -31,7 +31,7 @@ const enrollment = z.object({
 export type AtlassianVerificationEnrollment = z.infer<typeof enrollment>;
 type Enrollment = AtlassianVerificationEnrollment;
 interface AtlassianAuthority extends VerificationAuthority {
-  /** The protected caller supplies the current enrollment, independently of the requested enrollment. */
+  /** Supply the current enrollment independently. Each authority signal must cover this exact enrollment. */
   readonly enrollment: Enrollment;
 }
 

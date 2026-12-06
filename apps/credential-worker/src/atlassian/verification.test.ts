@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { interpretAtlassianExchange } from "./authentication";
 import { AtlassianFailure, AtlassianTransport, confluenceCursor } from "./transport";
-import type { AtlassianSender } from "./transport";
+import type { AtlassianSender, VerificationAuthority } from "./transport";
 import { AtlassianVerification, atlassianEnrollmentFingerprint } from "./verification";
 import type { AtlassianVerificationEnrollment } from "./verification";
 
@@ -57,6 +57,7 @@ const page = (id = pageId, inSpace = spaceId) => json({
 function fixture(product: "jira" | "confluence", replies: Response[], pageSelection?: "page" | "page-tree") {
   const input = binding(product, pageSelection);
   const cancel = new AbortController();
+  const fence = new AbortController();
   const send = vi.fn<AtlassianSender>(async () => {
     const response = replies.shift();
     if (!response) throw new Error("unexpected physical request");
@@ -64,11 +65,12 @@ function fixture(product: "jira" | "confluence", replies: Response[], pageSelect
   });
   const authority = {
     enrollment: structuredClone(input), signal: cancel.signal,
-    assertCurrent: vi.fn(async () => {}), beforeDispatch: vi.fn(), trackTransport: vi.fn()
+    assertCurrent: vi.fn<VerificationAuthority["assertCurrent"]>(async () => fence.signal),
+    beforeDispatch: vi.fn(), trackTransport: vi.fn()
   };
   const adapter = new AtlassianVerification(send, clock, appId);
   const credential = grant(input);
-  return { input, credential, send, authority, cancel, adapter,
+  return { input, credential, send, authority, cancel, fence, adapter,
     verify: () => adapter.verify(input, credential, authority),
     discover: () => adapter.discoverSites(input, credential, authority) };
 }
@@ -436,9 +438,138 @@ describe("Transport bounds, accounting and authority", () => {
     await expect(denied.discover()).rejects.toMatchObject({ code: "authority-denied" });
     count(denied, 0);
     const retry = fixture("jira", [new Response(null, { status: 503, headers: { "Retry-After": "0" } })]);
-    retry.authority.assertCurrent.mockResolvedValueOnce().mockRejectedValueOnce(new Error("withdrawn"));
+    retry.authority.assertCurrent.mockResolvedValueOnce(retry.fence.signal).mockRejectedValueOnce(new Error("withdrawn"));
     await expect(retry.discover()).rejects.toMatchObject({ code: "authority-denied" });
     count(retry, 1);
+  });
+
+  it("blocks dispatch when registration revokes the authority already observed asynchronously", async () => {
+    const f = fixture("jira", [goodSites()]);
+    const observed = new AbortController();
+    const assertCurrent = vi.fn(async () => observed.signal);
+    f.authority.trackTransport.mockImplementation(() => {
+      expect(assertCurrent).toHaveBeenCalledTimes(1);
+      observed.abort(new Error(token));
+    });
+
+    await expect(f.adapter.discoverSites(f.input, f.credential, { ...f.authority, assertCurrent }))
+      .rejects.toMatchObject({ code: "authority-denied", message: "authority-denied" });
+    expect(f.authority.beforeDispatch).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.authority.trackTransport).toHaveBeenCalledTimes(1);
+    await expect(f.authority.trackTransport.mock.calls[0]?.[0]).rejects.toMatchObject({ code: "authority-denied" });
+  });
+
+  it("checks the exact operation and registers work before reserving and invoking the sender", async () => {
+    const f = fixture("jira", [goodSites(), json(jiraIdentity), jiraPage(), permission()]);
+    await expect(f.verify()).resolves.toMatchObject({ product: "jira" });
+    expect(f.authority.assertCurrent.mock.calls.map(([operation]) => operation)).toEqual([
+      { operation: "sites" },
+      { operation: "jira-identity", cloudId },
+      { operation: "jira-projects", cloudId, startAt: 0 },
+      { operation: "jira-permission", cloudId, id: projectId },
+      "disclosure"
+    ]);
+    for (let index = 0; index < 4; index++) {
+      const checked = f.authority.assertCurrent.mock.invocationCallOrder[index]!;
+      const tracked = f.authority.trackTransport.mock.invocationCallOrder[index]!;
+      const reserved = f.authority.beforeDispatch.mock.invocationCallOrder[index]!;
+      const sent = f.send.mock.invocationCallOrder[index]!;
+      expect(checked).toBeLessThan(tracked);
+      expect(tracked).toBeLessThan(reserved);
+      expect(reserved).toBeLessThan(sent);
+    }
+    count(f, 4);
+  });
+
+  it.each(["configuration revision", "credential version"])(
+    "denies the prior fence when the exact %s changes during registration",
+    async changed => {
+      const f = fixture("jira", [goodSites()]);
+      f.authority.trackTransport.mockImplementation(() => {
+        if (changed === "configuration revision") f.authority.enrollment.scope.configurationRevision++;
+        else f.authority.enrollment.credential.versionId = "a".repeat(64);
+        f.fence.abort(new Error(token));
+      });
+      await expect(f.discover()).rejects.toMatchObject({ code: "authority-denied", message: "authority-denied" });
+      expect(f.authority.assertCurrent).toHaveBeenCalledTimes(1);
+      expect(f.authority.trackTransport).toHaveBeenCalledTimes(1);
+      expect(f.authority.beforeDispatch).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["authority withdrawn", "authority-denied"],
+    ["credential expired", "expired-credential"],
+    ["caller cancelled", "cancelled"],
+    ["request deadline reached", "timeout"]
+  ])("keeps the reservation but never sends when %s during reservation", async (scenario, code) => {
+    const f = fixture("jira", [goodSites()]);
+    let time = now;
+    const adapter = new AtlassianVerification(f.send, { now: () => new Date(time) }, appId);
+    const credential = { ...f.credential, expiresAt: now + (scenario === "credential expired" ? 100 : 60_000) };
+    let reserved = 0;
+    f.authority.beforeDispatch.mockImplementation(() => {
+      reserved++;
+      if (scenario === "authority withdrawn") f.fence.abort(new Error(token));
+      else if (scenario === "caller cancelled") f.cancel.abort(new Error(token));
+      else time += scenario === "credential expired" ? 100 : 5_000;
+    });
+
+    await expect(adapter.discoverSites(f.input, credential, f.authority))
+      .rejects.toMatchObject({ code, message: code });
+    expect(reserved).toBe(1);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.authority.trackTransport).toHaveBeenCalledTimes(1);
+    await expect(f.authority.trackTransport.mock.calls[0]?.[0]).rejects.toMatchObject({ code });
+  });
+
+  it("requires a valid authority signal even when the asynchronous check resolves", async () => {
+    const f = fixture("jira", [goodSites()]);
+    // @ts-expect-error Exercise an old caller that resolves without supplying the required fence.
+    f.authority.assertCurrent.mockResolvedValueOnce(undefined);
+    await expect(f.discover())
+      .rejects.toMatchObject({ code: "authority-denied" });
+    count(f, 0);
+  });
+
+  it.each([
+    ["authority withdrawn during retry registration", "authority-denied", 1],
+    ["credential expires during retry registration", "expired-credential", 1],
+    ["retry reservation refused", "authority-denied", 2]
+  ])("sends once when %s", async (scenario, code, reservationCalls) => {
+    const f = fixture("jira", [new Response(null, { status: 503, headers: { "Retry-After": "0" } }), goodSites()]);
+    let time = now;
+    const adapter = new AtlassianVerification(f.send, { now: () => new Date(time) }, appId);
+    const credential = { ...f.credential, expiresAt: now + 100 };
+    f.authority.trackTransport.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+      if (scenario === "authority withdrawn during retry registration") f.fence.abort(new Error(token));
+      if (scenario === "credential expires during retry registration") time += 100;
+    });
+    let reserved = 0;
+    f.authority.beforeDispatch.mockImplementationOnce(() => { reserved++; }).mockImplementationOnce(() => {
+      throw new Error(token);
+    });
+
+    await expect(adapter.discoverSites(f.input, credential, f.authority))
+      .rejects.toMatchObject({ code, message: code });
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.authority.assertCurrent).toHaveBeenCalledTimes(2);
+    expect(f.authority.trackTransport).toHaveBeenCalledTimes(2);
+    expect(f.authority.beforeDispatch).toHaveBeenCalledTimes(reservationCalls);
+    expect(reserved).toBe(1);
+    await expect(f.authority.trackTransport.mock.calls[1]?.[0]).rejects.toMatchObject({ code });
+  });
+
+  it("withholds evidence when the disclosure fence is revoked before use", async () => {
+    const f = fixture("jira", [goodSites()]);
+    f.authority.assertCurrent.mockImplementation(async operation => {
+      if (operation === "disclosure") queueMicrotask(() => f.fence.abort(new Error(token)));
+      return f.fence.signal;
+    });
+    await expect(f.discover()).rejects.toMatchObject({ code: "authority-denied", message: "authority-denied" });
+    count(f, 1);
   });
 
   it("never sends if the protected caller cannot track physical work", async () => {
@@ -454,6 +585,7 @@ describe("Transport bounds, accounting and authority", () => {
     const f = fixture("jira", [goodSites(), json(jiraIdentity), jiraPage(), permission()]);
     f.authority.assertCurrent.mockImplementation(async () => {
       if (f.send.mock.calls.length === 4) throw new Error("withdrawn");
+      return f.fence.signal;
     });
     await expect(f.verify()).rejects.toMatchObject({ code: "authority-denied" });
     count(f, 4);
@@ -462,7 +594,10 @@ describe("Transport bounds, accounting and authority", () => {
   it("counts time spent rechecking authority against the physical-request deadline", async () => {
     const f = fixture("jira", []);
     let time = now;
-    f.authority.assertCurrent.mockImplementation(async () => { time += 5_000; });
+    f.authority.assertCurrent.mockImplementation(async () => {
+      time += 5_000;
+      return f.fence.signal;
+    });
     const transport = new AtlassianTransport(f.send, { now: () => new Date(time) }, f.authority, token, now + 60_000);
     await expect(transport.read({ operation: "sites" }, z.unknown(), "site-inaccessible")).rejects.toMatchObject({ code: "timeout" });
     count(f, 0);
