@@ -10,7 +10,9 @@ const key = join(directory,"fixture-v1");
 try {
   await writeFile(key,randomBytes(32),{ flag: "wx",mode: 0o400 });
   const vitest = join(createRequire(import.meta.url).resolve("vitest/package.json"),"..","vitest.mjs");
-  const result = spawnSync(process.execPath,[vitest,"run","--config","vitest.integration.config.ts",...process.argv.slice(2)],{
+  const args = process.argv.slice(2);
+  const defaultConfig = args.includes("--config") ? [] : ["--config","vitest.integration.config.ts"];
+  const result = spawnSync(process.execPath,[vitest,"run",...defaultConfig,...args],{
     stdio: "inherit",env: { ...process.env,AGENTCONTEXT_SECRET_TEST_PROVIDER: "mongodb",
       SECRET_DEPLOYMENT_ID: "test",SECRET_KEY_DIRECTORY: directory,SECRET_ACTIVE_KEY_ID: "fixture-v1" } });
   process.exitCode = result.status ?? 1;
