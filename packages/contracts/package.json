@@ -6,6 +6,7 @@
   "exports": {
     "./report-presentation": "./src/report-presentation.ts",
     ".": "./src/index.ts",
+    "./atlassian-verification": "./src/atlassian-verification.ts",
     "./github-setup": "./src/github-setup.ts",
     "./github-reads": "./src/github-reads.ts",
     "./openapi": "./src/openapi.ts",

@@ -83,6 +83,19 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.11B.2 Background Execution Authority and Integrated Delivery | Independently accepted and merged M6.11B.1 | Task-bound consent and credential delegation, scheduled principal, transactional execution dispatch, webhook ingress, revocation, integrated monitoring, delivery, retention and existing UI | End-to-end authorization, recovery, security, operator evidence and independent review |
 | M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A, M6.11A.1, M6.11B.1 and M6.11B.2 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 
+### M6.10 Live Atlassian implementation packages
+
+| Package | Responsibility | Dependency |
+| --- | --- | --- |
+| [M6.10a](../docs/milestone-6/m6.10-live-atlassian-connectors.md) | Authentication feasibility and provider verification | M6.2 and accepted M6.11A.1 |
+| M6.10b | Pending onboarding, credential admission and resource selection | Accepted M6.10a |
+| M6.10c | Protected credential action workload | Accepted M6.10b |
+| M6.10d | Authorized Jira reads and governed writes | Accepted M6.10c |
+| M6.10e | Authorized Confluence reads and knowledge acquisition | Accepted M6.10c |
+| M6.10f | Management UI, protected deployment and integrated acceptance | Accepted M6.10d and M6.10e |
+
+M6.10d and M6.10e may progress independently once their shared protected contracts are stable. M6.10 completes after independent acceptance of all applicable implementation and live gates. The existing M6.12 prerequisites apply.
+
 ### Durable connector mode migration conformance
 
 M6.1 must condition the workspace mode update on the reviewed source mode and exact dependency revisions. Commit connector and share activation, binding and group replacements, mode, audit and terminal receipt atomically. Persist attempt attribution to the initiating organisation, workspace, principal and authenticated session. After an ambiguous acknowledgement or restart, recovering the same attempt must return its durable outcome idempotently. Failure must roll back safely or enter an explicit paused recovery state that prevents mixed-mode operational access.
