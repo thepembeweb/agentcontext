@@ -27,6 +27,30 @@ describe("protected AWS verification",() => {
     expect(evidence.regions[0]?.resources[0]?.capabilities).toHaveLength(4);
     for (const secret of [external,"raw-secret","canary-session","canary-access","canary-raw-error"]) expect(JSON.stringify(evidence)).not.toContain(secret);
   });
+  it("scopes controlled verification and stops before any detail probe when discovery exceeds approval",async () => {
+    const f = fixture(), region = "af-south-1";
+    const arn = (name: string) => "arn:aws:lambda:" + region + ":" + setup.accountId + ":function:" + name;
+    const allowed = arn("checkout"), excluded = arn("excluded");
+    const reserve = vi.fn();
+    const scoped = onboardingProvider(f.transport,fixedClock,principal,workloadId,{ installationId: setup.id,account: setup.accountId,
+      region,customerRoleArn: setup.expectedRoleArn,customerRoleId: "AROACUSTOMER123456789",
+      approvedFunctions: [allowed],excludedFunction: excluded,reserve });
+    const config = vi.spyOn(f.transport,"configuration");
+    const run = () => scoped.verify(setup,external,"verify",async () => {},new AbortController().signal);
+    f.transport.list = vi.fn().mockResolvedValue({ functions: [{ name: "checkout",arn: allowed },{ name: "excluded",arn: excluded }] });
+    const result = await run();
+    expect(result.finding).toBe("verified");
+    expect(result.regions[0]?.resources.map(resource => resource.providerResourceId)).toEqual([allowed]);
+    expect(config).toHaveBeenCalledOnce();
+    expect(reserve.mock.calls.length).toBeGreaterThan(6);
+    expect(f.inputs[0]?.policy).toContain(allowed);
+    expect(f.inputs[0]?.policy).not.toContain(excluded);
+    config.mockClear();
+    f.transport.list = vi.fn().mockResolvedValue({ functions: [{ name: "checkout",arn: allowed },
+      { name: "excluded",arn: excluded },{ name: "other",arn: arn("other") }] });
+    expect((await run()).finding).toBe("access_denied");
+    expect(config).not.toHaveBeenCalled();
+  });
   it("rejects caller-selected role, External ID, credentials, region and malformed workload settings",() => {
     for (const field of ["roleArn","externalId","credentials","region"]) expect(AwsSetupChange.safeParse({
       operation: "verify",expectedRevision: 1,operationId: "request",[field]: "arbitrary" }).success).toBe(false);

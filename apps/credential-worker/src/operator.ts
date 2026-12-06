@@ -22,6 +22,7 @@ const input = z.discriminatedUnion("action",[
   awsRuntime.extend({ action: z.literal("aws-workspace-enroll"),selection: AwsWorkspaceEnrollment.omit({ workspaceId: true }) }),
   awsRuntime.extend({ action: z.literal("aws-workspace-restrict"),selection: AwsWorkspaceRestriction.omit({ workspaceId: true }) }),
   awsRuntime.extend({ action: z.literal("aws-activate-enrollment") }),
+  awsRuntime.extend({ action: z.literal("aws-acceptance-enrollment") }),
   awsRuntime.extend({ action: z.literal("aws-prepare-replacement"),setup: AwsSetupCreate }),
   awsRuntime.extend({ action: z.literal("aws-retire-installation"),expectedCredentialRevision: z.number().int().positive().safe() }),
   awsRuntime.extend({ action: z.literal("aws-withdraw-installation"),expectedSetupRevision: z.number().int().positive().safe(),
@@ -53,14 +54,17 @@ async function run() {
     const actor = await credentialActor(runtime,clock,organisationId,"workspaceId" in c ? c.workspaceId : organisationId,
       { sessionToken: c.sessionToken,csrfToken: c.csrfToken });
     if ("connectorId" in c && "workspaceId" in c) {
-      const service = await composeAwsSetup(runtime,clock,{ next: () => randomUUID() },env);
+      const service = await composeAwsSetup(runtime,clock,{ next: () => randomUUID() },env,
+        c.action === "aws-retire-installation" ? "cleanup" : c.action === "aws-prepare-replacement" ? "deployment" : "read-only",
+        c.action === "aws-retire-installation" ? "cleanup" : "management");
       switch (c.action) {
         case "aws-workspace-enroll": return await service.enrollWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });
         case "aws-workspace-restrict": return await service.restrictWorkspace(actor,c.connectorId,{ ...c.selection,workspaceId: c.workspaceId });
         case "aws-activate-enrollment": return await service.activateEnrollment(actor,c.connectorId);
+        case "aws-acceptance-enrollment": return await service.acceptanceEnrollmentDigest(actor,c.connectorId);
         case "aws-prepare-replacement": return await service.create(actor,c.setup,c.connectorId);
         case "aws-retire-installation": {
-          const retirement = (await composeStorage(runtime,env,clock,Buffer.from(env.CREDENTIAL_RECEIPT_KEY,"hex"))).retirement();
+          const retirement = service.openRetirement();
           try { return await service.retireInstallation(actor,c.connectorId,c.expectedCredentialRevision,retirement); }
           finally { retirement.close(); }
         }
