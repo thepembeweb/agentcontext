@@ -94,12 +94,28 @@ test("uses one Managed App for a repository agent and a Knowledge Source, then r
   await page.getByLabel("Authorized GitHub repository").selectOption("60");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Validate configuration", exact: true }).click();
+  const publication = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(agentPath + "/agent-profiles"));
   await page.getByRole("button", { name: "Create agent", exact: true }).click();
-  await page.getByRole("button", { name: "Test agent", exact: true }).click();
+  const published = await publication;
+  expect(published.status()).toBe(200);
+  const profile = apiContract.publishAgentProfile.responses[200].parse(await published.json()).data;
+  expect(profile.currentVersionId).toBeTruthy();
+  // A background access refresh can leave the wizard's receipt unconfirmed after publication.
+  await navigate(page, "My Agents");
+  await page.getByLabel("Agent profile").selectOption(profile.id);
+  const saved = apiContract.getProfileConfiguration.responses[200].parse(
+    (await request(page, agentPath + "/agents/" + profile.id + "/configuration")).body
+  ).data;
+  expect(saved.profile.currentVersionId).toBe(profile.currentVersionId);
+  expect(saved.versions).toEqual(expect.arrayContaining([expect.objectContaining({
+    id: profile.currentVersionId, sourceTemplate: { id: "github-repository-investigation", version: 1 },
+    configuration: expect.objectContaining({ connectorBindings: [expect.objectContaining({ connectorId: setupId, resourceIds: ["60"] })] })
+  })]));
   await page.getByLabel("Question", { exact: true }).fill("Inspect the repository structure and summarize docs/README.md.");
   const startedRun = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(agentPath + "/agent-executions"));
-  await page.getByRole("button", { name: "Run test", exact: true }).click();
+  await page.getByRole("button", { name: "Send question", exact: true }).click();
   const run = apiContract.startAgentRun.responses[202].parse(await (await startedRun).json()).data;
+  expect(run).toMatchObject({ agentProfileId: profile.id, profileVersion: 1, kind: "repositoryQuestion" });
   await expect(page.getByRole("heading", { name: "Synthetic GitHub repository investigation" })).toBeVisible();
   await expect(page.getByText("Checkout separates request handling", { exact: false })).toBeVisible();
   await expect(page.getByText("fixture-org/checkout · Repository 60")).toBeVisible();
