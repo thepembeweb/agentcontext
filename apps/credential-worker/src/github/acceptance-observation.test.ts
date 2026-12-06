@@ -1,5 +1,5 @@
 import { generateKeyPairSync,sign } from "node:crypto";
-import { canonicalJson } from "@agentcontext/domain";
+import { canonicalJson,connectorAuthorityEvidence } from "@agentcontext/domain";
 import { expect,it,vi } from "vitest";
 import { retainGitHubObservations,verifyGitHubObservation,type OriginalGitHubObservation } from "./acceptance-observation";
 import { offlineGitHubPlan,type GitHubDeploymentPlan } from "./acceptance-plan";
@@ -16,14 +16,15 @@ const plan: GitHubDeploymentPlan = {
 const clock = { now: () => new Date(initial) };
 const original: OriginalGitHubObservation = {
   connectorId:"repository",workspaceId:"agents",repositoryId:60,accountId:40,baselineAttemptId:"original-attempt",
-  materialDigest:"3".repeat(64),identityId:30,authentication:"github-installation",partition:"contents",expiresAt:initial+9000
+  materialDigest:"3".repeat(64),identityId:30,authentication:"github-installation",partition:"metadata",observedAt:initial-3000,expiresAt:initial+9000
 };
-function authorize(scope = original,mechanism = "installation-token-revoked",maxAttempts = 1) {
+function authorize(scope = original,mechanism = "installation-token-revoked",maxAttempts = 1,providerExpiresAt?: number) {
   const deploymentDigest = plan.deploymentManifestDigest;
   const approval = { approvalId:"fixture-observation",digest:offlineGitHubPlan(plan).digest,
     phase:"upstream-observation",runId:"observe",deadline:plan.deadline,category:"upstream-observation" };
   const grant = { version:1,campaign:plan.campaign,deploymentDigest,approvalId:approval.approvalId,runId:approval.runId,
-    mechanism,operatorActionReference:"synthetic-operator-action",original:scope,deadline,maxAttempts };
+    mechanism,operatorActionReference:"synthetic-operator-action",original:scope,deadline,maxAttempts,
+    ...(providerExpiresAt !== undefined && { providerExpiresAt }) };
   const detached = (domain: string,values: unknown[]) =>
     sign(null,Buffer.from(JSON.stringify([domain,...values])),privateKey).toString("base64url");
   return { plan,deploymentDigest,clock,verifier:publicKey,
@@ -97,13 +98,69 @@ it("observes expiry only with the expressly authorized original and preserves a 
   expect(authority.reserve).toHaveBeenCalledTimes(2);
 });
 
+it("uses the approved upstream PAT expiry while the ordinary local PAT authority is still current",async () => {
+  const pat = { ...original,authentication:"github-fine-grained-token" as const,identityId:50 };
+  const target = { providerResourceId:"60",capability:"read",region:null };
+  const authority = { connectorId:pat.connectorId,ownership:{ type:"workspace" as const,organisationId:"fixture",workspaceId:"agents" },
+    provider:"github" as const,authentication:pat.authentication,ownerId:"owner",version:1,active:true,
+    issuedAt:pat.observedAt,expiresAt:pat.expiresAt,targets:[target] };
+  let now = initial-1;
+  const movingClock = { now:()=>new Date(now) };
+  const capture = retainGitHubObservations(movingClock,deadline,()=>{});
+  const current = async () => {
+    if (!connectorAuthorityEvidence(authority,{ allowIndependentConnectors:true },"agents","owner",
+      { ...target,credentialVersion:1,purpose:"interactive" },[],now)) throw new Error("local authority expired");
+  };
+  const token = vi.fn(async () => "synthetic-original");
+  const send = vi.fn(async () => new Response(null,{ status:401 }));
+  const args = { send,current:()=>{},reserve:vi.fn() };
+  const entry = { original:pat,current,token };
+  capture.remember(entry);
+  expect(() => verifyGitHubObservation(authorize(pat,"pat-expired"))).toThrow();
+  expect(() => verifyGitHubObservation(authorize(pat,"pat-expired",1,pat.expiresAt))).toThrow();
+  const approved = verifyGitHubObservation(authorize(pat,"pat-expired",1,initial));
+  await expect(capture.observe(approved,args)).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  now = initial;
+  await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"expired-credential",dispatched:1 });
+  capture.remember(entry);
+  now = pat.expiresAt;
+  await expect(capture.observe(approved,args)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
+  expect(token).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("requires a Contents request before reporting the retained Contents partition as accepted",async () => {
+  const contents = { ...original,partition:"contents" as const };
+  expect(() => verifyGitHubObservation(authorize(contents))).toThrow();
+  const approved = verifyGitHubObservation(authorize(contents,"installation-token-revoked",2));
+  const capture = retainGitHubObservations(clock,deadline,()=>{});
+  const entry = { original:contents,current:async()=>{},token:async()=>"synthetic-original" };
+  const physical: string[] = [];
+  let permitted = false;
+  const send = async (url:URL) => {
+    physical.push(url.pathname+url.search);
+    if (url.pathname === "/repositories/60") return Response.json({ id:60,name:"repo",owner:{ id:40,login:"team" },
+      private:true,visibility:"private",default_branch:"main",archived:false });
+    return permitted ? Response.json([{ name:"main" }]) : new Response(null,{ status:403 });
+  };
+  const deps = { send,current:()=>{},reserve:vi.fn() };
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:2 });
+  permitted = true;
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:2 });
+  expect(physical).toEqual(Array(2).fill(["/repositories/60","/repos/team/repo/branches?per_page=1"]).flat());
+  expect(deps.reserve).toHaveBeenCalledTimes(4);
+});
+
 it("refuses a retry over budget and keeps physical ownership through late completion",async () => {
   const capture = retainGitHubObservations(clock,deadline,() => {});
   const first = { original,current:async () => {},token:async () => "synthetic-original" };
   const second = { ...first,original:{ ...original,baselineAttemptId:"second-attempt" } };
   const approval = verifyGitHubObservation(authorize());
   const next = verifyGitHubObservation(authorize(second.original));
-  const partition = verifyGitHubObservation(authorize({ ...original,partition:"metadata" }));
+  const partition = verifyGitHubObservation(authorize({ ...original,partition:"contents" },"installation-token-revoked",2));
   const reserve = vi.fn(),current = () => {};
   capture.remember(first);
   capture.remember(second);

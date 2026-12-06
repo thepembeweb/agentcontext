@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { canonicalJson } from "@agentcontext/domain";
 import { claimGitHubAcceptanceBudget } from "./acceptance-budget";
 import { verifyGitHubActivation } from "./acceptance-activation";
 import { githubDeploymentScopeDigest, offlineGitHubPlan, type GitHubDeploymentPlan } from "./acceptance-plan";
@@ -68,15 +69,15 @@ afterEach(async () => { await rm(ledger, { recursive: true, force: true }); });
 function approved(item = plan.allocations[2]!, approvalId = item.runId, candidate = plan) {
   const { digest } = offlineGitHubPlan(candidate);
   const { phase, runId } = item;
-  const category = phase === "selected-provider" ? "provider-verification" :
-    phase === "protected-bootstrap" ? "bootstrap" : "live-execution";
+  const category = phase === "selected-provider" || phase === "recovery-provider" ? "provider-verification" :
+    phase === "protected-bootstrap" || phase === "recovery-bootstrap" ? "bootstrap" : "live-execution";
   const bytes = Buffer.from(JSON.stringify(["agentcontext-github-acceptance-v2", approvalId, digest, phase, runId, deadline, category]));
   return { approvalId, digest, phase, runId, deadline, category, signature: sign(null, bytes, privateKey).toString("base64url") };
 }
 function claim(approval = approved(), current = () => true, deployment = { plan, manifest }, verifier = publicKey) {
   const local = approval.phase === "protected-bootstrap" || approval.phase === "selected-provider";
   return claimGitHubAcceptanceBudget({ ...deployment, approval, verifier, clock, current, ledger,
-    ...(!local && { activation: { bootstrap: boot,verifiedProviderDigest: canary,reviewer: reviewer.publicKey,
+    ...(!local && { activation: { bootstrap: boot,verifiedProviderDigest: canary,reviewer: reviewer.publicKey,hostMode:"isolated-fixture",
       evidence: attestation(approval,deployment.manifest) } }) });
 }
 
@@ -102,7 +103,7 @@ it("rejects replay from a fresh OS process using the same protected ledger", asy
   `;
   const argv = JSON.stringify({ plan, manifest, approval: approved(), ledger,
     verifier: publicKey.export({ type: "spki", format: "pem" }), now: now.toISOString(),
-    activation: { bootstrap: boot,verifiedProviderDigest: canary,reviewer: reviewer.publicKey.export({ type: "spki",format: "pem" }),
+    activation: { bootstrap: boot,verifiedProviderDigest: canary,hostMode:"isolated-fixture",reviewer: reviewer.publicKey.export({ type: "spki",format: "pem" }),
       evidence: attestation() } });
   const child = await promisify(execFile)(process.execPath, ["--import", "tsx/esm", "--input-type=module", "--eval", code, argv]);
   expect(child.stdout).toBe("EEXIST");
@@ -167,6 +168,7 @@ it("fences reservation on withdrawal and the exclusive deadline without restorin
   current = false;
   expect(() => budget.reserve("github")).toThrow("authority unavailable");
   current = true;
+  expect(() => budget.reserve("github")).toThrow("authority unavailable");
   now = new Date(deadline);
   expect(() => budget.reserve("github")).toThrow("authority unavailable");
   await expect(claim()).rejects.toThrow("deadline");
@@ -180,24 +182,28 @@ const canary = "0".repeat(64);
 function attestation(grant = approved(), deploymentManifest = manifest, origin = boot, providerDigest = canary) {
   const active = {
     noToken: "denied",wrongToken: "denied",wrongDeployment: "denied",wrongScope: "denied",
-    wrongOrganisation: "denied",wrongWorkspace: "denied",wrongConnector: "denied",wrongRepository: "denied",
-    wrongOperation: "denied",wrongReceipt: "denied",wrongSourceRevision: "denied",forgedPublication: "denied",
+    wrongOrganisation: "denied",wrongWorkspace: "denied",
+    wrongOperation: "denied",malformedReceipt: "denied",malformedSourceRevision: "denied",forgedPublication: "denied",
     browserChannel: "denied",ordinaryPat: "denied",normalRead: "denied"
   };
+  const observe = ({ image,uid,mounts }: { image:string;uid:string;mounts:string },marker:string) =>
+    ({ image,uid,mounts,container:marker.repeat(64) });
   const evidence = { version: 1,deploymentDigest: describeGitHubDeployment(deploymentManifest).digest,bootNonce: origin.nonce,
     approvalId: grant.approvalId,phase: grant.phase,runId: grant.runId,bootStartedAt: origin.startedAt,
     observedAt: clock.now().getTime(),expiresAt: clock.now().getTime()+1000,prestartDigest: origin.prestartDigest,
-    networkDigest: deploymentManifest.networkPolicyDigest,selectedProviderDigest: providerDigest,active };
-  return { ...evidence,signature: sign(null,Buffer.from(JSON.stringify(["agentcontext-github-isolation-evidence-v1",evidence])),
+    host: { mode:"isolated-fixture",ordinary:observe(deploymentManifest.ordinary,"1"),
+      protectedWorker:observe(deploymentManifest.protectedWorker,"2"),edge:observe(deploymentManifest.edge,"3"),
+      networkPolicyDigest:deploymentManifest.networkPolicyDigest },selectedProviderDigest: providerDigest,active };
+  return { ...evidence,signature: sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",evidence])),
     reviewer.privateKey).toString("base64url") };
 }
 function activation(evidence: unknown = attestation()) {
-  return { plan,manifest,approval: approved(),verifier: publicKey,reviewer: reviewer.publicKey,evidence,
+  return { plan,manifest,approval: approved(),verifier: publicKey,reviewer: reviewer.publicKey,evidence,hostMode:"isolated-fixture" as const,
     bootstrap: boot,verifiedProviderDigest: canary,clock,current: () => true,ledger };
 }
 function claimGitHubLiveActivation(input: ReturnType<typeof activation>) {
-  const { bootstrap,verifiedProviderDigest,reviewer,evidence,...claim } = input;
-  return claimGitHubAcceptanceBudget({ ...claim,activation: { bootstrap,verifiedProviderDigest,reviewer,evidence } });
+  const { bootstrap,verifiedProviderDigest,reviewer,evidence,hostMode,...claim } = input;
+  return claimGitHubAcceptanceBudget({ ...claim,activation: { bootstrap,verifiedProviderDigest,reviewer,evidence,hostMode } });
 }
 
 it("requires signed current isolation evidence and the verified selected-provider identity before claiming", async () => {
@@ -218,6 +224,23 @@ it("requires signed current isolation evidence and the verified selected-provide
   await expect(claimGitHubLiveActivation(request)).rejects.toThrow();
 });
 
+it("rejects missing, fixture-only and independently signed mismatched host evidence",() => {
+  const { signature: _signature,...evidence } = attestation();
+  const good = activation();
+  const signed = (host:typeof evidence.host) => {
+    const changed = { ...evidence,host };
+    return { ...changed,signature:sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",changed])),
+      reviewer.privateKey).toString("base64url") };
+  };
+  expect(() => verifyGitHubActivation({ ...good,hostMode:"linux-filtered" })).toThrow("Observed GitHub host");
+  expect(() => verifyGitHubActivation({ ...good,evidence:{ ...evidence,host:undefined } })).toThrow();
+  for (const host of [
+    { ...evidence.host,networkPolicyDigest:"4".repeat(64) },
+    { ...evidence.host,ordinary:{ ...evidence.host.ordinary,image:"sha256:"+"4".repeat(64) } },
+    { ...evidence.host,protectedWorker:{ ...evidence.host.protectedWorker,mounts:"6".repeat(64) } }
+  ]) expect(() => verifyGitHubActivation({ ...good,evidence:signed(host) })).toThrow("Observed GitHub host");
+});
+
 it("requires operational evidence for a valid managed approval and rejects bootstrap and provider activation", async () => {
   const request = activation();
   const { plan,manifest,approval,verifier,clock,current } = request;
@@ -233,7 +256,7 @@ const request = { path: "/user", token: "synthetic-token", missing: "invalid-cre
 
 it("gates physical dispatch through the signed bootstrap, provider and isolation sequence",async () => {
   const current = (value: unknown) => ({ value,current: () => true });
-  const input = { plan,clock,ledger,verifier: publicKey,reviewer: reviewer.publicKey,
+  const input = { plan,clock,ledger,verifier: publicKey,reviewer: reviewer.publicKey,hostMode:"isolated-fixture" as const,
     nonce: () => "1".repeat(64),manifest: current(manifest),prestart: current({ deploymentDigest: plan.deploymentManifestDigest }),
     bootstrapApproval: current(approved(plan.allocations[0])) };
   const gate = await openGitHubAcceptanceRuntime(input);
@@ -262,13 +285,52 @@ it("gates physical dispatch through the signed bootstrap, provider and isolation
   mounted = false;
   expect(gate.health()).toMatchObject({ stage: "withdrawn" });
   await expect(gate.run(["managed-app"],dispatch)).rejects.toThrow();
+  mounted = true;
+  expect(gate.health().stage).toBe("withdrawn");
+  await expect(gate.run(["managed-app"],dispatch)).rejects.toThrow();
   expect(send).toHaveBeenCalledTimes(1);
   gate.close();
 });
 
+it("boots recovery only under unused startup and provider claims without restoring spent allocations",async () => {
+  const bound = bindManifest({ ...plan,maxRequests:6,allocations:[...plan.allocations,
+    { phase:"recovery-bootstrap",runId:"recovery-boot",maxRequests:0 },
+    { phase:"recovery-provider",runId:"recovery-provider",maxRequests:1 },
+    { phase:"restart-recovery",runId:"recover",maxRequests:1 }] });
+  const record = (value:unknown) => ({ value,current:()=>true });
+  const approval = (phase:GitHubDeploymentPlan["allocations"][number]["phase"]) =>
+    approved(bound.plan.allocations.find(item=>item.phase===phase)!,phase,bound.plan);
+  const common = { plan:bound.plan,clock,ledger,verifier:publicKey,reviewer:reviewer.publicKey,hostMode:"isolated-fixture" as const,
+    manifest:record(bound.manifest),prestart:record({ deploymentDigest:bound.plan.deploymentManifestDigest }) };
+  const startup = (phase:"protected-bootstrap"|"recovery-bootstrap",nonce:string) => openGitHubAcceptanceRuntime({
+    ...common,nonce:()=>nonce.repeat(64),bootstrapApproval:record(approval(phase))
+  });
+  await expect(startup("recovery-bootstrap","0")).rejects.toThrow();
+  const first = await startup("protected-bootstrap","1");
+  const canaryBefore = await first.verifySelectedProvider(record(approval("selected-provider")),async reserve=>{ reserve(); return canary; });
+  const original = approval("managed-app");
+  await first.activate(record(original),record(attestation(original,bound.manifest,first.bootstrap,canaryBefore.digest)));
+  await first.run(["managed-app"],async()=>first.reserveGitHub());
+  first.close();
+  await expect(startup("protected-bootstrap","2")).rejects.toThrow();
+  const restarted = await startup("recovery-bootstrap","3");
+  expect(restarted.health().stage).toBe("bootstrap");
+  expect(restarted.bootstrap.nonce).not.toBe(first.bootstrap.nonce);
+  await expect(restarted.verifySelectedProvider(record(approval("selected-provider")),async()=>canary)).rejects.toThrow();
+  const verified = await restarted.verifySelectedProvider(record(approval("recovery-provider")),async reserve=>{ reserve(); return canary; });
+  await expect(restarted.activate(record(original),record(attestation(original,bound.manifest,restarted.bootstrap,verified.digest)))).rejects.toThrow();
+  const recovery = approval("restart-recovery");
+  await expect(restarted.activate(record(recovery),record(attestation(recovery,bound.manifest,first.bootstrap,verified.digest)))).rejects.toThrow();
+  await restarted.activate(record(recovery),record(attestation(recovery,bound.manifest,restarted.bootstrap,verified.digest)));
+  await restarted.run(["restart-recovery"],async()=>restarted.reserveGitHub());
+  await expect(restarted.run(["restart-recovery"],async()=>restarted.reserveGitHub())).rejects.toThrow("allocation exhausted");
+  await expect(startup("recovery-bootstrap","4")).rejects.toThrow();
+  restarted.close();
+});
+
 it("withdraws bootstrap health when the signed bootstrap authorization expires",async () => {
   const record = (value: unknown) => ({ value,current: () => true });
-  const gate = await openGitHubAcceptanceRuntime({ plan,clock,ledger,verifier: publicKey,reviewer: reviewer.publicKey,
+  const gate = await openGitHubAcceptanceRuntime({ plan,clock,ledger,verifier: publicKey,reviewer: reviewer.publicKey,hostMode:"isolated-fixture",
     nonce: () => "1".repeat(64),manifest: record(manifest),prestart: record({ deploymentDigest: plan.deploymentManifestDigest }),
     bootstrapApproval: record(approved(plan.allocations[0])) });
   expect(gate.health().stage).toBe("bootstrap");

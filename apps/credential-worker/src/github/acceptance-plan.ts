@@ -9,7 +9,7 @@ const instant = z.string().datetime();
 const legacyPhase = z.enum(["managed-app", "independent-pat", "agent-execution", "knowledge-ingestion",
   "local-withdrawal", "upstream-observation", "restart-recovery"]);
 const phase = z.enum([...legacyPhase.options, "protected-bootstrap", "selected-provider",
-  "managed-replacement", "pat-replacement"]);
+  "managed-replacement", "pat-replacement", "recovery-bootstrap", "recovery-provider"]);
 const allocation = z.object({
   phase, runId: id, maxRequests: z.number().int().min(0).max(1000)
 }).strict();
@@ -44,7 +44,8 @@ export const GitHubAcceptancePlan = z.discriminatedUnion("version", [offlinePlan
     }
     if (value.version === 2 && (value.scope.repositoryIds.includes(value.scope.excludedRepositoryId) ||
       value.allocations.some(item => item.maxRequests !== 0 &&
-        (item.phase === "protected-bootstrap" || (item.phase === "selected-provider" && value.provider === "mongodb"))))) {
+        (["protected-bootstrap","recovery-bootstrap","local-withdrawal"].includes(item.phase) ||
+          (["selected-provider","recovery-provider"].includes(item.phase) && value.provider === "mongodb"))))) {
       context.addIssue({ code: "custom", message: "Invalid deployment scope or zero-request phase" });
     }
   });
@@ -88,6 +89,8 @@ export function offlineGitHubPlan(value: unknown) {
 const categories = {
   "protected-bootstrap": "bootstrap",
   "selected-provider": "provider-verification",
+  "recovery-bootstrap": "bootstrap",
+  "recovery-provider": "provider-verification",
   "managed-app": "live-execution",
   "independent-pat": "live-execution",
   "agent-execution": "live-execution",

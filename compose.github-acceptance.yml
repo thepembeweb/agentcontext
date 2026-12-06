@@ -1,3 +1,5 @@
+x-hold: &hold 'while [ ! -f /run/github-scope/start ]; do sleep 1; done; exec "$@"'
+
 x-workload: &workload
   init: true
   read_only: true
@@ -14,6 +16,7 @@ services:
       dockerfile: infra/github-acceptance.Dockerfile
       target: edge
     image: agentcontext-github-edge:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    entrypoint: ["/bin/sh", "-ec", *hold, "github-edge", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-edge.ts"]
     user: "10003:10001"
     environment:
       GITHUB_ACCEPTANCE_CANDIDATE_SHA: ${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
@@ -31,6 +34,7 @@ services:
       dockerfile: infra/github-acceptance.Dockerfile
       target: ordinary
     image: agentcontext-github-ordinary:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    entrypoint: ["/bin/sh", "-ec", *hold, "github-ordinary", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-ordinary.ts"]
     user: "10001:10001"
     environment:
       GITHUB_ACCEPTANCE_CANDIDATE_SHA: ${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
@@ -49,6 +53,7 @@ services:
       dockerfile: infra/github-acceptance.Dockerfile
       target: protected
     image: agentcontext-github-protected:${GITHUB_ACCEPTANCE_CANDIDATE_SHA:?required}
+    entrypoint: ["/bin/sh", "-ec", *hold, "github-protected", "node", "--import", "tsx/esm", "apps/api/src/github-acceptance-worker.ts"]
     user: "10002:10001"
     env_file:
       - ${GITHUB_ACCEPTANCE_PROTECTED_ENV:?required}

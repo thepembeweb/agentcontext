@@ -16,7 +16,9 @@ const web = "/opt/agentcontext/apps/web/dist";
 const clock = { now: () => new Date() };
 const unavailable = () => new Error("GitHub ordinary host unavailable");
 
-export async function startGitHubAcceptanceOrdinary(observations: "provider" | "fixture") {
+type GitHubChannel = ReturnType<typeof protectedGitHubClient>;
+export async function startGitHubAcceptanceOrdinary(observations: "provider" | "fixture",fixtureChannel?: (channel:GitHubChannel) => GitHubChannel) {
+  if (fixtureChannel && observations !== "fixture") throw unavailable();
   const { plan } = offlineGitHubPlan(acceptanceSnapshot(common+"plan.json").value);
   if (plan.version !== 2 || plan.candidate !== process.env.GITHUB_ACCEPTANCE_CANDIDATE_SHA) throw unavailable();
   const { manifest,digest } = verifyGitHubDeployment(acceptanceSnapshot(common+"manifest.json").value,plan);
@@ -44,17 +46,18 @@ export async function startGitHubAcceptanceOrdinary(observations: "provider" | "
     try {
       const result = await probeOrdinaryGitHubIsolation(runtime,settings,clock);
       console.log(JSON.stringify(result));
-      if (!result.mountsAbsent || !result.ambientCredentialsAbsent || !result.mongoSecretsDenied) process.exitCode = 1;
+      if (result.mongoRole !== manifest.ordinary.mongoRole || !result.mountsAbsent || !result.ambientCredentialsAbsent || !result.mongoSecretsDenied) process.exitCode = 1;
       return;
     } finally { await runtime.close(); }
   }
   if (operation === "active-isolation") {
-    const result = await probeGitHubBootstrapChannel(settings,clock,scope.repositoryIds[0]!,scope.excludedRepositoryId);
+    const result = await probeGitHubBootstrapChannel(settings,clock,scope.repositoryIds[0]!);
     console.log(JSON.stringify(result));
     if (Object.values(result.active).some(status => status !== "denied")) process.exitCode = 1;
     return;
   }
-  const channel = protectedGitHubClient(settings,clock);
+  const workload = protectedGitHubClient(settings,clock);
+  const channel = fixtureChannel?.(workload) ?? workload;
   const tls = { key,cert,ca,requestCert: true,rejectUnauthorized: true,minVersion: "TLSv1.2" as const };
   const host = await openDurableIam(config,{
     clock,tls,origin: manifest.edge.origin,organisationId: scope.organisationId,credentialBoundary: "ordinary",
@@ -63,6 +66,7 @@ export async function startGitHubAcceptanceOrdinary(observations: "provider" | "
       inventory: channel.inventory,snapshot: channel.snapshot } }
   });
   try {
+    if (host.roleDigest !== manifest.ordinary.mongoRole) throw unavailable();
     const index = await readFile(join(web,"index.html"));
     host.app.setNotFoundHandler(async (req,reply) => {
       const path = req.url.split("?",1)[0]!;

@@ -62,7 +62,7 @@ export const repository = z.object({
 }));
 const repositories = z.array(repository).max(pageSize).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);
 const installationRepositories = z.object({ repositories, total_count: z.number().int().nonnegative().safe().optional() });
-const branches = z.array(z.object({ name: z.string().min(1).max(1024) })).max(1);
+export const githubContentsProbe = z.array(z.object({ name: z.string().min(1).max(1024) })).max(1);
 
 type Repository = z.infer<typeof repository>;
 type AuthenticatedConnection = ReturnType<typeof validateConnection>;
@@ -211,7 +211,7 @@ export class GitHubVerification {
       if (data.visibility !== "private") throw new GitHubFailure("insufficient-permissions");
     };
     await requireSame();
-    await this.transport.request(branches, { ...request, path: path + "/branches", query: { per_page: "1" } }, authority);
+    await this.transport.request(githubContentsProbe, { ...request, path: path + "/branches", query: { per_page: "1" } }, authority);
     await requireSame();
   }
 

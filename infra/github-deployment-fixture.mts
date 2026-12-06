@@ -12,7 +12,9 @@ const mongoRequire = createRequire(new URL("../packages/adapters-mongodb/package
 const { MongoClient } = mongoRequire("mongodb") as typeof import("../packages/adapters-mongodb/node_modules/mongodb");
 import { canonicalJson,type ModelJson } from "../packages/domain/src/model-gateway";
 import { apiContract } from "../packages/contracts/src/index";
-import { githubAcceptanceRoles } from "../packages/adapters-mongodb/src/github-acceptance-roles";
+import { githubAcceptanceRoleDigest } from "../packages/adapters-mongodb/src/github-acceptance-roles";
+import { observeGitHubHost } from "./github-acceptance-host.mjs";
+import { githubActivationEvidence } from "../apps/credential-worker/src/github/acceptance-activation";
 import { describeGitHubDeployment,githubDeploymentConfigurationHash as digest } from "../apps/credential-worker/src/github/acceptance-deployment";
 import { githubDeploymentScopeDigest,offlineGitHubPlan,type GitHubDeploymentPlan } from "../apps/credential-worker/src/github/acceptance-plan";
 
@@ -37,7 +39,7 @@ const egress = project+"-egress", authority = project+"-authority", management =
 const fixtureConfig = join(temporary,"compose.fixture.json");
 const compose = (...args: string[]) => docker("compose","-p",project,"-f",fixtureConfig,...args);
 function probe(operation: "prestart-isolation" | "active-isolation") {
-  try { return JSON.parse(compose("run","-T","--rm","--no-deps","ordinary",operation)); }
+  try { return JSON.parse(compose("run","-T","--rm","--no-deps","--entrypoint","node","ordinary","--import","tsx/esm","apps/api/src/github-acceptance-ordinary.ts",operation)); }
   catch (error) {
     if (error instanceof Error && "stderr" in error) {
       const messages = (String(error.stderr)+"\n"+("stdout" in error ? String(error.stdout) : "")).split("\n").filter(line =>
@@ -72,14 +74,17 @@ const now = new Date(), expires = new Date(now.getTime()+90*60_000).toISOString(
 const plan: GitHubDeploymentPlan = { version:2,candidate,baseline:"10c7fb0ad0e123c5a06302c11bf86eb15741ac0d",
   campaign:project,deployment:project,provider:"mongodb",scope:{ ...fixed,accountId:40,appId:20,installationId:30,
     patUserId:50,repositoryIds:[60],excludedRepositoryId:61,appKeyFingerprint:signingKeySha256,executionStrategy:"scripted-repository-investigator" },
-  maxRequests:500,deadline:expires,deploymentManifestDigest:"0".repeat(64),
+  maxRequests:510,deadline:expires,deploymentManifestDigest:"0".repeat(64),
   allocations:[{ phase:"protected-bootstrap",runId:"bootstrap",maxRequests:0 },{ phase:"selected-provider",runId:"provider",maxRequests:0 },
     { phase:"independent-pat",runId:"pat",maxRequests:125 },{ phase:"agent-execution",runId:"agent",maxRequests:125 },
-    { phase:"knowledge-ingestion",runId:"knowledge",maxRequests:245 },{ phase:"upstream-observation",runId:"observation",maxRequests:5 }]
+    { phase:"knowledge-ingestion",runId:"knowledge",maxRequests:245 },{ phase:"upstream-observation",runId:"observation",maxRequests:5 },
+    { phase:"recovery-bootstrap",runId:"recovery-bootstrap",maxRequests:0 },{ phase:"recovery-provider",runId:"recovery-provider",maxRequests:0 },
+    { phase:"restart-recovery",runId:"restart-recovery",maxRequests:10 }]
 };
 function approve(phase: GitHubDeploymentPlan["allocations"][number]["phase"]) {
   const allocation = plan.allocations.find(item => item.phase === phase)!;
-  const category = phase === "protected-bootstrap" ? "bootstrap" : phase === "selected-provider" ? "provider-verification" :
+  const category = phase === "protected-bootstrap" || phase === "recovery-bootstrap" ? "bootstrap" :
+    phase === "selected-provider" || phase === "recovery-provider" ? "provider-verification" :
     phase === "upstream-observation" ? "upstream-observation" : "live-execution";
   const approval = { approvalId:phase,digest:offlineGitHubPlan(plan).digest,phase,runId:allocation.runId,deadline:expires,category };
   return { ...approval,signature:sign(null,Buffer.from(JSON.stringify(["agentcontext-github-acceptance-v2",...Object.values(approval)])),operator.privateKey).toString("base64url") };
@@ -139,7 +144,7 @@ try {
   await client.db("admin").command({ping:1});
 
   stage.name = "deployment bindings";
-  const channelToken = nextId(), roles = githubAcceptanceRoles(database), route = {
+  const channelToken = nextId(), route = {
     ordinaryServerName:"ordinary",protectedServerName:"protected",ordinaryCertificateDigest:certHash(get("ordinary/listener.crt")),
     protectedCertificateDigest:certHash(get("worker/listener.crt")),clientCertificateDigest:certHash(get("edge/upstream.crt"))
   };
@@ -149,26 +154,13 @@ try {
     workspaceId:null,ownerId:null,signingKeySha256 },slug:"fixture",independent:[fixed.agentWorkspaceId,fixed.knowledgeWorkspaceId].map(workspaceId =>
     ({ organisationId:fixed.organisationId,configurationId:workspaceId,connection:{ authentication:"github-fine-grained-token",userId:50,accountId:40 },
       workspaceId,ownerId:"fixture-owner",signingKeySha256:null })) };
-  const imageId = (key:string) => docker("image","inspect","--format","{{.Id}}",images[key]!);
-  const networkPolicyDigest = digest([docker("network","inspect","--format","{{.Id}} {{.Internal}}",authority),
-    docker("network","inspect","--format","{{.Id}} {{.Internal}}",egress)]);
-  const deployment = describeGitHubDeployment({ version:1,deployment:project,candidate,baseline:plan.baseline,
-    scopeDigest:githubDeploymentScopeDigest(plan),provider:"mongodb",providerConfigurationDigest:digest(provider),
-    ordinary:{ image:imageId("ordinary"),uid:"10001:10001",mongoRole:digest(roles["github-acceptance-ordinary"]),mounts:digest(["common","ordinary","socket","channel"]) },
-    protectedWorker:{ image:imageId("protected"),uid:"10002:10001",mongoRole:digest(roles),mounts:digest(["common","worker","socket","ledger","vault","channel"]) },
-    edge:{ image:imageId("edge"),uid:"10003:10001",mounts:digest(["common","edge"]),origin,
-      tlsCertificateDigest:certHash(get("edge/public.crt")),routeConfigurationDigest:digest(route) },
-    networkPolicyDigest,channel:{ socket:"/run/github-acceptance/worker.sock",authenticationDigest:sha(channelToken) },
-    appConfigurationDigest:digest(enrollment),appKeyFingerprint:signingKeySha256,sourceKey:keyHash(source.publicKey),
-    evidenceKey:keyHash(evidence.publicKey),operatorKey:keyHash(operator.publicKey),isolationKey:keyHash(reviewer.publicKey) });
-  plan.deploymentManifestDigest = deployment.digest;
   const pat = "github_pat_"+nextId()+nextId();
   for (const [target,value] of Object.entries({
-    "common/plan.json":plan,"common/manifest.json":deployment.manifest,"common/operator.pub":pub(operator.publicKey),
+    "common/operator.pub":pub(operator.publicKey),
     "common/isolation.pub":pub(reviewer.publicKey),"common/source.pub":pub(source.publicKey),"channel/token":channelToken,"edge/routes.json":route,
     "ordinary/ordinary.mongo":dbUri("ordinary",accounts.ordinary,database),"worker/action.mongo":dbUri("action",accounts.action,database),
     "worker/management.mongo":dbUri("management",accounts.management,database),"worker/authentication.mongo":dbUri("authentication",accounts.authentication,database),
-    "worker/provider.json":provider,"worker/enrollment.json":enrollment,"worker/bootstrap-approval.json":approve("protected-bootstrap"),
+    "worker/provider.json":provider,"worker/enrollment.json":enrollment,
     "worker/receipt.key":nextId(),"worker/fixture.pat":pat,
     "worker/source.key":source.privateKey.export({ type:"pkcs8",format:"pem" }),
     "worker/evidence.key":evidence.privateKey.export({ type:"pkcs8",format:"pem" }),
@@ -205,7 +197,7 @@ try {
       : named(targets.get(item.target) as typeof volumeNames[number],item.target,item.read_only));
     if (service !== "edge") {
       const entry = service === "ordinary" ? "ordinary" : "protected";
-      spec.entrypoint = ["node","--import","tsx/esm",scriptTarget,entry];
+      spec.entrypoint = [...spec.entrypoint!.slice(0,4),"node","--import","tsx/esm",scriptTarget,entry];
       spec.volumes.push(fixtureMount(script,scriptTarget),fixtureMount(readFixture,sourceTarget));
       // The fixture token is mounted at the same absolute file location as production.
       spec.volumes = spec.volumes.map(item => item.target === "/run/github-fixture-channel" ?
@@ -216,6 +208,34 @@ try {
   await writeFile(join(temporary,"channel.token"),channelToken);
   await writeFile(fixtureConfig,JSON.stringify(config));
   composeReady = true;
+  stage.name = "observed fixture host";
+  compose("up","-d","--no-build","--pull","never");
+  const containerId = (name:string) => docker("inspect","--format","{{.Id}}",name);
+  const ids = { edge:containerId(compose("ps","-q","edge")),ordinary:containerId(compose("ps","-q","ordinary")),
+    protectedWorker:containerId(compose("ps","-q","protected")),mongo:containerId(mongo) };
+  const hostPolicy = { authority,provider:egress,destinations:[] };
+  const inspectHost = () => observeGitHubHost(ids,hostPolicy,"isolated-fixture",(_command,...args)=>docker(...args));
+  docker("network","connect",egress,ids.ordinary);
+  try { assert.throws(inspectHost); }
+  finally { docker("network","disconnect",egress,ids.ordinary); }
+  const provisionedHost = inspectHost();
+  const { ordinary,protectedWorker,edge,networkPolicyDigest } = provisionedHost;
+  const deployment = describeGitHubDeployment({ version:1,deployment:project,candidate,baseline:plan.baseline,
+    scopeDigest:githubDeploymentScopeDigest(plan),provider:"mongodb",providerConfigurationDigest:digest(provider),
+    ordinary:{ image:ordinary.image,uid:ordinary.uid,mounts:ordinary.mounts,mongoRole:githubAcceptanceRoleDigest(database,["github-acceptance-ordinary"]) },
+    protectedWorker:{ image:protectedWorker.image,uid:protectedWorker.uid,mounts:protectedWorker.mounts,mongoRole:digest([
+      githubAcceptanceRoleDigest(database,["github-acceptance-management","github-acceptance-vault-admission"]),
+      githubAcceptanceRoleDigest(database,["github-acceptance-action","github-acceptance-vault-reader"]),
+      githubAcceptanceRoleDigest(database,["github-acceptance-authentication"])]) },
+    edge:{ image:edge.image,uid:edge.uid,mounts:edge.mounts,origin,
+      tlsCertificateDigest:certHash(get("edge/public.crt")),routeConfigurationDigest:digest(route) },
+    networkPolicyDigest,channel:{ socket:"/run/github-acceptance/worker.sock",authenticationDigest:sha(channelToken) },
+    appConfigurationDigest:digest(enrollment),appKeyFingerprint:signingKeySha256,sourceKey:keyHash(source.publicKey),
+    evidenceKey:keyHash(evidence.publicKey),operatorKey:keyHash(operator.publicKey),isolationKey:keyHash(reviewer.publicKey) });
+  plan.deploymentManifestDigest = deployment.digest;
+  await put("common/plan.json",plan);
+  await put("common/manifest.json",deployment.manifest);
+  await put("worker/bootstrap-approval.json",approve("protected-bootstrap"));
   stage.name = "fixture provisioning";
   docker("run","--rm","--pull","never","--network",authority,
     "-v",volume("common")+":/run/github-scope:ro","-v",volume("provision")+":/run/provision:ro","-v",volume("vault")+":/run/vault:ro",
@@ -227,7 +247,7 @@ try {
   assert.equal(prestart.mongoSecretsDenied,true);
   await put("common/prestart.json",prestart);
   stage.name = "protected and ordinary startup with mutual TLS";
-  compose("up","-d","--no-build","--pull","never");
+  await put("common/start","fixture");
   const edgePublicCertificate = get("edge/public.crt");
   type Reply = { status:number;data:unknown;cookies:string[] };
   function browser(path:string,body?:object,headers:Record<string,string> = {}): Promise<Reply> {
@@ -252,19 +272,19 @@ try {
   const cookie = login.cookies.map(value => value.split(";",1)[0]).join("; ");
   const headers = { cookie,"x-csrf-token":apiContract.login.responses[200].parse(login.data).data.csrfToken };
   assert.ok(cookie && headers["x-csrf-token"]);
-  const log = (event:string) => {
-    const line = compose("logs","--no-log-prefix","protected").split("\n").reverse().find(line => line.includes('"event":"'+event+'"'));
+  const log = (event:string,service = "protected") => {
+    const line = compose("logs","--no-log-prefix",service).split("\n").reverse().find(line => line.includes('"event":"'+event+'"'));
     if (!line) throw new Error("Protected fixture has not emitted its current stage");
     return JSON.parse(line);
   };
-  const boot = await eventually(() => log("github-protected-bootstrap"),"Protected bootstrap unavailable");
+  let boot = await eventually(() => log("github-protected-bootstrap"),"Protected bootstrap unavailable");
   const active = probe("active-isolation");
   assert.ok(Object.values(active.active).every(value => value === "denied"));
   assert.equal(active.bootNonce,boot.bootstrap.nonce);
   assert.ok(!compose("logs","protected").includes("fixture-transport"));
   stage.name = "selected provider and signed activation";
   await put("worker/provider-approval.json",approve("selected-provider"));
-  const selected = await eventually(() => log("github-selected-provider-confirmed"),"Selected provider canary unavailable");
+  let selected = await eventually(() => log("github-selected-provider-confirmed"),"Selected provider canary unavailable");
   assert.deepEqual(selected.counts,{ github:0,"selected-provider-aws":0 });
   const directPat = docker("exec",compose("ps","-q","edge"),"node","-e",`const f=require("node:fs"),h=require("node:https");const x=h.request({
     host:"ordinary",port:8443,method:"POST",path:"/api/v1/github-setups/probe/protected-pat?workspaceId=fixture-agents",
@@ -273,12 +293,14 @@ try {
   assert.equal(directPat,"404");
   const { normalRead,...channelDenials } = active.active;
   const denials = { ...channelDenials,ordinaryPat:"denied",normalRead };
-  async function activate(phase: "independent-pat" | "agent-execution" | "knowledge-ingestion") {
+  async function activate(phase: "independent-pat" | "agent-execution" | "knowledge-ingestion" | "restart-recovery") {
     const approval = approve(phase);
-    const at = Date.now(), recorded = { version:1,deploymentDigest:deployment.digest,bootNonce:boot.bootstrap.nonce,approvalId:approval.approvalId,
-      phase:approval.phase,runId:approval.runId,bootStartedAt:boot.bootstrap.startedAt,observedAt:at,expiresAt:at+300_000,
-      prestartDigest:boot.bootstrap.prestartDigest,networkDigest:networkPolicyDigest,selectedProviderDigest:selected.digest,active:denials };
-    const signature = sign(null,Buffer.from(JSON.stringify(["agentcontext-github-isolation-evidence-v1",recorded])),
+    const host = inspectHost();
+    const at = Date.now(), recorded = githubActivationEvidence.parse({ version:1,deploymentDigest:deployment.digest,
+      bootNonce:boot.bootstrap.nonce,approvalId:approval.approvalId,phase:approval.phase,runId:approval.runId,
+      bootStartedAt:boot.bootstrap.startedAt,observedAt:at,expiresAt:at+300_000,
+      prestartDigest:boot.bootstrap.prestartDigest,host,selectedProviderDigest:selected.digest,active:denials });
+    const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v2",recorded])),
       reviewer.privateKey).toString("base64url");
     await put("worker/activation.json",{ ...recorded,signature });
     await put("worker/phase-approval.json",approval);
@@ -344,10 +366,23 @@ try {
     profileId:null,expectedVersionId:null,expectedRevision:0,fromTemplate:{ template:{ id:selectedTemplate.id,version:selectedTemplate.version },
       generation:templates.generation,optionalTools:[],optionalSkills:[],inputs:{ name:"Fixture investigator",connectorId:agentConnector,repositoryIds:["60"] } }
   })).data;
-  const run = apiContract.startAgentRun.responses[202].parse(await call("startAgentRun",agent,{
+  const physical = () => compose("logs","--no-log-prefix","protected").split("\n").filter(line=>line.includes('"event":"fixture-transport"')).length;
+  async function withDenials<T>(event:string,work:()=>Promise<T>) {
+    const before = physical();
+    const operation = work();
+    void operation.catch(()=>{});
+    await Promise.race([
+      eventually(()=>log(event,"ordinary"),"Authenticated scope probes unavailable"),
+      operation.then(()=>{ throw new Error("Fixture action completed before its scope probes"); })
+    ]);
+    assert.equal(physical(),before,"A rejected authenticated request entered the provider");
+    await put("common/"+event,"verified");
+    return operation;
+  }
+  const run = apiContract.startAgentRun.responses[202].parse(await withDenials("fixture-active-agent-denials",()=>call("startAgentRun",agent,{
     agentProfileId:profile.id,expectedProfileVersionId:profile.currentVersionId,expectedGeneration:templates.generation,
     idempotencyKey:"fixture-graph",repositoryQuestion:{ question:"Review the repository architecture" }
-  },202)).data;
+  },202))).data;
   if (run.status !== "succeeded") {
     const records = await client.db(database).collection("exec_traces")
       .find({ workspaceId:fixed.agentWorkspaceId,executionId:run.id }).sort({ "value.sequence":-1 }).limit(12).toArray();
@@ -367,6 +402,17 @@ try {
   const trace = apiContract.readExecutionTrace.responses[200].parse(await call("readExecutionTrace",{ ...agent,executionId:run.id })).data;
   assert.equal(trace.retainedCounts.invocations,4);
   const original = log("github-observation-baseline").original;
+  stage.name = "permanent withdrawal of the observed activation";
+  const withdrawnEvidence = get("worker/activation.json");
+  const managementStatus = "/api/v1/github-setups/"+agentConnector+query;
+  assert.equal((await browser(managementStatus,undefined,headers)).status,200);
+  const beforeWithdrawal = physical();
+  docker("exec",box,"rm","--","/fixture/worker/activation.json");
+  await eventually(async()=>assert.equal((await browser(managementStatus,undefined,headers)).status,404),
+    "Removing activation evidence did not withdraw the phase");
+  await put("worker/activation.json",withdrawnEvidence);
+  assert.equal((await browser(managementStatus,undefined,headers)).status,404);
+  assert.equal(physical(),beforeWithdrawal);
   stage.name = "signed Knowledge acquisition";
   await activate("knowledge-ingestion");
   const knowledge = { id:fixed.knowledgeWorkspaceId };
@@ -375,7 +421,8 @@ try {
     configuration:{ repository:"60",branch:"main",directory:"docs",filePaths:[],extensions:[".md"] }
   },201)).data;
   const binding = { ...knowledge,sourceId:saved.id };
-  const sync = apiContract.syncSource.responses[200].parse(await call("syncSource",binding,{})).data;
+  const sync = apiContract.syncSource.responses[200].parse(
+    await withDenials("fixture-active-source-denial",()=>call("syncSource",binding,{}))).data;
   assert.equal(sync.outcome,"created");
   const snapshots = apiContract.listSourceSnapshots.responses[200].parse(await call("listSourceSnapshots",binding)).data;
   assert.ok(snapshots.length && snapshots.every(snapshot => snapshot.metadata.trust === "untrusted-external"));
@@ -421,21 +468,44 @@ try {
     snapshots.map(item => item.id).sort());
 
   stage.name = "dedicated original PAT observation";
-  await put("worker/fixture.pat-revoked","fixture");
+  await put("worker/fixture.pat-expired","fixture");
   const approval = approve("upstream-observation");
   const observation = { version:1,campaign:plan.campaign,deploymentDigest:deployment.digest,approvalId:approval.approvalId,
-    runId:approval.runId,mechanism:"pat-revoked",operatorActionReference:"synthetic-pat-revocation",original,
-    deadline:Date.now()+120_000,maxAttempts:1 };
+    runId:approval.runId,mechanism:"pat-expired",operatorActionReference:"synthetic-pat-expiry",original,
+    providerExpiresAt:original.observedAt+1,deadline:Date.now()+120_000,maxAttempts:2 };
   const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-upstream-observation-v1",observation as ModelJson])),
     operator.privateKey).toString("base64url");
   await put("worker/observation.json",{ ...observation,signature });
   await put("worker/observation-approval.json",approval);
   const observed = await eventually(() => log("github-upstream-observation"),"Dedicated observation did not complete");
-  assert.deepEqual(observed.result,{ outcome:"invalid-credential",dispatched:1 });
+  assert.deepEqual(observed.result,{ outcome:"expired-credential",dispatched:1 });
   assert.equal(observed.counts.github,1);
-  console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",boot:"verified",provider:"mongodb-fixture",
-    activeDenials:Object.keys(denials).length,protectedPatAdmission:"verified",agent:"verified",signedSource:"verified",publishedCitation:"verified",
-    originalObservation:observed.result,externalGitHubRequests:0 }));
+  stage.name = "operator-authorized recovery after a worker restart";
+  const originalBoot = boot.bootstrap.nonce;
+  docker("exec",box,"rm","--","/fixture/worker/phase-approval.json","/fixture/worker/activation.json",
+    "/fixture/worker/observation.json","/fixture/worker/observation-approval.json");
+  await put("worker/bootstrap-approval.json",approve("recovery-bootstrap"));
+  await put("worker/provider-approval.json",approve("recovery-provider"));
+  compose("restart","protected");
+  boot = await eventually(() => {
+    const recovered = log("github-protected-bootstrap");
+    assert.notEqual(recovered.bootstrap.nonce,originalBoot);
+    return recovered;
+  },"The retained ledger rejected authorized recovery startup");
+  const oldCanary = selected.digest;
+  selected = await eventually(() => {
+    const recovered = log("github-selected-provider-confirmed");
+    assert.notEqual(recovered.digest,oldCanary);
+    return recovered;
+  },"The restarted worker did not verify its selected provider");
+  await activate("restart-recovery");
+  const recovered = apiContract.getRepositoryInvestigation.responses[200].parse(
+    await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
+  assert.deepEqual(recovered,report);
+  console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",observedHost:"verified",boot:"verified",provider:"mongodb-fixture",
+    bootstrapDenials:Object.keys(denials).length,authenticatedDenials:4,protectedPatAdmission:"verified",agent:"verified",
+    signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",originalObservation:observed.result,
+    restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {
   console.error("Local GitHub deployment fixture stopped during "+stage.name,
     error instanceof assert.AssertionError ? "assertion: "+error.message : error instanceof Error ? error.name + (error instanceof ReferenceError ? " " + error.message : "") : "error");

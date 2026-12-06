@@ -5,7 +5,7 @@ import { githubId } from "@agentcontext/contracts/github-setup";
 import { githubDeploymentConfigurationHash } from "./acceptance-deployment";
 import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
 import { GitHubFailure,GitHubTransport,type GitHubFetch } from "./transport";
-import { repository } from "./verification";
+import { githubContentsProbe,repository } from "./verification";
 import type { Clock } from "@agentcontext/ports";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -14,12 +14,13 @@ const time = z.number().int().positive().safe();
 const retained = z.object({
   connectorId:id,workspaceId:id,repositoryId:githubId,accountId:githubId,baselineAttemptId:id,materialDigest:hash,
   authentication:z.enum(["github-installation","github-fine-grained-token"]),identityId:githubId,
-  partition:z.enum(["metadata","contents"]),expiresAt:time
+  partition:z.enum(["metadata","contents"]),observedAt:time,expiresAt:time
 }).strict();
 const mechanisms = z.enum(["installation-token-revoked","installation-suspended","installation-removed",
   "repository-removed","pat-revoked","pat-expired","installation-token-expired"]);
 const signed = z.object({ version:z.literal(1),campaign:id,deploymentDigest:hash,approvalId:id,runId:id,
-  mechanism:mechanisms,operatorActionReference:id,original:retained,deadline:time,maxAttempts:z.number().int().min(1).max(2),
+  mechanism:mechanisms,operatorActionReference:id,original:retained,providerExpiresAt:time.optional(),
+  deadline:time,maxAttempts:z.number().int().min(1).max(2),
   signature:z.string().regex(/^[a-zA-Z0-9_-]{86}$/u) }).strict();
 export type OriginalGitHubObservation = z.output<typeof retained>;
 const unavailable = () => new GitHubFailure("authority-denied");
@@ -28,7 +29,8 @@ export function verifyGitHubObservation(input: { plan: GitHubDeploymentPlan; dep
   observation:unknown; verifier:KeyObject; clock:Clock }) {
   const { plan,approval,verifier,clock,deploymentDigest } = input;
   const grant = verifyGitHubApproval(approval,plan,clock.now(),verifier);
-  const { signature,...value } = signed.parse(input.observation);
+  const { signature,providerExpiresAt,...fields } = signed.parse(input.observation);
+  const value = { ...fields,...(providerExpiresAt !== undefined && { providerExpiresAt }) };
   const { original,mechanism } = value;
   const { scope } = plan;
   const installation = original.authentication === "github-installation";
@@ -37,7 +39,10 @@ export function verifyGitHubObservation(input: { plan: GitHubDeploymentPlan; dep
       clock.now().getTime() >= value.deadline || value.maxAttempts > grant.maxRequests ||
       original.workspaceId !== scope.agentWorkspaceId || original.accountId !== scope.accountId ||
       original.identityId !== (installation ? scope.installationId : scope.patUserId) ||
-      !scope.repositoryIds.includes(original.repositoryId) ||
+      !scope.repositoryIds.includes(original.repositoryId) || original.observedAt >= original.expiresAt ||
+      (original.partition === "contents" && value.maxAttempts < 2) ||
+      (mechanism === "pat-expired" ? providerExpiresAt === undefined || providerExpiresAt <= original.observedAt ||
+        providerExpiresAt >= original.expiresAt : providerExpiresAt !== undefined) ||
       (installation ? mechanism.startsWith("pat-") : !mechanism.startsWith("pat-") && mechanism !== "repository-removed") ||
       !verify(null,Buffer.from(canonicalJson(["agentcontext-github-upstream-observation-v1",value])),
         verifier,Buffer.from(signature,"base64url"))) throw unavailable();
@@ -63,8 +68,10 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
       throw unavailable();
     const remaining = Math.min(10_000,approved.deadline-clock.now().getTime(),deadline-clock.now().getTime());
     if (remaining < 1) throw unavailable();
-    const expiredObservation = approved.mechanism === "installation-token-expired" || approved.mechanism === "pat-expired";
-    if (expiredObservation ? clock.now().getTime() < entry.original.expiresAt : clock.now().getTime() >= entry.original.expiresAt) throw unavailable();
+    const installationExpiry = approved.mechanism === "installation-token-expired";
+    const providerExpiry = installationExpiry ? entry.original.expiresAt : approved.providerExpiresAt;
+    const now = clock.now().getTime();
+    if (providerExpiry === undefined ? now >= entry.original.expiresAt : now < providerExpiry) throw unavailable();
     const signal = AbortSignal.any([AbortSignal.timeout(remaining),...(dependencies.signal ? [dependencies.signal] : [])]);
     const transport = new GitHubTransport(dependencies.send,clock);
     const outstanding = new Set<Promise<unknown>>();
@@ -79,24 +86,29 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
     try {
       await current();
       const token = await entry.token(signal).catch(() => { throw new GitHubFailure("unavailable"); });
-      const observed = await transport.request(repository,{ path:"/repositories/"+entry.original.repositoryId,token,
-        missing:"repository-inaccessible",...(!expiredObservation && { credentialDeadline:entry.original.expiresAt }) },{
-        signal,assertCurrent:current,trackTransport:work => {
-          const tracked = work.catch(() => {}).finally(() => { outstanding.delete(tracked); });
-          outstanding.add(tracked);
-        },beforeDispatch() {
-          if (dispatched >= approved.maxAttempts) throw new GitHubFailure("busy");
-          dependencies.reserve();
-          dispatched++;
-        }
-      });
+      const request = { token,missing:"repository-inaccessible" as const,
+        ...(!installationExpiry && { credentialDeadline:entry.original.expiresAt }) };
+      const authority = { signal,assertCurrent:current,trackTransport(work: Promise<unknown>) {
+        const tracked = work.catch(() => {}).finally(() => { outstanding.delete(tracked); });
+        outstanding.add(tracked);
+      },beforeDispatch() {
+        if (dispatched >= approved.maxAttempts) throw new GitHubFailure("busy");
+        dependencies.reserve();
+        dispatched++;
+      } };
+      const { data } = await transport.request(repository,{ ...request,path:"/repositories/"+entry.original.repositoryId },authority);
+      if (data.id !== entry.original.repositoryId || data.ownerId !== entry.original.accountId || data.visibility !== "private" || data.disabled === true)
+        return { outcome:"inconclusive" as const,dispatched };
+      if (entry.original.partition === "contents") {
+        const path = "/repos/"+encodeURIComponent(data.owner)+"/"+encodeURIComponent(data.name)+"/branches";
+        await transport.request(githubContentsProbe,{ ...request,path,query:{ per_page:"1" } },authority);
+      }
       await current();
-      return { outcome:observed.data.id === entry.original.repositoryId && observed.data.ownerId === entry.original.accountId && observed.data.visibility === "private" ?
-        "accepted" as const : "inconclusive" as const,dispatched };
+      return { outcome:"accepted" as const,dispatched };
     } catch (error) {
       const code = error instanceof GitHubFailure ? error.code : "authority-denied";
       const outcomes: Partial<Record<GitHubFailure["code"],string>> = {
-        "authority-denied":"local-authority-denied","invalid-credential":expiredObservation ? "expired-credential" : "invalid-credential",
+        "authority-denied":"local-authority-denied","invalid-credential":providerExpiry !== undefined ? "expired-credential" : "invalid-credential",
         "insufficient-permissions":"effective-permission-denied","repository-inaccessible":"repository-inaccessible","rate-limited":"rate-limited"
       };
       return { outcome:outcomes[code] ?? (code === "unavailable" && !dispatched ? "selected-provider-unavailable" : "inconclusive"),dispatched };

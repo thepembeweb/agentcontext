@@ -45,10 +45,33 @@ export const gitHubDeploymentManifest = z.object({
 
 export type GitHubDeploymentManifest = z.output<typeof gitHubDeploymentManifest>;
 
+const observedWorkload = z.object({
+  container: digest,image,uid,mounts: digest
+}).strict();
+export const githubObservedHost = z.object({
+  mode: z.enum(["isolated-fixture","linux-filtered"]),
+  ordinary: observedWorkload,protectedWorker: observedWorkload,edge: observedWorkload,
+  networkPolicyDigest: digest
+}).strict();
+export type GitHubObservedHost = z.output<typeof githubObservedHost>;
+
+export function verifyGitHubObservedHost(raw: unknown,manifest: GitHubDeploymentManifest,
+  mode: GitHubObservedHost["mode"]) {
+  const observed = githubObservedHost.parse(raw);
+  const workloads = ["ordinary","protectedWorker","edge"] as const;
+  if (observed.mode !== mode || observed.networkPolicyDigest !== manifest.networkPolicyDigest ||
+      new Set(workloads.map(workload => observed[workload].container)).size !== workloads.length ||
+      workloads.some(workload => observed[workload].image !== manifest[workload].image ||
+        observed[workload].uid !== manifest[workload].uid || observed[workload].mounts !== manifest[workload].mounts)) {
+    throw new Error("Observed GitHub host does not match the approved deployment");
+  }
+  return observed;
+}
+
 export const gitHubIsolatedCollections = ["secret_material","secret_material_metadata","secret_vault","secret_vault_fence"] as const;
 const prestartObservation = z.object({
   deploymentDigest: digest,scopeDigest: digest,observedAt: z.string().datetime(),
-  mountsAbsent: z.literal(true),ambientCredentialsAbsent: z.literal(true),mongoSecretsDenied: z.literal(true),
+  mongoRole: digest,mountsAbsent: z.literal(true),ambientCredentialsAbsent: z.literal(true),mongoSecretsDenied: z.literal(true),
   collections: z.array(z.object({ collection: z.enum(gitHubIsolatedCollections),denied: z.literal(true) }).strict())
     .length(gitHubIsolatedCollections.length),
   activeIsolation: z.literal("not-verified"),networkIsolation: z.literal("not-verified")
@@ -57,7 +80,9 @@ const prestartObservation = z.object({
 export function verifyGitHubPrestartObservation(value: unknown,manifest: GitHubDeploymentManifest,deploymentDigest: string,now: Date) {
   const observed = prestartObservation.parse(value);
   if (observed.deploymentDigest !== deploymentDigest || observed.scopeDigest !== manifest.scopeDigest ||
-      Date.parse(observed.observedAt) > now.getTime() || new Set(observed.collections.map(entry => entry.collection)).size !== gitHubIsolatedCollections.length)
+      observed.mongoRole !== manifest.ordinary.mongoRole ||
+      !(Date.parse(observed.observedAt) <= now.getTime() && now.getTime()-Date.parse(observed.observedAt) <= 10*60_000) ||
+      new Set(observed.collections.map(entry => entry.collection)).size !== gitHubIsolatedCollections.length)
     throw new Error("GitHub pre-start isolation evidence unavailable");
   return observed;
 }

@@ -3,7 +3,7 @@ import { createHash,type KeyObject } from "node:crypto";
 import type { Clock } from "@agentcontext/ports";
 import { verifyGitHubObservation } from "./acceptance-observation";
 import { claimGitHubAcceptanceBudget } from "./acceptance-budget";
-import { verifyGitHubDeployment,verifyGitHubDeploymentApprovalKey } from "./acceptance-deployment";
+import { verifyGitHubDeployment,verifyGitHubDeploymentApprovalKey,type GitHubObservedHost } from "./acceptance-deployment";
 import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
 import { GitHubFailure } from "./transport";
 
@@ -23,6 +23,7 @@ export async function openGitHubAcceptanceRuntime(input: {
   prestart: CurrentRecord;
   clock: Clock;
   nonce(): string;
+  hostMode: GitHubObservedHost["mode"];
   ledger?: string;
 }) {
   const { plan,manifest: manifestFile,bootstrapApproval,verifier,reviewer,prestart,clock } = input;
@@ -31,7 +32,9 @@ export async function openGitHubAcceptanceRuntime(input: {
   const nonce = input.nonce();
   if (!/^[a-f0-9]{64}$/u.test(nonce)) deny();
   const prestartDigest = digest(prestart.value);
-  if (verifyGitHubApproval(bootstrapApproval.value,plan,clock.now(),verifier).phase !== "protected-bootstrap") deny();
+  const bootPhase = verifyGitHubApproval(bootstrapApproval.value,plan,clock.now(),verifier).phase;
+  if (bootPhase !== "protected-bootstrap" && bootPhase !== "recovery-bootstrap") deny();
+  const recovery = bootPhase === "recovery-bootstrap";
   let closed = false;
   const current = () => !closed && manifestFile.current() && prestart.current() && bootstrapApproval.current();
   const claim = { plan,manifest,verifier,clock,...(input.ledger && { ledger: input.ledger }) };
@@ -43,14 +46,16 @@ export async function openGitHubAcceptanceRuntime(input: {
   let active: Budget | undefined;
   let changing = false;
   let activated = false;
+  let observedHostCurrent: (() => boolean) | undefined;
   const livePhase = () => {
     try { active?.assertCurrent(); return active?.phase; }
-    catch { return undefined; }
+    catch { active = undefined; return undefined; }
   };
   const assertCurrent = () => {
     const phase = scope.getStore();
     if (!phase || phase !== active) return deny();
-    phase.assertCurrent();
+    try { phase.assertCurrent(); }
+    catch (error) { active = undefined; throw error; }
     return phase;
   };
   function reserve(provider: "github" | "selected-provider-aws") {
@@ -79,7 +84,7 @@ export async function openGitHubAcceptanceRuntime(input: {
     },
 
     async verifySelectedProvider(record: CurrentRecord, observe: (reserve: () => void) => Promise<string>) {
-      if (active || provider || changing || verifyGitHubApproval(record.value,plan,clock.now(),verifier).phase !== "selected-provider") deny();
+      if (active || provider || changing || verifyGitHubApproval(record.value,plan,clock.now(),verifier).phase !== (recovery ? "recovery-provider" : "selected-provider")) deny();
       bootBudget.assertCurrent();
       changing = true;
       try {
@@ -102,18 +107,25 @@ export async function openGitHubAcceptanceRuntime(input: {
       if (!provider || changing) return deny();
       const verified = provider;
       const phase = verifyGitHubApproval(approval.value,plan,clock.now(),verifier).phase;
-      if (phase === "protected-bootstrap" || phase === "selected-provider" || phase === "upstream-observation") deny();
+      if (["protected-bootstrap","recovery-bootstrap","selected-provider","recovery-provider","upstream-observation"].includes(phase) ||
+          (recovery ? phase !== "restart-recovery" && phase !== "local-withdrawal" : phase === "restart-recovery")) deny();
       changing = true;
       try {
         const candidate = await claimGitHubAcceptanceBudget({
           ...claim,approval: approval.value,
           current: () => current() && approval.current() && evidence.current() && verified.current(),
           ...(phase !== "local-withdrawal" && { activation: {
-            reviewer,evidence: evidence.value,bootstrap,verifiedProviderDigest: verified.digest
+            reviewer,evidence: evidence.value,bootstrap,verifiedProviderDigest: verified.digest,hostMode: input.hostMode
           } })
         });
         candidate.assertCurrent();
         active = candidate;
+        if (phase !== "local-withdrawal") {
+          observedHostCurrent = () => {
+            try { candidate.assertCurrent(); return true; }
+            catch { return false; }
+          };
+        }
         activated = true;
         return candidate.phase;
       } finally { changing = false; }
@@ -121,7 +133,8 @@ export async function openGitHubAcceptanceRuntime(input: {
 
     async observe<T>(approval: CurrentRecord,observation: CurrentRecord,
       work: (original: ReturnType<typeof verifyGitHubObservation>,authority: { current(): void; reserve(): void }) => Promise<T>) {
-      if (!provider || changing || !activated) return deny();
+      if (!provider || changing || !activated || !observedHostCurrent?.()) return deny();
+      const hostCurrent = observedHostCurrent;
       const confirmed = provider;
       const original = verifyGitHubObservation({ plan,deploymentDigest,approval:approval.value,
         observation:observation.value,verifier,clock });
@@ -129,7 +142,7 @@ export async function openGitHubAcceptanceRuntime(input: {
       active = undefined;
       try {
         const budget = await claimGitHubAcceptanceBudget({ ...claim,approval: approval.value,observation: observation.value,
-          current: () => current() && approval.current() && observation.current() && confirmed.current() });
+          current: () => current() && approval.current() && observation.current() && confirmed.current() && hostCurrent() });
         const result = await diagnosticScope.run(budget,() =>
           work(original,{ current: budget.assertCurrent,reserve: () => budget.reserve("github") }));
         budget.assertCurrent();

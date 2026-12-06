@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect,it,vi } from "vitest";
 import { protectedGitHubServer } from "@agentcontext/credential-worker/github-workload-channel";
 import { probeGitHubBootstrapChannel } from "../src/github-acceptance-isolation";
+import { githubFirewallRules,verifyGitHubFirewall } from "../../../infra/github-acceptance-host.mjs";
 
 it("reports only observed bootstrap denials and rejects an unavailable listener",async () => {
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\github-acceptance-"+randomUUID() : join(tmpdir(),"github-acceptance-"+randomUUID()+".sock");
@@ -22,12 +23,33 @@ it("reports only observed bootstrap denials and rejects an unavailable listener"
   server.listen(socketPath);
   await once(server,"listening");
   try {
-    const result = await probeGitHubBootstrapChannel(settings,clock,60,61);
+    const result = await probeGitHubBootstrapChannel(settings,clock,60);
     expect(result).toMatchObject({ deploymentDigest: settings.deploymentDigest,scopeDigest: settings.scopeDigest,bootNonce: "4".repeat(64) });
-    expect(Object.values(result.active)).toEqual(Array<string>(14).fill("denied"));
+    expect(Object.values(result.active)).toEqual(Array<string>(12).fill("denied"));
+    expect(result.active).toMatchObject({ malformedReceipt:"denied",malformedSourceRevision:"denied",normalRead:"denied" });
+    expect(result.active).not.toHaveProperty("wrongConnector");
+    expect(result.active).not.toHaveProperty("wrongRepository");
     expect(dispatch).not.toHaveBeenCalled();
   } finally {
     await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
   }
-  await expect(probeGitHubBootstrapChannel(settings,clock,60,61)).rejects.toThrow();
+  await expect(probeGitHubBootstrapChannel(settings,clock,60)).rejects.toThrow();
+});
+
+it("requires the host firewall to enforce exact protected forwarding and host-access rules",() => {
+  const rules = githubFirewallRules(["br-authority","br-ordinary","br-protected","br-egress"],"br-egress",["192.0.2.40","192.0.2.60"]);
+  const chains: Record<string,string[]> = {
+    FORWARD:[rules.forward], "DOCKER-USER":[rules.docker], INPUT:rules.host,
+    M69E_GITHUB_EGRESS:rules.egress
+  };
+  const observed = (_program:string,...args:string[]) => chains[args.at(-1)!]!.join("\n");
+  expect(()=>verifyGitHubFirewall(rules,observed)).not.toThrow();
+  for (const name of Object.keys(chains)) {
+    const initial = chains[name]!;
+    chains[name] = [`-A ${name} -j ACCEPT`,...initial];
+    expect(()=>verifyGitHubFirewall(rules,observed)).toThrow();
+    chains[name] = initial;
+  }
+  chains.M69E_GITHUB_EGRESS = rules.egress.slice(0,-1);
+  expect(()=>verifyGitHubFirewall(rules,observed)).toThrow();
 });

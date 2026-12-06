@@ -30,7 +30,7 @@ async function run() {
     const { digest,phase,runId,expiresAt } = verifyGitHubActivation({
       ...gitHubObservedActivationIdentity.parse(json(observationsFile)),plan,manifest: json(manifestFile),
       approval: json(approvalFile),verifier: createPublicKey(verifierPem),reviewer: createPublicKey(reviewerPem),
-      evidence: json(evidenceFile),clock: { now: () => new Date() }
+      evidence: json(evidenceFile),hostMode:"linux-filtered",clock: { now: () => new Date() }
     });
     return { digest,phase,runId,expiresAt,providerRequests: 0,liveDispatch: false };
   }

@@ -120,7 +120,7 @@ export class GitHubCredentialAction {
       original: { connectorId,workspaceId,repositoryId,accountId:connection.accountId,baselineAttemptId:actor.receipt.attemptId,
         materialDigest:fingerprint([baseline.reference,github.proof,installation?.token ?? null]),
         authentication:connection.authentication,identityId:connection.authentication === "github-installation" ? connection.installationId : connection.userId,
-        partition:contents ? "contents" : "metadata",expiresAt },
+        partition:contents ? "contents" : "metadata",observedAt:this.clock.now().getTime(),expiresAt },
       current: async () => { await current(); },
       token: async signal => {
         const active = await current();

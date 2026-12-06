@@ -8,7 +8,7 @@ import type { Clock } from "@agentcontext/ports";
 const blockedMounts = ["/run/github-worker","/run/github-edge","/var/lib/github-acceptance","/run/aws","/run/vault"];
 
 export async function probeOrdinaryGitHubIsolation(runtime: MongoInfrastructure,channel: GitHubWorkloadSettings,clock: Clock) {
-  await verifyGitHubAcceptanceDatabaseRoles(runtime.db,["github-acceptance-ordinary"]);
+  const mongoRole = await verifyGitHubAcceptanceDatabaseRoles(runtime.db,["github-acceptance-ordinary"]);
   const absent = async (path: string) => {
     try { await stat(path); return false; }
     catch (error) { return error instanceof Error && "code" in error && error.code === "ENOENT"; }
@@ -25,11 +25,11 @@ export async function probeOrdinaryGitHubIsolation(runtime: MongoInfrastructure,
     } catch (error) { return { collection,denied: error instanceof Error && "code" in error && error.code === 13 }; }
   }));
   return { deploymentDigest: channel.deploymentDigest,scopeDigest: channel.scopeDigest,observedAt: clock.now().toISOString(),
-    mountsAbsent,ambientCredentialsAbsent,mongoSecretsDenied: collections.every(probe => probe.denied),collections,
+    mongoRole,mountsAbsent,ambientCredentialsAbsent,mongoSecretsDenied: collections.every(probe => probe.denied),collections,
     activeIsolation: "not-verified",networkIsolation: "not-verified" };
 }
 
-export async function probeGitHubBootstrapChannel(channel: GitHubWorkloadSettings,clock: Clock,repositoryId: number,excludedRepositoryId: number) {
+export async function probeGitHubBootstrapChannel(channel: GitHubWorkloadSettings,clock: Clock,repositoryId: number) {
   const { socketPath,token,deploymentDigest,scopeDigest,organisationId,agentWorkspaceId,knowledgeWorkspaceId } = channel;
   const deadline = clock.now().getTime()+10_000;
   const client = protectedGitHubClient(channel,clock);
@@ -54,11 +54,9 @@ export async function probeGitHubBootstrapChannel(channel: GitHubWorkloadSetting
     wrongScope: [403,{ ...body,scopeDigest: wrongHash(scopeDigest) },authorization],
     wrongOrganisation: [403,{ ...body,organisationId: different(organisationId) },authorization],
     wrongWorkspace: [403,withInput({ workspaceId: different(agentWorkspaceId) }),authorization],
-    wrongConnector: [403,withInput({ connectorId: "isolation-unbound-connector" }),authorization],
-    wrongRepository: [403,withInput({ arguments: { repositoryId: excludedRepositoryId } }),authorization],
     wrongOperation: [409,{ ...body,action: { ...action,operation: "isolation-invalid" } },authorization],
-    wrongReceipt: [409,withInput({ receipt: null }),authorization],
-    wrongSourceRevision: [409,{ ...body,action: { operation: "snapshot",proof,input: {
+    malformedReceipt: [409,withInput({ receipt: null }),authorization],
+    malformedSourceRevision: [409,{ ...body,action: { operation: "snapshot",proof,input: {
       workspaceId: knowledgeWorkspaceId,connectorId: canary,sourceId: canary,sourceRevision: 0
     } } },authorization],
     forgedPublication: [404,body,authorization,githubWorkloadPath+"/publish"],

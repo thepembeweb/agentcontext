@@ -45,7 +45,8 @@ function protectedExecution(plan: GitHubDeploymentPlan): ExecutionAuthority {
   } };
 }
 
-export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: Parameters<typeof createGitHubAcceptanceWorker>[0]["send"]) {
+export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: Parameters<typeof createGitHubAcceptanceWorker>[0]["send"],
+  hostMode: Parameters<typeof openGitHubAcceptanceRuntime>[0]["hostMode"] = "linux-filtered") {
   if (env.GITHUB_ACCEPTANCE_MODE !== "controlled" || env.CREDENTIAL_PROVIDER_MODE !== "live") throw denied();
   const scope = acceptanceSnapshot(shared+"plan.json");
   const { plan } = offlineGitHubPlan(scope.value);
@@ -63,7 +64,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
   const reviewer = createPublicKey(await readFile(shared+"isolation.pub","utf8"));
   const bootstrapApproval = acceptanceSnapshot(files+"bootstrap-approval.json");
   const shutdown = new AbortController();
-  const gate = await openGitHubAcceptanceRuntime({ plan,verifier,reviewer,prestart,bootstrapApproval,clock,
+  const gate = await openGitHubAcceptanceRuntime({ plan,verifier,reviewer,prestart,bootstrapApproval,clock,hostMode,
     nonce: () => randomBytes(32).toString("hex"),manifest: { value: deployment.value,
       current: () => !shutdown.signal.aborted && deployment.current() && scope.current() && providerFile.current() && enrollment.current() } });
 
@@ -81,10 +82,10 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
       await verifyFoundation(management.db);
       await verifyFoundation(actions.db);
       const vault = configuration.type === "mongodb";
-      await verifyGitHubAcceptanceDatabaseRoles(management.db,[
+      const managementRole = await verifyGitHubAcceptanceDatabaseRoles(management.db,[
         "github-acceptance-management",...(vault ? ["github-acceptance-vault-admission"] : [])
       ]);
-      await verifyGitHubAcceptanceDatabaseRoles(actions.db,[
+      const actionRole = await verifyGitHubAcceptanceDatabaseRoles(actions.db,[
         "github-acceptance-action",...(vault ? ["github-acceptance-vault-reader"] : [])
       ]);
       const [channelToken,receiptKey,sourceKey,evidenceKey,key,cert,edgeClientCa] = await Promise.all([
@@ -117,6 +118,10 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
       });
       const authentication = await openDurableIam(authenticationIdentity,{ clock,ids,tls,
         origin: manifest.edge.origin,organisationId: plan.scope.organisationId,credentialBoundary: "session-issuer" });
+      if (githubDeploymentConfigurationHash([managementRole,actionRole,authentication.roleDigest]) !== manifest.protectedWorker.mongoRole) {
+        await authentication.close();
+        throw denied();
+      }
       const terminate = () => shutdown.abort();
       process.once("SIGTERM",terminate);
       process.once("SIGINT",terminate);
@@ -132,6 +137,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
         let verified = false;
         const processed = new Set<string>();
         while (!shutdown.signal.aborted && clock.now().getTime() < Date.parse(plan.deadline)) {
+          gate.livePhase();
           const providerApproval = readProofFile(files+"provider-approval.json");
           if (!verified && providerApproval) {
             const result = await gate.verifySelectedProvider(providerApproval,async reserve => {

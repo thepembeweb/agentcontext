@@ -1,4 +1,5 @@
 import type { Db } from "mongodb";
+import { fingerprint } from "./fingerprint";
 import { z } from "zod";
 import { secretRoles } from "./secret-roles";
 
@@ -64,6 +65,15 @@ const privilege = z.object({
   resource: z.object({ db: z.string(),collection: z.string() }).strict(),actions: z.array(z.string())
 }).strict();
 type Privilege = z.output<typeof privilege>;
+const tuples = (privileges: Privilege[]) => [...new Set(privileges.flatMap(entry => entry.actions.map(action =>
+  JSON.stringify([entry.resource.db,entry.resource.collection,action]))))].sort();
+
+export function githubAcceptanceRoleDigest(database:string,roles:readonly string[]) {
+  const declared: Record<string,Privilege[]> = githubAcceptanceRoles(database);
+  const privileges = roles.flatMap(role => declared[role] ?? []);
+  if (!privileges.length || roles.some(role=>!declared[role])) throw new Error("Invalid GitHub acceptance role digest");
+  return fingerprint(tuples(privileges));
+}
 const identity = z.object({
   authInfo: z.object({
     authenticatedUsers: z.array(z.object({ user: z.string(),db: z.string() })).length(1),
@@ -80,13 +90,9 @@ export async function verifyGitHubAcceptanceDatabaseRoles(db: Db,roles: readonly
       roles.some(role => !actualRoles.has(role))) {
     throw new Error("GitHub acceptance database identity unavailable");
   }
-  const declared: Record<string,Privilege[]> = githubAcceptanceRoles(db.databaseName);
-  const granted = roles.flatMap(role => declared[role] ?? []);
-  const tuples = (privileges: Privilege[]) => [...new Set(privileges.flatMap(entry => entry.actions.map(action =>
-    JSON.stringify([entry.resource.db,entry.resource.collection,action]))))].sort();
-  if (!granted.length || JSON.stringify(tuples(granted)) !== JSON.stringify(tuples(authInfo.authenticatedUserPrivileges))) {
-    throw new Error("GitHub acceptance database privileges differ");
-  }
+  const observed = fingerprint(tuples(authInfo.authenticatedUserPrivileges));
+  if (observed !== githubAcceptanceRoleDigest(db.databaseName,roles)) throw new Error("GitHub acceptance database privileges differ");
+  return observed;
 }
 function combine(privileges: Privilege[]) {
   const collected = new Map<string,Privilege>();

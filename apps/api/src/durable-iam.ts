@@ -98,7 +98,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     ...(options.knowledge.canonicalGitHubSources && { canonicalGitHubSources: { ...options.knowledge.canonicalGitHubSources } }) };
   try {
     await verifyFoundation(runtime.db);
-    if (options.credentialBoundary) await verifyGitHubAcceptanceDatabaseRoles(runtime.db,[
+    const roleDigest = options.credentialBoundary && await verifyGitHubAcceptanceDatabaseRoles(runtime.db,[
       options.credentialBoundary === "ordinary" ? "github-acceptance-ordinary" : "github-acceptance-authentication"
     ]);
     if (!await runtime.transaction("iam-organisation",tx => new IamState(tx,org).organisation())) throw new Error("Bootstrap the configured organisation first");
@@ -429,7 +429,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       if (cookies.length) reply.header("set-cookie",cookies);
       return reply.code(result.status).send(result.status === 204 ? undefined : result.body);
     });
-    return { app,authority,audit,assistantRetrieval(token: string,workspaceId: string) {
+    return { app,authority,audit,roleDigest,assistantRetrieval(token: string,workspaceId: string) {
       if (!knowledgeOptions?.productionRetrieval) throw new PlatformNotFoundError("Production retrieval unavailable");
       return knowledgeFor(workspaceId,[]).assistantRetrieval(token);
     },current: currentIam(runtime,org,clock),groups: new MongoResourceGroups(boundary),migrations: new MongoConnectorMigrations(boundary,ids),

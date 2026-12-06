@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { IamState,MongoInfrastructure,applyMigrations } from "@agentcontext/adapters-mongodb";
 import { configureVault,loadKeyring,mongoAdministration } from "@agentcontext/adapters-mongodb/secrets";
@@ -61,10 +63,10 @@ async function protectedHost() {
   const pat = (await readFile("/run/github-worker/fixture.pat","utf8")).trim();
   let physical = 0;
   await startGitHubAcceptanceWorker(process.env,async (url,request) => {
+    console.log(JSON.stringify({ event:"fixture-transport",physical:++physical }));
     if (url.origin !== "https://api.github.com" || request.method !== "GET") throw new Error("Unexpected fixture transport request");
     if (new Headers(request.headers).get("authorization") !== "Bearer "+pat) return new Response(null,{status:401});
-    console.log(JSON.stringify({ event:"fixture-transport",physical:++physical }));
-    if (await readFile("/run/github-worker/fixture.pat-revoked").then(() => true,error => {
+    if (await readFile("/run/github-worker/fixture.pat-expired").then(() => true,error => {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
       throw error;
     })) return new Response(null,{ status:401 });
@@ -72,7 +74,7 @@ async function protectedHost() {
     if (url.pathname === "/user/repos") return Response.json([repository.repository]);
     if (url.pathname === "/repositories/60") return Response.json(repository.repository);
     return repository.send(async () => new Response(null,{ status:404 }))(url,request);
-  });
+  },"isolated-fixture");
 }
 
 const operation = process.argv[2];
@@ -80,5 +82,46 @@ if (operation === "seed") await seed();
 else if (operation === "protected") await protectedHost();
 else if (operation === "ordinary") {
   process.argv.splice(2,1);
-  await startGitHubAcceptanceOrdinary("fixture");
+  await startGitHubAcceptanceOrdinary("fixture",channel => {
+    let checkedAgent = false,checkedSource = false;
+    async function mark(event: string,deadline: number) {
+      console.log(JSON.stringify({ event }));
+      while (Date.now() < deadline) {
+        try { await readFile(common+event); return; }
+        catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        }
+        await sleep(100);
+      }
+      throw new Error("Fixture isolation accounting unavailable");
+    }
+    return { ...channel,
+      async execute(proof,input,control) {
+        if (!checkedAgent) {
+          checkedAgent = true;
+          assert.equal((await channel.health(control)).stage,"operational");
+          const ordinal = input.receipt.ordinal + 1;
+          for (const request of [
+            { ...input,connectorId:"fixture-unbound-connector" },
+            { ...input,arguments:{ ...input.arguments,repositoryId:61 } },
+            { ...input,receipt:{ ...input.receipt,ordinal,attemptId:input.receipt.invocationId+":a"+ordinal } }
+          ]) await assert.rejects(channel.execute(proof,request,control),/Protected GitHub channel unavailable/iu);
+          assert.equal((await channel.health(control)).stage,"operational");
+          await mark("fixture-active-agent-denials",control.deadline);
+        }
+        return channel.execute(proof,input,control);
+      },
+      async snapshot(proof,input,control) {
+        if (!checkedSource) {
+          checkedSource = true;
+          assert.equal((await channel.health(control)).stage,"operational");
+          await assert.rejects(channel.snapshot(proof,{ ...input,sourceRevision:input.sourceRevision+1 },control),
+            /Protected GitHub channel unavailable/iu);
+          assert.equal((await channel.health(control)).stage,"operational");
+          await mark("fixture-active-source-denial",control.deadline);
+        }
+        return channel.snapshot(proof,input,control);
+      }
+    };
+  });
 } else throw new Error("Invalid local fixture command");
