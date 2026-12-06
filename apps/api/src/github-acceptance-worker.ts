@@ -8,7 +8,8 @@ import { acceptanceSnapshot } from "@agentcontext/credential-worker/aws-acceptan
 import { authenticatedMongoUri } from "@agentcontext/credential-worker/aws-acceptance-plan";
 import { verifyGitHubPrestartObservation } from "@agentcontext/credential-worker/github-deployment-manifest";
 import { approvedGitHubProviderSession,createGitHubAcceptanceWorker,offlineGitHubPlan,openGitHubAcceptanceRuntime,
-  githubDeploymentConfigurationHash,retainGitHubObservations,verifyGitHubDeployment,verifyGitHubProviderConfiguration,verifySelectedGitHubProvider,
+  githubActivationMatchesApproval,githubDeploymentConfigurationHash,retainGitHubObservations,verifyGitHubDeployment,
+  verifyGitHubProviderConfiguration,verifySelectedGitHubProvider,
   type ControlledGitHubWorkload,type GitHubDeploymentPlan } from "@agentcontext/credential-worker/github-acceptance-entry";
 import { compositionSeed } from "@agentcontext/demo-runtime/agent-composition";
 import { executionAuthority } from "./durable-execution";
@@ -165,7 +166,8 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
             console.log(JSON.stringify({ event: "github-selected-provider-confirmed",deploymentDigest: digest,...result }));
           }
           const phase = readProofFile(files+"phase-approval.json"), evidence = readProofFile(files+"activation.json");
-          if (verified && phase && evidence) {
+          // The mounted files are published independently. Only matching inputs can claim a phase.
+          if (verified && phase && evidence && githubActivationMatchesApproval(phase.value,evidence.value)) {
             const phaseDigest = githubDeploymentConfigurationHash(phase.value);
             if (!processed.has(phaseDigest)) {
               const enabled = await gate.activate(phase,evidence,servers.isolationConfirmation()?.digest);

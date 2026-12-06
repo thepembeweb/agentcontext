@@ -147,7 +147,22 @@ it("uses the approved upstream PAT expiry while the ordinary local PAT authority
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it("requires a Contents request before reporting the retained Contents partition as accepted",async () => {
+it.each(["pat-revoked","pat-expired"])("reports expired local PAT authority for %s without touching custody or transport",async mechanism => {
+  const pat = { ...original,authentication:"github-fine-grained-token" as const,identityId:50,expiresAt:initial };
+  const approved = verifyGitHubObservation(authorize(pat,mechanism,1,mechanism === "pat-expired" ? initial-1000 : undefined));
+  const capture = retainGitHubObservations(clock,deadline,()=>{});
+  const entry = { original:pat,current:vi.fn(async()=>{}),token:vi.fn(async()=>"synthetic-original") };
+  const deps = { send:vi.fn(),current:vi.fn(),reserve:vi.fn() };
+  capture.remember(entry);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"local-authority-denied",dispatched:0 });
+  await expect(capture.observe(approved,deps)).rejects.toThrow();
+  expect(entry.current).not.toHaveBeenCalled();
+  expect(entry.token).not.toHaveBeenCalled();
+  expect(deps.reserve).not.toHaveBeenCalled();
+  expect(deps.send).not.toHaveBeenCalled();
+});
+
+it("probes the immutable Contents identity after its previous name has been reassigned",async () => {
   const contents = { ...original,partition:"contents" as const };
   expect(() => verifyGitHubObservation(authorize(contents))).toThrow();
   expect(() => verifyGitHubObservation(authorize(contents,"installation-token-revoked",2))).toThrow();
@@ -155,34 +170,45 @@ it("requires a Contents request before reporting the retained Contents partition
   const capture = retainGitHubObservations(clock,deadline,()=>{});
   const entry = { original:contents,current:async()=>{},token:async()=>"synthetic-original" };
   const physical: string[] = [];
-  let permitted = false,reassigned = false,missing = false;
-  const repository = { id:60,name:"repo",owner:{ id:40,login:"team" },private:true,visibility:"private",default_branch:"main",archived:false };
-  const send = async (url:URL) => {
-    physical.push(url.pathname+url.search);
-    if (url.pathname === "/repositories/60") return Response.json(repository);
-    if (url.pathname === "/repos/team/repo") {
-      return missing ? new Response(null,{ status:404 }) : Response.json({ ...repository,id:reassigned ? 61 : repository.id });
+  let permitted = false,missingGlobalId = false,nodeId = "approved-node";
+  const nodeByName = new Map([["team/repo","approved-node"]]);
+  const repository = { id:60,name:"repo",owner:{ id:40,login:"team",node_id:"approved-owner" },
+    private:true,visibility:"private",default_branch:"main",archived:false };
+  const send = async (url:URL,options:RequestInit) => {
+    physical.push(options.method+" "+url.pathname+url.search);
+    if (url.pathname === "/repositories/60") {
+      // The approved repository loses the name after the numeric metadata lookup.
+      nodeByName.set("team/repo","excluded-node");
+      return Response.json({ ...repository,node_id:missingGlobalId ? undefined : "approved-node" });
     }
-    return permitted ? Response.json([{ name:"main" }]) : new Response(null,{ status:403 });
+    expect(url.pathname).toBe("/graphql");
+    expect(options.method).toBe("POST");
+    expect(options.headers).toMatchObject({ authorization:"Bearer synthetic-original" });
+    const body = JSON.parse(String(options.body));
+    expect(body.variables).toEqual({ repositoryId:"approved-node" });
+    expect(body.variables.repositoryId).not.toBe(nodeByName.get("team/repo"));
+    expect(body.query).toMatch(/^query .*\{\s*node\(id: \$repositoryId\)/u);
+    expect(body.query).toContain('refs(refPrefix: "refs/heads/", first: 1)');
+    const node = { id:nodeId,owner:{ id:"approved-owner" },visibility:"PRIVATE",
+      refs:permitted ? { nodes:[{ name:"main" }] } : null };
+    return Response.json({ data:{ node },
+      ...(!permitted && { errors:[{ type:"FORBIDDEN",path:["node","refs"] }] }) });
   };
   const deps = { send,current:()=>{},reserve:vi.fn() };
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:3 });
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"effective-permission-denied",dispatched:2 });
   permitted = true;
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:3 });
-  reassigned = true;
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"accepted",dispatched:2 });
+  nodeId = "excluded-node";
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
-  permitted = false;
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:2 });
+  missingGlobalId = true;
   capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
-  missing = true;
-  capture.remember(entry);
-  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:3 });
-  const probes = ["/repositories/60","/repos/team/repo/branches?per_page=1","/repos/team/repo"];
-  expect(physical).toEqual(Array.from({ length:5 },()=>probes).flat());
-  expect(deps.reserve).toHaveBeenCalledTimes(15);
+  await expect(capture.observe(approved,deps)).resolves.toEqual({ outcome:"inconclusive",dispatched:1 });
+  const probes = ["GET /repositories/60","POST /graphql"];
+  expect(physical).toEqual([...probes,...probes,...probes,"GET /repositories/60"]);
+  expect(deps.reserve).toHaveBeenCalledTimes(7);
 });
 
 it("refuses a retry over budget and keeps physical ownership through late completion",async () => {

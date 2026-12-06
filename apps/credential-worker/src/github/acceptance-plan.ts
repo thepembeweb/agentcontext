@@ -107,6 +107,13 @@ const signedApproval = z.object({
   signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/u)
 }).strict();
 
+const approvalBinding = signedApproval.pick({ approvalId:true,phase:true,runId:true }).strip();
+
+export function gitHubApprovalBinding(value: unknown) {
+  const result = approvalBinding.safeParse(value);
+  return result.success ? result.data : undefined;
+}
+
 export function verifyGitHubApproval(value: unknown, plan: Plan, now: Date, verifier: KeyObject) {
   const approval = signedApproval.parse(value);
   const item = plan.allocations.find(item => item.phase === approval.phase && item.runId === approval.runId);

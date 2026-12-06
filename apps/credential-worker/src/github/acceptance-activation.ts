@@ -3,7 +3,7 @@ import type { Clock } from "@agentcontext/ports";
 import { canonicalJson } from "@agentcontext/domain";
 import { z } from "zod";
 import { githubObservedHost,verifyGitHubDeployment,verifyGitHubDeploymentApprovalKey,verifyGitHubObservedHost,type GitHubObservedHost } from "./acceptance-deployment";
-import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
+import { gitHubApprovalBinding,verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
 import { githubIsolationConfirmation } from "./workload-requests";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -22,6 +22,18 @@ export const githubActivationEvidence = z.object({
   selectedProviderDigest: hash,active: denials,authenticated:githubIsolationConfirmation
 }).strict();
 const signedEvidence = githubActivationEvidence.extend({ signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/u) });
+
+const evidenceBinding = githubActivationEvidence.pick({ approvalId:true,phase:true,runId:true }).strip();
+
+export function githubActivationMatchesApproval(approval: unknown,evidence: unknown) {
+  const grant = gitHubApprovalBinding(approval);
+  if (!grant) return false;
+  // Withdrawal requires the signed approval and an evidence snapshot, without a matching activation attestation.
+  if (grant.phase === "local-withdrawal") return true;
+  const parsed = evidenceBinding.safeParse(evidence);
+  return parsed.success && parsed.data.approvalId === grant.approvalId &&
+    parsed.data.phase === grant.phase && parsed.data.runId === grant.runId;
+}
 
 const unavailable = () => new Error("GitHub deployment activation evidence unavailable");
 

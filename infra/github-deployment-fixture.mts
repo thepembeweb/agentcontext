@@ -302,7 +302,8 @@ try {
     ca:f.readFileSync("/run/github-edge/ordinary-ca.crt")},r=>{r.resume();process.stdout.write(String(r.statusCode))});x.end("{}");`);
   assert.equal(directPat,"404");
   let denials = { ...active.active,ordinaryPat:"denied" };
-  async function activate(phase: "independent-pat" | "agent-execution" | "knowledge-ingestion" | "restart-recovery") {
+  async function activate(phase: "independent-pat" | "agent-execution" | "knowledge-ingestion" | "restart-recovery",
+    withStaleEvidence?: () => Promise<void>) {
     const approval = approve(phase);
     const host = inspectHost();
     const at = Date.now(), recorded = githubActivationEvidence.parse({ version:2,deploymentDigest:deployment.digest,
@@ -311,8 +312,12 @@ try {
       prestartDigest:boot.bootstrap.prestartDigest,host,selectedProviderDigest:selected.digest,active:denials,authenticated });
     const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v3",recorded])),
       reviewer.privateKey).toString("base64url");
+    if (withStaleEvidence) {
+      await put("worker/phase-approval.json",approval);
+      await withStaleEvidence();
+    }
     await put("worker/activation.json",{ ...recorded,signature });
-    await put("worker/phase-approval.json",approval);
+    if (!withStaleEvidence) await put("worker/phase-approval.json",approval);
     await eventually(() => assert.equal(log("github-acceptance-phase").phase,phase),"Fixture operating phase unavailable");
   }
   await activate("independent-pat");
@@ -374,8 +379,15 @@ try {
     "A changed signing key did not withdraw the phase");
   await put("worker/source.key",pinnedKey+"\n");
   assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
+  stage.name = "approval arrives before matching activation evidence";
+  const physicalBeforePhase = compose("logs","protected").match(/"event":"fixture-transport"/gu)?.length ?? 0;
+  await activate("agent-execution",async () => {
+    await wait(1250);
+    assert.equal(log("github-acceptance-phase").phase,"independent-pat");
+    assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
+    assert.equal(compose("logs","protected").match(/"event":"fixture-transport"/gu)?.length ?? 0,physicalBeforePhase);
+  });
   stage.name = "protected Agent Builder and execution";
-  await activate("agent-execution");
   const agent = { id:fixed.agentWorkspaceId };
   const templates = apiContract.listAgentTemplates.responses[200].parse(await call("listAgentTemplates",agent)).data;
   assert.equal(templates.versions[0]?.configurable,true);
@@ -563,7 +575,8 @@ try {
   console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",observedHost:"verified",boot:"verified",provider:"mongodb-fixture",
     bootstrapDenials:Object.keys(denials).length,authenticatedDenials:4,protectedPatAdmission:"verified",agent:"verified",
     signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",keyWithdrawal:"verified",originalObservation:observed.result,
-    canonicalAdmission:"verified",socketLock:"verified",channelRotation:"verified",restartRecovery:"verified",externalGitHubRequests:0 }));
+    canonicalAdmission:"verified",phaseInputOrdering:"verified",socketLock:"verified",channelRotation:"verified",
+    restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {
   console.error("Local GitHub deployment fixture stopped during "+stage.name,
     error instanceof assert.AssertionError ? "assertion: "+error.message : error instanceof Error ? error.name + (error instanceof ReferenceError ? " " + error.message : "") : "error");

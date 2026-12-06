@@ -5,7 +5,7 @@ import { githubId } from "@agentcontext/contracts/github-setup";
 import { githubDeploymentConfigurationHash } from "./acceptance-deployment";
 import { verifyGitHubApproval,type GitHubDeploymentPlan } from "./acceptance-plan";
 import { GitHubFailure,GitHubLocalCredentialExpiry,GitHubTransport,type GitHubFetch } from "./transport";
-import { githubContentsProbe,repository } from "./verification";
+import { repository } from "./verification";
 import type { Clock } from "@agentcontext/ports";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -24,6 +24,29 @@ const signed = z.object({ version:z.literal(1),campaign:id,deploymentDigest:hash
   signature:z.string().regex(/^[a-zA-Z0-9_-]{86}$/u) }).strict();
 export type OriginalGitHubObservation = z.output<typeof retained>;
 const unavailable = () => new GitHubFailure("authority-denied");
+const globalId = z.string().min(1).max(512);
+const repositoryIdentity = repository.and(z.object({
+  node_id:globalId.optional(),owner:z.object({ node_id:globalId.optional() })
+}).transform(value => ({ nodeId:value.node_id,ownerNodeId:value.owner.node_id })));
+const contentsResponse = z.object({
+  data:z.object({ node:z.object({
+    id:globalId,visibility:z.enum(["PRIVATE","INTERNAL","PUBLIC"]),owner:z.object({ id:globalId }),
+    refs:z.object({ nodes:z.array(z.object({ name:z.string().min(1).max(1024) })).max(1) }).nullable().optional()
+  }).nullable() }).nullable().optional(),
+  errors:z.array(z.object({ type:z.string().optional(),path:z.array(z.union([z.string(),z.number()])).max(8).optional() })).max(8).optional()
+});
+
+// Repository names can be reassigned between requests. Resolve the Contents field on the immutable node in the same request.
+const contentsQuery = `query ObserveGitHubContents($repositoryId: ID!) {
+  node(id: $repositoryId) {
+    ... on Repository {
+      id
+      visibility
+      owner { id }
+      refs(refPrefix: "refs/heads/", first: 1) { nodes { name } }
+    }
+  }
+}`;
 
 export function verifyGitHubObservation(input: { plan: GitHubDeploymentPlan; deploymentDigest:string; approval:unknown;
   observation:unknown; verifier:KeyObject; clock:Clock }) {
@@ -71,6 +94,10 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
     const installationExpiry = approved.mechanism === "installation-token-expired";
     const providerExpiry = installationExpiry ? entry.original.expiresAt : approved.providerExpiresAt;
     const now = clock.now().getTime();
+    if (entry.original.authentication === "github-fine-grained-token" && now >= entry.original.expiresAt) {
+      prior.delete(approved.original.baselineAttemptId);
+      return { outcome:"local-authority-denied" as const,dispatched:0 };
+    }
     if (providerExpiry === undefined ? now >= entry.original.expiresAt : now < providerExpiry) throw unavailable();
     const signal = AbortSignal.any([AbortSignal.timeout(remaining),...(dependencies.signal ? [dependencies.signal] : [])]);
     const transport = new GitHubTransport(dependencies.send,clock);
@@ -102,34 +129,25 @@ export function retainGitHubObservations(clock: Clock,deadline: number,report: (
         dependencies.reserve();
         dispatched++;
       } };
-      const { data } = await transport.request(repository,{ ...request,path:"/repositories/"+entry.original.repositoryId },authority);
+      const { data } = await transport.request(repositoryIdentity,{ ...request,path:"/repositories/"+entry.original.repositoryId },authority);
       if (data.id !== entry.original.repositoryId || data.ownerId !== entry.original.accountId || data.visibility !== "private" || data.disabled === true)
         return { outcome:"inconclusive" as const,dispatched };
       if (entry.original.partition === "contents") {
-        const path = "/repos/"+encodeURIComponent(data.owner)+"/"+encodeURIComponent(data.name);
-        let contentsDenial: GitHubFailure | undefined;
-        try {
-          await transport.request(githubContentsProbe,{ ...request,path:path+"/branches",query:{ per_page:"1" } },authority);
-        } catch (error) {
-          if (!(error instanceof GitHubFailure) ||
-              !["insufficient-permissions","repository-inaccessible"].includes(error.code)) throw error;
-          contentsDenial = error;
-        }
-        let pinned;
-        try {
-          ({ data:pinned } = await transport.request(repository,{ ...request,path },authority));
-        } catch (error) {
-          if (!(error instanceof GitHubFailure) ||
-              !["insufficient-permissions","repository-inaccessible"].includes(error.code)) throw error;
-          await current();
+        if (!data.nodeId || !data.ownerNodeId) return { outcome:"inconclusive" as const,dispatched };
+        const { data:contents } = await transport.request(contentsResponse,{
+          ...request,path:"/graphql",body:{ query:contentsQuery,variables:{ repositoryId:data.nodeId } }
+        },authority);
+        await current();
+        const node = contents.data?.node;
+        if (node?.id !== data.nodeId || node.owner.id !== data.ownerNodeId || node.visibility !== "PRIVATE")
+          return { outcome:"inconclusive" as const,dispatched };
+        if (contents.errors?.length) {
+          if (!node.refs && contents.errors.every(error =>
+            error.type === "FORBIDDEN" && error.path?.[0] === "node" && error.path[1] === "refs"))
+            throw new GitHubFailure("insufficient-permissions");
           return { outcome:"inconclusive" as const,dispatched };
         }
-        if (pinned.id !== data.id || pinned.ownerId !== data.ownerId || pinned.fullName !== data.fullName ||
-            pinned.visibility !== "private" || pinned.disabled === true) return { outcome:"inconclusive" as const,dispatched };
-        if (contentsDenial) {
-          await current();
-          throw contentsDenial;
-        }
+        if (!node.refs) return { outcome:"inconclusive" as const,dispatched };
       }
       await current();
       return { outcome:"accepted" as const,dispatched };
