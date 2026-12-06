@@ -18,7 +18,7 @@ export type AtlassianFailureCode =
   "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
   "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
   "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
-  "authority-denied" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
+  "authority-denied" | "grant-conflict" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
 
 export class AtlassianFailure extends Error {
   constructor(readonly code: AtlassianFailureCode, readonly retryAt: number | null = null) {

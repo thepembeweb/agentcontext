@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { IamState, MongoCredentialLifecycle, fingerprint, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import type { Attribution, MongoInfrastructure } from "@agentcontext/adapters-mongodb";
-import { MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
+import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianSetupSnapshot } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import {
   atlassianCallbackContinuation, atlassianOAuthProfile, atlassianPageCandidate, atlassianSelectResources,
@@ -33,6 +33,7 @@ import type { AtlassianVerificationEnrollment } from "./verification";
 
 type CallbackContinuation = { organisationId: string; setupId: string; callback: AtlassianCallback; expiresAt: number };
 type Access = { accessToken: string; expiresAt: number };
+type TransientGrant = { token: Access; material: z.infer<typeof atlassianRefreshMaterial>; authority: string; expiresAt: number };
 type Operation = Parameters<VerificationAuthority["assertCurrent"]>[0];
 
 function inputOf<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown) {
@@ -87,22 +88,28 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   const storage = await composeStorage(runtime, settings.env, clock, receiptKey);
   const pin = fingerprint(["atlassian-onboarding-v1", application, storage.provider]);
   const permission = credentialPermission(clock);
-  const repo = new MongoAtlassianSetup(runtime, permission, clock, ids, storage.provider, {
-    id: application.id, applicationId: application.applicationId, assertCurrent: currentConfig, pin,
-    revision: application.revision, profiles: application.profiles
-  });
   const registry = new MongoAtlassianGrantRegistry(grantRegistryRuntime);
-  const lifecycle = new MongoCredentialLifecycle(runtime, clock, ids, permission, receiptKey, storage.provider, storage.loadVault);
+  const repo = new MongoAtlassianSetup(runtime, permission, clock, ids, storage.provider, {
+    id: application.id, applicationId: application.applicationId, clientId: application.clientId,
+    registryDatabase: application.grantRegistryDatabase,
+    assertCurrent: currentConfig, pin, revision: application.revision, profiles: application.profiles
+  }, registry);
+  const lifecycle = new MongoCredentialLifecycle(runtime, clock, ids, permission, receiptKey,
+    storage.provider, storage.loadVault, undefined, registry);
   const verifier = new AtlassianVerification(settings.send, clock, application.applicationId);
   const continuations = new Map<string, CallbackContinuation>();
   const access = new Map<string, Access>();
+  const transient = new Map<string, TransientGrant>();
   const activities = new Map<string, Set<AbortController>>();
   const stopping = settings.signal ?? new AbortController().signal;
   const pendingTransport = new Set<Promise<unknown>>();
+  const discardVolatile = () => { transient.clear(); access.clear(); continuations.clear(); };
+  stopping.addEventListener("abort", discardVolatile, { once: true });
 
   function currentConfig() {
     const current = inputOf(atlassianOAuthApplication, settings.currentApplication());
     if (stopping.aborted || fingerprint(["atlassian-onboarding-v1", current, storage.provider]) !== pin) {
+      discardVolatile();
       throw new AtlassianFailure("authority-denied");
     }
   }
@@ -127,7 +134,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     settings.trackTransport?.(work);
   }
 
-  function invalidate(id: string) {
+  function invalidate(id: string, attemptId?: string) {
+    if (attemptId) { transient.delete(attemptId); access.delete(attemptId); }
     for (const activity of activities.get(id) ?? []) activity.abort();
   }
 
@@ -230,6 +238,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     clearExpired(continuations);
     const key = sha(input.handle), staged = continuations.get(key);
     if (!staged || staged.organisationId !== actor.organisationId) throw new AtlassianFailure("authority-denied");
+    clearExpired(transient);
+    if ("code" in staged.callback && transient.size >= 1024) throw new AtlassianFailure("authority-denied");
     const claim = await repo.claim(actor, staged.setupId, sha(staged.callback.state), "error" in staged.callback);
     continuations.delete(key);
     if ("error" in staged.callback) return claim.row.data;
@@ -256,25 +266,106 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
           "denied" : "unknown";
         return repo.recordExchange(actor, claim, { kind });
       }
+      clearExpired(transient);
+      const expiresAt = Math.min(exchange.expiresAt, attempt.expiresAt);
+      if (transient.size >= 1024 || expiresAt <= clock.now().getTime()) return repo.recordExchange(actor, claim, { kind: "unknown" });
       const material = inputOf(atlassianRefreshMaterial, {
         authentication: "atlassian-delegated-oauth", grantVersion: 2, refreshToken: exchange.refreshToken
       });
-      const ref = versionReference(attempt.binding, attempt.id, storage.provider);
-      const outcome = await repo.recordExchange(actor, claim, {
-        kind: "admitting", proof: resubmissionProof(receiptKey, ref, material), accessExpiresAt: exchange.expiresAt
-      });
-      clearExpired(access);
-      if (access.size < 1024) access.set(attempt.id, { accessToken: exchange.accessToken, expiresAt: exchange.expiresAt });
-      const snapshot = await repo.load(actor, claim.row.id, outcome);
-      if (snapshot.attempt?.id !== attempt.id) throw new AtlassianFailure("authority-denied");
-      const writer = await storage.writer(), inspector = storage.inspector();
-      try {
-        await lifecycle.prepareAtlassianSetup(actor, snapshot.attempt, outcome.setupRevision, material, writer, inspector,
-          materialFence(actor, snapshot));
-      } finally { writer.close(); inspector.close(); }
+      const result = await repo.recordExchange(actor, claim, { kind: "exchanged", accessExpiresAt: exchange.expiresAt });
       currentConfig();
-      return repo.confirmAdmission(actor, claim.row.id, attempt.id, access.has(attempt.id));
+      if (transient.size < 1024) transient.set(attempt.id, {
+        token: { accessToken: exchange.accessToken, expiresAt: exchange.expiresAt }, material, authority: claim.authority, expiresAt
+      });
+      return result;
     });
+  }
+
+  function pendingGrant(actor: Attribution, snapshot: AtlassianSetupSnapshot) {
+    clearExpired(transient);
+    const { attempt } = snapshot;
+    const available = attempt && transient.get(attempt.id);
+    if (!attempt || !available || !["exchanged", "admitting"].includes(attempt.status) ||
+      attempt.sessionId !== actor.sessionId || available.authority !== snapshot.authority ||
+      available.token.expiresAt !== attempt.exchangeExpiresAt) return undefined;
+    return available;
+  }
+
+  async function completeAdmission(actor: Attribution, snapshot: AtlassianSetupSnapshot, exchange?: TransientGrant) {
+    const { row, attempt } = snapshot;
+    if (attempt?.status !== "admitting") throw new AtlassianFailure("authority-denied");
+    const inspector = storage.inspector();
+    try {
+      let result;
+      const fence = materialFence(actor, snapshot);
+      if (exchange) {
+        const writer = await storage.writer();
+        try {
+          result = await lifecycle.prepareAtlassianSetup(actor, attempt, row.data.setupRevision, exchange.material, writer, inspector, fence);
+        } finally { writer.close(); }
+      } else {
+        result = await lifecycle.reconcileAtlassianSetup(actor, attempt, row.data.setupRevision, inspector, fence);
+      }
+      if (result !== "stored") return null;
+      transient.delete(attempt.id);
+      clearExpired(access);
+      if (exchange && access.size < 1024) access.set(attempt.id, exchange.token);
+      currentConfig();
+      return repo.confirmAdmission(actor, row.id, attempt.id, access.has(attempt.id));
+    } finally { inspector.close(); }
+  }
+
+  async function settleRetirement(actor: Attribution, command: AtlassianSetupCommand, snapshot: AtlassianSetupSnapshot,
+    attempt: NonNullable<AtlassianSetupSnapshot["attempt"]>, receiptAs = command) {
+    const { row } = snapshot, reservation = atlassianReservation(attempt);
+    if (attempt.status !== "retiring" || !reservation || row.data.setupRevision !== command.setupRevision ||
+      row.data.accessRevision !== command.accessRevision) throw new AtlassianFailure("authority-denied");
+    transient.delete(attempt.id);
+    access.delete(attempt.id);
+    if (attempt.grant) {
+      const inspector = storage.inspector(), retirement = storage.retirement();
+      try {
+        const result = await lifecycle.retireAtlassianSetup(actor, attempt, row.data.setupRevision,
+          inspector, retirement, materialFence(actor, snapshot, true));
+        if (result !== "retirement-scheduled" && result !== "not-admitted") return row.data;
+      } finally { inspector.close(); retirement.close(); }
+    }
+    await registry.release(reservation);
+    return repo.finishRetirement(actor, command, attempt.id, receiptAs);
+  }
+
+  async function closeLostExchange(actor: Attribution, command: AtlassianSetupCommand, snapshot: AtlassianSetupSnapshot) {
+    const status = await repo.prepareRetirement(actor, command, false);
+    invalidate(command.id, snapshot.attempt?.id);
+    const current = await repo.load(actor, status.id, status, true);
+    if (current.attempt?.status !== "retiring") return status;
+    const cleanup = commandOf({ ...status, operationId: sha("atlassian-recover-release:" + command.operationId) });
+    return settleRetirement(actor, cleanup, current, current.attempt);
+  }
+
+  async function acquireForAdmission(actor: Attribution, snapshot: AtlassianSetupSnapshot, exchange: TransientGrant) {
+    const attempt = snapshot.attempt, reservation = attempt && atlassianReservation(attempt);
+    if (!attempt || !reservation) throw new AtlassianFailure("authority-denied");
+    await current(actor, snapshot);
+    const result = await registry.acquire(reservation);
+    if (result === "closed") throw new AtlassianFailure("authority-denied");
+    if (result === "occupied") {
+      transient.delete(attempt.id);
+      const status = await repo.grantConflict(actor, snapshot);
+      const cleanup = commandOf({ ...status, operationId: sha("atlassian-conflict-cleanup:" + attempt.id) });
+      try {
+        const current = await repo.load(actor, status.id, status);
+        if (current.attempt?.id === attempt.id) await settleRetirement(actor, cleanup, current, current.attempt);
+      } catch {
+        // The attempt stays due until a later exact reconciliation can close its generation.
+      }
+      throw new AtlassianFailure("grant-conflict");
+    }
+    const ref = versionReference(attempt.binding, attempt.id, storage.provider);
+    const state = await repo.startAdmission(actor, snapshot, resubmissionProof(receiptKey, ref, exchange.material));
+    const currentAdmission = await repo.load(actor, state.id, state);
+    if (currentAdmission.attempt?.id !== attempt.id) throw new AtlassianFailure("authority-denied");
+    return (await completeAdmission(actor, currentAdmission, exchange)) ?? state;
   }
 
   function management(actor: Attribution) {
@@ -295,7 +386,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         const state = opaque();
         const result = await repo.begin(actor, command, sha(state),
           authorizationUrl(application, profile ?? snapshot.row.data.profile, state), profile);
-        if (result.authorizationUrl) invalidate(command.id);
+        if (result.authorizationUrl) invalidate(command.id, snapshot.attempt?.id);
         return result;
       },
       continueCallback: (input: unknown) => finishCallback(actor, input),
@@ -308,26 +399,32 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
           clearExpired(access);
           if (!access.has(attempt.id)) return repo.requireReauthorization(actor, command);
         }
-        if (!attempt || attempt.status !== "admitting") return row.data;
+        if (!attempt || !["exchanged", "admitting"].includes(attempt.status)) return row.data;
         if (command.setupRevision !== row.data.setupRevision || command.accessRevision !== row.data.accessRevision) {
           throw new AtlassianFailure("authority-denied");
         }
-        const inspector = storage.inspector();
-        try {
-          const status = await lifecycle.reconcileAtlassianSetup(actor, attempt, row.data.setupRevision, inspector,
-            materialFence(actor, snapshot));
-          if (status !== "stored") return row.data;
-          return repo.confirmAdmission(actor, row.id, attempt.id, access.has(attempt.id));
-        } finally { inspector.close(); }
+        const exchange = pendingGrant(actor, snapshot);
+        if (attempt.status === "exchanged" && exchange) {
+          if (!attempt.reservation) return row.data;
+          return acquireForAdmission(actor, { ...snapshot, deadline: Math.min(snapshot.deadline, exchange.expiresAt) }, exchange);
+        }
+        if (attempt.status === "admitting" && attempt.sessionId === actor.sessionId && attempt.exchangeExpiresAt !== null &&
+          clock.now().getTime() < Math.min(attempt.expiresAt, attempt.exchangeExpiresAt)) {
+          const settled = await completeAdmission(actor, snapshot, exchange);
+          if (settled) return settled;
+        }
+        return closeLostExchange(actor, command, snapshot);
       },
       async discoverSites(input: unknown) {
         currentConfig();
         const version = inputOf(atlassianSetupVersion, input), snapshot = await repo.load(actor, version.id, version);
         return within(snapshot, async signal => {
-          const token = cached(snapshot);
-          await admitted(actor, snapshot, signal);
-          const transport = new AtlassianTransport(settings.send, clock, authority(actor, snapshot, signal, scoped(snapshot, undefined)),
-            token.accessToken, token.expiresAt);
+          const pending = pendingGrant(actor, snapshot);
+          const scopedSnapshot = pending ? { ...snapshot, deadline: Math.min(snapshot.deadline, pending.expiresAt) } : snapshot;
+          const token = pending?.token ?? cached(snapshot);
+          if (!pending) await admitted(actor, snapshot, signal);
+          const transport = new AtlassianTransport(settings.send, clock,
+            authority(actor, scopedSnapshot, signal, scoped(snapshot, undefined)), token.accessToken, token.expiresAt);
           return observePendingSites(transport, snapshot.row.data.product, atlassianScopesByProfile[snapshot.row.data.profile]);
         });
       },
@@ -336,23 +433,30 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         const { cloudId, ...command } = inputOf(atlassianSelectSite, input);
         const prior = await repo.resume(actor, command, "site-selected", cloudId);
         if (prior.completed) return prior.snapshot.row.data;
-        const snapshot = prior.snapshot;
+        const snapshot = prior.snapshot, { row, attempt } = snapshot;
+        if (!attempt) throw new AtlassianFailure("authority-denied");
+        const pending = pendingGrant(actor, snapshot);
+        if (attempt.status === "admitting") {
+          if (fingerprint(attempt.reservation?.command) !== fingerprint({ ...command, cloudId })) {
+            throw new AtlassianFailure("authority-denied");
+          }
+          return (await completeAdmission(actor, snapshot, pending)) ?? row.data;
+        }
         return within(snapshot, async signal => {
-          const token = cached(snapshot);
-          await admitted(actor, snapshot, signal);
-          const { row, attempt } = snapshot;
-          if (!attempt) throw new AtlassianFailure("invalid-configuration");
-          const transport = new AtlassianTransport(settings.send, clock, authority(actor, snapshot, signal, scoped(snapshot, cloudId, true)),
+          const token = pending?.token ?? cached(snapshot);
+          const scope = pending ? { ...snapshot, deadline: Math.min(snapshot.deadline, pending.expiresAt) } : snapshot;
+          if (!pending) await admitted(actor, snapshot, signal);
+          const transport = new AtlassianTransport(settings.send, clock, authority(actor, scope, signal, scoped(snapshot, cloudId, true)),
             token.accessToken, token.expiresAt);
           const sites = await observePendingSites(transport, row.data.product, atlassianScopesByProfile[row.data.profile]);
           if (!sites.sites.some(site => site.cloudId === cloudId)) throw new AtlassianFailure("site-inaccessible");
           const accountId = await observePendingAccount(transport, row.data.product, cloudId, row.data.accountId ?? undefined);
           const grantKey = fingerprint(["atlassian-grant-v1", application.clientId, accountId]);
-          await admitted(actor, snapshot, signal);
           const candidate = { accountId, cloudId, grantKey };
-          const intent = await repo.reserveSiteIntent(actor, snapshot, candidate);
-          await registry.reserve(grantKey, attempt.binding);
-          return repo.selectSite(actor, command, intent, candidate);
+          await current(actor, scope);
+          if (!pending) return repo.selectSite(actor, command, snapshot, candidate);
+          const intent = await repo.reserveSiteIntent(actor, command, scope, candidate);
+          return acquireForAdmission(actor, intent, pending);
         });
       },
       async discoverResources(input: unknown, candidate?: unknown) {
@@ -395,63 +499,44 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
       async abandon(input: unknown) {
         currentConfig();
         const command = inputOf(atlassianSetupCommand, input);
+        const previous = await repo.load(actor, command.id, undefined, true);
         const status = await repo.prepareRetirement(actor, command, true);
-        invalidate(command.id);
+        invalidate(command.id, previous.attempt?.id);
         return status;
       },
       async recoverRetirement(input: unknown) {
         currentConfig();
         const command = inputOf(atlassianSetupCommand, input);
-        const prior = await repo.resume(actor, command, "retirement-finished", undefined, true);
-        if (prior.completed) return prior.snapshot.row.data;
-        const { snapshot, attempt } = await repo.pendingRetirement(actor, command.id);
-        const { row } = snapshot;
-        if (!attempt) return row.data;
-        if (row.data.setupRevision !== command.setupRevision || row.data.accessRevision !== command.accessRevision) {
+        const { snapshot, attempt, completed } = await repo.pendingRetirement(actor, command);
+        if (completed) return snapshot.row.data;
+        if (command.setupRevision !== snapshot.row.data.setupRevision || command.accessRevision !== snapshot.row.data.accessRevision) {
           throw new AtlassianFailure("authority-denied");
         }
-        access.delete(attempt.id);
-        const inspector = storage.inspector(), retirement = storage.retirement();
-        try {
-          const result = await lifecycle.retireAtlassianSetup(actor, attempt, row.data.setupRevision,
-            inspector, retirement, materialFence(actor, snapshot, true));
-          if (result !== "retirement-scheduled" && result !== "not-admitted") return row.data;
-        } finally { inspector.close(); retirement.close(); }
-        return repo.finishRetirement(actor, command, attempt.id);
+        return attempt ? settleRetirement(actor, command, snapshot, attempt) : snapshot.row.data;
       },
       async retire(input: unknown) {
         currentConfig();
         const command = inputOf(atlassianSetupCommand, input);
-        let snapshot = await repo.load(actor, command.id, undefined, true);
         const retirementCommand = { ...command, operationId: sha("atlassian-retire-ready:" + command.operationId) };
-        if (snapshot.attempt?.status !== "retired") {
+        let { snapshot, attempt, completed } = await repo.pendingRetirement(actor, command);
+        if (completed) return snapshot.row.data;
+        if (snapshot.row.data.progress !== "abandoned" && snapshot.attempt &&
+          !["retiring", "retired", "superseded"].includes(snapshot.attempt.status)) {
           const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, true);
-          snapshot = prepared.snapshot;
+          if (!prepared.completed) {
+            await repo.prepareRetirement(actor, retirementCommand, false);
+            invalidate(command.id, snapshot.attempt.id);
+          }
+          ({ snapshot, attempt, completed } = await repo.pendingRetirement(actor, command));
+          if (completed) return snapshot.row.data;
+        } else if (attempt) {
+          // A retry can carry the revision preceding its own durable retirement request.
+          const prepared = await repo.resume(actor, retirementCommand, "retirement-requested", undefined, true);
+          if (prepared.snapshot.row.data.setupRevision !== snapshot.row.data.setupRevision) throw new AtlassianFailure("authority-denied");
         }
-        if (snapshot.row.data.progress !== "abandoned" && snapshot.attempt?.status !== "retiring" &&
-          snapshot.attempt?.status !== "retired") {
-          const status = await repo.prepareRetirement(actor, retirementCommand, false);
-          invalidate(command.id);
-          snapshot = await repo.load(actor, status.id, status, true);
-        }
-        const { attempt, row } = snapshot;
-        const grantKey = row.grantKey ?? attempt?.siteCandidate?.grantKey;
-        if (attempt?.status === "retired" && row.data.progress === "abandoned" && grantKey) {
-          await registry.release(grantKey, attempt.binding);
-          return row.data;
-        }
-        if (attempt?.status !== "retiring") return row.data;
-        access.delete(attempt.id);
-        const inspector = storage.inspector(), retirement = storage.retirement();
-        try {
-          const result = await lifecycle.retireAtlassianSetup(actor, attempt, row.data.setupRevision,
-            inspector, retirement, materialFence(actor, snapshot, true));
-          if (result !== "retirement-scheduled" && result !== "not-admitted") return row.data;
-        } finally { inspector.close(); retirement.close(); }
-        const status = await repo.finishRetirement(actor, commandOf({ ...command, setupRevision: row.data.setupRevision,
-          accessRevision: row.data.accessRevision }), attempt.id);
-        if (status.progress === "abandoned" && grantKey) await registry.release(grantKey, attempt.binding);
-        return status;
+        if (!attempt) return snapshot.row.data;
+        const cleanup = commandOf({ ...snapshot.row.data, operationId: command.operationId });
+        return settleRetirement(actor, cleanup, snapshot, attempt, command);
       }
     };
   }

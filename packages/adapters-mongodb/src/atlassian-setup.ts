@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import {
-  atlassianAuthorizationStart, atlassianProductForProfile, atlassianSetupCommand, atlassianSetupCreate,
+  atlassianAuthorizationStart, atlassianProductForProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate,
   atlassianSetupStatus, type atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
@@ -15,16 +15,21 @@ import { fail, PersistenceError } from "./errors";
 import { IamState } from "./iam-state";
 import { actorOf, appendAudit } from "./records";
 import { decode, fingerprint, parse, type Attribution } from "./schema";
-import { atlassianSetupBinding, type AtlassianAttempt, type AtlassianSetup, type AtlassianSiteCandidate } from "./atlassian-setup-schema";
+import { atlassianReservation, atlassianSetupBinding, type AtlassianAttempt, type AtlassianSetup,
+  type AtlassianSiteCandidate } from "./atlassian-setup-schema";
+import type { MongoAtlassianGrantRegistry } from "./atlassian-grants";
+export { MongoAtlassianGrantRegistry } from "./atlassian-grants";
+export { atlassianReservation } from "./atlassian-setup-schema";
 import type { TransactionContext } from "./transaction";
 
 type Command = z.infer<typeof atlassianSetupCommand>;
 type Version = z.infer<typeof atlassianSetupVersion>;
 type Profile = AtlassianSetupStatus["profile"];
-type Grant = NonNullable<AtlassianAttempt["grant"]>;
 export interface AtlassianSetupConfiguration {
   id: string;
   applicationId: string;
+  clientId: string;
+  registryDatabase: string;
   assertCurrent(): void;
   pin: string;
   revision: number;
@@ -45,7 +50,14 @@ function exact(row: AtlassianSetup, version: Version) {
 export class MongoAtlassianSetup {
   constructor(private readonly runtime: MongoInfrastructure, private readonly permission: CredentialPermission,
     private readonly clock: Clock, private readonly ids: IdGenerator, private readonly provider: StorageProvider,
-    private readonly configuration: AtlassianSetupConfiguration) {}
+    private readonly configuration: AtlassianSetupConfiguration, private readonly grants: MongoAtlassianGrantRegistry) {}
+
+  private reservationOf(attempt: AtlassianAttempt) {
+    const reservation = atlassianReservation(attempt);
+    const accountId = attempt.reservation?.candidate.accountId;
+    if (!reservation || reservation.grantKey !== fingerprint(["atlassian-grant-v1", this.configuration.clientId, accountId])) fail("conflict");
+    return reservation;
+  }
 
   async fence(tx: TransactionContext, actor: Attribution, row: AtlassianSetup, adoptConfiguration = false) {
     this.configuration.assertCurrent();
@@ -53,6 +65,7 @@ export class MongoAtlassianSetup {
     const binding = atlassianSetupBinding(row, row.attemptId ?? row.id);
     if (row.organisationId !== actor.organisationId || binding.workspaceId !== actor.workspaceId ||
       binding.ownerId !== actor.principalId || row.configurationId !== this.configuration.id ||
+      row.registryDatabase !== this.configuration.registryDatabase ||
       (!adoptConfiguration && row.configurationPin !== this.configuration.pin)) fail("not_found");
     const organisation = await state.orgRow();
     const workspace = await state.one("workspace_modes", { workspaceId: actor.workspaceId });
@@ -131,6 +144,7 @@ export class MongoAtlassianSetup {
     const digest = fingerprint(["create", input, this.configuration.pin]);
     const row = decode("atlassian_connector_setups", {
       schemaVersion: 1, id, organisationId: actor.organisationId, configurationId: this.configuration.id,
+      registryDatabase: this.configuration.registryDatabase,
       configurationPin: this.configuration.pin, attemptId: null, grantKey: null, evidence: null,
       data: { id, ownership: { type: "workspace", organisationId: actor.organisationId, workspaceId: actor.workspaceId },
         ownerId: actor.principalId, authentication: "atlassian-delegated-oauth", product: atlassianProductForProfile(input.profile),
@@ -178,15 +192,15 @@ export class MongoAtlassianSetup {
       if (row.data.progress === "abandoned" || !this.configuration.profiles.includes(desired) ||
         atlassianProductForProfile(desired) !== row.data.product ||
         (attempt?.status === "claimed" && now < Math.min(attempt.expiresAt, (attempt.claimedAt ?? 0) + exchangeMs))) fail("conflict");
-      if (attempt?.grant && !["retiring", "retired"].includes(attempt.status)) fail("conflict");
+      if (attempt?.reservation && !["retiring", "retired"].includes(attempt.status)) fail("conflict");
       if (row.configurationPin !== this.configuration.pin && row.data.configurationRevision >= this.configuration.revision) fail("conflict");
-      if (attempt && !attempt.grant) await this.attemptChange(state, attempt, { status: "superseded" });
+      if (attempt && !attempt.reservation && attempt.status !== "superseded") await this.attemptChange(state, attempt, { status: "superseded" });
       const expiresAt = Math.min(now + authorizationMs, deadline);
       if (expiresAt <= now) fail("not_found");
       await state.insert("atlassian_oauth_attempts", {
         schemaVersion: 1, organisationId: actor.organisationId, id, binding: atlassianSetupBinding(row, id),
         configurationPin: this.configuration.pin, sessionId: actor.sessionId, createdRevision: row.data.setupRevision + 1,
-        stateDigest, issuedAt: now, expiresAt, status: "awaiting", claimedAt: null, grant: null, siteCandidate: null
+        stateDigest, issuedAt: now, expiresAt, status: "awaiting", claimedAt: null, grant: null, exchangeExpiresAt: null, reservation: null
       });
       const setup = await this.change(state, actor, row, { attemptId: id, configurationPin: this.configuration.pin, evidence: null },
         { profile: desired, configurationRevision: this.configuration.revision, progress: "awaiting_authorization",
@@ -240,7 +254,7 @@ export class MongoAtlassianSetup {
   }
 
   recordExchange(who: Attribution, initial: AtlassianSetupSnapshot,
-    result: { kind: "admitting"; proof: string; accessExpiresAt: number } | { kind: "denied" | "unknown" }) {
+    result: { kind: "exchanged"; accessExpiresAt: number } | { kind: "denied" | "unknown" }) {
     const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
     return this.runtime.transaction("atlassian-oauth-outcome", async tx => {
       const state = new IamState(tx, actor.organisationId);
@@ -248,17 +262,13 @@ export class MongoAtlassianSetup {
       this.assertSnapshot(current, initial);
       const { row, attempt } = current;
       if (attempt?.status !== "claimed" || row.data.progress !== "exchanging") fail("conflict");
-      let grant: Grant | null = null;
-      if (result.kind === "admitting") {
-        const command = { connectorId: row.id, operationId: attempt.id, expectedRevision: 0, expiresAt: null };
-        grant = { command, ref: versionReference(attempt.binding, attempt.id, this.provider),
-          proof: result.proof, accessExpiresAt: result.accessExpiresAt };
-      }
-      await this.attemptChange(state, attempt, { status: result.kind, grant });
-      return this.change(state, actor, row, {},
-        { progress: result.kind === "admitting" ? "material_recovery_required" :
+      const exchangeExpiresAt = result.kind === "exchanged" ? result.accessExpiresAt : null;
+      await this.attemptChange(state, attempt, { status: result.kind, exchangeExpiresAt });
+      return this.change(state, actor, row, {}, {
+        progress: result.kind === "exchanged" ? "site_selection" :
           result.kind === "denied" ? "authorization_denied" : "exchange_unknown",
-          accessExpiresAt: grant?.accessExpiresAt ?? null }, "exchange-" + result.kind, auditId);
+        accessExpiresAt: exchangeExpiresAt
+      }, "exchange-" + result.kind, auditId);
     });
   }
 
@@ -274,6 +284,7 @@ export class MongoAtlassianSetup {
 
   async assertStored(state: IamState, attempt: AtlassianAttempt | null) {
     if (!attempt?.grant || attempt.grant.ref.store !== storeFor(this.provider)) fail("not_found");
+    await this.grants.assertHeld(this.reservationOf(attempt));
     const { ref, command, proof } = attempt.grant, identity = { credentialId: ref.credentialId };
     const credential = await state.one("connector_credentials", identity);
     const op = await state.one("connector_credential_operations", { ...identity, operationId: command.operationId });
@@ -289,17 +300,43 @@ export class MongoAtlassianSetup {
     return attempt.grant;
   }
 
+  /** Establish an exact local storage intent only after the registry accepts this generation. */
+  startAdmission(who: Attribution, initial: AtlassianSetupSnapshot, proof: string) {
+    const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
+    return this.runtime.transaction("atlassian-material-intent", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const snapshot = await this.current(state, actor, initial.row.id);
+      this.assertSnapshot(snapshot, initial);
+      const { row, attempt } = snapshot;
+      if (!attempt || attempt.status !== "exchanged" || attempt.exchangeExpiresAt === null ||
+        attempt.sessionId !== actor.sessionId || row.data.progress !== "site_selection" ||
+        this.clock.now().getTime() >= Math.min(attempt.expiresAt, attempt.exchangeExpiresAt)) fail("conflict");
+      await this.grants.assertHeld(this.reservationOf(attempt));
+      const command = { connectorId: row.id, operationId: attempt.id, expectedRevision: 0, expiresAt: null };
+      const grant = { command, ref: versionReference(attempt.binding, attempt.id, this.provider),
+        proof, accessExpiresAt: attempt.exchangeExpiresAt };
+      await this.attemptChange(state, attempt, { status: "admitting", grant });
+      return this.change(state, actor, row, {}, { progress: "material_recovery_required" }, "material-intent", auditId);
+    });
+  }
+
   confirmAdmission(who: Attribution, id: string, attemptId: string, hasAccess: boolean) {
     const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
     return this.runtime.transaction("atlassian-material-confirm", async tx => {
       const state = new IamState(tx, actor.organisationId);
       const { row, attempt } = await this.current(state, actor, id);
-      if (attempt?.id !== attemptId || !["admitting", "stored"].includes(attempt.status)) fail("conflict");
+      if (attempt?.id !== attemptId || !attempt.reservation || !["admitting", "stored"].includes(attempt.status)) fail("conflict");
       const { accessExpiresAt } = await this.assertStored(state, attempt);
       if (attempt.status === "stored") return row.data;
+      const { candidate, command } = attempt.reservation;
+      const { cloudId, ...key } = command;
+      const commandDigest = fingerprint(["site-selected", key, cloudId]);
+      if (await this.operation(state, actor, key.operationId, commandDigest, id)) fail("conflict");
       await this.attemptChange(state, attempt, { status: "stored" });
-      return this.change(state, actor, row, {}, {
-        progress: hasAccess && this.clock.now().getTime() < accessExpiresAt ? "site_selection" : "reauthorization_required"
+      await this.receipt(state, actor, key.operationId, row.id, commandDigest);
+      return this.change(state, actor, row, { grantKey: candidate.grantKey }, {
+        accountId: candidate.accountId, cloudId: candidate.cloudId, accessRevision: row.data.accessRevision + 1,
+        progress: hasAccess && this.clock.now().getTime() < accessExpiresAt ? "resource_selection" : "reauthorization_required"
       }, "material-stored", auditId);
     });
   }
@@ -320,16 +357,19 @@ export class MongoAtlassianSetup {
       const state = new IamState(tx, actor.organisationId);
       const snapshot = await this.current(state, actor, input.id, adoptConfiguration);
       const completed = !!await this.operation(state, actor, input.operationId, fingerprint([event, input, payload]), input.id);
-      if (!completed) exact(snapshot.row, input);
+      const intent = snapshot.attempt?.reservation?.command;
+      const retry = event === "site-selected" && snapshot.attempt?.status === "admitting" &&
+        intent && fingerprint(intent) === fingerprint({ ...input, cloudId: payload });
+      if (!completed && !retry) exact(snapshot.row, input);
       return { snapshot, completed };
     });
   }
 
   private mutate(who: Attribution, raw: Command, event: string,
     change: (state: IamState, actor: Attribution, current: AtlassianSetupSnapshot, auditId: string) => Promise<AtlassianSetupStatus>,
-    evidence?: AtlassianSetupSnapshot, payload?: unknown) {
+    evidence?: AtlassianSetupSnapshot, payload?: unknown, receiptAs?: Command) {
     const actor = actorOf(who), input = parse(atlassianSetupCommand, raw);
-    const auditId = this.ids.next("atlassian-audit"), commandDigest = fingerprint([event, input, payload]);
+    const auditId = this.ids.next("atlassian-audit"), commandDigest = fingerprint([event, receiptAs ?? input, payload]);
     return this.runtime.transaction("atlassian-" + event, async tx => {
       const state = new IamState(tx, actor.organisationId);
       const current = await this.current(state, actor, input.id, ["abandoned", "retirement-requested", "retirement-finished"].includes(event));
@@ -342,30 +382,50 @@ export class MongoAtlassianSetup {
     });
   }
 
-  reserveSiteIntent(who: Attribution, snapshot: AtlassianSetupSnapshot, candidate: AtlassianSiteCandidate) {
-    const actor = actorOf(who);
+  reserveSiteIntent(who: Attribution, raw: Command, snapshot: AtlassianSetupSnapshot, observed: AtlassianSiteCandidate) {
+    const actor = actorOf(who), command = parse(atlassianSelectSite, { ...raw, cloudId: observed.cloudId });
     return this.runtime.transaction("atlassian-site-binding-intent", async tx => {
       const state = new IamState(tx, actor.organisationId), current = await this.current(state, actor, snapshot.row.id);
+      const { row, attempt } = current;
+      if (!attempt || attempt.id !== snapshot.attempt?.id || attempt.status !== "exchanged" ||
+        attempt.sessionId !== actor.sessionId || (row.data.accountId && row.data.accountId !== observed.accountId) ||
+        (row.grantKey && row.grantKey !== observed.grantKey) ||
+        observed.grantKey !== fingerprint(["atlassian-grant-v1", this.configuration.clientId, observed.accountId])) fail("conflict");
+      const reservation = { candidate: observed, command };
+      if (attempt.reservation) {
+        exact(row, command);
+        if (current.authority !== snapshot.authority || fingerprint(attempt.reservation) !== fingerprint(reservation) ||
+          this.clock.now().getTime() >= snapshot.deadline) fail("conflict");
+      } else {
+        this.assertSnapshot(current, snapshot);
+        await this.attemptChange(state, attempt, { reservation });
+      }
+      return { ...current, attempt: { ...attempt, reservation }, deadline: snapshot.deadline };
+    });
+  }
+
+  grantConflict(who: Attribution, snapshot: AtlassianSetupSnapshot) {
+    const actor = actorOf(who), auditId = this.ids.next("atlassian-audit");
+    return this.runtime.transaction("atlassian-grant-conflict", async tx => {
+      const state = new IamState(tx, actor.organisationId);
+      const current = await this.current(state, actor, snapshot.row.id);
       this.assertSnapshot(current, snapshot);
       const { row, attempt } = current;
-      if (attempt?.status !== "stored" || (row.data.accountId && row.data.accountId !== candidate.accountId) ||
-        (row.grantKey && row.grantKey !== candidate.grantKey) ||
-        (attempt.siteCandidate && fingerprint(attempt.siteCandidate) !== fingerprint(candidate))) fail("conflict");
-      await this.assertStored(state, attempt);
-      if (!attempt.siteCandidate) await this.attemptChange(state, attempt, { siteCandidate: candidate });
-      return { ...current, attempt: { ...attempt, siteCandidate: candidate } };
+      if (attempt?.status !== "exchanged" || !attempt.reservation) fail("conflict");
+      await this.attemptChange(state, attempt, { status: "retiring" });
+      return this.change(state, actor, row, {}, {
+        progress: "grant_conflict", retirement: "due", accessExpiresAt: null
+      }, "grant-conflict", auditId);
     });
   }
 
   selectSite(who: Attribution, command: Command, snapshot: AtlassianSetupSnapshot, observed: AtlassianSiteCandidate) {
     return this.mutate(who, command, "site-selected", async (state, actor, { row, attempt }, auditId) => {
-      if (attempt?.status !== "stored" || (row.data.accountId && row.data.accountId !== observed.accountId) ||
-        (row.grantKey && row.grantKey !== observed.grantKey) ||
-        fingerprint(attempt.siteCandidate) !== fingerprint(observed)) fail("conflict");
+      if (attempt?.status !== "stored" || row.data.accountId !== observed.accountId || row.grantKey !== observed.grantKey ||
+        this.reservationOf(attempt).grantKey !== observed.grantKey) fail("conflict");
       await this.assertStored(state, attempt);
-      await this.attemptChange(state, attempt, { siteCandidate: null });
-      return this.change(state, actor, row, { grantKey: observed.grantKey, evidence: null }, {
-        accountId: observed.accountId, cloudId: observed.cloudId, progress: "resource_selection",
+      return this.change(state, actor, row, { evidence: null }, {
+        cloudId: observed.cloudId, progress: "resource_selection",
         selection: null, verifiedAt: null, accessRevision: row.data.accessRevision + 1
       }, "site-selected", auditId);
     }, snapshot, observed.cloudId);
@@ -416,87 +476,72 @@ export class MongoAtlassianSetup {
     return this.mutate(who, command, event, async (state, actor, { row, attempt }, auditId) => {
       if (abandon && row.data.progress === "abandoned") return row.data;
       if (!abandon && row.data.progress === "abandoned") fail("conflict");
-      if (attempt?.grant && attempt.status !== "retired") {
-        const { ref } = attempt.grant;
-        const identity = { organisationId: actor.organisationId, credentialId: ref.credentialId };
-        const credential = await state.one("connector_credentials", identity);
-        if (credential && (credential.activeVersion || fingerprint(credential.binding) !== fingerprint(attempt.binding))) fail("conflict");
-        if (credential && credential.revokedAt === null) {
-          const changed = await state.tx.collection("connector_credentials").updateOne({
-            ...identity, revision: 0, activeVersion: null, revokedAt: null
-          }, { $inc: { revision: 1 }, $set: { revokedAt: this.clock.now().getTime(), cleanup: "due" } });
-          if (!changed.modifiedCount) fail("conflict");
+      if (attempt?.reservation && attempt.status !== "retired" && attempt.status !== "retiring") {
+        if (attempt.grant) {
+          const { ref } = attempt.grant;
+          const identity = { organisationId: actor.organisationId, credentialId: ref.credentialId };
+          const credential = await state.one("connector_credentials", identity);
+          if (credential && (credential.activeVersion || fingerprint(credential.binding) !== fingerprint(attempt.binding))) fail("conflict");
+          if (credential && credential.revokedAt === null) {
+            const changed = await state.tx.collection("connector_credentials").updateOne({
+              ...identity, revision: 0, activeVersion: null, revokedAt: null
+            }, { $inc: { revision: 1 }, $set: { revokedAt: this.clock.now().getTime(), cleanup: "due" } });
+            if (!changed.modifiedCount) fail("conflict");
+          }
         }
         await this.attemptChange(state, attempt, { status: "retiring" });
-      } else if (attempt && !attempt.grant) await this.attemptChange(state, attempt, { status: "superseded" });
+      } else if (attempt && !attempt.reservation && attempt.status !== "superseded") {
+        await this.attemptChange(state, attempt, { status: "superseded" });
+      }
       return this.change(state, actor, row, { evidence: null }, {
         progress: abandon ? "abandoned" : "reauthorization_required",
-        retirement: attempt?.grant && attempt.status !== "retired" ? "due" : row.data.retirement,
+        retirement: attempt?.reservation && attempt.status !== "retired" ? "due" : row.data.retirement,
         accessRevision: row.data.accessRevision + 1, accessExpiresAt: null, cloudId: null, selection: null, verifiedAt: null
       }, event, auditId);
     });
   }
 
-  pendingRetirement(who: Attribution, id: string) {
+  pendingRetirement(who: Attribution, command: Command) {
     const actor = actorOf(who);
     return this.runtime.transaction("atlassian-pending-retirement", async tx => {
       const state = new IamState(tx, actor.organisationId);
-      const snapshot = await this.current(state, actor, id, true);
-      const attempt = await state.one("atlassian_oauth_attempts", { "binding.connectorId": id, status: "retiring" });
+      const snapshot = await this.current(state, actor, command.id, true);
+      const completed = !!await this.operation(state, actor, command.operationId,
+        fingerprint(["retirement-finished", command, undefined]), command.id);
+      const attempt = completed ? null :
+        await state.one("atlassian_oauth_attempts", { "binding.connectorId": command.id, status: "retiring" });
       if (attempt && (attempt.binding.ownerId !== actor.principalId || attempt.binding.workspaceId !== actor.workspaceId)) fail("not_found");
-      return { snapshot, attempt };
+      return { snapshot, attempt, completed };
     });
   }
 
-  finishRetirement(who: Attribution, command: Command, attemptId: string) {
+  finishRetirement(who: Attribution, command: Command, attemptId: string, receiptAs = command) {
     return this.mutate(who, command, "retirement-finished", async (state, actor, { row }, auditId) => {
       const attempt = await state.one("atlassian_oauth_attempts", { id: attemptId, "binding.connectorId": row.id });
       if (!attempt || attempt.status === "retired") return row.data;
-      if (attempt.status !== "retiring" || !attempt.grant) fail("conflict");
-      const credential = await state.one("connector_credentials", { credentialId: attempt.grant.ref.credentialId });
-      if (credential && (credential.activeVersion !== null || credential.revokedAt === null || credential.cleanup !== "scheduled")) fail("conflict");
+      const reservation = atlassianReservation(attempt);
+      if (attempt.status !== "retiring" || !reservation || attempt.binding.ownerId !== actor.principalId ||
+        attempt.binding.workspaceId !== actor.workspaceId) fail("conflict");
+      if (attempt.grant) {
+        const credential = await state.one("connector_credentials", { credentialId: attempt.grant.ref.credentialId });
+        if (credential && (credential.activeVersion !== null || credential.revokedAt === null || credential.cleanup !== "scheduled")) fail("conflict");
+      }
+      await this.grants.assertReleased(reservation);
       await this.attemptChange(state, attempt, { status: "retired" });
       const other = await state.one("atlassian_oauth_attempts", { "binding.connectorId": row.id, status: "retiring" });
-      return this.change(state, actor, row, { evidence: null }, {
-        retirement: other ? "due" : "scheduled",
-        ...(row.evidence && { progress: "resource_selection" as const, verifiedAt: null })
-      }, "material-retirement-scheduled", auditId);
-    });
+      const data = parse(atlassianSetupStatus, { ...row.data, retirement: other ? "due" : "scheduled" });
+      // Historical cleanup is independent of the current selection and verification revision.
+      const result = await state.tx.collection("atlassian_connector_setups").updateOne({
+        organisationId: row.organisationId, id: row.id, "data.setupRevision": row.data.setupRevision
+      }, { $set: { "data.retirement": data.retirement } });
+      if (!result.matchedCount) fail("conflict");
+      await this.audit(state, actor, row, "retirement-reconciled", auditId);
+      this.configuration.assertCurrent();
+      return data;
+    }, undefined, undefined, receiptAs);
   }
 
   status(who: Attribution, id: string) {
     return this.load(who, id).then(value => parse(atlassianSetupStatus, value.row.data));
-  }
-}
-
-/** Deployment-wide registry. Use one trusted database for each configured Atlassian application across local tenants. */
-export class MongoAtlassianGrantRegistry {
-  constructor(private readonly runtime: MongoInfrastructure) {}
-
-  async reserve(key: string, binding: Omit<AtlassianAttempt["binding"], "originId" | "provider" | "authentication">) {
-    const row = decode("atlassian_grant_reservations", {
-      schemaVersion: 1, id: key, organisationId: binding.organisationId, workspaceId: binding.workspaceId,
-      ownerId: binding.ownerId, setupId: binding.connectorId
-    });
-    const run = () => this.runtime.transaction("atlassian-grant-reserve", async tx => {
-      const collection = tx.collection("atlassian_grant_reservations");
-      const existing = await collection.findOne({ id: key });
-      if (existing) {
-        if (fingerprint(row) !== fingerprint(decode("atlassian_grant_reservations", existing))) fail("conflict");
-      } else await collection.insertOne(row);
-    });
-    return run().catch((error: unknown) => {
-      if (error instanceof PersistenceError && error.code === "duplicate") return run();
-      throw error;
-    });
-  }
-
-  release(key: string, binding: AtlassianAttempt["binding"]) {
-    return this.runtime.transaction("atlassian-grant-release", async tx => {
-      await tx.collection("atlassian_grant_reservations").deleteOne({
-        id: key, organisationId: binding.organisationId, workspaceId: binding.workspaceId,
-        ownerId: binding.ownerId, setupId: binding.connectorId
-      });
-    });
   }
 }

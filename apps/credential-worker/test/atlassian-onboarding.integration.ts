@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { applyMigrations, migrationStatus, verifyIndexes } from "@agentcontext/adapters-mongodb";
-import { MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
+import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianOAuthProfile, AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
 import { credentialBinding, reference, versionReference } from "@agentcontext/credential-management";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
@@ -10,6 +10,7 @@ import type { AtlassianSender } from "../src/atlassian/transport";
 import * as provider from "../src/provider";
 import { clock, fixturePorts, openChild, openFixture, testProvider } from "./fixture";
 import { testDatabase } from "../../../packages/adapters-mongodb/test/database";
+import { deferred } from "./deferred";
 
 const application = {
   id: "agentcontext-3lo", applicationId: "offline-app", clientId: "offline-client", revision: 1,
@@ -179,7 +180,7 @@ it("distinguishes a provider denial from an outdated trusted application revisio
 it("denies withdrawn Jira Browse Projects and an incomplete resource listing without changing selection", async () => {
   const t = await fixture();
   try {
-    const { api, admitted } = await admit(t);
+    const { api, admitted } = await exchangeGrant(t);
     const bound = await selectSite(api, admitted);
     const selection = { product: "jira", projectIds: [project.id] };
     t.send.mockImplementation(async (url, init) => url.pathname.endsWith("/mypermissions") ?
@@ -200,7 +201,7 @@ it("denies withdrawn Jira Browse Projects and an incomplete resource listing wit
 it("denies an unavailable Confluence page or a page moved to a different space before verification", async () => {
   const t = await fixture();
   try {
-    const { api, admitted } = await admit(t, "confluence-pages");
+    const { api, admitted } = await exchangeGrant(t, "confluence-pages");
     const bound = await selectSite(api, admitted);
     const selection = { product: "confluence", selection: { kind: "page", spaceId: space.id, pageId: page.id } };
     t.send.mockImplementation(async (url, init) => url.pathname.endsWith("/api/v2/pages/" + page.id) ?
@@ -238,11 +239,12 @@ it("rechecks organisation policy and revoked local authority before dispatch or 
 type TestFixture = Awaited<ReturnType<typeof fixture>>;
 type Api = Awaited<ReturnType<TestFixture["attach"]>>["api"];
 
-async function admit(t: TestFixture, profile: AtlassianOAuthProfile = "jira") {
+async function exchangeGrant(t: TestFixture, profile: AtlassianOAuthProfile = "jira") {
   const ready = await t.initialize(profile);
   const handle = await ready.service.stageCallback(t.f.actor.organisationId, ready.query);
   const admitted = await ready.api.continueCallback(handle);
   expect(admitted).toMatchObject({ progress: "site_selection", cloudId: null, accountId: null });
+  expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
   return { ...ready, admitted };
 }
 
@@ -296,6 +298,11 @@ it("consumes a session-bound callback only once across independent repository in
     const result = await Promise.allSettled([api.continueCallback(first), fresh.api.continueCallback(second)]);
     expect(result.filter(item => item.status === "fulfilled")).toHaveLength(1);
     expect(t.send).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("connector_credential_versions").countDocuments()).toBe(0);
+    const winner = result.findIndex(item => item.status === "fulfilled");
+    const value = result[winner];
+    if (value?.status !== "fulfilled") throw new Error("Missing callback winner");
+    await selectSite(winner === 0 ? api : fresh.api, value.value);
     const ref = await stored(t);
     expect(ref.store).toBe(testProvider === "mongodb" ? "mongodb" : "secrets-manager");
     await expect(fresh.service.stageCallback(t.f.actor.organisationId, query)).rejects.toMatchObject({ code: "not_found" });
@@ -338,7 +345,7 @@ it("denies a different session, stale consent, an expired callback, and changed 
 it.each(["jira", "confluence-pages"] as const)("verifies selected %s metadata without publishing an active credential", async profile => {
   const t = await fixture();
   try {
-    const { api, admitted } = await admit(t, profile);
+    const { api, admitted } = await exchangeGrant(t, profile);
     const sites = await api.discoverSites(version(admitted));
     expect(sites.sites.map(site => site.cloudId)).toEqual([cloudId, secondCloud]);
     await expect(selectSite(api, admitted, "wrong-cloud", "wrong-site")).rejects.toMatchObject({ code: "site-inaccessible" });
@@ -394,8 +401,9 @@ it("retains a canonical admission when acknowledgement is lost and requires new 
   try {
     const { api, service, begun, query } = await t.initialize();
     const handle = await service.stageCallback(t.f.actor.organisationId, query);
+    const exchanged = await api.continueCallback(handle);
     vi.spyOn(MongoAtlassianSetup.prototype, "confirmAdmission").mockRejectedValueOnce(new Error("synthetic-lost-ack"));
-    await expect(api.continueCallback(handle)).rejects.toThrow("synthetic-lost-ack");
+    await expect(selectSite(api, exchanged)).rejects.toThrow("synthetic-lost-ack");
     const restarted = await t.attach(independent);
     const pending = await restarted.api.status({ id: begun.setup.id });
     expect(pending.progress).toBe("material_recovery_required");
@@ -403,7 +411,7 @@ it("retains a canonical admission when acknowledgement is lost and requires new 
     expect(recovered.progress).toBe("reauthorization_required");
     expect(await restarted.api.recover(command(pending, "recover"))).toEqual(recovered);
     expect(await stored(t)).toMatchObject({ organisationId: t.f.actor.organisationId });
-    expect(t.send).toHaveBeenCalledTimes(1);
+    expect(t.send).toHaveBeenCalledTimes(3);
   } finally { vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
 }, 30_000);
 
@@ -424,21 +432,23 @@ it("recovers an exact provider write after an interrupted storage acknowledgemen
     });
     const { api, service, begun, query } = await t.initialize();
     const handle = await service.stageCallback(t.f.actor.organisationId, query);
-    await expect(api.continueCallback(handle)).rejects.toMatchObject({ code: "unknown-outcome" });
+    const exchanged = await api.continueCallback(handle);
+    await expect(selectSite(api, exchanged)).rejects.toMatchObject({ code: "unknown-outcome" });
     const { api: restarted } = await t.attach(independent);
     const pending = await restarted.status({ id: begun.setup.id });
     expect(pending.progress).toBe("material_recovery_required");
     await expect(restarted.recover(command(pending, "repair-receipt"))).resolves.toMatchObject({ progress: "reauthorization_required" });
     const ref = await stored(t);
     expect(await t.f.db.collection("connector_credential_versions").countDocuments({ credentialId: ref.credentialId })).toBe(1);
-    expect(t.send).toHaveBeenCalledTimes(1);
+    expect(t.send).toHaveBeenCalledTimes(3);
   } finally { vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
 }, 30_000);
 
 it("blocks material submitted outside callback provenance and rejects cross-provider references", async () => {
   const t = await fixture();
   try {
-    const { api, admitted } = await admit(t);
+    const { api, admitted } = await exchangeGrant(t);
+    const bound = await selectSite(api, admitted);
     const ref = await stored(t);
     const ports = await fixturePorts(t.f.runtime);
     try {
@@ -455,8 +465,8 @@ it("blocks material submitted outside callback provenance and rejects cross-prov
     expect(operation?.ref?.versionId).toBe(ref.versionId);
     const changed = versionReference(t.f.binding, "unrelated", testProvider);
     await t.f.db.collection("connector_credential_operations").updateOne({ credentialId: ref.credentialId }, { $set: { ref: changed } });
-    await expect(api.discoverSites(version(admitted))).rejects.toThrow();
-    expect(t.send).toHaveBeenCalledTimes(1);
+    await expect(api.discoverSites(version(bound))).rejects.toThrow();
+    expect(t.send).toHaveBeenCalledTimes(3);
   } finally { await t.f.close(); }
 }, 30_000);
 
@@ -464,7 +474,7 @@ it("resolves concurrent site and resource selection through exact setup revision
   const t = await fixture();
   const other = await openChild(t.f.database);
   try {
-    const { admitted, api } = await admit(t);
+    const { admitted, api } = await exchangeGrant(t);
     const race = await Promise.allSettled([selectSite(api, admitted), selectSite(api, admitted, secondCloud, "select-second")]);
     const successful = race.filter(item => item.status === "fulfilled");
     expect(successful).toHaveLength(1);
@@ -478,6 +488,242 @@ it("resolves concurrent site and resource selection through exact setup revision
     expect(saved).toMatchObject({ accessRevision: status.accessRevision + 1, selection });
     await expect(restarted.api.verify(command(saved, "verify-without-access"))).rejects.toMatchObject({ code: "expired-credential" });
   } finally { await other.close(); await t.f.close(); }
+}, 30_000);
+
+
+type Reservation = Parameters<MongoAtlassianGrantRegistry["acquire"]>[0];
+type Attempt = Parameters<typeof atlassianReservation>[0];
+
+it("tombstones an abandoned intent before a delayed acquisition can restore authority", async () => {
+  const t = await fixture(), independent = await openChild(t.f.database);
+  const entered = deferred<Reservation>(), unblock = deferred<void>();
+  try {
+    const { api, admitted } = await exchangeGrant(t);
+    const original = MongoAtlassianGrantRegistry.prototype.acquire;
+    vi.spyOn(MongoAtlassianGrantRegistry.prototype, "acquire").mockImplementationOnce(async function (this: MongoAtlassianGrantRegistry, reservation) {
+      entered.resolve(reservation);
+      await unblock.promise;
+      return original.call(this, reservation);
+    });
+    const selecting = selectSite(api, admitted).catch((error: unknown) => error);
+    const reservation = await entered.promise, restarted = await t.attach(independent);
+    expect(await t.f.db.collection("atlassian_oauth_attempts").findOne({ id: reservation.attemptId }))
+      .toMatchObject({ status: "exchanged", reservation: { candidate: { accountId } }, grant: null });
+    const abandoned = await restarted.api.abandon(command(admitted, "abandon-intent"));
+    expect(abandoned).toMatchObject({ progress: "abandoned", retirement: "due" });
+    const cleanup = command(abandoned, "cleanup-before-acquire");
+    const terminal = await restarted.api.recoverRetirement(cleanup);
+    expect(terminal).toMatchObject({ retirement: "scheduled", cloudId: null });
+    unblock.resolve();
+    expect(await selecting).toMatchObject({ code: "authority-denied" });
+    await expect(new MongoAtlassianGrantRegistry(independent).acquire(reservation)).resolves.toBe("closed");
+    expect(await restarted.api.recoverRetirement(cleanup)).toEqual(terminal);
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: reservation.generation }))
+      .toMatchObject({ kind: "closed", attemptId: reservation.attemptId, generation: reservation.generation });
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(0);
+    expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+    expect(t.send).toHaveBeenCalledTimes(3);
+  } finally { unblock.resolve(); vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+}, 30_000);
+
+it("reconciles an exact generation if abandoned after registry acquisition and before admission", async () => {
+  const t = await fixture(), independent = await openChild(t.f.database);
+  const held = deferred<void>(), unblock = deferred<void>();
+  try {
+    const { api, admitted } = await exchangeGrant(t);
+    const createIntent = MongoAtlassianSetup.prototype.startAdmission;
+    vi.spyOn(MongoAtlassianSetup.prototype, "startAdmission").mockImplementationOnce(async function (this: MongoAtlassianSetup, ...args) {
+      held.resolve();
+      await unblock.promise;
+      return createIntent.apply(this, args);
+    });
+    const selection = selectSite(api, admitted).catch((error: unknown) => error);
+    await held.promise;
+    const reopened = await t.attach(independent);
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(1);
+    const abandoned = await reopened.api.abandon(command(admitted, "abandon-held"));
+    expect((await reopened.api.retire(command(abandoned, "retire-held"))).retirement).toBe("scheduled");
+    unblock.resolve();
+    expect(await selection).toMatchObject({ code: "conflict" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(0);
+    expect(await t.f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+    await expect(selectSite(api, admitted)).rejects.toMatchObject({ code: "conflict" });
+    expect(t.send).toHaveBeenCalledTimes(3);
+  } finally { unblock.resolve(); vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+}, 30_000);
+
+it("reuses the same acquired generation after a lost registry acknowledgement", async () => {
+  const t = await fixture();
+  try {
+    const { api, admitted } = await exchangeGrant(t);
+    const original = MongoAtlassianGrantRegistry.prototype.acquire;
+    vi.spyOn(MongoAtlassianGrantRegistry.prototype, "acquire").mockImplementationOnce(async function (this: MongoAtlassianGrantRegistry, candidate) {
+      expect(await original.call(this, candidate)).toBe("held");
+      throw new Error("synthetic-registry-ack-lost");
+    });
+    await expect(selectSite(api, admitted)).rejects.toThrow("synthetic-registry-ack-lost");
+    const before = await t.f.db.collection("atlassian_grant_reservations").findOne({ kind: "owner" });
+    expect(before).not.toBeNull();
+    expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+    const status = await api.recover(command(admitted, "recover-grant"));
+    expect(status).toMatchObject({ accountId, cloudId, progress: "resource_selection" });
+    expect(await selectSite(api, admitted)).toEqual(status);
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ kind: "owner" })).toEqual(before);
+    expect(await t.f.db.collection("connector_credential_operations").countDocuments()).toBe(1);
+    expect(await t.f.db.collection("audit_events").countDocuments({ action: "credential:admitted" })).toBe(1);
+    expect(t.send).toHaveBeenCalledTimes(3);
+  } finally { vi.restoreAllMocks(); await t.f.close(); }
+}, 30_000);
+
+it("makes concurrent identical acquisitions across registry connections idempotent", async () => {
+  const t = await fixture(), independent = await openChild(t.f.database);
+  const entered = deferred<Reservation>(), unblock = deferred<void>();
+  try {
+    const { api, admitted } = await exchangeGrant(t);
+    const original = MongoAtlassianGrantRegistry.prototype.acquire;
+    vi.spyOn(MongoAtlassianGrantRegistry.prototype, "acquire").mockImplementationOnce(async function (this: MongoAtlassianGrantRegistry, candidate) {
+      entered.resolve(candidate);
+      await unblock.promise;
+      return original.call(this, candidate);
+    });
+    const choosing = selectSite(api, admitted).catch((error: unknown) => error);
+    const candidate = await entered.promise;
+    const first = new MongoAtlassianGrantRegistry(t.f.runtime), second = new MongoAtlassianGrantRegistry(independent);
+    await expect(Promise.all([first.acquire(candidate), second.acquire(candidate)])).resolves.toEqual(["held", "held"]);
+    expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+    unblock.resolve();
+    expect(await choosing).toMatchObject({ progress: "resource_selection" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(1);
+    expect(await t.f.db.collection("connector_credential_versions").countDocuments()).toBe(1);
+    expect(await t.f.db.collection("audit_events").countDocuments({ action: "credential:admitted" })).toBe(1);
+  } finally { unblock.resolve(); vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+}, 30_000);
+
+
+it("reconciles a historical material retirement and preserves the successor during stale release", async () => {
+  const t = await fixture(), reopened = await openChild(t.f.database);
+  try {
+    const { api, admitted, service } = await exchangeGrant(t);
+    const first = await selectSite(api, admitted);
+    const refA = await stored(t);
+    const oldAttempt = await t.f.db.collection<Attempt>("atlassian_oauth_attempts").findOne({ status: "stored" });
+    if (!oldAttempt) throw new Error("Missing predecessor attempt");
+    const predecessor = atlassianReservation(oldAttempt);
+    if (!predecessor) throw new Error("Missing predecessor reservation");
+    const release = MongoAtlassianGrantRegistry.prototype.release;
+    vi.spyOn(MongoAtlassianGrantRegistry.prototype, "release").mockImplementationOnce(async function (this: MongoAtlassianGrantRegistry, candidate) {
+      await release.call(this, candidate);
+      throw new Error("synthetic-release-ack-lost");
+    });
+    await expect(api.retire(command(first, "retire-predecessor"))).rejects.toThrow("synthetic-release-ack-lost");
+    const retiredMaterial = await t.f.db.collection("connector_credentials").findOne({ credentialId: refA.credentialId });
+    expect(retiredMaterial).toMatchObject({ cleanup: "scheduled", activeVersion: null, revision: 1 });
+    const awaitingCleanup = await api.status({ id: first.id });
+    expect(awaitingCleanup).toMatchObject({ progress: "reauthorization_required", retirement: "due" });
+    const next = await api.begin(command(awaitingCleanup, "next-consent"));
+    const handle = await service.stageCallback(t.f.actor.organisationId, t.callback(next.authorizationUrl));
+    const successorExchange = await api.continueCallback(handle);
+    const bound = await selectSite(api, successorExchange, cloudId, "successor-site");
+    const selected = await api.selectResources({
+      ...command(bound, "successor-projects"), selection: { product: "jira", projectIds: [project.id] }
+    });
+    const verified = await api.verify(command(selected, "successor-verification"));
+    const proofBefore = (await t.f.db.collection("atlassian_connector_setups").findOne({ id: verified.id }))?.evidence;
+    const successor = await t.f.db.collection("atlassian_grant_reservations").findOne({ kind: "owner" });
+    expect(successor?.generation).not.toBe(predecessor.generation);
+    const restarted = await t.attach(reopened);
+    const cleanup = command(verified, "historical-recovery");
+    expect(await restarted.api.recoverRetirement(cleanup)).toEqual({ ...verified, retirement: "scheduled" });
+    expect(await restarted.api.recoverRetirement(cleanup)).toEqual({ ...verified, retirement: "scheduled" });
+    const registry = new MongoAtlassianGrantRegistry(reopened);
+    await registry.release(predecessor);
+    await expect(registry.acquire(predecessor)).resolves.toBe("closed");
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ kind: "owner" })).toEqual(successor);
+    expect(await t.f.db.collection("atlassian_oauth_attempts").findOne({ id: oldAttempt.id })).toMatchObject({ status: "retired" });
+    expect((await t.f.db.collection("atlassian_connector_setups").findOne({ id: verified.id }))?.evidence).toEqual(proofBefore);
+    expect(await t.f.db.collection("connector_credentials").countDocuments({ revokedAt: null })).toBe(1);
+  } finally { vi.restoreAllMocks(); await reopened.close(); await t.f.close(); }
+}, 30_000);
+
+it("recoverably releases an acquired reservation when a worker restarts before admission", async () => {
+  const t = await fixture(), independent = await openChild(t.f.database);
+  try {
+    const { api, admitted, query } = await exchangeGrant(t);
+    vi.spyOn(MongoAtlassianSetup.prototype, "startAdmission").mockRejectedValueOnce(new Error("synthetic-before-storage"));
+    await expect(selectSite(api, admitted)).rejects.toThrow("synthetic-before-storage");
+    const reopened = await t.attach(independent);
+    const pending = await reopened.api.status({ id: admitted.id });
+    expect(pending.progress).toBe("site_selection");
+    const recovered = await reopened.api.recover(command(pending, "pre-admission-recovery"));
+    expect(recovered).toMatchObject({ progress: "reauthorization_required", retirement: "scheduled" });
+    expect(await reopened.api.recover(command(pending, "pre-admission-recovery"))).toEqual(recovered);
+    await expect(reopened.service.stageCallback(t.f.actor.organisationId, query)).rejects.toMatchObject({ code: "not_found" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(0);
+    expect(await t.f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+    expect(t.send).toHaveBeenCalledTimes(3);
+  } finally { vi.restoreAllMocks(); await independent.close(); await t.f.close(); }
+}, 30_000);
+
+it.each(["unavailable", "obsolete-generation", "policy-withdrawn"] as const)(
+  "fails closed on %s at the canonical storage boundary", async failure => {
+    const t = await fixture();
+    try {
+      const { api, admitted } = await exchangeGrant(t);
+      const start = MongoAtlassianSetup.prototype.startAdmission;
+      vi.spyOn(MongoAtlassianSetup.prototype, "startAdmission").mockImplementationOnce(async function (this: MongoAtlassianSetup, ...args) {
+        const prepared = await start.apply(this, args);
+        const attempt = await t.f.db.collection<Attempt>("atlassian_oauth_attempts").findOne({ status: "admitting" });
+        if (!attempt) throw new Error("Missing admission attempt");
+        const reservation = atlassianReservation(attempt);
+        if (!reservation) throw new Error("Missing grant reservation");
+        if (failure === "obsolete-generation") await new MongoAtlassianGrantRegistry(t.f.runtime).release(reservation);
+        if (failure === "unavailable") {
+          vi.spyOn(MongoAtlassianGrantRegistry.prototype, "assertHeld").mockRejectedValueOnce(new Error("synthetic-registry-unavailable"));
+        }
+        if (failure === "policy-withdrawn") {
+          await t.f.db.collection("iam_organisations").updateOne({}, {
+            $set: { "connectorPolicy.allowIndependentConnectors": false }, $inc: { revision: 1 }
+          });
+        }
+        return prepared;
+      });
+      await expect(selectSite(api, admitted)).rejects.toThrow();
+      expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+      expect(await t.f.db.collection("connector_credential_operations").countDocuments()).toBe(0);
+      expect(await t.f.db.collection("connector_credential_versions").countDocuments()).toBe(0);
+      expect(t.send).toHaveBeenCalledTimes(3);
+    } finally { vi.restoreAllMocks(); await t.f.close(); }
+  }, 30_000
+);
+
+it("loses volatile authority on expiry and never chooses a site or writes refresh material automatically", async () => {
+  const t = await fixture();
+  try {
+    const { api, admitted } = await exchangeGrant(t);
+    t.advance(600_000);
+    await expect(api.discoverSites(version(admitted))).rejects.toMatchObject({ code: "expired-credential" });
+    await expect(selectSite(api, admitted)).rejects.toMatchObject({ code: "expired-credential" });
+    const recovered = await api.recover(command(admitted, "expired-before-site"));
+    expect(recovered).toMatchObject({ progress: "reauthorization_required", cloudId: null });
+    expect(await t.f.db.collection("connector_credentials").countDocuments()).toBe(0);
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments()).toBe(0);
+    expect(t.send).toHaveBeenCalledTimes(1);
+  } finally { await t.f.close(); }
+}, 30_000);
+
+it("preserves scoped Confluence spaces selection without granting page discovery", async () => {
+  const t = await fixture();
+  try {
+    const { api, admitted } = await exchangeGrant(t, "confluence-spaces");
+    const bound = await selectSite(api, admitted);
+    await expect(api.discoverResources(version(bound), { spaceId: space.id, pageId: page.id }))
+      .rejects.toMatchObject({ code: "insufficient-scope" });
+    const selected = await api.selectResources({ ...command(bound, "only-spaces"),
+      selection: { product: "confluence", selection: { kind: "spaces", spaceIds: [space.id] } } });
+    const verified = await api.verify(command(selected, "verify-spaces"));
+    expect(verified.progress).toBe("verified_inactive");
+    expect(t.send.mock.calls.filter(([url]) => url.pathname.includes("/pages/"))).toHaveLength(0);
+  } finally { await t.f.close(); }
 }, 30_000);
 
 it("denies a second local tenant a conflicting grant reservation on the same app and account", async () => {
@@ -496,6 +742,16 @@ it("denies a second local tenant a conflicting grant reservation on the same app
     const result = await Promise.allSettled([bind(first), bind(second)]);
     expect(result.filter(item => item.status === "fulfilled")).toHaveLength(1);
     expect(result.filter(item => item.status === "rejected")).toHaveLength(1);
-    expect(await shared.db.collection("atlassian_grant_reservations").countDocuments()).toBe(1);
+    expect(await shared.db.collection("atlassian_grant_reservations").countDocuments({ kind: "owner" })).toBe(1);
+    expect(await shared.db.collection("atlassian_grant_reservations").countDocuments({ kind: "held" })).toBe(1);
+    expect(await shared.db.collection("atlassian_grant_reservations").countDocuments({ kind: "closed" })).toBe(1);
+    const failed = result.find(value => value.status === "rejected");
+    expect(failed?.reason).toMatchObject({ code: "grant-conflict", message: "grant-conflict" });
+    expect(first.send).toHaveBeenCalledTimes(3);
+    expect(second.send).toHaveBeenCalledTimes(3);
+    for (const collection of ["connector_credentials", "connector_credential_operations", "connector_credential_versions"]) {
+      const counts = await Promise.all([first, second].map(t => t.f.db.collection(collection).countDocuments()));
+      expect(counts.sort()).toEqual([0, 1]);
+    }
   } finally { await shared.close(); await second.f.close(); await first.f.close(); }
 }, 30_000);

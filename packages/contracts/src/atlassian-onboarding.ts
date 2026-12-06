@@ -33,7 +33,7 @@ export const atlassianCallbackContinuation = z.object({ handle: atlassianOpaqueS
 
 export const atlassianSetupProgress = z.enum([
   "pending", "awaiting_authorization", "exchanging", "material_recovery_required", "site_selection", "resource_selection",
-  "verified_inactive", "authorization_denied", "exchange_unknown", "reauthorization_required", "abandoned"
+  "verified_inactive", "authorization_denied", "exchange_unknown", "grant_conflict", "reauthorization_required", "abandoned"
 ]);
 
 export const atlassianSetupStatus = atlassianSetupVersion.extend({
