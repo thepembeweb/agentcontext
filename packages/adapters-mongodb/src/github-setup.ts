@@ -1,9 +1,9 @@
 import type { GitHubManagedStatus, GitHubManagementPage } from "@agentcontext/contracts";
 import { timingSafeEqual } from "node:crypto";
-import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubId, githubSelection, githubSetupCreate, githubSetupVersion,
+import { githubCallback, githubCredentialCandidate, githubInstallationRelease, githubSelection, githubSetupCreate, githubSetupVersion,
   githubWorkspaceEnrollment, githubWorkspaceScope, type GitHubConnection, type GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { internalId, matchesResubmissionProof, versionReference, type StorageProvider, type SecretMaterial } from "@agentcontext/credential-management";
-import type { ConnectorTarget } from "@agentcontext/domain";
+import { defaultConnectorRestrictions, permitsCredential, type ConnectorTarget } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
 import type { MongoInfrastructure } from "./connection";
@@ -172,23 +172,69 @@ export class MongoGitHubSetup {
   private async managementStatus(state: IamState, row: GitHubSetup, authority: GitHubAuthorityBinding): Promise<GitHubManagedStatus> {
     const current = await this.currentStatus(state,row,authority);
     const { id, ownership, authentication, installationId, selected, setupRevision, accessRevision, progress, createdAt, updatedAt } = current;
-    const credential = await state.one("connector_credentials",{ credentialId: row.ref.credentialId });
-    const active = credential?.activeVersion ? await this.activeReceipt(state,row) : null;
+    const managed = ownership.type === "organisation";
+    const key = { credentialId: row.ref.credentialId };
+    const credential = await state.one("connector_credentials",key);
+    const active = credential?.activeVersion ? await this.activeReceipt(state,row).catch(error => {
+      if (error instanceof PersistenceError && error.code === "not_found") return null;
+      throw error;
+    }) : null;
     const coverage = await state.one("github_verified_coverage",{ id, accessRevision });
-    const activeVersion = active ? await state.one("connector_credential_versions",{ credentialId: row.ref.credentialId,
-      "ref.versionId": active.ref.versionId }) : null;
-    const rows = await state.tx.collection("connector_activations").page({ organisationId: row.organisationId, id,
-      originId: row.originId, githubEnrollment: { $exists: true } },{ workspaceId: 1 },100);
+    const activeVersion = active ? await state.one("connector_credential_versions",{ ...key,"ref.versionId": active.ref.versionId }) : null;
+    const expiresAt = activeVersion?.expiresAt ?? row.command.expiresAt;
+    const policy = (await state.orgRow())?.connectorPolicy;
+    const expired = expiresAt !== null && this.clock.now().getTime() >= expiresAt;
+    const credentialStatus = credential?.revokedAt != null || progress === "disabled" ? "revoked" :
+      expired ? "expired" : !credential?.activeVersion ? "pending" :
+      active && activeVersion && active.verifiedProjection?.github?.configurationPin === this.enrollment.configurationPin &&
+        policy && permitsCredential(policy,"github",authentication,!managed) &&
+        (managed || this.clock.now().getTime() < active.createdAt + (policy.restrictions ?? defaultConnectorRestrictions).maxPersonalLifetimeMs)
+        ? "active" : "unavailable";
+    const hasCoverage = !!coverage && coverage.configurationPin === row.configurationPin &&
+      coverage.credentialVersion === row.ref.versionId && coverage.setupRevision + 1 === setupRevision &&
+      fingerprint(coverage.selected) === fingerprint(selected);
+    const verifiedRepositoryIds = hasCoverage ? coverage.selected : [];
+    const projectionRows = await state.tx.collection("connector_activations").page({
+      organisationId: row.organisationId, id
+    },{ workspaceId: 1 },101);
+    const shareRows = managed ? await state.tx.collection("connector_shares").page({
+      organisationId: row.organisationId, connectorId: id
+    },{ workspaceId: 1 },101) : [];
+    const projections = new Map(projectionRows.map(raw => {
+      const item = decode("connector_activations",raw);
+      return [item.workspaceId,item] as const;
+    }));
+    const shares = new Map(shareRows.map(raw => {
+      const item = decode("connector_shares",raw);
+      return [item.workspaceId,item] as const;
+    }));
+    const workspaces = [...new Set([...projections.keys(), ...shares.keys()])].sort();
+    const scopes: GitHubManagedStatus["shares"] = [];
+    for (const workspaceId of workspaces.slice(0,100)) {
+      const projection = projections.get(workspaceId), share = shares.get(workspaceId);
+      const workspace = await state.one("workspace_modes",{ workspaceId });
+      const mode = managed ? "managed" : "independent";
+      const repositoryIds = projection?.resources.map(r => Number(r.member.providerResourceId)).sort((a,b) => a-b) ?? [];
+      const exact = projection?.originId === row.originId && projection.mode === mode && workspace?.mode === mode && workspace.status === "active" &&
+        (managed || ownership.workspaceId === workspaceId) && !!coverage && hasCoverage &&
+        projection.githubEnrollment === fingerprint(coverage) && repositoryIds.every(r => verifiedRepositoryIds.includes(r));
+      const enrollmentMatches = !active || active.verifiedProjection?.github?.enrollment === projection?.githubEnrollment;
+      const matchingShare = !managed || (share?.status === "active" &&
+        fingerprint([...(share.githubRepositoryIds ?? [])].sort((a,b) => a-b)) === fingerprint(repositoryIds));
+      const revoked = projection?.status === "retired" || share?.status === "revoked" || credentialStatus === "revoked";
+      const valid = exact && enrollmentMatches && matchingShare && repositoryIds.length > 0;
+      const covered = active ? repositoryIds.every(repositoryId => active.targets?.some(target =>
+        target.providerResourceId === String(repositoryId) && target.region === null && target.capability === "read")) : false;
+      scopes.push({ workspaceId, kind: managed ? "managed-share" : "independent-enrollment",
+        revision: projection?.revision ?? share!.revision, shareRevision: share?.revision ?? null,
+        status: revoked ? "revoked" : valid ? "active" : "unavailable",
+        repositoryIds: !revoked && valid && (!active || covered) ? repositoryIds : [],
+        usable: !revoked && valid && covered && credentialStatus === "active" });
+    }
     return { id, ownership, authentication, installationId, selected, setupRevision, accessRevision, progress, createdAt, updatedAt,
-      expiresAt: activeVersion?.expiresAt ?? row.command.expiresAt, credentialRevision: credential?.revision ?? null,
-      verifiedAt: active?.verifiedAt ? new Date(active.verifiedAt).toISOString() : coverage?.verifiedAt ?? null,
-      shares: rows.map(raw => {
-        const item = decode("connector_activations",raw);
-        const active = item.status === "active";
-        return { workspaceId: item.workspaceId, revision: item.revision, status: active ? "active" : "revoked",
-          repositoryIds: active ? item.resources.map(resource => parse(githubId,Number(resource.member.providerResourceId))) : [] };
-      })
-    };
+      expiresAt, credentialRevision: credential?.revision ?? null, credentialStatus, verifiedRepositoryIds,
+      verifiedAt: active?.verifiedAt ? new Date(active.verifiedAt).toISOString() : hasCoverage ? coverage.verifiedAt : null,
+      shares: scopes, sharesComplete: workspaces.length <= 100, replacesId: null, replacementAvailable: false };
   }
 
   inspectManagement(actor: Attribution, id: string) {

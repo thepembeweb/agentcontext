@@ -22,6 +22,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   if (binding.mode === "independent" && !org.connectorPolicy.allowIndependentConnectors) throw new ToolGatewayError("ORGANISATION_POLICY");
   if (!connector || connector.status !== "active" || connector.id !== binding.connectorId) throw new ToolGatewayError("SHARE_UNAVAILABLE");
   if (!matchesConnectorOwner(workspace, connector.ownership)) throw new ToolGatewayError("CONNECTOR_MODE");
+  if (connector.provider === "github" && execution.trigger) throw new ToolGatewayError("CONNECTOR_PERMISSION");
   if (protectedProvider ? connector.provider !== protectedProvider || !!execution.trigger ||
     (protectedProvider === "github" && dirs.connectors.syntheticConnection(connector.id)) : !dirs.connectors.syntheticConnection(connector.id)) {
     throw new ToolGatewayError("CONNECTOR_PERMISSION");

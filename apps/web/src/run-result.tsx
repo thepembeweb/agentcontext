@@ -1,11 +1,12 @@
+import type { GitHubRepositoryInvestigationView } from "@agentcontext/contracts/github-reads";
 import { EvidenceChart } from "./report-view";
 import { investigationChart } from "@agentcontext/contracts/report-presentation";
 import type { InvestigationReport } from "@agentcontext/contracts/investigation";
 import type { KnowledgeAnswer } from "@agentcontext/contracts/knowledge-assistant";
-type Result = import("@agentcontext/contracts/lambda-scout").LambdaMonitoringResult | InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
+type Result = GitHubRepositoryInvestigationView | import("@agentcontext/contracts/lambda-scout").LambdaMonitoringResult | InvestigationReport | KnowledgeAnswer | import("@agentcontext/contracts/jira-write").JiraTaskResult;
 type Citation = KnowledgeAnswer["evidence"][number]["citation"];
 export function citations(result: Result) {
-  if (result.kind === "jira-task" || result.kind === "lambda-monitoring") return [];
+  if (result.kind === "jira-task" || result.kind === "lambda-monitoring" || result.kind === "github-repository-investigation") return [];
   return result.kind === "knowledge-answer"
     ? result.evidence.map((e) => ({ id: e.id, citation: e.citation }))
     : result.citations.map((e) => ({ id: e.evidence, citation: e.citation }));
@@ -39,6 +40,11 @@ export function RunResult({
   citation: Citation | null;
   sourceHref?: string | undefined;
 }) {
+  if (result.kind === "github-repository-investigation") return <article className="card run-result">
+    <h3>Synthetic GitHub repository investigation</h3><p>{result.summary}</p>
+    <p>{result.fullName} · Repository {result.repositoryId}</p>
+    <p>{result.path} · Commit <code>{result.commitSha}</code></p><p>Observed at {result.observedAt}</p>
+  </article>;
   if (result.kind === "lambda-monitoring") return <article className="card run-result"><h3>Lambda measurement evidence</h3>
     <p>{result.input.signal} · {result.input.target.resourceId} · {result.input.target.region}</p>
     <p>{result.input.window.start} – {result.input.window.end} · {result.input.periodSeconds}s periods</p>

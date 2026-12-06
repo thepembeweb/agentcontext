@@ -41,7 +41,7 @@ export const RunSummaryDto = ExecutionRecordDto.innerType()
   })
   .extend({
     profileVersion: sequence.positive(),
-    kind: z.enum(["investigation", "knowledgeQuestion","jiraTask","monitoring"]),
+    kind: z.enum(["investigation", "knowledgeQuestion","jiraTask","monitoring","repositoryQuestion"]),
     failureCode: ExecutionFailureCodeDto.nullable()
   })
   .strict();
@@ -67,9 +67,10 @@ export const RunPageDto = z
     "Invalid execution replay page"
   );
 export const RunStartDto = z.union([
-  CreateExecutionInputDto.omit({ knowledgeQuestion: true, jiraTask:true }).required({ investigation: true, idempotencyKey: true }),
-  CreateExecutionInputDto.omit({ investigation:true, knowledgeQuestion:true }).required({jiraTask:true,idempotencyKey:true}),
-  CreateExecutionInputDto.omit({ investigation: true, jiraTask:true }).required({ knowledgeQuestion: true, idempotencyKey: true })
+  CreateExecutionInputDto.omit({ investigation: true, knowledgeQuestion: true, jiraTask: true }).required({ repositoryQuestion: true, idempotencyKey: true }),
+  CreateExecutionInputDto.omit({ repositoryQuestion: true, knowledgeQuestion: true, jiraTask:true }).required({ investigation: true, idempotencyKey: true }),
+  CreateExecutionInputDto.omit({ repositoryQuestion: true, investigation:true, knowledgeQuestion:true }).required({jiraTask:true,idempotencyKey:true}),
+  CreateExecutionInputDto.omit({ repositoryQuestion: true, investigation: true, jiraTask:true }).required({ knowledgeQuestion: true, idempotencyKey: true })
 ]);
 export const RunInputDto = z.union([...ProtectedInvestigationInputDto.options, KnowledgeQuestionDto,JiraTaskRequestDto,LambdaMonitoringInputDto]);
 export type RunPage = z.infer<typeof RunPageDto>;

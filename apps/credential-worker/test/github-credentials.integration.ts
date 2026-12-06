@@ -483,6 +483,57 @@ it("enrolls current inactive coverage atomically and reuses the exact canonical 
   } finally { await f.close(); }
 },40_000);
 
+it("projects bounded workspace scope from both canonical GitHub records without dispatching upstream", async () => {
+  const f = await openFixture(), provider = githubFixture();
+  try {
+    const { manage } = await workload(f, provider.send);
+    const status = await pending(manage, false);
+    const workspaceId = f.actor.workspaceId;
+    const { operationId } = await manage.enrollWorkspace({ ...version(status), workspaceId, repositoryIds: [60, 61] });
+    const candidate = { id: status.id, workspaceId, operationId };
+    const read = () => manage.inspectManagement(status.id);
+    expect(await read()).toMatchObject({ progress: "enrolled", credentialStatus: "pending", verifiedRepositoryIds: [60,61],
+      shares: [{ workspaceId, kind: "managed-share", repositoryIds: [60,61], status: "active", usable: false, revision: 1, shareRevision: 1 }] });
+    await manage.verifyCandidate(candidate, apiDeadline);
+    await manage.activateCandidate(candidate);
+    expect(await read()).toMatchObject({ progress: "activated", credentialStatus: "active", sharesComplete: true,
+      shares: [{ workspaceId, kind: "managed-share", repositoryIds: [60,61], status: "active", usable: true, revision: 1, shareRevision: 1 }] });
+    const count = provider.requests.length;
+    const shares = f.db.collection("connector_shares"), activations = f.db.collection("connector_activations");
+    const filter = { workspaceId, connectorId: status.id }, activationKey = { workspaceId, id: status.id };
+    const access = async () => (await read()).shares.find(row => row.workspaceId === workspaceId);
+    const full = (await shares.findOne(filter))!;
+    await shares.deleteOne(filter);
+    expect(await access()).toMatchObject({ status: "unavailable", repositoryIds: [], usable: false, shareRevision: null });
+    await shares.insertOne(full);
+    await shares.updateOne(filter, { $set: { githubRepositoryIds: [60] } });
+    expect(await access()).toMatchObject({ status: "unavailable", repositoryIds: [], usable: false });
+    await shares.replaceOne(filter, full);
+    const projection = (await activations.findOne(activationKey))!;
+    await activations.updateOne(activationKey, { $set: { originId: "different-origin" } });
+    expect(await access()).toMatchObject({ status: "unavailable", repositoryIds: [], usable: false });
+    await activations.replaceOne(activationKey, projection);
+    const modes = f.db.collection("workspace_modes");
+    await modes.updateOne({ workspaceId }, { $set: { mode: "independent" } });
+    expect(await access()).toMatchObject({ status: "unavailable", repositoryIds: [], usable: false });
+    await modes.updateOne({ workspaceId }, { $set: { mode: "managed" } });
+    await manage.restrictWorkspace({ ...activationKey, expectedRevision: 1, repositoryIds: [60] });
+    expect(await access()).toMatchObject({ status: "active", repositoryIds: [60], usable: true, revision: 2, shareRevision: 2 });
+    await expect(manage.restrictWorkspace({ ...activationKey, expectedRevision: 1, repositoryIds: [] })).rejects.toThrow();
+    await manage.restrictWorkspace({ ...activationKey, expectedRevision: 2, repositoryIds: [] });
+    expect(await access()).toMatchObject({ status: "revoked", repositoryIds: [], usable: false, revision: 3, shareRevision: 3 });
+    const { _id: _excluded, ...copy } = full;
+    await shares.insertMany(Array.from({ length: 101 }, (_, index) => ({
+      ...copy, workspaceId: "projection-bound-" + String(index).padStart(3, "0")
+    })));
+    const limited = await read();
+    expect(limited.sharesComplete).toBe(false);
+    expect(limited.shares).toHaveLength(100);
+    expect(limited.shares.every(row => !row.usable)).toBe(true);
+    expect(provider.requests).toHaveLength(count);
+  } finally { await f.close(); }
+}, 40_000);
+
 it("uses one exact installation token across scoped operations and fences scope, replay, transfer and suspension",async () => {
   const f = await openFixture(), provider = githubFixture();
   try {

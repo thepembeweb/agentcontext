@@ -10,6 +10,7 @@ type Props = { ws: string; client: AgentContextApiClient; catalog: Catalog; onDo
 type Summary = Awaited<ReturnType<AgentContextApiClient["listAgentTemplates"]>>["versions"][number];
 export const dependencies = {
   components: "Required graph, model, tool or skill unavailable",
+  "github-resource": "Requires an eligible GitHub repository",
   "aws-resource": "Requires an eligible AWS Lambda function",
   "knowledge-scope": "Requires an authorised knowledge scope",
   "background-binding": "Requires an eligible Lambda Scout profile with current background consent"

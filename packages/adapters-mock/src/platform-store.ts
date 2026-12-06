@@ -30,6 +30,7 @@ import { writeMigrationEntry } from "./migration-writes";
 
 export class InMemoryPlatformStore extends InMemoryIdentityStore implements PlatformTransactions, AgentTransactions, UserTransactions, KnowledgeTransactions, SourceTransactions, IngestionTransactions, RefineryTransactions, PublicationTransactions, EvaluationTransactions {
   private readonly personalInventory = new Map<string, ConnectorResource[]>();
+  private readonly governedGitHub = new Set<string>();
   private readonly credentialExpiry = new Map<string, number>();
   private indexingFailureAfter: number | null = null;
   private migrationDependencies: (ws: string) => boolean = () => false;
@@ -526,10 +527,56 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     });
   }
 
+  /** Commit the verified fixture projection in the same directory used by tool and source consumers. */
+  async projectFixtureGitHub(input: {
+    connector: Connector; installation: ConnectorInstallation; resources: ConnectorResource[];
+    shares: ConnectorWorkspaceShare[]; expiresAt: number | null; audit: AuditEvent
+  }, proof: AuthorisationWriteProof, clock: Clock, current: () => boolean, applied: () => void): Promise<PlatformWriteResult> {
+    const { connector, installation, resources, shares, expiresAt, audit } = structuredClone(input);
+    return this.state.write(() => {
+      const { id, ownership } = connector;
+      if (!current() || !this.matchesKnowledgeProof(proof, clock)) return "stale_authorisation";
+      const previous = this.state.connectors.get(id);
+      if ((previous && !this.governedGitHub.has(id)) || this.state.auditEvents.has(audit.id)) return "conflict";
+      const workspace = ownership.type === "workspace" ? this.state.workspaces.get(ownership.workspaceId) : null;
+      if (ownership.type === "workspace" && (!workspace || workspace.connectorAccessMode !== "independent" ||
+        workspace.organisationId !== ownership.organisationId || workspace.status !== "active")) return "not_found";
+      if (shares.some(share => {
+        const scope = this.state.workspaces.get(share.workspaceId);
+        const existing = this.state.connectorShares.get(share.id);
+        const changed = !existing || existing.revision !== share.revision;
+        return changed && share.status === "active" && (!scope || scope.status !== "active" ||
+          scope.organisationId !== ownership.organisationId || scope.connectorAccessMode !== "managed");
+      })) return "not_found";
+      if (connector.provider !== "github" || connector.credentialReference !== null ||
+        resources.some(resource => resource.connectorId !== id || resource.installationId !== installation.id) ||
+        shares.some(share => ownership.type !== "organisation" || share.connectorId !== id || share.organisationId !== ownership.organisationId ||
+          share.resourceIds.some(resourceId => !resources.some(resource => resource.id === resourceId)))) {
+        throw new Error("Invalid fixture GitHub projection");
+      }
+      this.governedGitHub.add(id);
+      this.state.connectors.set(id, connector);
+      this.state.connectorInstallations.set(installation.id, installation);
+      if (ownership.type === "workspace") {
+        this.state.policyRestrictedConnectors.add(id);
+        this.personalInventory.set(id, resources);
+        if (expiresAt !== null) this.credentialExpiry.set(id, expiresAt);
+      } else {
+        for (const resource of resources) this.state.connectorResources.set(resource.id, resource);
+        for (const share of shares) this.state.connectorShares.set(share.id, share);
+      }
+      this.state.auditEvents.set(audit.id, audit);
+      applied();
+      this.state.accessRevision += 1;
+      return previous ? "updated" : "created";
+    });
+  }
+
   async createConnector(connector: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
     return this.writeSourceRecord(this.state.connectors, null, connector, audit, proof, clock);
   }
   async updateConnector(previous: Connector, updated: Connector, audit: AuditEvent, proof: AuthorisationWriteProof, clock: Clock): Promise<PlatformWriteResult> {
+    if (this.governedGitHub.has(previous.id)) return "conflict";
     return this.writeSourceRecord(this.state.connectors, previous, updated, audit, proof, clock);
   }
   async createOrganisationConnector(connector: Connector, installation: ConnectorInstallation, resources: readonly ConnectorResource[], audit: AuditEvent,
@@ -575,6 +622,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
     return this.state.write(() => {
       if (!this.matchesKnowledgeProof(data.proof, clock)) return "stale_authorisation";
       const { updated: share } = data;
+      if (this.governedGitHub.has(share.connectorId)) return "conflict";
       const connector = this.state.connectors.get(share.connectorId);
       const workspace = this.state.workspaces.get(share.workspaceId);
       if (!connector || connector.ownership.type !== "organisation" || !workspace ||
@@ -1597,6 +1645,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
       return true;
     });
   }
+
+  isFixtureGitHubConnector(id: string) { return this.governedGitHub.has(id); }
 
   currentAccessRevision() { return this.state.accessRevision; }
 

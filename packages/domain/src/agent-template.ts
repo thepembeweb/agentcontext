@@ -4,12 +4,13 @@ import type { LambdaMonitoring } from "./lambda-scout";
 import type { ScoutPolicy } from "./scout";
 import type { TriggerInput, TriggerSchedule } from "./trigger";
 
-export type TemplateKind = "investigation" | "knowledge" | "monitoring";
+export type TemplateKind = "investigation" | "knowledge" | "monitoring" | "repository";
 export interface TemplateInputs {
   name?: string | undefined;
   description?: string | undefined;
   maxOutputTokens?: number | undefined;
   connectorId?: string | undefined;
+  repositoryIds?: string[] | undefined;
   resourceIds?: string[] | undefined;
   knowledgeScopes?: KnowledgeScope[] | undefined;
   binding?: Pick<TriggerInput, "agentProfileId" | "agentProfileVersionId" | "selectionRevision" | "consentIds"> | undefined;
@@ -21,7 +22,8 @@ type InputField =
   | { key: "name"; type: "string"; maxLength: number }
   | { key: "description"; type: "multiline"; maxLength: number; defaultValue: string }
   | { key: "maxOutputTokens"; type: "integer"; minimum: number; maximum: number; defaultValue: number }
-  | { key: "connectorId"; type: "aws-connector" }
+  | { key: "connectorId"; type: "aws-connector" | "github-connector" }
+  | { key: "repositoryIds"; type: "github-repositories"; maxItems: number }
   | { key: "resourceIds"; type: "lambda-resources"; maxItems: number }
   | { key: "knowledgeScopes"; type: "knowledge-scopes"; maxItems: number }
   | { key: "binding"; type: "trigger-binding" }

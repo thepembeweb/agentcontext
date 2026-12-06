@@ -1,3 +1,4 @@
+import { GitHubRepositoryInvestigation } from "./github-reads";
 import { GitHubManagedStatus, GitHubManagementCommand, GitHubManagementListQuery, GitHubManagementOutcome,
   GitHubManagementPage, GitHubManagementParams, GitHubManagementScope, GitHubPatSubmission } from "./github-management";
 import { githubSetupCreate } from "./github-setup";
@@ -813,7 +814,7 @@ const protectedStartResponse = z.object({ data: z.object({
 const answerContract = c.router({
   startKnowledgeQuestion: {
     method: "POST", path: "/api/v1/workspaces/:id/knowledge-questions", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({investigation:true,jiraTask:true}).required({knowledgeQuestion:true}),
+    body: CreateExecutionInputDto.omit({investigation:true,jiraTask:true,repositoryQuestion:true}).required({knowledgeQuestion:true}),
     responses: {202: protectedStartResponse,...knowledgeErrors}, summary: "Ask one protected question against the pinned published knowledge"
   },
   getKnowledgeAnswer: {
@@ -832,6 +833,9 @@ const runsContract = c.router({
     query: z.object({ after: TraceCursorDto.optional() }).strict(), responses: { 200: z.object({ data: TracePageDto }).strict(), ...knowledgeErrors },
     summary: "Read a bounded page of currently authorised execution observations and accounting" },
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
+  getRepositoryInvestigation: { method: "GET", path: runsPath + "/:executionId/repository-investigation", pathParams: runParams,
+    responses: { 200: z.object({ data: GitHubRepositoryInvestigation }).strict(), ...knowledgeErrors },
+    summary: "Read the governed synthetic GitHub repository investigation" },
   getMonitoringResult: { method: "GET", path: runsPath + "/:executionId/monitoring", pathParams: runParams,
     responses: { 200: z.object({ data: LambdaMonitoringResultDto }).strict(), ...knowledgeErrors }, summary: "Read the protected Lambda observation reference" },
   getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},
@@ -841,7 +845,7 @@ const runsContract = c.router({
 const investigationContract = c.router({
   startInvestigation: {
     method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({knowledgeQuestion:true,jiraTask:true}).required({ investigation: true }),
+    body: CreateExecutionInputDto.omit({knowledgeQuestion:true,jiraTask:true,repositoryQuestion:true}).required({ investigation: true }),
     responses: { 202: protectedStartResponse, ...knowledgeErrors },
     summary: "Start one bounded investigation using the authenticated principal"
   },

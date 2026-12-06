@@ -84,19 +84,20 @@ export default function GitHubManagementPanel({ client, workspace, workspaces, l
       </>}
       <button disabled={creating}>Create GitHub setup</button>
     </form>
+    {failure != null && <p role="status">Check the setup list before starting a different request. Retrying the same expiry recovers this attempt.</p>}
     <ErrorMessage error={failure || list.error || current.error} />
     {list.data?.setups.map(setup => <button type="button" className="secondary" key={setup.id} aria-pressed={selected === setup.id}
-      onClick={() => select(setup.id)}>{setup.id} · {statusLabel[setup.progress]}</button>)}
+      onClick={() => select(setup.id)}>{setup.id} · {setup.credentialStatus === "expired" ? "Credential expired" : statusLabel[setup.progress]}</button>)}
     <div>{after && <button type="button" onClick={() => setAfter(undefined)}>First page</button>}
       {list.data?.next && <button type="button" onClick={() => setAfter(list.data?.next ?? undefined)}>Next page</button>}</div>
     {current.data && <SetupControls key={current.data.id} setup={current.data} client={client} live={live} refresh={refresh}
-      workspaceId={workspaceId} workspaces={workspaces} returned={returned?.id === current.data.id ? returned.callback : null} />}
+      workspaceId={workspaceId} workspaces={workspaces} onReplacement={select} returned={returned?.id === current.data.id ? returned.callback : null} />}
   </section>;
 }
 
-function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, returned }: {
+function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, returned, onReplacement }: {
   client: AgentContextApiClient; setup: GitHubManagedStatus; workspaceId: string | undefined;
-  workspaces: Workspace[]; live: boolean; refresh: () => Promise<void>; returned: Callback | null;
+  workspaces: Workspace[]; live: boolean; refresh: () => Promise<void>; returned: Callback | null; onReplacement: (id: string) => void;
 }) {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -108,11 +109,13 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
   const [target, setTarget] = useState(workspaceId ?? "");
   const [shareChoice, setShareChoice] = useState<number[]>([]);
   const [shareRevision, setShareRevision] = useState<number>();
+  const [replacementExpiry, setReplacementExpiry] = useState("");
+  const replacementAttempt = useRef<{ expiry: string; operationId: string } | null>(null);
   const share = setup.shares.find(item => item.workspaceId === target);
   const scope = workspaceId ? { workspaceId } : {};
   const choosing = ["selecting", "verified_inactive", "reverification_required"].includes(setup.progress);
   const enrolled = setup.progress === "enrolled" || setup.progress === "activated";
-  const expired = setup.expiresAt !== null && Date.now() >= setup.expiresAt;
+  const expired = setup.credentialStatus === "expired";
   const retirementWorkspace = target || setup.shares[0]?.workspaceId;
   const execute = async (run: () => Promise<void>) => {
     if (busy.current) return;
@@ -138,6 +141,7 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
     if (outcome.kind === "status" && (input.operation === "enroll" || input.operation === "restrict")) {
       setShareRevision(outcome.setup.shares.find(item => item.workspaceId === target)?.revision);
     }
+    if (outcome.kind === "status" && input.operation === "prepare-replacement") onReplacement(outcome.setup.id);
     if (outcome.kind !== "discovery") await refresh();
   });
   const submitPat = (event: FormEvent<HTMLFormElement>) => {
@@ -163,7 +167,21 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
       {discovery?.repositories.find(repo => repo.id === id)?.fullName ?? "Repository " + id}</label>);
   return <article className="stack">
     <h4>GitHub setup {setup.id}</h4>
-    <p role="status">{expired && setup.progress !== "disabled" ? "Credential expired" : statusLabel[setup.progress]} · {setup.selected.length} selected</p>
+    <p role="status">{expired ? "Credential expired" : statusLabel[setup.progress]} · {setup.selected.length} selected</p>
+    <p>Credential status {setup.credentialStatus}. Current upstream reachability is unconfirmed.</p>
+    {setup.selected.length > 0 && <p>Selected repositories {setup.selected.join(", ")}</p>}
+    {setup.verifiedRepositoryIds.length > 0 && <p>Last verified coverage {setup.verifiedRepositoryIds.join(", ")}</p>}
+    {!setup.sharesComplete && <p role="status">Additional workspace records exist. Scope changes require a complete view.</p>}
+    {setup.shares.length > 0 && <ul aria-label="Workspace access">{setup.shares.map(item => <li key={item.workspaceId}>
+      {workspaces.find(ws => ws.id === item.workspaceId)?.name ?? item.workspaceId} · {item.kind === "managed-share" ? "Managed share" : "Independent enrollment"} ·
+      {" "}{item.status} · {item.usable ? "Currently usable" : "Unavailable for use"} · Activation revision {item.revision}
+      {item.shareRevision !== null && <> · Share revision {item.shareRevision}</>}
+      {item.repositoryIds.length > 0 && <> · Repositories {item.repositoryIds.join(", ")}</>}
+    </li>)}</ul>}
+    {setup.replacesId && <p>Replacement for {setup.replacesId}. After activation, publish a new agent profile version with the replacement binding. Create a new Knowledge Source if the old source is unavailable.</p>}
+    {expired && <p>Withdraw local access and schedule credential cleanup to prepare a replacement with fresh verification.</p>}
+    {setup.progress === "reverification_required" && <p>Review repository access and verify the exact material before workspace enrollment.</p>}
+    <button className="secondary" disabled={pending} onClick={() => void execute(refresh)}>Reload current status</button>
     {setup.verifiedAt && <p>Verified <time dateTime={setup.verifiedAt}>{new Date(setup.verifiedAt).toLocaleString()}</time></p>}
     {setup.expiresAt && <p>Credential expires {new Date(setup.expiresAt).toLocaleString()}</p>}
     <fieldset disabled={pending} className="stack">
@@ -210,14 +228,14 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
           {!workspaceId && <fieldset><legend>Workspace repositories</legend>
             {checkboxList(share?.repositoryIds ?? setup.selected, shareChoice, setShareChoice)}
           </fieldset>}
-          {!share && <button disabled={!workspaceId && !shareChoice.length || expired} onClick={() => void command({
+          {!share && <button disabled={!setup.sharesComplete || (!workspaceId && !shareChoice.length) || expired} onClick={() => void command({
             operation: "enroll", ...pin(setup), workspaceId: target, repositoryIds: workspaceId ? setup.selected : shareChoice
           })}>Enroll workspace</button>}
           {share?.status === "active" && !workspaceId && shareRevision !== share.revision &&
             <button type="button" className="secondary" onClick={() => {
               setShareChoice(share.repositoryIds); setShareRevision(share.revision);
             }}>Reload changed workspace share</button>}
-          {share?.status === "active" && !workspaceId && <button disabled={shareRevision !== share.revision}
+          {share?.status === "active" && !workspaceId && <button disabled={!setup.sharesComplete || shareRevision !== share.revision}
             onClick={() => void command({ operation: "restrict",
             workspaceId: target, expectedRevision: share.revision, repositoryIds: shareChoice })}>Restrict workspace share</button>}
           {share?.status === "active" && setup.progress === "enrolled" && <button disabled={expired} onClick={() => void command({
@@ -228,17 +246,32 @@ function SetupControls({ client, setup, workspaceId, workspaces, live, refresh, 
       {!enrolled && setup.progress !== "disabled" && <button className="secondary" onClick={() => {
         if (window.confirm("Abandon this pending GitHub setup?")) void command({ operation: "abandon", ...pin(setup) });
       }}>Abandon setup</button>}
-      {enrolled && retirementWorkspace && setup.credentialRevision !== null && <button className="secondary" onClick={() => {
+      {enrolled && retirementWorkspace && setup.credentialRevision !== null && <button disabled={!setup.sharesComplete} className="secondary" onClick={() => {
         if (window.confirm("Withdraw local GitHub connector access?")) void command({ operation: "revoke", ...pin(setup),
           workspaceId: retirementWorkspace, credentialRevision: setup.credentialRevision! });
       }}>Withdraw connector access</button>}
       {setup.progress === "disabled" && (retirementWorkspace && setup.credentialRevision !== null
-        ? <><button className="secondary" onClick={() => void command({ operation: "cleanup", ...pin(setup),
+        ? <><button disabled={!setup.sharesComplete} className="secondary" onClick={() => void command({ operation: "cleanup", ...pin(setup),
           workspaceId: retirementWorkspace, credentialRevision: setup.credentialRevision! })}>Schedule credential cleanup</button>
-        {!workspaceId && <button className="secondary" onClick={() => void command({ operation: "release", ...pin(setup),
+        {!workspaceId && <button disabled={!setup.sharesComplete} className="secondary" onClick={() => void command({ operation: "release", ...pin(setup),
           workspaceId: retirementWorkspace, credentialRevision: setup.credentialRevision! })}>Release installation for replacement</button>}</>
         : <button className="secondary" onClick={() => void command({ operation: "retire", ...pin(setup) })}>Retire abandoned material</button>)}
+      {!live && setup.replacementAvailable && <form className="stack" onSubmit={event => {
+        event.preventDefault();
+        if (!window.confirm("Start a fresh GitHub setup? Existing agents and sources will keep their current bindings.")) return;
+        if (!replacementAttempt.current || replacementAttempt.current.expiry !== replacementExpiry) {
+          replacementAttempt.current = { expiry: replacementExpiry, operationId: crypto.randomUUID() };
+        }
+        void command({ operation: "prepare-replacement", ...pin(setup), operationId: replacementAttempt.current.operationId,
+          expiresAt: workspaceId ? new Date(replacementExpiry).getTime() : null });
+      }}>
+        {workspaceId && <label>Replacement credential expiration (local time)<input
+          type="datetime-local" required value={replacementExpiry} onChange={event => setReplacementExpiry(event.target.value)} /></label>}
+        <button>{workspaceId ? "Replace credential" : "Prepare replacement installation"}</button>
+      </form>}
+      {live && setup.progress === "disabled" && <p>Protected replacement requires approved configuration and workload wiring.</p>}
     </fieldset>
+    {failure != null && <p role="status">Reload current status to check whether the operation took effect.</p>}
     <ErrorMessage error={failure} />
   </article>;
 }

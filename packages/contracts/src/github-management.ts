@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { githubCallback, githubFineGrainedToken, githubId, githubPage, githubRepositoryIds, githubSetupCreate, githubSetupStatus,
+import { githubCallback, githubFineGrainedToken, githubId, githubPage, githubPersonalExpiry, githubRepositoryIds, githubSetupCreate, githubSetupStatus,
   githubSetupVersion, githubWorkspaceEnrollment, githubWorkspaceScope } from "./github-setup";
 
 const connectorId = githubSetupVersion.shape.id;
@@ -8,12 +8,21 @@ export const GitHubManagementParams = z.object({ connectorId }).strict();
 export const GitHubManagementScope = z.object({ workspaceId: githubWorkspaceScope.shape.workspaceId.optional() }).strict();
 export const GitHubManagementListQuery = GitHubManagementScope.extend({ after: connectorId.optional() });
 export const GitHubWorkspaceShare = githubWorkspaceScope.omit({ id: true, expectedRevision: true }).extend({
-  status: z.enum(["active", "revoked"]), revision: githubWorkspaceScope.shape.expectedRevision
+  kind: z.enum(["managed-share", "independent-enrollment"]),
+  status: z.enum(["active", "revoked", "unavailable"]),
+  revision: githubWorkspaceScope.shape.expectedRevision,
+  shareRevision: githubWorkspaceScope.shape.expectedRevision.nullable(),
+  usable: z.boolean()
 });
 export const GitHubManagedStatus = githubSetupStatus.omit({ createdBy: true, accountId: true, configurationRevision: true }).extend({
   credentialRevision: credentialRevision.nullable(),
   expiresAt: z.number().int().safe().positive().nullable(),
   verifiedAt: z.string().datetime().nullable(),
+  credentialStatus: z.enum(["pending", "active", "expired", "revoked", "unavailable"]),
+  verifiedRepositoryIds: githubRepositoryIds,
+  sharesComplete: z.boolean(),
+  replacesId: connectorId.nullable(),
+  replacementAvailable: z.boolean(),
   shares: z.array(GitHubWorkspaceShare).max(100)
 });
 export const GitHubManagementPage = z.object({ setups: z.array(GitHubManagedStatus).max(25), next: connectorId.nullable() }).strict();
@@ -31,6 +40,8 @@ export const GitHubDiscoveryPage = z.object({
 
 export const GitHubManagementCommand = z.discriminatedUnion("operation", [
   revision.extend({ operation: z.enum(["admit-app", "reconcile", "begin-installation", "verify", "abandon", "retire"]) }),
+  revision.extend({ operation: z.literal("prepare-replacement"),
+    operationId: connectorId, expiresAt: githubPersonalExpiry.nullable() }),
   githubCallback.omit({ id: true }).extend({ operation: z.literal("complete-installation") }),
   revision.extend({ operation: z.literal("discover"), page: githubPage }),
   revision.extend({ operation: z.literal("select"), repositoryIds: githubRepositoryIds }),

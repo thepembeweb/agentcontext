@@ -14,7 +14,8 @@ const status = GitHubManagedStatus.parse({
   id: connectorId, ownership: { type: "workspace", organisationId: "organisation", workspaceId },
   authentication: "github-fine-grained-token", installationId: null, selected: [], setupRevision: 2, accessRevision: 1,
   progress: "selecting", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
-  credentialRevision: 0, expiresAt: Date.UTC(2026,0,2), verifiedAt: null, shares: []
+  credentialRevision: 0, expiresAt: Date.UTC(2026,0,2), verifiedAt: null, credentialStatus: "pending", verifiedRepositoryIds: [], sharesComplete: true,
+    replacesId: null, replacementAvailable: false, shares: []
 });
 
 it("accepts protected PAT admission over TLS and rejects unsafe requests before the service sees the body", async () => {

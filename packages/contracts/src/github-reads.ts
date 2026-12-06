@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { guardrailLimits } from "@agentcontext/domain";
-import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckResult, githubRepositoryCheckTool } from "./github-setup";
+import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckResult, githubRepositoryCheckTool, githubSetupVersion } from "./github-setup";
 import { SourcePreviewItem } from "./knowledge-resources";
 
 export const githubReadLimits = {
@@ -79,6 +79,16 @@ export function githubReadId(value: string): value is GitHubReadId {
 export const githubAgentReads = ["github.repository.get","github.repository.branches.list","github.repository.directory.list","github.repository.file.read"] as const;
 export type GitHubAgentReadId = typeof githubAgentReads[number];
 export const githubAgentReadId = (id: string): id is GitHubAgentReadId => githubAgentReads.some(tool => tool === id);
+
+export const githubRepositoryInvestigationSchema = { id: "schema-github-fixture-investigation", version: 1 } as const;
+export const GitHubRepositoryDecision = z.object({ summary: z.string().min(1).max(2000) }).strict();
+export const GitHubRepositoryInvestigation = GitHubRepositoryDecision.extend({
+  kind: z.literal("github-repository-investigation"), synthetic: z.literal(true), executionId: githubSetupVersion.shape.id,
+  repositoryId: githubId, fullName: identity.shape.fullName, commitSha: githubObjectId,
+  path: githubPath, observedAt
+}).strict();
+
+export type GitHubRepositoryInvestigationView = z.infer<typeof GitHubRepositoryInvestigation>;
 
 export const githubSnapshotLimits = { files: 32,directories: 24,bytes: 1024 * 1024,providerRequests: 256 } as const;
 export const githubSourceBatch = z.object({

@@ -21,7 +21,7 @@ export function investigationOperations(deps: Pick<TransportDependencies, "inves
         }
       };
     };
-  const result = (kind: "investigation" | "knowledgeQuestion" | "jiraTask" | "monitoring"): Handler => async request => {
+  const result = (kind: "investigation" | "knowledgeQuestion" | "jiraTask" | "monitoring" | "repositoryQuestion"): Handler => async request => {
       const { service, authentication } = await deps.investigationContext();
       const {user,current}=await authentication.observationSession(request.sessionToken ?? "");
       const params = apiContract.getInvestigationResult.pathParams.safeParse(request.params);
@@ -30,6 +30,6 @@ export function investigationOperations(deps: Pick<TransportDependencies, "inves
       const disclosure = await service.resultDisclosure(actor,params.data.id,params.data.executionId,kind,current);
       return {status:200,sessionCurrent:current,policyCurrent:disclosure.current,body:{data:disclosure.data}};
     };
-  return {getMonitoringResult: result("monitoring"), getJiraTaskResult:result("jiraTask"),startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
+  return {getRepositoryInvestigation: result("repositoryQuestion"), getMonitoringResult: result("monitoring"), getJiraTaskResult:result("jiraTask"),startInvestigation:start(apiContract.startInvestigation), getInvestigationResult:result("investigation"),
     startKnowledgeQuestion:start(apiContract.startKnowledgeQuestion), getKnowledgeAnswer:result("knowledgeQuestion")};
 }

@@ -32,7 +32,7 @@ export function defaults(d: Definition): Configuration {
   }
   return { template: { id: d.id, version: d.version }, generation: d.generation, inputs, optionalTools: [], optionalSkills: [] };
 }
-export const fieldTypes = new Set<Field["type"]>(["string","multiline","integer","aws-connector","lambda-resources","knowledge-scopes",
+export const fieldTypes = new Set<Field["type"]>(["string","multiline","integer","aws-connector","github-connector","github-repositories","lambda-resources","knowledge-scopes",
   "trigger-binding","lambda-monitoring","trigger-schedule","scout-policy"]);
 
 export function useLatestCheck(check: () => boolean) {

@@ -78,6 +78,8 @@ export function githubManagementContext(enrollments: readonly Enrollment[], cloc
       const service = await mutations(workspaceId);
       const read = () => service.inspectManagement(id);
       switch (command.operation) {
+        case "prepare-replacement":
+          throw new PlatformConflictError("Protected replacement requires approved operator configuration and workload wiring.");
         case "admit-app":
           if (!resolve(workspaceId).app) throw unavailable();
           await service.submit(version(id, command));

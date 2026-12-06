@@ -1,3 +1,5 @@
+import { GitHubRepositoryDecision, GitHubRepositoryInvestigation, githubReadCatalogue,
+  githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
 import { LambdaMonitoringInputDto, LambdaMonitoringResultDto } from "@agentcontext/contracts/lambda-scout";
 import { LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import { isScoutInvestigation, lambdaScoutTool, lambdaSignal, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
@@ -22,6 +24,9 @@ import { requireSafeModelOutcome, runModelNode } from "./model-node";
 import { executeLedgerTool, runToolNode, toolContext } from "./tool-node";
 
 const State = Annotation.Root({ data: Annotation<RuntimeGraphState>() });
+const repositoryInvestigation = (snapshot: GraphRun["execution"]["compositionSnapshot"]) => snapshot.graph.id === "graph-investigator" &&
+  snapshot.graph.version === 1 && snapshot.modelConfiguration.outputSchema?.id === githubRepositoryInvestigationSchema.id &&
+  snapshot.modelConfiguration.outputSchema.version === githubRepositoryInvestigationSchema.version;
 const same = (left: VersionedReference, right: VersionedReference) => left.id === right.id && left.version === right.version;
 interface Dependencies {
   readonly catalog: CompositionDefinitions;
@@ -69,6 +74,8 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   } else if (graph.kind === "investigation") {
     const input = ProtectedInvestigationInputDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits,isScoutInvestigation(run.execution)));
+  } else if (repositoryInvestigation(snapshot)) {
+    messages.push({ role: "user", text: KnowledgeQuestionDto.parse(instructionAccess.protectedInput()).question });
   } else if (graph.kind !== "monitoring") messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const tools: VersionedReference[] = [];
@@ -274,6 +281,17 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
         await this.deps.barrier?.("before-terminal");
         (await run.graphAccess()).check();
         return { status: "succeeded", summary: graph.kind === "knowledge" ? "Protected knowledge answer available." : "Protected investigation report available." };
+      }
+      if (repositoryInvestigation(run.execution.compositionSnapshot)) {
+        if (outcome?.kind !== "structured") throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        const { summary } = GitHubRepositoryDecision.parse(outcome.value);
+        const file = state.data.messages.find(message => message.role === "tool" && message.toolCallId === "repository-3");
+        const evidence = githubReadCatalogue["github.repository.file.read"].result.parse(file?.role === "tool" ? file.value : null);
+        const { repositoryId, fullName, commitSha, path, observedAt } = evidence;
+        await (await run.graphAccess()).stageResult(GitHubRepositoryInvestigation.parse({ kind: "github-repository-investigation",
+          synthetic: true, executionId: run.execution.id, summary, repositoryId, fullName, commitSha, path, observedAt }));
+        (await run.graphAccess()).check();
+        return { status: "succeeded", summary: "Protected synthetic repository investigation available." };
       }
       if ((outcome?.kind === "text" || outcome?.kind === "structured") && state.data.messages.some(message => message.role === "tool")) {
         return { status: "succeeded", summary: "Execution completed with protected tool evidence." };

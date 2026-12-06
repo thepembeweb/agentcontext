@@ -109,7 +109,7 @@ export const LogicalDeliveryIdDto = z.string().regex(/^[a-f0-9]{64}$/u);
 
 export const CreateExecutionInputDto = z.object({
   agentProfileId: identifier, expectedProfileVersionId: identifier.optional(), expectedPersonalSkill: VersionedReferenceDto.optional(), expectedGeneration: uint.positive().optional(), idempotencyKey: identifier.optional(),
-  jiraTask: JiraTaskRequestDto.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional()
+  repositoryQuestion: KnowledgeQuestionDto.optional(), jiraTask: JiraTaskRequestDto.optional(), knowledgeQuestion: KnowledgeQuestionDto.optional(), investigation: InvestigationInputDto.optional()
 }).strict();
 export const TaskExecutionInputDto = CreateExecutionInputDto.pick({ agentProfileId: true }).extend({
   investigation: TaskInvestigationInputDto

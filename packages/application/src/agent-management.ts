@@ -52,6 +52,7 @@ interface Dependencies {
   knowledge: KnowledgeService;
   governance: import("./connector-governance").ConnectorGovernance;
   aws: AwsConnectorService;
+  githubRepositories?: import("./sources").SourceService["listGitHubRepositories"];
   jiraProjects?(ws: string, connector: string): Promise<readonly string[]>;
   workspaces: WorkspaceDirectory;
   audit: AuditService;
@@ -338,11 +339,19 @@ export class AgentManagementService {
             (s.type === "collection" && o.scope.type === "collection" && s.collectionId === o.scope.collectionId))
       )
     );
-    const connectors = composition.connectorBindings.length ? await this.d.aws.discover(a.actor, a.ws) : [];
+    const connectors = composition.connectorBindings.some(b => b.regions) ? await this.d.aws.discover(a.actor, a.ws) : [];
+    const github = composition.connectorBindings.some(b => b.requiredCapabilities.includes("read")) ?
+      await this.d.githubRepositories?.(a.actor, a.ws) ?? [] : [];
     const connectorCurrent = await this.d.governance.bindings(a.actor, a.ws, composition.connectorBindings);
     let connectorReady = connectorCurrent();
     if (connectorReady) a.documentGuards.push(connectorCurrent);
     for (const binding of composition.connectorBindings) {
+      if (binding.requiredCapabilities.includes("read")) {
+        const connector = github.find(c => c.id === binding.connectorId && (c.ownership.type === "workspace" ? "independent" : "managed") === binding.mode);
+        if (!connector || binding.regions || binding.requiredCapabilities.length !== 1 || binding.resourceIds.length !== 1 ||
+          !connector.resources.some(r => r.providerResourceId === binding.resourceIds[0])) connectorReady = false;
+        continue;
+      }
       if (binding.requiredCapabilities.includes("jira:issue:create")) {
         const shared = await this.d.jiraProjects?.(a.ws,binding.connectorId) ?? [];
         if (binding.mode !== "managed" || binding.regions || binding.requiredCapabilities.length !== 1 ||
@@ -456,7 +465,8 @@ export class AgentManagementService {
     // The supported background Scout composition is skill-free.
     const skill = (ref: VersionedReference) => version.kind === "monitoring" ? undefined : catalog.skills.find(s => same(s.definition, ref) &&
       s.definition.status === "active" && s.definition.scope.type !== "user" && this.d.repo.skillAvailable?.(ref) !== false);
-    const graph = version.kind === "monitoring" ? lambdaScoutGraph : showcaseGraphs[version.kind];
+    const graph = version.kind === "monitoring" ? lambdaScoutGraph : version.kind === "repository" ?
+      { id: "graph-investigator", version: 1 } : showcaseGraphs[version.kind];
     const supported = !!archetype && same(archetype.graph, graph) && archetype.status === "active" && await this.d.repo.hasGraph(archetype.graph) &&
       version.requiredTools.every(tool) && version.defaultSkills.every(ref => {
         const s = skill(ref)?.definition;
@@ -469,9 +479,11 @@ export class AgentManagementService {
 
   private async describe(a: Access, v: TemplateVersion, catalog: Awaited<ReturnType<AgentManagementService["definitions"]>>) {
     const parts = await this.templateComponents(v, catalog);
-    const missing: ("components" | "aws-resource" | "knowledge-scope" | "background-binding")[] = [];
+    const missing: ("components" | "aws-resource" | "github-resource" | "knowledge-scope" | "background-binding")[] = [];
     if (!parts.supported) missing.push("components");
     if (parts.mayCreate && parts.supported) {
+      if (v.kind === "repository" && !(await this.d.githubRepositories?.(a.actor, a.ws) ?? []).some(c => c.resources.length))
+        missing.push("github-resource");
       if (v.kind === "knowledge" && !(await this.knowledgeOptions(a)).some(o => o.searchable !== false)) missing.push("knowledge-scope");
       if (v.kind === "investigation") {
         const caps = [...new Set(v.requiredTools.flatMap(t => parts.tool(t)?.definition.connectorRequirement?.capabilities ?? []))];
@@ -560,6 +572,13 @@ export class AgentManagementService {
       connectorBindings.push({ connectorId: connector.id, mode: connector.mode, resourceIds: ids,
         regions: [...new Set(rows.map(r => r.region))],
         requiredCapabilities: [...new Set(refTools.flatMap(t => parts.tool(t)!.definition.connectorRequirement?.capabilities ?? []))] });
+    }
+    if (v.kind === "repository") {
+      const connector = (await this.d.githubRepositories?.(a.actor, a.ws) ?? []).find(c => c.id === input.connectorId);
+      const ids = input.repositoryIds!;
+      if (!connector || ids.length !== 1 || !connector.resources.some(r => r.providerResourceId === ids[0])) throw unavailable();
+      connectorBindings.push({ connectorId: connector.id, mode: connector.ownership.type === "workspace" ? "independent" : "managed",
+        resourceIds: ids, requiredCapabilities: ["read"] });
     }
     return { name: input.name!.trim(), description: input.description ?? description?.defaultValue ?? "",
       composition: { archetype: v.archetype, skills, tools: refTools.map(tool => parts.tool(tool)!.definition.connectorRequirement
@@ -669,6 +688,9 @@ export class AgentManagementService {
     const version: AgentProfileVersion = {
       ...p.composition,
       ...(sourceTemplate && { sourceTemplate }),
+      ...(!sourceTemplate && last?.sourceTemplate?.id === "github-repository-investigation" &&
+        p.composition.modelConfiguration.outputSchema?.id === last.modelConfiguration.outputSchema?.id &&
+        { sourceTemplate: last.sourceTemplate }),
       id: versionId,
       agentProfileId: id,
       version: (last?.version ?? 0) + 1,
@@ -752,7 +774,9 @@ export class AgentManagementService {
         };
       const { sourceTemplate, ...configuration } = v;
       versions.push({
-        ...(checked.referencesVisible && sourceTemplate && { sourceTemplate }),
+        ...(sourceTemplate && (checked.referencesVisible ||
+          (sourceTemplate.id === "github-repository-investigation" && await a.allow("agent:update", resource(ws,"agent",id)))) &&
+          { sourceTemplate }),
         id: v.id,
         version: v.version,
         createdAt: v.createdAt,

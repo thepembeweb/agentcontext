@@ -1,7 +1,9 @@
 import type { CompositionSeed } from "@agentcontext/adapters-mock";
 import { TemplateVersionDto } from "@agentcontext/contracts";
 import { showcaseGraphs, TemplateRegistry, type TemplateField, type TemplateKind, type TemplateVersion, type AgentTemplate, type ArchetypeDefinition, type VersionedReference } from "@agentcontext/domain";
-import { investigationSeed, knowledgeSeed } from "./agent-composition";
+import { githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
+import { githubFixtureTools } from "./github-repository-tools";
+import { compositionSeed, investigationSeed, knowledgeSeed } from "./agent-composition";
 
 const lambda = investigationSeed(),
   knowledge = knowledgeSeed();
@@ -11,11 +13,12 @@ function union<T extends VersionedReference>(first: readonly T[], second: readon
 export function withManagementCatalog(seed: CompositionSeed): CompositionSeed {
   return {
     ...seed,
-    tools: union(lambda.tools, knowledge.tools),
+    tools: union(union(lambda.tools, knowledge.tools), githubFixtureTools.map(tool => tool.definition)),
     skills: union(lambda.skills, knowledge.skills),
     archetypes: union(lambda.archetypes, knowledge.archetypes),
     graphs: union(lambda.graphs, knowledge.graphs),
-    schemas: union(lambda.schemas, knowledge.schemas)
+    schemas: union(union(lambda.schemas, knowledge.schemas), [githubRepositoryInvestigationSchema,
+      ...githubFixtureTools.flatMap(tool => tool.schemas.map(item => item.reference))])
   };
 }
 
@@ -30,7 +33,7 @@ const showcases = {
   monitoring: showcase(lambda, "agent-lambda-scout", "Lambda Scout")
 };
 
-function profileDefaults(kind: TemplateKind): AgentTemplate {
+function profileDefaults(kind: Exclude<TemplateKind, "repository">): AgentTemplate {
   const { source, name } = showcases[kind];
   const optional = (t: VersionedReference) => kind === "investigation" && ["lambda-logs", "search-published"].includes(t.id);
   const tools = source.tools.map(b => b.tool);
@@ -40,7 +43,7 @@ function profileDefaults(kind: TemplateKind): AgentTemplate {
 }
 
 const nameField: TemplateField = { key: "name", type: "string", label: "Profile name", required: true, maxLength: 100 };
-function systemVersion(id: string, kind: TemplateKind, description: string): TemplateVersion {
+function systemVersion(id: string, kind: Exclude<TemplateKind, "repository">, description: string): TemplateVersion {
   const { seed, source } = showcases[kind];
   const inputs: TemplateField[] = kind === "monitoring" ? [
     { key: "binding", type: "trigger-binding", label: "Consent-backed AWS monitoring target", required: true },
@@ -60,14 +63,34 @@ function systemVersion(id: string, kind: TemplateKind, description: string): Tem
   return { ...profileDefaults(kind), id, version: 1, schemaVersion: 1, kind, description, archetype: source.archetype, inputs,
     optionalSkills: kind === "investigation" ? [...source.skills] : [] };
 }
+const repositoryBase = compositionSeed.versions[0]!;
+const repositoryDefaults: AgentTemplate = {
+  name: "GitHub Repository Investigation", requiredTools: githubFixtureTools.map(tool => tool.entry.tool),
+  optionalTools: [], defaultSkills: [], policyReferences: repositoryBase.policyReferences,
+  executionLimits: { ...repositoryBase.executionLimits, maxSteps: 16, maxToolInvocations: 4, maxRetries: 0 },
+  modelConfiguration: { ...repositoryBase.modelConfiguration, outputSchema: githubRepositoryInvestigationSchema }
+};
+const repositoryTemplate: TemplateVersion = {
+  ...repositoryDefaults, id: "github-repository-investigation", version: 1, schemaVersion: 1, kind: "repository",
+  description: "Inspect the structure and README of an approved synthetic repository.",
+  archetype: repositoryBase.archetype, optionalSkills: [],
+  inputs: [nameField, { key: "description", type: "multiline", label: "Description", required: false, maxLength: 2000, defaultValue: "" },
+    { key: "maxOutputTokens", type: "integer", label: "Maximum output tokens", required: false, minimum: 1, maximum: 4096,
+      defaultValue: repositoryBase.modelConfiguration.maxOutputTokens },
+    { key: "connectorId", type: "github-connector", label: "Eligible GitHub connector", required: true },
+    { key: "repositoryIds", type: "github-repositories", label: "Authorized GitHub repository", required: true, maxItems: 1 }]
+};
+
 export const systemTemplates = new TemplateRegistry([
   systemVersion("lambda-insights","investigation","Investigate Lambda configuration, metrics and optional logs."),
   systemVersion("knowledge-assistant","knowledge","Answer questions with citations from authorised published knowledge."),
-  systemVersion("lambda-scout","monitoring","Monitor a Lambda signal and review daily and weekly summaries.")
+  systemVersion("lambda-scout","monitoring","Monitor a Lambda signal and review daily and weekly summaries."), repositoryTemplate
 ], v => TemplateVersionDto.parse(v));
 
 // Profile management assesses the executable graph independently of installed template versions.
 export function showcaseTemplate(def: ArchetypeDefinition): AgentTemplate | null {
+  if (def.id === repositoryTemplate.archetype.id && def.version === repositoryTemplate.archetype.version &&
+    def.graph.id === "graph-investigator" && def.graph.version === 1) return structuredClone(repositoryDefaults);
   for (const kind of ["investigation", "knowledge"] as const) {
     const { archetype } = showcases[kind].source;
     const graph = showcaseGraphs[kind];

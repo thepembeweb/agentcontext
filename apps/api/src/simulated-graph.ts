@@ -4,7 +4,7 @@ import type { ModelRequest, ProviderModelOutcome } from "@agentcontext/domain";
 import { investigationDecision } from "./scripted-investigation";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import type { ToolGateway } from "@agentcontext/ports/execution";
-import { createScriptedModelGateway, demoModelScenario } from "@agentcontext/demo-runtime/model-gateway";
+import { createScriptedModelGateway, demoModelScenario, githubFixtureDecision } from "@agentcontext/demo-runtime/model-gateway";
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler } from "@agentcontext/ports";
 
 const demoTools = [
@@ -48,10 +48,10 @@ export function simulatedGraphHandler(clock: Clock, catalog: CompositionDefiniti
         (exposure.maxBaseCostUsdMicros ?? 0) + usage.outputTokens * (exposure.maxOutputTokenCostUsdMicros ?? 0);
     const jira = request.composition.graph.id === "graph-workflow" && request.composition.graph.version === 1 &&
       schema?.id === "schema-jira-follow-up-ack" && schema.version === 1;
-    const demo: ProviderModelOutcome | null = jira ? request.modelCallId === "turn-1" ?
+    const demo: ProviderModelOutcome | null = githubFixtureDecision(request) ?? (jira ? request.modelCallId === "turn-1" ?
       {kind:"tool-calls",calls:[{id:"checkout-follow-up", tool:{id:"jira-create-issue",version:1},arguments:{
         projectKey:"CHECKOUT",summary:"Investigate checkout latency",description:"Review the synthetic checkout investigation and verify the latency regression."}}]} :
-      {kind:"structured",value:{complete:true}} : investigation ? null : libraryDemonstration(request);
+      {kind:"structured",value:{complete:true}} : investigation ? null : libraryDemonstration(request));
     const scripted = createScriptedModelGateway({ clock, catalog, consume,
       ...((investigation || knowledge) && { decide: provider => (knowledge ? knowledgeDecision : investigationDecision)({ modelCallId: provider.identity.modelCallId,
         messages: provider.messages, tools: provider.tools.map(t => t.tool) }, canFundNextTurn) }), ...(scheduler && { scheduler }), assignments: [{

@@ -32,6 +32,11 @@ export class ResourceGroups {
         choices.push({ member: { connectorId: connector.id, provider: "aws", kind: "lambda-function", region: r.region, providerResourceId: r.providerResourceId },
           name: r.providerResourceId.split(":").at(-1)!, connectorName: connector.name, capabilities: r.capabilities });
       }
+      for (const c of await this.d.sources.listGitHubRepositories(actor, ws)) for (const r of c.resources) {
+        if (r.kind === "repository") choices.push({ member: { connectorId: c.id, provider: "github",
+          kind: "repository", region: null, providerResourceId: r.providerResourceId }, connectorName: c.name,
+          name: r.name, capabilities: ["read"] });
+      }
     } else {
       for (const c of await this.d.sources.listConnectors(actor, ws)) for (const r of c.resources) {
         if (r.providerResourceId.includes("://")) continue;
