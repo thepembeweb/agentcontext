@@ -11,11 +11,14 @@ function union<T extends VersionedReference>(first: readonly T[], second: readon
   return [...new Map([...first, ...second].map((v) => [JSON.stringify([v.id, v.version]), v])).values()];
 }
 export function withManagementCatalog(seed: CompositionSeed): CompositionSeed {
+  const archetypes = union(lambda.archetypes, knowledge.archetypes);
+  // Keep the existing Lambda Investigator as the first configurable entry for this category.
+  const repository = archetypes.find(item => item.id === "investigator" && item.graph.id === "graph-investigator" && item.graph.version === 1);
   return {
     ...seed,
     tools: union(union(lambda.tools, knowledge.tools), githubFixtureTools.map(tool => tool.definition)),
     skills: union(lambda.skills, knowledge.skills),
-    archetypes: union(lambda.archetypes, knowledge.archetypes),
+    archetypes: repository ? [...archetypes.filter(item => item !== repository), repository] : archetypes,
     graphs: union(lambda.graphs, knowledge.graphs),
     schemas: union(union(lambda.schemas, knowledge.schemas), [githubRepositoryInvestigationSchema,
       ...githubFixtureTools.flatMap(tool => tool.schemas.map(item => item.reference))])

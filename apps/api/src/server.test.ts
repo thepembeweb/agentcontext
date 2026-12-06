@@ -414,7 +414,8 @@ for (const mode of ["mock", "simulated"] as const) {
       const user = await login("daniel"), viewer = await login("jordan");
       await check("listAgentTemplates",401);
       const library = apiContract.listAgentTemplates.responses[200].parse(await check("listAgentTemplates",200,user)).data;
-      expect(library.versions.map(v => v.id)).toEqual(["lambda-insights","knowledge-assistant","lambda-scout"]);
+      expect(library.versions.map(v => v.id)).toEqual(["lambda-insights","knowledge-assistant","lambda-scout","github-repository-investigation"]);
+      expect(library.versions.at(-1)).toMatchObject({ supported: true, configurable: false, missing: ["github-resource"] });
       const detail = apiContract.getAgentTemplateVersion.responses[200].parse(await check("getAgentTemplateVersion",200,user)).data;
       expect(detail.requiredSkills).toEqual([{id:"answer-published-knowledge",version:1}]);
       await check("getAgentTemplateVersion",404,{...user,version:"2"});
