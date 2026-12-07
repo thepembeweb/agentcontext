@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, request as http, type Page, type Route } from "@playwright/test";
 import { apiContract } from "@agentcontext/contracts";
 import { arm, entered, installFetchBarrier, release, test } from "./qa-devui-fixture";
 import { login, logout, navigate } from "./management-journeys";
@@ -294,6 +294,134 @@ test("reconciles logout and login failures through the current cookie session", 
   await expect(page.getByText(/Fixture sign-in failed/)).toBeVisible();
   await expect(page.getByLabel("Email")).toHaveValue(ownerEmail);
   expect((await request(page, me)).status).toBe(401);
+});
+
+for (const operation of ["login", "logout"] as const) {
+  test(`keeps sign-in unavailable while Simulated ${operation} response headers are held`, async ({ page, qaOrigin }, info) => {
+    test.skip(info.project.name !== "simulated", "Simulated exercises Fastify Set-Cookie delivery.");
+    await openOwner(page, qaOrigin);
+    if (operation === "logout") await switchTo(page, "Daniel", "user-daniel");
+    await openPanel(page);
+
+    const upstream = await http.newContext();
+    const path = operation === "login" ? loginPath : logoutPath;
+    const pattern = "**" + path;
+    let releaseDelivery!: () => void;
+    const delivery = new Promise<void>(resolve => { releaseDelivery = resolve; });
+    let requests = 0;
+    let preparedAt = 0;
+    let status: number | undefined;
+    let setsCookies = false;
+    const hold = async (route: Route) => {
+      requests++;
+      const incoming = route.request();
+      const data = incoming.postDataBuffer();
+      const response = await upstream.fetch(incoming.url(), {
+        method: incoming.method(),
+        headers: await incoming.allHeaders(),
+        ...(data && { data })
+      });
+      setsCookies = response.headersArray().some(header => header.name.toLowerCase() === "set-cookie");
+      preparedAt = Date.now();
+      status = response.status();
+      await delivery;
+      if (operation === "login") await route.fulfill({ response });
+      else await route.abort("failed");
+    };
+
+    await page.route(pattern, hold);
+    try {
+      await devui(page).getByRole("button", {
+        name: operation === "login" ? "Switch to Daniel" : "Return to QA Owner"
+      }).click();
+      await expect.poll(() => status).toBe(operation === "login" ? 200 : 204);
+      expect(setsCookies).toBe(true);
+      expect((await request(page, me)).status).toBe(401);
+      const progress = page.getByRole("status").filter({ hasText: "Switching session" });
+      await expect(progress).toBeVisible();
+      // Keep response headers held through the former mutation deadline.
+      await expect.poll(() => Date.now() - preparedAt, { timeout: 15_000 }).toBeGreaterThan(12_000);
+      await expect(progress).toBeVisible();
+      await expect(page.locator(".profile-menu summary")).toHaveCount(0);
+      await expect(launcher(page)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+      expect(requests).toBe(1);
+    } finally {
+      releaseDelivery();
+      await page.unrouteAll({ behavior: "wait" });
+      await upstream.dispose();
+    }
+
+    if (operation === "login") {
+      await expectUser(page, "user-daniel", "Daniel");
+    } else {
+      await expect(page.getByText(/sign-out response could not be confirmed/)).toBeVisible();
+      expect((await request(page, me)).status).toBe(401);
+      await submitLogin(page, "emma@example.test");
+      await expectUser(page, "user-emma", "Emma");
+    }
+  });
+}
+
+test("recovers safely after a current-user observation times out", async ({ page, qaOrigin }) => {
+  await installFetchBarrier(page);
+  await openOwner(page, qaOrigin);
+  await openPanel(page);
+  await arm(page, "timed observation", me, "GET", "before");
+  await devui(page).getByRole("button", { name: "Switch to Daniel" }).click();
+  await entered(page, "timed observation");
+  await expect.poll(() => page.evaluate(() => window.qaBarrier.aborted("timed observation")), { timeout: 15_000 }).toBe(true);
+  await release(page, "timed observation");
+  await expect(page.getByRole("button", { name: "Retry sign out" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  await expectUser(page, "user-olivia");
+  await page.getByRole("button", { name: "Retry sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  expect((await request(page, me)).status).toBe(401);
+  await submitLogin(page, "daniel@example.test");
+  await expectUser(page, "user-daniel", "Daniel");
+});
+
+test("discards a delivered fixture response when a newer generation is active", async ({ page, browser, qaOrigin }, info) => {
+  test.skip(info.project.name !== "simulated", "Only Simulated shares a generation across browser contexts.");
+  await installFetchBarrier(page);
+  const fixtureContext = apiContract.getQaFixtureContext.path;
+  const otherContext = await browser.newContext();
+  try {
+    const other = await otherContext.newPage();
+    await openOwner(other, qaOrigin);
+    await openOwner(page, qaOrigin);
+    await openPanel(page);
+    await devui(page).getByRole("button", { name: "Close DEVUI" }).click();
+    await arm(page, "delivered context", fixtureContext, "GET", "after");
+    await openPanel(page);
+    await entered(page, "delivered context");
+    const before = apiContract.health.responses[200].parse((await request(other, apiContract.health.path)).body);
+    const generation = before.qa?.generation;
+    expect(generation).toBeDefined();
+    await chooseScenario(other, "new-organisation");
+    const after = apiContract.health.responses[200].parse((await request(other, apiContract.health.path)).body);
+    expect(after.qa?.generation).toBe((generation ?? 0) + 1);
+    expect((await request(page, me)).status).toBe(401);
+
+    const healthReads = () => page.evaluate(path => window.qaBarrier.count("GET", path), apiContract.health.path);
+    const beforeDelivery = await healthReads();
+    await release(page, "delivered context");
+    await expect.poll(healthReads).toBeGreaterThan(beforeDelivery);
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await expect(launcher(page)).toHaveCount(0);
+    expect((await request(page, me)).status).toBe(401);
+
+    await submitLogin(page, ownerEmail);
+    await expectUser(page, "user-olivia", "QA Owner");
+    await openPanel(page);
+    await expect(devui(page).getByRole("button", { name: "Switch to Daniel" })).toHaveCount(0);
+    await devui(page).getByRole("tab", { name: "Debug" }).click();
+    await expect(devui(page).locator("pre")).toContainText('"activeScenario": "new-organisation"');
+    await expect(devui(page).locator("pre")).toContainText('"reason": "empty-scenario"');
+    await devui(page).getByRole("button", { name: "Close DEVUI" }).click();
+    await chooseScenario(page, "knowledge-assistant");
+  } finally { await otherContext.close(); }
 });
 
 test("shows changed generation receipt and availability only after normal sign-in", async ({ page, qaOrigin }) => {

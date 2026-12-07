@@ -26,7 +26,7 @@ Open the same URL for Mock when using the default port. Mock starts a new browse
 2. In **Users**, search by display name, synthetic email or testing purpose. Select **Switch to** for an available persona. The session changes on the same page and the synthetic application state stays in the current generation.
 3. Reopen **DEVUI** to verify the actual account and organisation role. Open **Workspaces** and pick an available workspace. Administrative visibility and resource access are shown separately. A persona such as Emma can sign in and have zero workspace memberships.
 4. Use **Return to QA Owner** to sign in as the default fixture identity. After an ownership transfer, that fixture may have the organisation-member role.
-5. If a fixture password has changed or the switch fails, follow the on-screen recovery. Use the display-name menu to sign out and the normal sign-in screen with the account’s current password. Exercise Temporary User and Suspended User through normal sign-in.
+5. If a switch is waiting for a sign-in or sign-out response, wait for the transition to settle. If **Retry sign out** appears, use it to verify the browser session before signing in. Use the normal sign-in screen with the account’s current password when prompted. Exercise Temporary User and Suspended User through normal sign-in.
 
 The **Debug** tab shows the configured profile, active scenario, generation and its applied or skipped preparation. Its copy action includes synthetic environment and actual role context. The preparation receipt describes generation creation. For scenario load or reset, use **Demo environment** from a session authorized to manage it. A replacement revokes old sessions and requires normal sign-in.
 

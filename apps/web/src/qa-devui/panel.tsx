@@ -23,7 +23,7 @@ interface Props {
   user: User;
   workspace: Workspace | undefined;
   workspaces: Workspace[] | undefined;
-  signOutPending: boolean;
+  sessionWritePending: boolean;
   selectWorkspace: (id: string) => void;
   beginTransition: (operation: SessionTransition) => void;
 }
@@ -50,7 +50,7 @@ function makeDebugContext(context: QaFixtureContext, user: User, workspace: Work
   };
 }
 
-export default function QaDevui({ client, mode, user, workspace, workspaces, signOutPending, selectWorkspace, beginTransition }: Props) {
+export default function QaDevui({ client, mode, user, workspace, workspaces, sessionWritePending, selectWorkspace, beginTransition }: Props) {
   const fixtureQuery = useQuery({
     queryKey: ["qa-devui-context", user.id, mode],
     queryFn: ({ signal }) => loadQaContext(client, mode, signal),
@@ -90,7 +90,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, sig
   const debug = context && makeDebugContext(context, user, workspace);
 
   function switchTo(persona: Persona) {
-    if (!context || signOutPending || persona.switchEligibility !== "normal-login" || persona.userId === user.id) return;
+    if (!context || sessionWritePending || persona.switchEligibility !== "normal-login" || persona.userId === user.id) return;
     beginTransition(switchQaSession(user.id, context, persona));
   }
 
@@ -141,7 +141,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, sig
       </div>
       <div className="qa-devui-content" id={panelId + "-content"} role="tabpanel" aria-labelledby={panelId + tab}>
         {tab === "Users" && (context ? <>
-          <button type="button" disabled={!owner || owner.userId === user.id || signOutPending}
+          <button type="button" disabled={!owner || owner.userId === user.id || sessionWritePending}
             onClick={() => { if (owner) switchTo(owner); }}>Return to QA Owner</button>
           <label>Search personas<input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
           <ul>
@@ -152,7 +152,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, sig
                 {persona.memberships.length > 0 && " · " + [...new Set(persona.memberships.map(member => roleLabel(member.role)))].join(", ")}<br />
                 {labels[persona.accountState]}</p>
               {persona.switchEligibility === "normal-login" && persona.userId !== user.id &&
-                <button type="button" className="secondary" disabled={signOutPending}
+                <button type="button" className="secondary" disabled={sessionWritePending}
                   onClick={() => switchTo(persona)}>Switch to {persona.displayName}</button>}
             </li>)}
           </ul>

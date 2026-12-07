@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { apiContract, type DemoScenarioId, QaActiveFixtureStatus, QaProfileId } from "@agentcontext/contracts";
 import { BrowserDemoTokenProvider, createDemoRuntime, demoTransportContext, demoOrganisation, demoOrganisationId, demoPassword, qaOwner, qaProfile,
   VirtualClock, type QaProfileId as Profile, type QaRuntimeMode } from "@agentcontext/demo-runtime";
-import { executeOperation } from "@agentcontext/transport";
+import { discloseResponse, executeOperation } from "@agentcontext/transport";
 import type { DurableIdentityRepository, DurableIdentityState } from "@agentcontext/ports";
 import { simulatedGraphHandler } from "./simulated-graph";
 import { validateQaFixtures } from "./qa-validation";
@@ -308,6 +308,26 @@ it.each(["mock", "simulated"] as const)("serves only safe generation context to 
   } finally {
     await Promise.all([active.state.stopWorker(), ordinary.state.stopWorker()]);
   }
+});
+
+it.each(["mock", "simulated"] as const)("denies prepared fixture context after generation replacement before disclosure in %s", async mode => {
+  const active = await runtime("full", mode);
+  try {
+    const owner = await active.state.authentication.login(qaOwner.email, demoPassword, "qa-context", "login");
+    const prepared = await executeOperation("getQaFixtureContext", {
+      ...transportRequest, sessionToken: owner.token
+    }, demoTransportContext(active));
+    expect(prepared.status).toBe(200);
+    const { data } = apiContract.getQaFixtureContext.responses[200].parse(prepared.body);
+    expect(data.generation).toBe(active.inspect().generation);
+
+    await loadScenario(active, "new-organisation");
+    expect(active.inspect().generation).toBe(data.generation + 1);
+    // The HTTP and MSW adapters call this again immediately before sending the response.
+    expect(discloseResponse(prepared, transportRequest.requestId)).toEqual({
+      status: 401, body: { code: "UNAUTHORIZED", message: "Invalid credentials or session", requestId: transportRequest.requestId }
+    });
+  } finally { await active.state.stopWorker(); }
 });
 
 it("records the canonical retrieval dataset when the alternate scenario itself prepares it", async () => {

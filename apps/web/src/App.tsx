@@ -1,5 +1,5 @@
 import GitHubManagementPanel, { readGitHubReturn } from "./github-management";
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
@@ -61,6 +61,7 @@ export type SessionTransition = (signal: AbortSignal) => Promise<{
   email?: string;
   recover?: SessionTransition;
 }>;
+const sessionWriteKey = ["session-write"];
 let nextRealmId = 0;
 function createRealm() {
   return {
@@ -127,7 +128,8 @@ export default function App({ runtimeMode }: AppProps) {
   }
 
   function beginTransition(expected: NonNullable<typeof realm>, operation: SessionTransition) {
-    if (currentRealm.current !== expected || transition.current) return;
+    if (currentRealm.current !== expected || transition.current ||
+        expected.queries.isMutating({ mutationKey: sessionWriteKey, exact: true })) return;
     const controller = new AbortController();
     transition.current = controller;
     window.history.replaceState(null, "", window.location.pathname);
@@ -189,15 +191,19 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const user = useQuery({ queryKey: ["user"], queryFn: () => client.currentUser(), retry: false });
+  const sessionWritePending = useIsMutating({ mutationKey: sessionWriteKey, exact: true }) > 0;
   const login = useMutation({
+    mutationKey: sessionWriteKey,
     mutationFn: () => client.login(email, password),
     onSuccess: () => replaceRealm()
   });
   const changePassword = useMutation({
+    mutationKey: sessionWriteKey,
     mutationFn: () => client.changePassword(password, newPassword),
     onSuccess: () => replaceRealm()
   });
   const logout = useMutation({
+    mutationKey: sessionWriteKey,
     mutationFn: () => client.logout(),
     onSuccess: () => replaceRealm()
   });
@@ -381,7 +387,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
     {QaDevui && beginTransition && runtimeMode !== "live" && <Suspense fallback={null}>
       <QaDevui key={currentUser.id} mode={runtimeMode} client={client} user={currentUser} workspace={workspace}
         workspaces={workspaces.isError ? undefined : workspaces.data} selectWorkspace={selectWorkspace}
-        signOutPending={logout.isPending} beginTransition={beginTransition} />
+        sessionWritePending={sessionWritePending} beginTransition={beginTransition} />
     </Suspense>}
   </div>;
 }
@@ -436,6 +442,7 @@ function ProfilePanel({ user, client, replaceRealm }: { user: User; client: Agen
     onSuccess: (updated) => queryClient.setQueryData(["user"], updated)
   });
   const password = useMutation({
+    mutationKey: sessionWriteKey,
     mutationFn: () => client.changePassword(currentPassword, newPassword),
     onSuccess: () => replaceRealm()
   });
