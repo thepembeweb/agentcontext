@@ -1,3 +1,5 @@
+import { GitHubRepositoryDecision, GitHubRepositoryInvestigation, githubReadCatalogue,
+  isGitHubRepositoryInvestigation } from "@agentcontext/contracts/github-reads";
 import { LambdaMonitoringInputDto, LambdaMonitoringResultDto } from "@agentcontext/contracts/lambda-scout";
 import { LambdaMetricsV2InputDto, LambdaMetricsV2OutputDto } from "@agentcontext/contracts/lambda-tools";
 import { isScoutInvestigation, lambdaScoutTool, lambdaSignal, knowledgeMessages, investigationMessages } from "@agentcontext/domain";
@@ -32,6 +34,7 @@ interface Dependencies {
   readonly recursionCeiling?: number;
   readonly approvals?: RuntimeApprovals | undefined;
   readonly barrier?: GraphBarrier;
+  readonly githubObservations?: "provider" | "fixture";
 }
 
 async function resolveContext(run: GraphRun, deps: Dependencies) {
@@ -69,6 +72,8 @@ async function resolveContext(run: GraphRun, deps: Dependencies) {
   } else if (graph.kind === "investigation") {
     const input = ProtectedInvestigationInputDto.parse((await run.graphAccess()).protectedInput());
     messages.push(...investigationMessages(input,run.execution.createdAt,run.execution.effectiveLimits,isScoutInvestigation(run.execution)));
+  } else if (isGitHubRepositoryInvestigation(snapshot)) {
+    messages.push({ role: "user", text: KnowledgeQuestionDto.parse(instructionAccess.protectedInput()).question });
   } else if (graph.kind !== "monitoring") messages.push({ role: "user", text: "Review the synthetic checkout fixture." });
   if (!safeContent(messages, guardrailLimits.contextBytes)) throw new GraphExecutionError("INVALID_GRAPH_STATE");
   const tools: VersionedReference[] = [];
@@ -274,6 +279,18 @@ export class LangGraphExecutionHandler implements ExecutionHandler {
         await this.deps.barrier?.("before-terminal");
         (await run.graphAccess()).check();
         return { status: "succeeded", summary: graph.kind === "knowledge" ? "Protected knowledge answer available." : "Protected investigation report available." };
+      }
+      if (isGitHubRepositoryInvestigation(run.execution.compositionSnapshot)) {
+        if (outcome?.kind !== "structured") throw new GraphExecutionError("INVALID_GRAPH_STATE");
+        const { summary } = GitHubRepositoryDecision.parse(outcome.value);
+        const file = state.data.messages.find(message => message.role === "tool" && message.toolCallId === "repository-3");
+        const evidence = githubReadCatalogue["github.repository.file.read"].result.parse(file?.role === "tool" ? file.value : null);
+        const { repositoryId, fullName, commitSha, path, observedAt } = evidence;
+        const provenance = this.deps.githubObservations === "provider" ? { synthetic: false,modelDecision: "scripted" } : { synthetic: true };
+        await (await run.graphAccess()).stageResult(GitHubRepositoryInvestigation.parse({ kind: "github-repository-investigation",
+          ...provenance,executionId: run.execution.id,summary,repositoryId,fullName,commitSha,path,observedAt }));
+        (await run.graphAccess()).check();
+        return { status: "succeeded", summary: "Protected repository investigation available." };
       }
       if ((outcome?.kind === "text" || outcome?.kind === "structured") && state.data.messages.some(message => message.role === "tool")) {
         return { status: "succeeded", summary: "Execution completed with protected tool evidence." };

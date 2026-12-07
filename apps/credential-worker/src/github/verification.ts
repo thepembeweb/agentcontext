@@ -62,7 +62,7 @@ export const repository = z.object({
 }));
 const repositories = z.array(repository).max(pageSize).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);
 const installationRepositories = z.object({ repositories, total_count: z.number().int().nonnegative().safe().optional() });
-const branches = z.array(z.object({ name: z.string().min(1).max(1024) })).max(1);
+export const githubContentsProbe = z.array(z.object({ name: z.string().min(1).max(1024) })).max(1);
 
 type Repository = z.infer<typeof repository>;
 type AuthenticatedConnection = ReturnType<typeof validateConnection>;
@@ -110,8 +110,9 @@ function snapshotAuthority(access: GitHubVerificationAccess, intent: Verificatio
 export class GitHubVerification {
   private readonly transport: GitHubTransport;
 
-  constructor(send: GitHubFetch, private readonly clock: Clock) {
-    this.transport = new GitHubTransport(send, clock);
+  constructor(send: GitHubFetch, private readonly clock: Clock, reservePhysicalRequest?: () => void,
+    private readonly approvedRepositories?: readonly number[]) {
+    this.transport = new GitHubTransport(send, clock, reservePhysicalRequest);
   }
 
   private async appInstallation(auth: InstallationAuthentication, authority: VerificationAuthority) {
@@ -127,9 +128,10 @@ export class GitHubVerification {
     return data;
   }
 
-  private async installationSession(auth: InstallationAuthentication, authority: VerificationAuthority, ids?: readonly number[]): Promise<InstallationSession> {
+  private async installationSession(auth: InstallationAuthentication, authority: VerificationAuthority, ids?: readonly number[],
+    contents = !!ids): Promise<InstallationSession> {
     const data = await this.appInstallation(auth, authority);
-    if (ids && !data.permissions.contents) throw new GitHubFailure("insufficient-permissions");
+    if (contents && !data.permissions.contents) throw new GitHubFailure("insufficient-permissions");
 
     const jwt = appJwt(auth.configuration, auth.material.privateKey, this.clock.now().getTime());
     const result = await this.transport.request(installationAccess, {
@@ -138,7 +140,7 @@ export class GitHubVerification {
       missing: "installation-inaccessible",
       body: {
         ...(ids && { repository_ids: ids }),
-        permissions: { metadata: "read", ...(ids && { contents: "read" }) }
+        permissions: { metadata: "read", ...(contents && { contents: "read" }) }
       }
     }, authority);
     const validUntil = Date.parse(result.data.expires_at);
@@ -146,7 +148,7 @@ export class GitHubVerification {
     if (!Number.isFinite(now) || validUntil <= now || validUntil > now + 65 * 60_000) {
       throw new GitHubFailure("malformed-response");
     }
-    if (result.data.permissions.contents !== (ids ? "read" : undefined)) throw new GitHubFailure("insufficient-permissions");
+    if (result.data.permissions.contents !== (contents ? "read" : undefined)) throw new GitHubFailure("insufficient-permissions");
     return { kind: "installation", token: result.data.token, validUntil };
   }
 
@@ -192,10 +194,12 @@ export class GitHubVerification {
     if (!parsed.success) throw new GitHubFailure("invalid-configuration");
     const auth = validateConnection(connection, material);
     const authority = snapshotAuthority(access, { operation: "discover-repositories", connection: auth.configuration, page: parsed.data });
-    const session = isApp(auth) ? await this.installationSession(auth, authority) : await this.patSession(auth, authority);
+    const session = isApp(auth) ? await this.installationSession(auth, authority,this.approvedRepositories,false) :
+      await this.patSession(auth, authority);
     const result = await this.page(session, auth.configuration.accountId, parsed.data, authority);
     await requireCurrent(authority);
-    return result;
+    return this.approvedRepositories ? { ...result,repositories: result.repositories.filter(repo =>
+      this.approvedRepositories!.includes(repo.id)) } : result;
   }
 
   private async verifyPatRepository(repo: Repository, session: PatSession, authority: VerificationAuthority) {
@@ -207,7 +211,7 @@ export class GitHubVerification {
       if (data.visibility !== "private") throw new GitHubFailure("insufficient-permissions");
     };
     await requireSame();
-    await this.transport.request(branches, { ...request, path: path + "/branches", query: { per_page: "1" } }, authority);
+    await this.transport.request(githubContentsProbe, { ...request, path: path + "/branches", query: { per_page: "1" } }, authority);
     await requireSame();
   }
 
@@ -216,6 +220,7 @@ export class GitHubVerification {
     const parsed = selectedIds.safeParse(selection);
     if (!parsed.success) throw new GitHubFailure("invalid-configuration");
     const ids = Object.freeze(parsed.data);
+    if (this.approvedRepositories && ids.some(id => !this.approvedRepositories!.includes(id))) throw new GitHubFailure("authority-denied");
     const needed = new Set(ids);
     const approved: Repository[] = [];
     const auth = validateConnection(connection, material);
@@ -243,6 +248,7 @@ export class GitHubVerification {
   /** A single admitted identity observation. The cache receives only the scoped App token. */
   async repositorySession(connection: GitHubConnection, material: GitHubMaterial, id: number, authority: VerificationAuthority,
     acquire: (issue: IssueInstallationToken) => Promise<InstallationSession>, contents: boolean) {
+    if (this.approvedRepositories && !this.approvedRepositories.includes(id)) throw new GitHubFailure("authority-denied");
     const auth = validateConnection(connection,material);
     if (isApp(auth)) {
       const installation = await this.appInstallation(auth,authority);

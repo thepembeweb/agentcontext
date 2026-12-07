@@ -14,6 +14,9 @@ import type { ModelMessage, ModelRequest, ModelUsage, ProviderModelOutcome } fro
 import type { Clock, CompositionDefinitions, ModelGateway, ModelScheduler, ModelSchemaRegistry } from "@agentcontext/ports";
 import { systemExecutionScheduler } from "./execution-runtime";
 import { lambdaToolSchema } from "./lambda-tools";
+import { GitHubRepositoryDecision, githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
+import { githubFixtureTools } from "./github-repository-tools";
+export { githubFixtureDecision,githubRepositoryDecision } from "./github-repository-tools";
 import { compositionSeed } from "./agent-composition";
 
 export const modelFixtureSchemas: ModelSchemaRegistry = {
@@ -25,6 +28,13 @@ export const modelFixtureSchemas: ModelSchemaRegistry = {
       if (reference.version !== op.tool.version) continue;
       if (reference.id === op.inputSchema.id) return op.input;
       if (reference.id === op.outputSchema.id) return op.output;
+    }
+    if (reference.version === githubRepositoryInvestigationSchema.version) {
+      if (reference.id === githubRepositoryInvestigationSchema.id) return GitHubRepositoryDecision;
+      for (const tool of githubFixtureTools) {
+        const schema = tool.schemas.find(item => item.reference.id === reference.id);
+        if (schema) return schema.schema;
+      }
     }
     const library = lambdaToolSchema(reference.id, reference.version);
     if (library || reference.version !== 1) return library;

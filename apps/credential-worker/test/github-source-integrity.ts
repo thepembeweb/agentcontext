@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { IamState, KnowledgeRequest, MongoInfrastructure, MongoKnowledgeSources, fingerprint } from "@agentcontext/adapters-mongodb";
-import { sourceSyncOutcome, type AuditEvent, type KnowledgeSource, type RepositoryAcquisition, type SourceSnapshot } from "@agentcontext/domain";
+import { githubSourceSnapshotId,sourceSyncOutcome, type AuditEvent, type KnowledgeSource, type RepositoryAcquisition, type SourceSnapshot } from "@agentcontext/domain";
 import type { SourceSyncCommit } from "@agentcontext/ports";
 import { testSettings } from "../../../packages/adapters-mongodb/test/database";
 import type { composeGitHubCredentialWorkload } from "../src/github/onboarding";
@@ -10,7 +10,7 @@ type Fixture = Awaited<ReturnType<typeof openFixture>>;
 type SourceChannel = NonNullable<Awaited<ReturnType<typeof composeGitHubCredentialWorkload>>["sources"]>;
 type Mutation = (batch: RepositoryAcquisition) => void;
 
-export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel, connectorId: string, incomplete: () => void) {
+export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel, connectorId: string, incomplete: (value?: boolean) => void) {
   const { organisationId,workspaceId,principalId } = f.actor;
   const date = clock.now().toISOString(), deadline = clock.now().getTime()+30_000;
   const scope = { organisationId,workspaceId };
@@ -34,9 +34,10 @@ export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel
       mode!.authorityRevision,mode!.dependencyRevision,deadline+60_000),[],undefined,new Map([[connectorId,sources.verificationKey]]));
   });
   let ordinal = 0;
-  function command(batch: RepositoryAcquisition, repository: MongoKnowledgeSources, previous = first, history: SourceSnapshot[] = []): SourceSyncCommit {
+  async function command(batch: RepositoryAcquisition, repository: MongoKnowledgeSources, previous = first, history: readonly SourceSnapshot[] = []): Promise<SourceSyncCommit> {
     const tag = "source-integrity-"+ ++ordinal;
-    const snapshots = batch.items.map((item,index) => ({ ...item,id: tag+"-"+index,sourceId: previous.id,workspaceId,capturedAt: date }));
+    const snapshots = await Promise.all(batch.items.map(async item => ({ ...item,
+      id: await githubSourceSnapshotId(previous.id,batch.acquisitionId,item.externalResourceId),sourceId: previous.id,workspaceId,capturedAt: date })));
     const existing = new Map(history.map(snapshot => [snapshot.externalResourceId,snapshot]));
     const ids = snapshots.map(snapshot => existing.get(snapshot.externalResourceId)?.id ?? snapshot.id);
     const additions = snapshots.filter(snapshot => !existing.has(snapshot.externalResourceId));
@@ -73,20 +74,20 @@ export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel
     const changed = structuredClone(originalBatch);
     mutate(changed);
     const repository = await repo();
-    await expect(repository.commitSourceSync(command(changed,repository)),name).resolves.toBe("conflict");
+    await expect(repository.commitSourceSync(await command(changed,repository)),name).resolves.toBe("conflict");
   }
   const repository = await repo();
-  const altered = command(original,repository);
+  const altered = await command(original,repository);
   altered.snapshots[0]!.content = "changed at canonical persistence";
   await expect(repository.commitSourceSync(altered)).resolves.toBe("conflict");
-  const forgedMembership = command(original,repository);
+  const forgedMembership = await command(original,repository);
   forgedMembership.updated.currentSnapshotIds = [];
   await expect(repository.commitSourceSync(forgedMembership)).resolves.toBe("conflict");
-  await expect(repository.commitSourceSync(command(original,repository,alternate))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(original,repository,alternate))).resolves.toBe("conflict");
   const otherActor = await repo(f.runtime,clock,f.second);
-  await expect(otherActor.commitSourceSync(command(original,otherActor))).resolves.toBe("conflict");
+  await expect(otherActor.commitSourceSync(await command(original,otherActor))).resolves.toBe("conflict");
   const expired = await repo(f.runtime,{ now: () => new Date(original.validUntil) });
-  const stale = command(original,expired);
+  const stale = await command(original,expired);
   stale.proof.validUntil = deadline+60_000;
   await expect(expired.commitSourceSync(stale)).resolves.toBe("conflict");
 
@@ -95,47 +96,49 @@ export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel
   const forgedReceipt = structuredClone(original);
   forgedReceipt.items[0]!.metadata.trust = "trusted";
   await bindings.updateOne(binding,{ $set: { "githubAcquisition.batchDigest": fingerprint([forgedReceipt.items,forgedReceipt.failures]) } });
-  await expect(repository.commitSourceSync(command(forgedReceipt,repository))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(forgedReceipt,repository))).resolves.toBe("conflict");
   await bindings.updateOne(binding,{ $set: { githubAcquisition: seal } });
   await bindings.updateOne({ ...scope,id: alternate.id },{ $set: { githubAcquisition: seal } });
-  await expect(repository.commitSourceSync(command(original,repository,alternate))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(original,repository,alternate))).resolves.toBe("conflict");
 
   const moved = { branch: "release/one",directory: "elsewhere",filePaths: ["docs/README.md"],extensions: [".txt"],repository: "61" };
   for (const [key,value] of Object.entries(moved)) {
     const modified = { ...first,configuration: { ...first.configuration,[key]: value } };
     await bindings.updateOne(binding,{ $set: { "value.configuration": modified.configuration } });
-    await expect(repository.commitSourceSync(command(original,repository,modified)),key).resolves.toBe("conflict");
+    await expect(repository.commitSourceSync(await command(original,repository,modified)),key).resolves.toBe("conflict");
     await bindings.updateOne(binding,{ $set: { "value.configuration": first.configuration } });
   }
   await bindings.updateOne(binding,{ $inc: { revision: 1 } });
-  await expect(repository.commitSourceSync(command(original,repository))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(original,repository))).resolves.toBe("conflict");
+  await expect(acquire()).rejects.toThrow();
+  await f.db.collection("source_binding_versions").insertOne({ ...scope,id: first.id,schemaVersion: 1,revision: 2,value: first });
   const beforeRetirement = await acquire();
   const activations = f.db.collection("connector_activations"), activation = { ...scope,id: connectorId };
   await activations.updateOne(activation,{ $set: { status: "retired" },$inc: { revision: 1 } });
-  await expect(repository.commitSourceSync(command(beforeRetirement,repository))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(beforeRetirement,repository))).resolves.toBe("conflict");
   await activations.updateOne(activation,{ $set: { status: "active" },$inc: { revision: 1 } });
-  await expect(repository.commitSourceSync(command(beforeRetirement,repository))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(beforeRetirement,repository))).resolves.toBe("conflict");
 
   const beforeRotation = await acquire();
   const credentialFilter = { organisationId,"binding.connectorId": connectorId };
   await f.db.collection("connector_credentials").updateOne(credentialFilter,{ $inc: { revision: 1 } });
-  await expect(repository.commitSourceSync(command(beforeRotation,repository))).resolves.toBe("conflict");
+  await expect(repository.commitSourceSync(await command(beforeRotation,repository))).resolves.toBe("conflict");
 
   const beforeAuthorityChange = await acquire();
   await f.db.collection("iam_organisations").updateOne({ id: organisationId },{ $inc: { revision: 1 } });
   const changedAuthority = await repo();
-  await expect(changedAuthority.commitSourceSync(command(beforeAuthorityChange,changedAuthority))).resolves.toBe("conflict");
+  await expect(changedAuthority.commitSourceSync(await command(beforeAuthorityChange,changedAuthority))).resolves.toBe("conflict");
   const beforeWorkspaceChange = await acquire();
   await f.db.collection("workspace_modes").updateOne(scope,{ $inc: { authorityRevision: 1,dependencyRevision: 1 } });
   const changedWorkspace = await repo();
-  await expect(changedWorkspace.commitSourceSync(command(beforeWorkspaceChange,changedWorkspace))).resolves.toBe("conflict");
+  await expect(changedWorkspace.commitSourceSync(await command(beforeWorkspaceChange,changedWorkspace))).resolves.toBe("conflict");
   expect(await f.db.collection("knowledge_snapshots").countDocuments(scope)).toBe(0);
   expect(await f.db.collection("knowledge_jobs").countDocuments(scope)).toBe(0);
   expect(await f.db.collection("audit_events").countDocuments({ ...scope,action: "knowledge-source:sync" })).toBe(0);
   expect((await bindings.findOne(binding))?.value).toEqual(first);
 
   const fresh = await acquire(), application = await repo();
-  const valid = command(fresh,application);
+  const valid = await command(fresh,application);
   const recoveredRuntime = await MongoInfrastructure.open({ ...testSettings(f.database),appName: "github-seal-lost-ack",retries: 0 });
   try {
     const restarted = await repo(recoveredRuntime);
@@ -160,11 +163,28 @@ export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel
   expect(partial.failures).toHaveLength(1);
   const previous = (await restarted.findSource(workspaceId,first.id))!;
   const forged = { ...partial,failures: [] };
-  await expect(restarted.commitSourceSync(command(forged,restarted,previous,history))).resolves.toBe("conflict");
+  await expect(restarted.commitSourceSync(await command(forged,restarted,previous,history))).resolves.toBe("conflict");
   const concurrent = await repo();
-  const results = await Promise.all([restarted.commitSourceSync(command(partial,restarted,previous,history)),
-    concurrent.commitSourceSync(command(partial,concurrent,previous,history))]);
+  const results = await Promise.all([restarted.commitSourceSync(await command(partial,restarted,previous,history)),
+    concurrent.commitSourceSync(await command(partial,concurrent,previous,history))]);
   expect(results.sort()).toEqual(["conflict","updated"]);
   expect((await restarted.findSource(workspaceId,first.id))?.currentSnapshotIds).toEqual(previous.currentSnapshotIds);
   expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history);
+
+  const rows = f.db.collection("knowledge_snapshots"), genuine = await rows.findOne({ ...scope,id: history[0]!.id });
+  expect(genuine?.githubAcquisition).toMatchObject({ id: fresh.acquisitionId,itemDigests: expect.any(Array) });
+  const { _id: _storedId,...copy } = genuine!;
+  const name = "forged-snapshot";
+  await rows.insertOne({ ...copy,id: name,ordinal: 50,value: { ...copy.value,id: name } });
+  expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history);
+  await rows.updateOne({ ...scope,id: history[0]!.id },{ $unset: { githubAcquisition: "" } });
+  expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history.slice(1));
+  incomplete(false);
+  const replacement = await acquire(), repairing = await repo();
+  const previousValid = await repairing.listSnapshots(workspaceId,first.id);
+  const current = (await repairing.findSource(workspaceId,first.id))!;
+  expect(await repairing.commitSourceSync(await command(replacement,repairing,current,previousValid))).toBe("updated");
+  const recovered = await repairing.listSnapshots(workspaceId,first.id);
+  expect(recovered.map(snapshot => snapshot.externalResourceId).sort()).toEqual(history.map(snapshot => snapshot.externalResourceId).sort());
+  expect(recovered.map(snapshot => snapshot.id)).not.toContain(name);
 }

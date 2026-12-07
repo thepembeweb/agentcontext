@@ -14,7 +14,7 @@ import { useCurrentRead } from "./current-connector-read";
 type Props = { client: AgentContextApiClient; ws: string; mode: "mock" | "simulated" | "live"; initial?: Selection | undefined;
   publication: ReturnType<typeof useBuilderPublication>; organisationId: string;
   openProfile(id: string): void; workspace(): void; trace(id: string): void; scheduling(value: ScoutHandoff): void };
-const needs = { knowledge: "Published knowledge", investigation: "Verified AWS Lambda resources", monitoring: "Consent-backed monitoring target" };
+const needs = { knowledge: "Published knowledge", investigation: "Verified AWS Lambda resources", monitoring: "Consent-backed monitoring target", repository: "Verified GitHub repository" };
 export default function AgentBuilder(props: Props) {
   const { client, ws } = props;
   const list = useCurrentRead(["builder-versions",ws],true,signal => client.listAgentTemplates(ws,signal));
@@ -83,7 +83,8 @@ function CreatedAgent({ client, ws, mode, saved, openProfile, workspace, trace }
     signal => client.getProfileConfiguration(ws,saved.profileId,signal));
   const d = detail.data?.profile.id === saved.profileId ? detail.data : undefined;
   const v = d?.versions.find(v => v.id === saved.versionId && v.sourceTemplate && samePin(v.sourceTemplate,saved.template));
-  const investigator = d?.archetype === "investigator";
+  const repository = saved.template.id === "github-repository-investigation";
+  const investigator = d?.archetype === "investigator" && !repository;
   const aws = useCurrentRead(["builder-test-resources",ws,saved.versionId],testing && investigator,signal => client.discoverAwsConnectors(ws,signal));
   const targets = (aws.data ?? []).flatMap(c => c.resources.filter(r => v?.configuration?.connectorBindings.some(b =>
     b.connectorId === c.id && b.resourceIds.includes(r.providerResourceId) && b.regions?.includes(r.region) &&
@@ -101,8 +102,9 @@ function CreatedAgent({ client, ws, mode, saved, openProfile, workspace, trace }
       <p role="status">{detail.isLoading ? "Checking saved version…" : "Saved profile details are unavailable with current access."}</p>}
     <button className="quiet" onClick={workspace}>Return to Agent Workspace</button>
     {testing && ready && v && d && (d.archetype === "knowledge" || d.archetype === "investigator") && <>
-      <p>{mode === "mock" ? "Browser replay · Synthetic responses." : "Simulated graph · Scripted providers."}</p>
-      {(!investigator || aws.data) && <Composer client={client} ws={ws} id={saved.profileId} kind={d.archetype} targets={targets} started={inspect}
+      <p>{mode === "mock" ? "Browser replay · Synthetic responses." :
+        mode === "live" && repository ? "Protected GitHub reads · Scripted decisions." : "Simulated graph · Scripted providers."}</p>
+      {(!investigator || aws.data) && <Composer client={client} ws={ws} id={saved.profileId} kind={repository ? "repository" : d.archetype} targets={targets} started={inspect}
         test={{versionId:saved.versionId,ordinal:v.version,generation:saved.generation,current}}/>}</>}
     {run && v && d && <><button className="secondary" onClick={() => detail.isCurrent() && trace(run.id)}>Open execution record</button>
       <RunInspector key={run.id} client={client} ws={ws} mode={mode} initial={run}/></>}

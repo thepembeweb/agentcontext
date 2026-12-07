@@ -14,12 +14,12 @@ export interface SyntheticConnectorScope {
 
 export class ToolConnectorDirectory implements CurrentToolConnectors {
   constructor(private readonly records: { get(id: string): SyntheticConnectorScope | undefined; revision(): number },
-    private readonly sources?: SourceDirectory) {}
+    private readonly sources?: SourceDirectory, private readonly fixtureGitHub?: (id: string) => boolean) {}
   revision() { return this.records.revision(); }
   shareRevision(workspaceId: string, id: string) {
     return this.records.get(id)?.shares.find(s => s.workspaceId === workspaceId && s.status === "active")?.revision ?? null;
   }
-  syntheticConnection(id: string) { return this.records.get(id)?.connection === "synthetic"; }
+  syntheticConnection(id: string) { return this.records.get(id)?.connection === "synthetic" || this.fixtureGitHub?.(id) === true; }
   visible(workspace: Workspace, id: string) {
     const scope = this.records.get(id);
     return !!scope && matchesConnectorOwner(workspace, scope.connector.ownership) && (scope.connector.ownership.type === "workspace" ||

@@ -10,6 +10,7 @@ import { SyntheticMetricsEnvelopeDto } from "@agentcontext/contracts/model-gatew
 import type { LambdaDataProvider } from "@agentcontext/ports";
 import { lambdaExecutables } from "./lambda-tools";
 import type { ExecutableTool, ProtectedKnowledgeTool } from "@agentcontext/ports/execution";
+import { githubFixtureTools } from "./github-repository-tools";
 import { modelFixtureSchemas } from "./model-gateway";
 
 export const metricsRegistration = {
@@ -26,6 +27,6 @@ export const metricsRegistration = {
 } satisfies ExecutableTool;
 export function createToolGateway(deps: Omit<ToolGatewayDependencies, "registry" | "codecs" | "approvalPreview"> & { knowledge?: readonly ProtectedKnowledgeTool[] }, adapter: SyntheticMetricsAdapter, data: LambdaDataProvider, jira?: SyntheticJira) {
   const { registrations, adapters } = lambdaExecutables(data);
-  return new ProtectedToolGateway({ ...deps, approvalPreview, registry: new ToolRegistry([metricsRegistration, ...registrations, ...(jira ? [jiraRegistration] : [])], [adapter, ...adapters, ...(jira ? [jira] : [])], modelFixtureSchemas, deps.knowledge),
+  return new ProtectedToolGateway({ ...deps, approvalPreview, registry: new ToolRegistry([metricsRegistration, ...registrations, ...githubFixtureTools.map(tool => tool.entry), ...(jira ? [jiraRegistration] : [])], [adapter, ...adapters, ...githubFixtureTools.map(tool => tool.adapter), ...(jira ? [jira] : [])], modelFixtureSchemas, deps.knowledge),
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto } });
 }

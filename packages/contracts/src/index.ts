@@ -1,3 +1,9 @@
+import { GitHubRepositoryInvestigation } from "./github-reads";
+import { GitHubManagedStatus, GitHubManagementCommand, GitHubManagementListQuery, GitHubManagementOutcome,
+  GitHubManagementPage, GitHubManagementParams, GitHubManagementScope, GitHubPatSubmission } from "./github-management";
+import { githubSetupCreate } from "./github-setup";
+export * from "./github-management";
+
 import { AgentCatalogDto, KnowledgeOptionsDto, LifecycleChangeDto, ManagementReadinessDto, PrivateSelectionDto, ProfileDetailDto, ProfileProposalDto, SkillProposalDto } from "./agent-management";
 import { AgentProfileDto, SkillDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 export * from "./agent-management";
@@ -808,7 +814,7 @@ const protectedStartResponse = z.object({ data: z.object({
 const answerContract = c.router({
   startKnowledgeQuestion: {
     method: "POST", path: "/api/v1/workspaces/:id/knowledge-questions", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({investigation:true,jiraTask:true}).required({knowledgeQuestion:true}),
+    body: CreateExecutionInputDto.omit({investigation:true,jiraTask:true,repositoryQuestion:true}).required({knowledgeQuestion:true}),
     responses: {202: protectedStartResponse,...knowledgeErrors}, summary: "Ask one protected question against the pinned published knowledge"
   },
   getKnowledgeAnswer: {
@@ -827,6 +833,9 @@ const runsContract = c.router({
     query: z.object({ after: TraceCursorDto.optional() }).strict(), responses: { 200: z.object({ data: TracePageDto }).strict(), ...knowledgeErrors },
     summary: "Read a bounded page of currently authorised execution observations and accounting" },
   readRunEvents: {method:"GET",path:runsPath+"/:executionId/events",pathParams:runParams,query:cursorQuery,responses:{200:z.object({data:RunPageDto}).strict(),...knowledgeErrors},summary:"Replay ordered activity. Accept text/event-stream for the simulated live stream with the same page schema."},
+  getRepositoryInvestigation: { method: "GET", path: runsPath + "/:executionId/repository-investigation", pathParams: runParams,
+    responses: { 200: z.object({ data: GitHubRepositoryInvestigation }).strict(), ...knowledgeErrors },
+    summary: "Read a governed GitHub repository investigation under current authority" },
   getMonitoringResult: { method: "GET", path: runsPath + "/:executionId/monitoring", pathParams: runParams,
     responses: { 200: z.object({ data: LambdaMonitoringResultDto }).strict(), ...knowledgeErrors }, summary: "Read the protected Lambda observation reference" },
   getJiraTaskResult:{method:"GET",path:runsPath+"/:executionId/jira-task",pathParams:runParams,responses:{200:z.object({data:JiraTaskResultDto}).strict(),...knowledgeErrors},summary:"Read the initiating principal’s confirmed synthetic issue under current authority"},
@@ -836,7 +845,7 @@ const runsContract = c.router({
 const investigationContract = c.router({
   startInvestigation: {
     method: "POST", path: "/api/v1/workspaces/:id/investigations", pathParams: WorkspaceParams,
-    body: CreateExecutionInputDto.omit({knowledgeQuestion:true,jiraTask:true}).required({ investigation: true }),
+    body: CreateExecutionInputDto.omit({knowledgeQuestion:true,jiraTask:true,repositoryQuestion:true}).required({ investigation: true }),
     responses: { 202: protectedStartResponse, ...knowledgeErrors },
     summary: "Start one bounded investigation using the authenticated principal"
   },
@@ -861,6 +870,38 @@ const scenarioContract = c.router({
     method: "POST", path: "/api/v1/demo/scenarios/:id/load", pathParams: WorkspaceParams, body: ControlPin,
     responses: { 204: z.null(), 400: ApiError, 401: ApiError, 403: ApiError, 404: ApiError, 409: ApiError, 413: ApiError, 415: ApiError, 500: ApiError },
     summary: "Load a demo scenario and revoke sessions"
+  }
+});
+
+const githubManagementPath = "/api/v1/github-setups";
+const githubManagementErrors = { ...knowledgeErrors, 429: ApiError, 503: ApiError };
+const githubManagementStatusResponse = z.object({ data: GitHubManagedStatus }).strict();
+export const githubManagementContract = c.router({
+  listGitHubSetups: {
+    method: "GET", path: githubManagementPath, query: GitHubManagementListQuery,
+    responses: { 200: z.object({ data: GitHubManagementPage }).strict(), ...githubManagementErrors },
+    summary: "List current GitHub setups in the requested management scope"
+  },
+  createGitHubSetup: {
+    method: "POST", path: githubManagementPath, query: GitHubManagementScope, body: githubSetupCreate,
+    responses: { 201: githubManagementStatusResponse, ...githubManagementErrors },
+    summary: "Create or recover an authorised pending GitHub setup"
+  },
+  inspectGitHubSetup: {
+    method: "GET", path: "/api/v1/github-setups/:connectorId", query: GitHubManagementScope, pathParams: GitHubManagementParams,
+    responses: { 200: githubManagementStatusResponse, ...githubManagementErrors }, summary: "Inspect safe GitHub setup status"
+  },
+  operateGitHubSetup: {
+    method: "POST", path: "/api/v1/github-setups/:connectorId/operations", query: GitHubManagementScope,
+    pathParams: GitHubManagementParams, body: GitHubManagementCommand,
+    responses: { 200: z.object({ data: GitHubManagementOutcome }).strict(), ...githubManagementErrors },
+    summary: "Perform a revision-bound GitHub setup or lifecycle operation"
+  },
+  submitGitHubPat: {
+    method: "POST", path: "/api/v1/github-setups/:connectorId/protected-pat", query: GitHubManagementScope.required(),
+    pathParams: GitHubManagementParams, body: GitHubPatSubmission,
+    responses: { 200: githubManagementStatusResponse, ...githubManagementErrors },
+    summary: "Submit a fine-grained token directly to protected credential admission"
   }
 });
 
@@ -1034,7 +1075,7 @@ const managementContract = c.router({
   }
 });
 
-export const apiContract: typeof taskContract & typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const apiContract: typeof taskContract & typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof githubManagementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
   ...taskContract,
   ...artifactContract,
   ...triggerContract,
@@ -1043,6 +1084,7 @@ export const apiContract: typeof taskContract & typeof artifactContract & typeof
   ...runsContract,
   ...managementContract,
   ...awsContract,
+  ...githubManagementContract,
   ...publicationContract,
   ...policyContract,
   ...existingContract,

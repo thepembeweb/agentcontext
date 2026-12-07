@@ -7,7 +7,9 @@ import { applyMigrations, migrationStatus, validateRecords, verifyIndexes } from
 import type { GitHubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { MongoGitHubSetup } from "@agentcontext/adapters-mongodb/github-onboarding";
 import { SecretFailure, type SecretMaterial } from "@agentcontext/credential-management";
-import { composeGitHubOnboarding } from "../src/github/onboarding";
+import { GitHubManagedStatus } from "@agentcontext/contracts";
+import { composeGitHubCredentialWorkload } from "../src/github/onboarding";
+import { githubManagementContext } from "../src/github/management";
 import type { GitHubFetch } from "../src/github/transport";
 import * as provider from "../src/provider";
 import { clock, openFixture, testProvider } from "./fixture";
@@ -33,16 +35,19 @@ function barrier() {
 }
 const expired = { now: () => new Date(epoch+600_001) };
 
-async function setup(f: Fixture, connection: typeof app | typeof pat, send: GitHubFetch, time = clock,
+async function workload(f: Fixture, connection: typeof app | typeof pat, send: GitHubFetch, time = clock,
   receipt = createHash("sha256").update("receipt/"+f.database).digest("hex"),
   workspaceId = f.actor.workspaceId, storageEnvironment: NodeJS.ProcessEnv = {}) {
   const managed = connection.authentication === app.authentication;
   const env = { ...process.env,SECRET_MANAGEMENT_PROVIDER: testProvider,CREDENTIAL_PROVIDER_MODE: "local-test",
     CREDENTIAL_REGION: "us-east-1",CREDENTIAL_AWS_ACCOUNT: "123456789012",CREDENTIAL_NAMESPACE: "test",CREDENTIAL_RECEIPT_KEY: receipt,...storageEnvironment };
-  return composeGitHubOnboarding(f.runtime,time,{ next: () => randomUUID() },env,{
+  return composeGitHubCredentialWorkload(f.runtime,time,{ next: () => randomUUID() },env,{
     organisationId: f.database,workspaceId: managed ? null : workspaceId,ownerId: managed ? null : f.actor.principalId,
     configurationId: "approved",connection,signingKeySha256: managed ? signingKeySha256 : null
   },async () => signingKey,send);
+}
+async function setup(...input: Parameters<typeof workload>) {
+  return (await workload(...input)).authenticate;
 }
 const proof = (f: Fixture) => ({ sessionToken: f.sessionToken,csrfToken: f.csrfToken });
 async function interrupt(f: Fixture, request: object) {
@@ -502,4 +507,31 @@ it("fences terminal settlement, resolves exact target sets and preserves history
     await expect(api.coverage(version(fresh))).rejects.toThrow();
     expect((await api.status(fresh.id)).progress).toBe("reverification_required");
   } finally { vi.restoreAllMocks(); await f.close(); }
+},30_000);
+
+it("uses protected management admission and projects safe Independent status through the selected provider",async () => {
+  const f = await openFixture();
+  try {
+    await independent(f);
+    const send = vi.fn(async () => { throw Error("Admission must not dispatch"); });
+    const worker = await workload(f,pat,send);
+    const context = githubManagementContext([{ workspaceId: f.actor.workspaceId, workload: worker }],clock);
+    const { service } = await context(proof(f),true);
+    const scope = { workspaceId: f.actor.workspaceId };
+    const setup = await service.create(scope,createPat);
+    expect(GitHubManagedStatus.parse(setup)).toMatchObject({ progress: "awaiting_material", expiresAt: createPat.expiresAt });
+    const { token: value } = token();
+    const submission = { token: value, setupRevision: setup.setupRevision, accessRevision: setup.accessRevision };
+    const { service: invalid } = await context({ ...proof(f), csrfToken: "z".repeat(43) },true);
+    await expect(invalid.submitPat(scope.workspaceId,setup.id,submission)).rejects.toThrow("unavailable");
+    const admitted = await service.submitPat(scope.workspaceId,setup.id,submission);
+    expect(admitted).toMatchObject({ progress: "selecting", credentialRevision: 0 });
+    expect(await service.submitPat(scope.workspaceId,setup.id,submission)).toEqual(admitted);
+    const { service: readOnly } = await context({ sessionToken: f.sessionToken, csrfToken: null },false);
+    expect(await readOnly.list(scope)).toEqual({ setups: [admitted], next: null });
+    await expect(readOnly.inspect(scope,setup.id)).resolves.toEqual(admitted);
+    await expect(readOnly.submitPat(scope.workspaceId,setup.id,submission)).rejects.toThrow("unavailable");
+    expect(JSON.stringify(admitted)).not.toContain(value);
+    expect(send).not.toHaveBeenCalled();
+  } finally { await f.close(); }
 },30_000);

@@ -15,39 +15,53 @@ export type GitHubDisclosureChannel = (request: GitHubDisclosureRequest) => Prom
 export const githubDisclosureRequestDigest = (actor: Attribution, request: GitHubDisclosureRequest) => fingerprint([actor,request]);
 
 /** Both sides resolve the same durable, bounded dependency set. No protected values leave this boundary. */
-export async function githubDisclosureBasis(u: ExecutionUnit) {
+export async function githubDisclosureBasis(u: ExecutionUnit,kind: GitHubDisclosureRequest["kind"]) {
   const { row,scope,tx } = u;
   const limit = row.value.effectiveLimits.maxToolInvocations;
   if (!usesProtectedGitHub(row.value) || row.logicalTools > limit) fail("not_found");
-  const documents = await tx.collection("exec_invocations").page(scope,{ "value.invocationId": 1 },limit+1);
-  if (documents.length !== row.logicalTools) fail("not_found");
+  const documents = await tx.collection("exec_invocations").page(scope,{ "value.invocationId": 1 },limit+1,"logical_invocation");
+  const retained = await tx.collection("exec_evidence").page(scope,{ ref: 1 },limit+1,"protected_tool_reference");
+  if (documents.length !== row.logicalTools || retained.length > limit) fail("not_found");
+  const invocations = new Map(documents.map(doc => {
+    const entry = decode("exec_invocations",doc);
+    return [entry.value.invocationId,entry] as const;
+  }));
+  const expected = new Set([...invocations.values()].filter(({ value }) => value.status === "succeeded" &&
+    protectedGitHubRead(value.tool)).map(({ value }) => value.invocationId));
+
+  // Persisted protected publications determine dependencies. Invocation status corroborates the set.
   const dependencies = [];
-  for (const doc of documents) {
-    const invocation = decode("exec_invocations",doc).value;
-    if (invocation.status !== "succeeded" || !protectedGitHubRead(invocation.tool)) continue;
+  for (const raw of retained) {
+    const evidence = decode("exec_evidence",raw), entry = invocations.get(evidence.invocationId);
+    const invocation = entry?.value;
+    if (!entry || !invocation || invocation.status !== "succeeded" || evidence.argumentHash !== invocation.argumentsHash ||
+      evidence.ref !== "tool:"+evidence.attemptId) fail("not_found");
+    const protectedRead = protectedGitHubRead(invocation.tool);
+    if (protectedRead !== Boolean(evidence.githubSeal)) fail("not_found");
+    if (!protectedRead) continue;
+    if (!expected.delete(evidence.invocationId)) fail("not_found");
     const [stored] = await tx.collection("exec_attempts").page({ ...scope,"value.invocationId": invocation.invocationId },
-      { "value.ordinal": -1 },1);
+      { "value.ordinal": -1 },1,"invocation_attempt");
     if (!stored) fail("not_found");
     const attempt = decode("exec_attempts",stored);
     const receipt = attempt.value;
     if (!attempt.githubReadPin || attempt.outcome?.effect !== "completed" || receipt.evidence?.effect !== "completed" ||
-        attempt.outcome.resultRef !== "tool:"+receipt.attemptId) fail("not_found");
-    const rawEvidence = await tx.collection("exec_evidence").findOne({ ...scope,invocationId: invocation.invocationId,
-      attemptId: receipt.attemptId,ref: attempt.outcome.resultRef });
+      evidence.attemptId !== receipt.attemptId || attempt.outcome.resultRef !== evidence.ref) fail("not_found");
     const approval = await tx.collection("exec_approvals").findOne({ ...scope,"value.binding.invocationId": invocation.invocationId,
       "value.status": "consumed" });
-    if (!rawEvidence) fail("not_found");
-    const evidence = decode("exec_evidence",rawEvidence);
-    if (evidence.argumentHash !== invocation.argumentsHash) fail("not_found");
     const accepted = approval && decode("exec_approvals",approval).value;
     if (accepted && (!accepted.consumption || !sameToolAttemptReceipt(accepted.consumption.receipt,receipt))) fail("not_found");
     dependencies.push({ invocationId: invocation.invocationId,receipt,
-      stamp: fingerprint([invocation,attempt,accepted,evidence]) });
+      stamp: fingerprint([entry,attempt,accepted,evidence]) });
   }
+  if (expected.size) fail("not_found");
   const state = new IamState(tx,scope.organisationId);
   const mode = await state.one("workspace_modes",{ workspaceId: scope.workspaceId,status: "active" });
   if (!mode) fail("not_found");
-  const digest = fingerprint([scope,row.value.revision,row.epoch,row.eventHead,row.traceHead,row.dependencyPin,
+  // Appending a checkpoint can advance the trace while the graph waits for that same
+  // checkpoint. Graph readers pin the dependency set and their own immutable selector.
+  const journal = kind === "trace" ? [row.eventHead,row.traceHead] : null;
+  const digest = fingerprint([scope,row.value.revision,row.epoch,journal,row.dependencyPin,
     await state.revision(),mode.mode,mode.authorityRevision,mode.dependencyRevision,dependencies]);
   return { digest, dependencies };
 }

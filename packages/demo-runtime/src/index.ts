@@ -1,3 +1,8 @@
+import { GitHubRepositoryInvestigation, githubRepositoryInvestigationSchema, githubReadCatalogue, githubAgentReads,
+  githubAgentReadId, githubReadVersion } from "@agentcontext/contracts/github-reads";
+import { githubFixtureSnapshot } from "./github-repository-tools";
+import { githubRepositoryReplay } from "./github-repository-replay";
+import { fixtureGitHubManagement } from "./github-management";
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, scenarioManifest } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
@@ -193,7 +198,7 @@ async function buildState(
   },(b,type,effectId)=>writeEvent(b,type,effectId), generationCurrent, lostBinding) : undefined;
   const compositionConnectors: ToolConnectorDirectory = new ToolConnectorDirectory({
     get: id => id === jiraConnectorId ? jira?.connector() : awsRepository.scope(id), revision: () => awsRepository.revision() + (jira?.revision() ?? 0)
-  }, identity.sources);
+  }, identity.sources, id => identity.isFixtureGitHubConnector(id));
   const agents = identity.agents;
   const ids = new SequentialIdGenerator(new Set(snapshot.accounts.map(({ user }) => user.id)));
   const audit = new AuditService(identity.audit, options.clock, ids, event => {
@@ -388,6 +393,10 @@ async function buildState(
     knowledge: identity.knowledge,
     connectors: compositionConnectors
   });
+  const isRepositoryInvestigation = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) =>
+    snapshot.graph.id === "graph-investigator" && snapshot.graph.version === 1 &&
+    snapshot.modelConfiguration.outputSchema?.id === githubRepositoryInvestigationSchema.id &&
+    snapshot.modelConfiguration.outputSchema.version === githubRepositoryInvestigationSchema.version;
   function trustedModelText(e: import("@agentcontext/domain/execution").ExecutionRecord, input: unknown) {
     const { graph, skills } = e.compositionSnapshot;
     const text: string[] = [];
@@ -402,6 +411,10 @@ async function buildState(
       const parsed = KnowledgeQuestionDto.safeParse(input);
       if (!parsed.success) return null;
       text.push(knowledgeMessages(parsed.data, e.effectiveLimits)[0]!.text);
+    } else if (isRepositoryInvestigation(e.compositionSnapshot)) {
+      const parsed = KnowledgeQuestionDto.safeParse(input);
+      if (!parsed.success) return null;
+      text.push(parsed.data.question);
     } else if (graph.id === "graph-investigator" && graph.version === 2) {
       const parsed = ProtectedInvestigationInputDto.safeParse(input);
       if (!parsed.success) return null;
@@ -461,6 +474,20 @@ async function buildState(
         return !!projected && stored.success && canonicalJson(projected.input) === canonicalJson(stored.data) &&
           entries.every(({ invocationId, result }) => linked(invocationId, result.attemptId, result.argumentHash));
       }
+      if (isRepositoryInvestigation(execution.compositionSnapshot)) {
+        const artifact = GitHubRepositoryInvestigation.safeParse(value);
+        const entries = protectedResults.consumed(execution);
+        const ids = new Set(entries.filter(({ invocationId, result }) =>
+          result.tool.version === githubReadVersion && githubAgentReadId(result.tool.id) &&
+          linked(invocationId, result.attemptId, result.argumentHash)).map(({ result }) => result.tool.id));
+        const file = githubReadCatalogue["github.repository.file.read"].result.safeParse(
+          entries.find(({ result }) => result.tool.id === "github.repository.file.read")?.result.value);
+        if (!artifact.success || !file.success || entries.length !== githubAgentReads.length ||
+          !githubAgentReads.every(id => ids.has(id))) return false;
+        const { repositoryId, fullName, commitSha, path, observedAt, content } = file.data;
+        return canonicalJson(artifact.data) === canonicalJson({ kind: "github-repository-investigation", synthetic: true,
+          executionId: execution.id, summary: content, repositoryId, fullName, commitSha, path, observedAt });
+      }
       if (graph.id !== "graph-investigator" || graph.version !== 2) return false;
       const report = InvestigationReportDto.safeParse(value);
       return report.success && report.data.executionId === execution.id && report.data.observedAt === execution.createdAt &&
@@ -475,6 +502,9 @@ async function buildState(
   const executionCeilings = RequestedExecutionLimitsDto.parse(options.executionCeilings ?? defaultExecutionCeilings);
   const authorisationCurrent = (proof: AuthorisationWriteProof, commitTime?: number) =>
     identity.isAuthorisationProofCurrent(proof, commitTime === undefined ? options.clock : { now: () => new Date(commitTime) });
+  const githubManagement = fixtureGitHubManagement({ platform: identity, iam: authorisation, organisations: identity.organisations,
+    directory, governance: connectorGovernance,
+    workspaces: identity.workspaces, clock: options.clock, ids });
   const awsSetup = simulatedAwsSetup({ iam: authorisation,organisations: identity.organisations,clock: options.clock,ids,
     current: proof => generationCurrent() && authorisationCurrent(proof) });
   let seedConnectorId = scenario !== "new-organisation" && permitsCredential(organisation.connectorPolicy, "aws", "managed-role", false);
@@ -500,7 +530,8 @@ async function buildState(
         [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
         capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
   }
-  const sources = new SourceService({ catalogue: simulatedResources, governance: connectorGovernance, organisations: identity.organisations,
+  const sources = new SourceService({ catalogue: simulatedResources,
+    fixtureGit: (connectorId, repository) => identity.isFixtureGitHubConnector(connectorId) ? githubFixtureSnapshot(Number(repository)) : null, governance: connectorGovernance, organisations: identity.organisations,
     ingestion: identity.ingestion, refinery: identity.refinery,
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
@@ -631,13 +662,14 @@ async function buildState(
     "workspace-platform",jiraReviewPolicy,()=>true);
   const management = new AgentManagementService({ authoringModel: createAuthoringModel(host.clock, compositionRepository, consume, options.executionScheduler), triggerClock: awsRepository.clock, nativeGraph: !!(options.executionHandlerFactory || options.executionHandler), templates: options.templates ?? systemTemplates, generation: simulationGeneration, triggerAuthority,
     templateInput: TemplateConfigurationDto, templatePublication: TemplatePublicationDto, governance: connectorGovernance, jiraProjects, agents: agentService, repo: compositionRepository, iam: authorisation, validator: compositionValidator,
-    knowledge, aws: awsConnectors, workspaces: identity.workspaces, audit, clock: options.clock, ids,
+    knowledge, aws: awsConnectors, githubRepositories: sources.listGitHubRepositories.bind(sources), workspaces: identity.workspaces, audit, clock: options.clock, ids,
     stamp: policyStamp,
     current: authorisationCurrent, generationCurrent, scopeCurrent: (scope, name) => identity.managementScopeCurrent(scope, name),
     documentGuard: document => identity.knowledgeDocumentGuard(document),
     supports: tool => toolGateway.supports(tool), template: def => jiraScenario && def.id === "workflow" && def.version === 1 ? {name:"Checkout follow-up",requiredTools:[jiraCreate.tool],optionalTools:[],defaultSkills:[],
       modelConfiguration:{...compositionSeed.versions[0]!.modelConfiguration,outputSchema:jiraOutput},executionLimits:compositionSeed.versions[0]!.executionLimits,policyReferences:compositionSeed.versions[0]!.policyReferences} : showcaseTemplate(def), proposal: ProfileProposalDto, skill: SkillProposalDto });
   const protectedInputKind = (snapshot: import("@agentcontext/domain/execution").ExecutionRecord["compositionSnapshot"]) => {
+    if (isRepositoryInvestigation(snapshot)) return "repositoryQuestion" as const;
     if (jira && snapshot.graph.id === "graph-workflow" && snapshot.graph.version === 1) return "jiraTask" as const;
     if (snapshot.graph.version === 2) {
       if (snapshot.graph.id === "graph-scout") return "monitoring" as const;
@@ -646,8 +678,10 @@ async function buildState(
     }
     return undefined;
   };
+  const repositoryReplay = githubRepositoryReplay(toolGateway);
   const replay = new ScriptedExecutionHandler(undefined, run => {
     switch (protectedInputKind(run.execution.compositionSnapshot)) {
+      case "repositoryQuestion": return repositoryReplay;
       case "knowledgeQuestion": return knowledgeReplay;
       case "investigation": return investigationReplay;
       default: return undefined;
@@ -906,7 +940,7 @@ async function buildState(
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
     notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
-    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsSetup, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
+    identity, agents, agentService, management, connectorGovernance, approvals, toolPolicies, knowledge, publication, sources, awsConnectors, awsSetup, githubManagement, awsRepository, awsProvider, ingestion, refinery, retrieval, evaluation, freshness,
     traces, jira, compositionRepository, compositionValidator, executionRepository, executionQueue, executionService, executionWorker, createExecutionWorker,
     executionHandler, toolGateway, compositionConnectors, cancellations, ids, audit, authentication, authorisation, workspaces, resourceGrants, users, governance,
     investigationContext() {

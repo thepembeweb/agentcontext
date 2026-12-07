@@ -28,6 +28,13 @@ export function demoTransportContext(runtime: Awaited<ReturnType<typeof createDe
       return { actor: { organisationId: session.user.organisationId,principalId: session.user.id,requestId: request.requestId },
         service: state.awsSetup,current: session.current };
     },
+    githubManagementContext: async (request: { sessionToken: string | null; csrfToken: string | null; requestId: string }, write: boolean) => {
+      const token = request.sessionToken ?? "";
+      const session = write ? await state.authentication.mutationSession(token, request.csrfToken ?? "") :
+        await state.authentication.observationSession(token);
+      return { service: state.githubManagement({ organisationId: session.user.organisationId, principalId: session.user.id,
+        requestId: request.requestId }, session.sessionId), current: session.current };
+    },
     awsContext: async () => {
       const { awsConnectors, connectorGovernance, resourceGroups, migrations, authentication } = state;
       return { service: awsConnectors, governance: connectorGovernance, resourceGroups, migrations, authentication };

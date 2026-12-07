@@ -10,6 +10,7 @@ type Props = { ws: string; client: AgentContextApiClient; catalog: Catalog; onDo
 type Summary = Awaited<ReturnType<AgentContextApiClient["listAgentTemplates"]>>["versions"][number];
 export const dependencies = {
   components: "Required graph, model, tool or skill unavailable",
+  "github-resource": "Requires an eligible GitHub repository",
   "aws-resource": "Requires an eligible AWS Lambda function",
   "knowledge-scope": "Requires an authorised knowledge scope",
   "background-binding": "Requires an eligible Lambda Scout profile with current background consent"
@@ -53,7 +54,7 @@ function TemplateInspection({ client, ws, catalog, version, generation, configur
     {d && <><article className="card stack"><h3>{d.name} v{d.version}</h3><p>{d.description}</p>
       <dl className="details">{[
         ["Archetype",keyOf(d.archetype)], ["Graph", d.graph ? keyOf(d.graph) : "Unavailable"],
-        ["Execution mode", d.executionMode === "simulated-graph" ? "Simulated graph" : d.executionMode === "browser-replay" ? "Browser replay" : "Configuration preview"],
+        ["Execution mode", d.executionMode === "simulated-graph" ? "Simulated graph" : d.executionMode === "browser-replay" ? "Browser replay" : d.executionMode === "controlled-graph" ? "Protected graph" : "Configuration preview"],
         ["Required tools",d.requiredTools.map(keyOf).join(", ")], ["Optional tools",d.optionalTools.map(keyOf).join(", ")],
         ["Required skills",d.requiredSkills.map(keyOf).join(", ")], ["Optional skills",d.optionalSkills.map(keyOf).join(", ")]
       ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value || "None visible"}</dd></div>)}</dl>

@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
 import { ErrorMessage } from "./ui";
+import { githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
 import { GroupPicker } from "./resource-groups";
 
 export type Catalog = Awaited<ReturnType<AgentContextApiClient["getAgentCatalog"]>>;
@@ -27,6 +28,7 @@ export function ProfileEditor({
   entry,
   source,
   detail,
+  connectorMode,
   initial,
   onDone,
   onCancel
@@ -37,6 +39,7 @@ export function ProfileEditor({
   entry: Entry;
   source?: Awaited<ReturnType<AgentContextApiClient["getAgentTemplateVersion"]>>;
   detail?: Detail | undefined;
+  connectorMode?: "managed" | "independent" | undefined;
   initial?: Composition | undefined;
   onDone: (id: string) => void;
   onCancel: () => void;
@@ -64,7 +67,11 @@ export function ProfileEditor({
     expectedVersionId: detail?.profile.currentVersionId ?? null,
     expectedRevision: detail?.revision ?? 0
   });
-  const lambda = entry.definition.category === "investigator";
+  const repository = template.modelConfiguration.outputSchema?.id === githubRepositoryInvestigationSchema.id;
+  const lambda = entry.definition.category === "investigator" && !repository;
+  const github = useCurrentRead(["profile-github-inventory", ws], repository, signal => client.resourceLibrary(ws, signal));
+  const githubChoices = (github.data?.choices ?? []).filter(row => row.member.provider === "github" && row.capabilities.includes("read"));
+  const githubConnectors = new Map(githubChoices.map(row => [row.member.connectorId, row.connectorName]));
   const model = catalog.models.find(
     (m) => m.providerId === config.modelConfiguration.providerId && m.modelId === config.modelConfiguration.modelId
   );
@@ -72,6 +79,8 @@ export function ProfileEditor({
   const scopes = useCurrentRead(["knowledge-options", ws], true, signal => client.getBindingOptions(ws, signal));
   const [connectorId, setConnector] = useState(initial?.connectorBindings[0]?.connectorId ?? "");
   const [resources, setResources] = useState<string[]>(initial?.connectorBindings[0]?.resourceIds ?? []);
+  const githubResources = githubChoices.filter(row => row.member.connectorId === connectorId);
+  const githubSelection = githubResources.find(row => row.member.providerResourceId === resources[0]);
   const connector = aws.isError ? undefined : aws.data?.find((c) => c.id === connectorId);
   const capabilities = [
     ...new Set(
@@ -91,7 +100,8 @@ export function ProfileEditor({
         : { tool }
     ),
     connectorBindings:
-      lambda && connectorId && resources.length
+      repository && githubSelection && connectorMode ? [{ connectorId, mode: connectorMode, resourceIds: resources,
+        requiredCapabilities: ["read"] }] : lambda && connectorId && resources.length
         ? [
             {
               connectorId,
@@ -108,8 +118,9 @@ export function ProfileEditor({
   const [reviewedInput, setReviewedInput] = useState("");
   const templateRequest = source && {
     template: { id: source.id, version: source.version }, generation: source.generation,
-    inputs: { name, description, maxOutputTokens: config.modelConfiguration.maxOutputTokens, knowledgeScopes: config.knowledgeScopes,
-      ...(lambda && { connectorId, resourceIds: resources }) },
+    inputs: { name, description, maxOutputTokens: config.modelConfiguration.maxOutputTokens,
+      ...(repository ? { connectorId, repositoryIds: resources } : { knowledgeScopes: config.knowledgeScopes,
+        ...(lambda && { connectorId, resourceIds: resources }) }) },
     optionalTools: config.tools.map(b => b.tool).filter(t => source.optionalTools.some(x => keyOf(x) === keyOf(t))),
     optionalSkills: config.skills.filter(t => source.optionalSkills.some(x => keyOf(x) === keyOf(t)))
   };
@@ -128,6 +139,7 @@ export function ProfileEditor({
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["management"] }),
       qc.invalidateQueries({ queryKey: ["binding-aws", ws] }),
+      qc.invalidateQueries({ queryKey: ["profile-github-inventory", ws] }),
       qc.invalidateQueries({ queryKey: ["knowledge-options", ws] }),
       qc.invalidateQueries({ queryKey: ["profile-detail", ws] })
     ]);
@@ -169,7 +181,7 @@ export function ProfileEditor({
     catalog.tools.some((row) => keyOf(row.definition) === keyOf(b.tool) && row.registered)
   );
   const inaccessible =
-    resources.length !== rows.length ||
+    (repository ? !githubSelection : resources.length !== rows.length) ||
     config.knowledgeScopes.length !== eligibleScopes.length ||
     config.skills.length !== eligibleSkills.length ||
     config.tools.length !== eligibleTools.length;
@@ -304,6 +316,18 @@ export function ProfileEditor({
             {!aws.isLoading && !aws.data?.length && <p>No eligible verified resources in this workspace.</p>}
           </fieldset>
         )}
+        {repository && <fieldset className="card stack"><legend>GitHub repository binding</legend>
+          <ErrorMessage error={github.error} />
+          <label>Eligible GitHub connector<select required value={githubConnectors.has(connectorId) ? connectorId : ""}
+            onChange={e => { setConnector(e.target.value); setResources([]); }}>
+            <option value="">Select a connector</option>{[...githubConnectors].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select></label>
+          <label>Authorized GitHub repository<select required value={githubSelection?.member.providerResourceId ?? ""}
+            onChange={e => setResources(e.target.value ? [e.target.value] : [])}>
+            <option value="">Select a repository</option>{githubResources.map(row => <option key={row.member.providerResourceId}
+              value={row.member.providerResourceId}>{row.name} · {row.member.providerResourceId}</option>)}
+          </select></label>
+        </fieldset>}
         {(hasKnowledge || config.knowledgeScopes.length > 0) && (
           <fieldset className="card">
             <legend>Knowledge bindings</legend>

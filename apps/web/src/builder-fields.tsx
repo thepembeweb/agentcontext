@@ -12,7 +12,8 @@ export type Selection = Pin & { generation: number };
 export type ScoutHandoff = { generation: number; preview: NonNullable<Validation["scout"]>; template: Pin };
 export const samePin = (a: Pin, b: Pin) => a.id === b.id && a.version === b.version;
 export const modeLabel = (mode: Definition["executionMode"]) => ({
-  "browser-replay": "Browser replay", "simulated-graph": "Simulated graph", "configuration-only": "Configuration preview"
+  "browser-replay": "Browser replay", "simulated-graph": "Simulated graph", "configuration-only": "Configuration preview",
+  "controlled-graph": "Protected graph"
 })[mode];
 
 const names: Record<string, string> = {
@@ -32,7 +33,7 @@ export function defaults(d: Definition): Configuration {
   }
   return { template: { id: d.id, version: d.version }, generation: d.generation, inputs, optionalTools: [], optionalSkills: [] };
 }
-export const fieldTypes = new Set<Field["type"]>(["string","multiline","integer","aws-connector","lambda-resources","knowledge-scopes",
+export const fieldTypes = new Set<Field["type"]>(["string","multiline","integer","aws-connector","github-connector","github-repositories","lambda-resources","knowledge-scopes",
   "trigger-binding","lambda-monitoring","trigger-schedule","scout-policy"]);
 
 export function useLatestCheck(check: () => boolean) {

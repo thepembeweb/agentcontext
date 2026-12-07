@@ -7,10 +7,11 @@ import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from 
 import { fingerprint } from "./schema";
 import { fail } from "./errors";
 import { prepareFailure,type AdmittedStage } from "./ingestion-failure";
-import { validateGitHubSourcePublication } from "./github-source-acquisition";
+import { retainedGitHubSourceIsAuthentic,validateGitHubSourcePublication } from "./github-source-acquisition";
 
 export type ManagedSourceFixture = { connector: Extract<Connector,{ workspaceId: null }>; installationId: string; expiresAt: number };
 export type GitHubSourceProjections = ReadonlyMap<string,() => Promise<unknown>>;
+type CanonicalGitHubSources = { inventory(connectorId: string): Promise<unknown>; verificationKey: string };
 const unsupported = async (): Promise<never> => fail("not_found");
 
 export class MongoKnowledgeSources implements SourceDirectory, SourceTransactions, IngestionDirectory, IngestionTransactions {
@@ -44,7 +45,7 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections,
-    private readonly githubSealKeys?: ReadonlyMap<string,string>) {
+    private readonly githubSealKeys?: ReadonlyMap<string,string>,private readonly canonicalGitHub?: CanonicalGitHubSources) {
     this.fixtures = structuredClone(fixtures);
   }
   async managed(ws: string, id: string) {
@@ -75,12 +76,20 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     this.request.narrow(fixture.expiresAt);
     return { fixture,resources };
   }
+  async managesGitHub(ws: string,id: string) {
+    if (ws !== this.request.actor.workspaceId) return false;
+    if (this.github?.has(id)) return true;
+    return !!this.canonicalGitHub && !!await this.request.read(ws,rows =>
+      rows.one("connector_activations",{ id,githubEnrollment: { $exists: true } }));
+  }
   async githubProjection(ws: string,id: string) {
-    const load = ws === this.request.actor.workspaceId ? this.github?.get(id) : undefined;
-    if (!load) return null;
+    if (ws !== this.request.actor.workspaceId) return null;
     let projected = this.githubProjections.get(id);
     if (!projected) {
-      projected = load().then(value => githubRepositoryInventory.parse(value));
+      const load = this.github?.get(id);
+      if (!load && !(this.canonicalGitHub && await this.managesGitHub(ws,id))) return null;
+      const inventory = load ? load() : this.canonicalGitHub!.inventory(id);
+      projected = inventory.then(value => githubRepositoryInventory.parse(value));
       this.githubProjections.set(id,projected);
     }
     const result = await projected;
@@ -98,9 +107,13 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       : { ...common,workspaceId: ws,ownership: { type: "workspace",organisationId,workspaceId: ws } };
   }
   async listConnectors(ws: string): Promise<Connector[]> {
-    const ids = new Set([...this.fixtures.map(f => f.connector.id),...(this.github?.keys() ?? [])]);
+    if (ws !== this.request.actor.workspaceId) return [];
+    const activations = this.canonicalGitHub ? await this.request.read(ws,rows =>
+      rows.list("connector_activations",{ status: "active",githubEnrollment: { $exists: true } },128)) : [];
+    const protectedIds = new Set([...(this.github?.keys() ?? []),...activations.map(row => row.id)]);
+    const ids = new Set([...this.fixtures.map(f => f.connector.id),...protectedIds]);
     const rows = await Promise.all([...ids].map(id => this.findConnector(ws,id).catch((error: unknown) => {
-      if (this.github?.has(id)) return null;
+      if (protectedIds.has(id)) return null;
       throw error;
     })));
     return rows.filter(c => c !== null);
@@ -126,8 +139,25 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
 
   findSource(ws: string,id: string) { return this.request.read(ws,async r => (await r.one("source_bindings",{ id }))?.value ?? null); }
   listSources(ws: string) { return this.request.read(ws,async r => (await r.list("source_bindings",{})).map(row => row.value)); }
-  listSnapshots(ws: string,sourceId: string) { return this.request.read(ws,async r =>
-    (await r.list("knowledge_snapshots",{ "value.sourceId": sourceId })).sort((a,b) => a.ordinal-b.ordinal).map(row => row.value)); }
+  private githubVerificationKey(connectorId: string) {
+    return this.githubSealKeys?.get(connectorId) ?? this.canonicalGitHub?.verificationKey;
+  }
+  private async snapshotHistory(rows: KnowledgeRows,sourceId: string,source: KnowledgeSource | undefined) {
+    const stored = await rows.list("knowledge_snapshots",{ "value.sourceId": sourceId });
+    stored.sort((a,b) => a.ordinal-b.ordinal);
+    const history: typeof stored = [];
+    for (const row of stored) {
+      if (await retainedGitHubSourceIsAuthentic(rows,row,source,id => this.githubVerificationKey(id))) history.push(row);
+    }
+    return { history,nextOrdinal: (stored.at(-1)?.ordinal ?? -1)+1 };
+  }
+  listSnapshots(ws: string,sourceId: string) {
+    return this.request.read(ws,async rows => {
+      const source = (await rows.one("source_bindings",{ id: sourceId }))?.value;
+      const { history } = await this.snapshotHistory(rows,sourceId,source);
+      return history.map(row => row.value);
+    });
+  }
   createSource(value: KnowledgeSource,audit: AuditEvent,proof: Proof) {
     return this.request.commit("source-create",value,[audit],proof,"created",async (r,v) => {
       requireState(v.createdBy === this.request.actor.principalId && !v.currentSnapshotIds.length);
@@ -150,18 +180,18 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
   async commitSourceSync(input: SourceSyncCommit) {
     return this.request.commit("source-sync",input,[input.audit],input.proof,"updated",async (r,c) => {
-      const history = await r.list("knowledge_snapshots",{ "value.sourceId": c.previous.id });
-      history.sort((a,b) => a.ordinal-b.ordinal);
+      const { history,nextOrdinal } = await this.snapshotHistory(r,c.previous.id,c.previous);
+      let ordinal = nextOrdinal;
       const ids = history.map(row => row.id);
       requireState(same(ids,c.expectedSnapshotIds));
-      const key = c.previous.type === "git" ? this.githubSealKeys?.get(c.previous.connectorId) : undefined;
-      await validateGitHubSourcePublication(r,this.request,c,history.map(row => row.value),key);
+      const githubAcquisition = await validateGitHubSourcePublication(r,this.request,c,history,id => this.githubVerificationKey(id));
       const version = await this.advanceSource(r,c.previous,c.updated);
       for (const doc of c.documents) requireState(same((await r.one("knowledge_documents",{ id: doc.id }))?.value ?? null,doc));
       for (const note of c.notes) requireState(same((await r.one("knowledge_notes",{ id: note.id }))?.value ?? null,note));
       for (const snapshot of c.snapshots) {
         requireState(snapshot.sourceId === c.previous.id && digestText(snapshot.content) === snapshot.contentHash);
-        await r.insert("knowledge_snapshots",{ id: snapshot.id,value: snapshot,bindingVersion: version,ordinal: ids.length });
+        await r.insert("knowledge_snapshots",{ id: snapshot.id,value: snapshot,bindingVersion: version,ordinal: ordinal++,
+          ...(githubAcquisition && { githubAcquisition }) });
         ids.push(snapshot.id);
       }
       const known = new Set(ids);

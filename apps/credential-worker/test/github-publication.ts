@@ -24,12 +24,16 @@ export async function publishGitHubFixture(f: Fixture, sources: SourceChannel, c
   const server = await openDurableIam(testSettings(f.database), {
     organisationId, origin: "http://127.0.0.1:3000", clock,
     ids: { next: prefix => prefix+"-publication-"+ ++sequence },
-    knowledge: { githubSources: [{ connectorId, verificationKey: sources.verificationKey, inventory: sources.inventory, snapshot: sources.snapshot }] }
+    knowledge: { canonicalGitHubSources: { workspaceId,verificationKey: sources.verificationKey,inventory: sources.inventory,snapshot: sources.snapshot } }
   });
   try {
     const maker = client(server.app, { cookie: "agentcontext_session="+f.sessionToken, "x-csrf-token": f.csrfToken });
     const reviewer = personal ? maker : await reviewerClient(f, server.app);
     const p = { id: workspaceId };
+    const beforeInventory = providerRequests();
+    const visible = apiContract.listConnectors.responses[200].parse(await maker("listConnectors",p)).data;
+    expect(visible).toEqual([expect.objectContaining({ id: connectorId,status: "active",provider: "github" })]);
+    expect(providerRequests()).toBe(beforeInventory);
     const source = apiContract.createSource.responses[201].parse(await maker("createSource", p, {
       name: "Repository docs", type: "git", connectorId,
       configuration: { repository: "60", branch: "main", directory: "docs", filePaths: [], extensions: [".md"] }
@@ -86,6 +90,17 @@ export async function publishGitHubFixture(f: Fixture, sources: SourceChannel, c
       expect(persisted.find(snapshot => snapshot.id === entry.sourceSnapshotId)?.sourceLocator).toBe(entry.sourceLocator);
       expect(entry.sourceRevision).toBe(fixtureCommit);
     }
+    const snapshotRows = f.db.collection("knowledge_snapshots");
+    const originalSnapshot = await snapshotRows.findOne({ organisationId,workspaceId,id: persisted[0]!.id });
+    const { _id: _snapshotId,...copy } = originalSnapshot!;
+    const forgedId = "copy-of-protected-snapshot";
+    await snapshotRows.insertOne({ ...copy,id: forgedId,ordinal: 50,value: { ...copy.value,id: forgedId } });
+    const jobs = f.db.collection("knowledge_jobs"), jobFilter = { organisationId,workspaceId,id: jobId };
+    const before = (await jobs.findOne(jobFilter))!.value.snapshotIds as string[];
+    await jobs.updateOne(jobFilter,{ $set: { "value.snapshotIds": before.map(id => id === persisted[0]!.id ? forgedId : id) } });
+    await maker("getCitation",cp,undefined,404);
+    await jobs.updateOne(jobFilter,{ $set: { "value.snapshotIds": before } });
+    expect(apiContract.getCitation.responses[200].parse(await maker("getCitation",cp)).data).toEqual(cited);
     expect(providerRequests()).toBe(requestsAfterSync);
     const ingest = { ms: elapsed, requests: requestsAfterSync-requestsBeforeSync,
       files: persisted.length, bytes: persisted.reduce((total, item) => total+Buffer.byteLength(item.content), 0),
@@ -94,6 +109,8 @@ export async function publishGitHubFixture(f: Fixture, sources: SourceChannel, c
       $set: { status: "retired" }
     });
     await maker("getCitation", cp, undefined, 404);
+    expect(apiContract.listConnectors.responses[200].parse(await maker("listConnectors",p)).data).toEqual([]);
+    expect(providerRequests()).toBe(requestsAfterSync);
     return { binding: { workspaceId, connectorId, sourceId: source.id }, ingest };
   } finally {
     await server.close();

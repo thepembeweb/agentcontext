@@ -29,6 +29,13 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, pu
   const tools = [...d.requiredTools, ...request.optionalTools], skills = [...d.requiredSkills, ...request.optionalSkills];
   const caps = [...new Set(tools.flatMap(t => catalog.tools.find(row => samePin(row.definition,t))?.definition.connectorRequirement?.capabilities ?? []))];
   const needsAws = d.inputs.some(f => f.type === "aws-connector");
+  const needsGitHub = d.kind === "repository";
+  const repositories = useCurrentRead(["builder-github",ws,String(d.generation)], needsGitHub,
+    signal => client.resourceLibrary(ws,signal));
+  const githubChoices = (repositories.data?.choices ?? []).filter(row => row.member.provider === "github" && row.capabilities.includes("read"));
+  const githubConnectors = new Map(githubChoices.map(row => [row.member.connectorId, row.connectorName]));
+  const githubResources = githubChoices.filter(row => row.member.connectorId === inputs.connectorId);
+  const selectedRepository = githubResources.find(row => row.member.providerResourceId === inputs.repositoryIds?.[0]);
   const needsKnowledge = tools.some(t => t.id === "search-published");
   const aws = useCurrentRead(["builder-inventory",ws,keyOf(d),String(d.generation),...tools.map(keyOf)], needsAws,
     signal => client.discoverAwsConnectors(ws,signal));
@@ -41,13 +48,14 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, pu
   const resources = inputs.resourceIds ?? [], scopes = inputs.knowledgeScopes ?? [];
   const selectedResources = connector?.resources.filter(r => resources.includes(r.providerResourceId)) ?? [];
   const selectedScopes = options.filter(o => scopes.some(s => includesScope(s,o.scope)));
-  const resourceOK = !needsAws || (!!resources.length && selectedResources.length === resources.length);
+  const resourceOK = (!needsAws || (!!resources.length && selectedResources.length === resources.length)) &&
+    (!needsGitHub || !!selectedRepository);
   const scopeOK = !needsKnowledge || (!!scopes.length && selectedScopes.length === scopes.length);
   const skillOK = skills.every(s => catalog.skills.find(row => samePin(row.definition,s))?.definition.tools.every(t => tools.some(r => samePin(r,t))));
   const allowed = request.optionalTools.every(t => d.optionalTools.some(r => samePin(t,r))) &&
     request.optionalSkills.every(s => d.optionalSkills.some(r => samePin(s,r)));
   const current = useLatestCheck(() => valid() && resourceOK && scopeOK && skillOK && allowed &&
-    (!needsAws || aws.isCurrent()) && (!needsKnowledge || knowledge.isCurrent()));
+    (!needsAws || aws.isCurrent()) && (!needsGitHub || repositories.isCurrent()) && (!needsKnowledge || knowledge.isCurrent()));
   const changed = (next: Configuration) => {
     if (phase === "saving") return;
     active.current?.abort();
@@ -110,6 +118,16 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, pu
       {step === 1 && <Capabilities d={d} catalog={catalog} request={request} change={changed}/>}
       {step === 1 && !skillOK && <p role="alert">Enable the capabilities required by the selected skill, or clear that skill.</p>}
       {step === 2 && <>{d.inputs.map(f => {
+        if (f.type === "github-connector") return <label key={f.key}>{f.label} (required)
+          <select required value={githubConnectors.has(inputs.connectorId ?? "") ? inputs.connectorId : ""}
+            onChange={e => update({ connectorId: e.target.value, repositoryIds: undefined })}>
+            <option value="">Select a connector</option>{[...githubConnectors].map(([id, name]) =>
+              <option key={id} value={id}>{name}</option>)}</select></label>;
+        if (f.type === "github-repositories") return <label key={f.key}>{f.label} (required)
+          <select required disabled={!githubResources.length} value={selectedRepository?.member.providerResourceId ?? ""}
+            onChange={e => update({ repositoryIds: e.target.value ? [e.target.value] : undefined })}>
+            <option value="">Select a repository</option>{githubResources.map(row =>
+              <option key={row.member.providerResourceId} value={row.member.providerResourceId}>{row.name} · {row.member.providerResourceId}</option>)}</select></label>;
         if (f.type === "aws-connector") return <label key={f.key}>{f.label} {f.required && "(required)"}
           <select required={f.required} value={connector?.id ?? ""} onChange={e => update({ connectorId:e.target.value, resourceIds:[] })}>
             <option value="">Select a connector</option>{connectors.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
@@ -136,12 +154,13 @@ export function ProfileWizard({ client, ws, d, catalog, valid, back, onSaved, pu
       {(resources.length > selectedResources.length || scopes.length > selectedScopes.length) && <p role="alert">A selected resource is no longer available.{" "}
         <button type="button" onClick={() => update({ ...(needsAws && {resourceIds:selectedResources.map(r => r.providerResourceId)}),
           ...(needsKnowledge && {knowledgeScopes:selectedScopes.map(o => o.scope)}) })}>Clear unavailable choices</button></p>}
-      <ErrorMessage error={aws.error ?? knowledge.error}/></>}
+      <ErrorMessage error={aws.error ?? repositories.error ?? knowledge.error}/></>}
       {step === 3 && <article className="card stack"><h3>Review and create</h3><dl className="details">
         {[
           ["Agent name",inputs.name], ["Description",inputs.description || "None"], ["Template",d.name + " · Version " + d.version],
           ["Execution",modeLabel(d.executionMode)], ...(needsAws ? [["AWS connector",connector?.name ?? "Unavailable"],
             ["Lambda functions",selectedResources.map(r => functionName(r.providerResourceId) + " · " + r.region).join(", ") || "Unavailable"]] : []),
+          ...(needsGitHub ? [["Repository", selectedRepository?.name ?? "Unavailable"]] : []),
           ...(needsKnowledge ? [["Published knowledge",selectedScopes.map(o => o.label).join(", ") || "Unavailable"]] : []),
           ["Included capabilities",[...d.requiredTools,...d.requiredSkills].map(r => capability(r,catalog)).join(", ")],
           ["Optional capabilities",[...request.optionalTools,...request.optionalSkills].map(r => capability(r,catalog)).join(", ") || "None"],

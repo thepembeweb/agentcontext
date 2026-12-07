@@ -11,7 +11,7 @@ export class IamAuthentication {
   observedSession: Session | null = null;
   private observedUser: User | null = null;
   private securityChange: ChangeScope | undefined;
-  constructor(readonly state: IamState) {}
+  constructor(readonly state: IamState,private readonly observeSessionActivity = false) {}
   readonly accounts: AccountRepository = {
     create: async account => {
       if (await this.state.account({ id: account.user.id }) || await this.state.account({ email: account.user.email })) return false;
@@ -44,7 +44,7 @@ export class IamAuthentication {
     touch: async (id,now) => {
       const session = await this.state.session({ id },now);
       if (!session) return null;
-      if (session.lastActivityAt < now.toISOString()) {
+      if (!this.observeSessionActivity && session.lastActivityAt < now.toISOString()) {
         await this.state.tx.collection("iam_sessions").updateOne({ organisationId: this.state.organisationId,id,...liveAt(now) },
           { $set: { lastActivityAt: now.toISOString() } });
         session.lastActivityAt = now.toISOString();

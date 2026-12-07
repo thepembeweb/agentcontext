@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AgentContextApiClient } from "@agentcontext/api-client";
+import { githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
 import { JiraTaskRequestDto } from "@agentcontext/contracts/jira-write";
 import { RunStartDto, type RunSummary } from "@agentcontext/contracts";
 import { OperationReview } from "./operation-review";
@@ -33,7 +34,7 @@ export function Composer({
   client: AgentContextApiClient;
   ws: string;
   id: string;
-  kind: "knowledge" | "investigator" | "workflow";
+  kind: "knowledge" | "investigator" | "workflow" | "repository";
   targets: { region: string; resource: string }[];
   test?: { versionId: string; ordinal: number; generation: number; skill?: { id: string; version: number }; current(): boolean };
   routeMessage?: ((message: string) => boolean) | undefined;
@@ -59,7 +60,7 @@ export function Composer({
           "What does our troubleshooting runbook recommend?",
           "What information is missing about retries?"
         ]
-      : ["Why has duration increased?", "What is the current Lambda configuration?"];
+      : kind === "repository" ? ["Inspect the repository structure and summarize the architecture described in docs/README.md."] : ["Why has duration increased?", "What is the current Lambda configuration?"];
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (lock.current || (test && !test.current())) return;
@@ -77,7 +78,7 @@ export function Composer({
       return windows[i] || windows[i + 1] ? { start: utc(windows[i]), end: utc(windows[i + 1]) } : undefined;
     }
     const input = kind === "workflow" ? {jiraTask:{question:JiraTaskRequestDto.shape.question.value}} :
-      kind === "knowledge"
+      kind === "repository" ? { repositoryQuestion: { question } } : kind === "knowledge"
         ? { knowledgeQuestion: { question } }
         : {
             investigation: {
@@ -221,14 +222,16 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
     enabled: history,
     refetchInterval: 3000
   });
+  const d = detail.isError ? undefined : detail.data;
+  const version = d?.versions.find((v) => v.id === d.profile.currentVersionId)?.configuration;
+  const repository = version?.modelConfiguration.outputSchema?.id === githubRepositoryInvestigationSchema.id &&
+    version.modelConfiguration.outputSchema.version === githubRepositoryInvestigationSchema.version;
   const aws = useQuery({
     queryKey: ["binding-aws", ws],
     queryFn: () => client.discoverAwsConnectors(ws),
-    enabled: !!selected && detail.data?.archetype === "investigator",
+    enabled: !!selected && d?.archetype === "investigator" && !repository,
     refetchInterval: 5000
   });
-  const d = detail.isError ? undefined : detail.data;
-  const version = d?.versions.find((v) => v.id === d.profile.currentVersionId)?.configuration;
   const targets = aws.isError
     ? []
     : (aws.data?.flatMap((c) =>
@@ -247,8 +250,8 @@ export default function ExecutionExperience({ client, ws, mode, history, profile
   const ready = !!d?.effectiveReadiness.ready && (d.archetype === "knowledge" || d.archetype === "investigator" || (d.archetype === "workflow" && mode === "simulated"));
   function composer(routeMessage?: (message: string) => boolean) {
     return ready && d && (d.archetype === "knowledge" || d.archetype === "investigator" || d.archetype === "workflow") && <Composer
-      key={selected} client={client} ws={ws} id={selected} kind={d.archetype} targets={targets} started={setRun}
-      routeMessage={d.archetype === "workflow" ? undefined : routeMessage} />;
+      key={selected} client={client} ws={ws} id={selected} kind={repository ? "repository" : d.archetype} targets={targets} started={setRun}
+      routeMessage={d.archetype === "workflow" || repository ? undefined : routeMessage} />;
   }
   return (
     <section className="execution-experience">

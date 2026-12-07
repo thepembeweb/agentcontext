@@ -143,6 +143,7 @@ export default function ManagementPages({
         catalog={data}
         entry={editableEntry}
         detail={d}
+        connectorMode={workspace?.connectorAccessMode}
         initial={edit.version && composition(edit.version)}
         onCancel={() => setEdit(null)}
         onDone={(id) => {
@@ -153,10 +154,14 @@ export default function ManagementPages({
       />
     );
   if (selected && d) {
-    const current = d.versions.find((v) => v.id === d.profile.currentVersionId)?.configuration;
+    const currentVersion = d.versions.find(v => v.id === d.profile.currentVersionId);
+    const current = currentVersion?.configuration;
+    const repository = currentVersion?.sourceTemplate?.id === "github-repository-investigation";
     const currentEntry = data.archetypes.find(
       (x) =>
-        x.template && (current ? keyOf(x.definition) === keyOf(current.archetype) : x.definition.category === d.archetype)
+        x.template && (current ? keyOf(x.definition) === keyOf(current.archetype) :
+          repository ? x.definition.graph.id === "graph-investigator" && x.definition.graph.version === 1 :
+          x.definition.category === d.archetype && x.template.modelConfiguration.outputSchema?.id !== "schema-github-fixture-investigation")
     );
     return (
       <section>

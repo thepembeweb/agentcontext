@@ -1,5 +1,5 @@
 import type { Connector, ConnectorResource, ConnectorWorkspaceShare, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
-import { sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
+import { githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
   SourceDirectory, SourceTransactions, PlatformWriteResult, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
@@ -55,8 +55,9 @@ export class SourceService {
     refinery: Pick<import("@agentcontext/ports").RefineryDirectory, "find">;
     catalogue: Record<Connector["provider"], readonly Pick<ConnectorResource, "providerResourceId" | "name" | "kind">[]>;
     governance: SourceConnectorAuthority;
+    fixtureGit?: (connectorId: string, repository: string) => { commitSha: string; content: string; path: string } | null;
     repositorySource?: {
-      manages(connectorId: string): boolean;
+      manages(connectorId: string): boolean | Promise<boolean>;
       snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<RepositoryAcquisition>;
     };
     organisations: import("@agentcontext/ports").OrganisationRepository;
@@ -130,8 +131,21 @@ export class SourceService {
 
   async listConnectors(actor: RequestActor, workspaceId: string): Promise<readonly PublicConnector[]> {
     await this.knowledgeScope(actor, workspaceId);
+    return this.eligibleConnectors(actor, workspaceId);
+  }
+
+  async listGitHubRepositories(actor: RequestActor, workspaceId: string): Promise<readonly PublicConnector[]> {
+    const workspace = await this.deps.workspaces.findById(workspaceId);
+    if (workspace?.type !== "agent" || workspace.status !== "active" || workspace.organisationId !== actor.organisationId) return [];
+    return this.eligibleConnectors(actor, workspaceId, item => item.provider === "github" && item.status === "active", resource =>
+      resource.kind === "repository" && /^[1-9]\d*$/u.test(resource.providerResourceId) &&
+        Number.isSafeInteger(Number(resource.providerResourceId)) && resource.capabilities.includes("read"));
+  }
+
+  private async eligibleConnectors(actor: RequestActor, workspaceId: string, connectorFilter = (_item: Connector) => true,
+    resourceFilter = (_resource: ConnectorResource) => true): Promise<readonly PublicConnector[]> {
     await this.deps.authorisation.requireResourceScope({ ...actor, workspaceId, action: "connector:read" });
-    const items = await this.deps.reader.listConnectors(workspaceId);
+    const items = (await this.deps.reader.listConnectors(workspaceId)).filter(connectorFilter);
     const visible = await this.filter(actor, workspaceId, items.map((item) => [this.connectorScope(item, workspaceId)]), "connector:read");
     const accessible = items.filter((_item, index) => visible.allowed[index]);
     const base = await this.deps.authorisation.evaluateWithValidity({ ...actor, workspaceId, action: "connector:read" });
@@ -148,7 +162,7 @@ export class SourceService {
     return accessible.flatMap((item, index) => {
       const ctx = contexts[index];
       if (!ctx || !ctx.current()) return [];
-      const resources = inventory[index]!.filter(row => ctx.validity({ providerResourceId: row.providerResourceId, region: null,
+      const resources = inventory[index]!.filter(row => resourceFilter(row) && ctx.validity({ providerResourceId: row.providerResourceId, region: null,
         capability: "read", purpose: "interactive" }) !== null);
       const blocked = !permitsCredential(ctx.policy, item.provider, ctx.credential.authentication, !!item.workspaceId);
       if (!resources.length && item.createdBy !== actor.principalId && (item.workspaceId || !blocked)) return [];
@@ -265,7 +279,7 @@ export class SourceService {
   async previewSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{ simulated: true; items: PreviewItem[]; failures: string[] }> {
     await this.knowledgeScope(actor, workspaceId);
     const related = await this.requireRelated(actor, workspaceId, input);
-    if (input.type === "git" && this.deps.repositorySource?.manages(input.connectorId)) {
+    if (input.type === "git" && await this.deps.repositorySource?.manages(input.connectorId)) {
       throw new PlatformConflictError("Repository snapshots require foreground sync of a saved source.");
     }
     const result = await this.acquire(actor, workspaceId, input);
@@ -408,7 +422,8 @@ export class SourceService {
       return { outcome: "failed" as const, source: updated, snapshots: [], job };
     }
     const provider = this.deps.repositorySource;
-    const repositoryAcquisition = previous.type === "git" && provider?.manages(previous.connectorId) ? await provider.snapshot(previous) : undefined;
+    const repositoryAcquisition = previous.type === "git" && provider && await provider.manages(previous.connectorId)
+      ? await provider.snapshot(previous) : undefined;
     const acquired = repositoryAcquisition
       ? { ...repositoryAcquisition,documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
       : await this.acquire(actor, workspaceId, previous);
@@ -420,7 +435,9 @@ export class SourceService {
         currentSnapshots.push(last);
         continue;
       }
-      const snapshot = { ...item, id: this.deps.ids.next("snapshot"), workspaceId, sourceId: id, capturedAt: now };
+      const snapshotId = repositoryAcquisition ? await githubSourceSnapshotId(id,repositoryAcquisition.acquisitionId,item.externalResourceId)
+        : this.deps.ids.next("snapshot");
+      const snapshot = { ...item, id: snapshotId, workspaceId, sourceId: id, capturedAt: now };
       snapshots.push(snapshot);
       currentSnapshots.push(snapshot);
     }
@@ -490,17 +507,20 @@ export class SourceService {
         ? (await sourceRelatedScopes(this.deps.knowledge, this.deps.reader, workspaceId, input))?.[0]?.connectorResourceId : undefined;
       if (connector.ownership.type === "organisation" && !managedScope) throw new PlatformNotFoundError("Source selection not found");
       const { repository, branch, directory, filePaths, extensions } = input.configuration;
-      const selected = [...new Set(filePaths.length ? filePaths : ["README.md", "docs/checkout.md"])].filter((path) =>
+      const fixture = this.deps.fixtureGit?.(connector.id, repository);
+      if (fixture && branch !== "main" && branch !== fixture.commitSha) throw new PlatformNotFoundError("Fixture repository ref unavailable");
+      const defaults = fixture ? [fixture.path] : ["README.md", "docs/checkout.md"];
+      const selected = [...new Set(filePaths.length ? filePaths : defaults)].filter((path) =>
         (!directory || path === directory || path.startsWith(`${directory.replace(/\/$/, "")}/`)) &&
         (!extensions.length || extensions.some((extension) => path.endsWith(extension))));
       for (const path of selected) {
-        if (path !== "README.md" && path !== "docs/checkout.md") {
+        if (!defaults.includes(path)) {
           failures.push(`Synthetic file unavailable: ${path}`.slice(0, 1000));
           continue;
         }
         const externalResourceId = await hash(JSON.stringify({ repository, branch, path }));
-        const content = "# Synthetic Git content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n";
-        items.push({ externalResourceId, sourceLocator: `simulated:git:${externalResourceId}`, externalRevision: "fixture-1",
+        const content = fixture?.content ?? "# Synthetic Git content\n\nCheckout publishes order events to SQS. The reason for asynchronous processing is not documented.\n";
+        items.push({ externalResourceId, sourceLocator: `simulated:git:${externalResourceId}`, externalRevision: fixture?.commitSha ?? "fixture-1",
           title: path, content, contentHash: await hash(content), sourceUpdatedAt: null,
           metadata: { kind: "connector", resourceId: connector.id, filePath: path, providerResourceId: repository, credentialVersion: "1",
             ...(managedScope ? { managedResourceId: managedScope, providerResourceId: repository } : {}) } });

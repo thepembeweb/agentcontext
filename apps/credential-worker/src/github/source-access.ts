@@ -3,7 +3,8 @@ import { IamState,KnowledgeRequest,PersistenceError,fingerprint,sealGitHubSource
 import { githubId,type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { githubPath,githubReadRef,githubRepositoryInventory,githubSnapshotLimits,githubSourceBatch,
   type GitHubReadResult } from "@agentcontext/contracts/github-reads";
-import { internalId } from "@agentcontext/credential-management";
+import { githubInventoryRequest,githubSnapshotRequest } from "./workload-requests";
+export { githubSourceRequest,githubInventoryRequest,githubSnapshotRequest } from "./workload-requests";
 import { inspectJson,sha256 } from "@agentcontext/domain";
 import type { Clock,IdGenerator } from "@agentcontext/ports";
 import { z } from "zod";
@@ -12,19 +13,56 @@ import { githubOperationBudget,type GitHubCredentialAction,type GitHubOperationC
 import type { GitHubRepositoryReads } from "./reads";
 import { GitHubFailure } from "./transport";
 
-const sourceRequest = z.object({ workspaceId: internalId,sourceId: internalId,connectorId: internalId }).strict();
-const inventoryRequest = sourceRequest.omit({ sourceId: true });
+const sourceAcquisition = githubSnapshotRequest.partial({ sourceRevision: true });
 const codeFile = /(?:^|\/)(?:readme|license)(?:\.[^./]+)?$|\.(?:md|mdx|rst|txt|adoc|ts|tsx|js|jsx|py|java|go|rs|cs|c|h|sql|json|yaml|yml|toml|html|css)$/iu;
 const sensitive = /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.git|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|node_modules|dist|build)(?:\/|$)|\.(?:pem|key|p12|pfx)$/iu;
 const deny = (): never => { throw new GitHubFailure("authority-denied"); };
 
 export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids: IdGenerator,organisationId: string,connection: GitHubConnection,
   configurationPin: string,lifecycle: MongoCredentialLifecycle,action: GitHubCredentialAction,reads: GitHubRepositoryReads,
-  signer: { verificationKey: string; sign(value: Uint8Array): string }) {
+  signer: { verificationKey: string; sign(value: Uint8Array): string }, allowedRepository: (id: number) => boolean = () => true,
+  assertDeployment?: () => void) {
+  async function admitSnapshot(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
+    const parsed = sourceAcquisition.safeParse(input);
+    if (!parsed.success) return deny();
+    const { workspaceId,sourceId,connectorId,sourceRevision } = parsed.data,budget = githubOperationBudget(clock,control);
+    const actor = await budget.run(() => credentialActor(runtime,clock,organisationId,workspaceId,proof));
+    const admitted = await budget.run(() => runtime.transaction("github-source-admission",async tx => {
+      const state = new IamState(tx,organisationId),now = clock.now();
+      const workspace = await state.workspace(workspaceId),organisation = await state.organisation();
+      const account = await state.account({ id: actor.principalId });
+      const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
+      const membership = await state.one("iam_memberships",{ workspaceId,userId: actor.principalId,status: "active" });
+      const mode = await state.one("workspace_modes",{ workspaceId,status: "active" });
+      const row = await state.one("source_bindings",{ workspaceId,id: sourceId });
+      const saved = row && await state.one("source_binding_versions",{ workspaceId,id: sourceId,revision: row.revision });
+      if (!saved || fingerprint(saved.value) !== fingerprint(row?.value) || !workspace || workspace.type !== "knowledge" || workspace.status !== "active" || !organisation || !account || !session ||
+        session.credentialVersion !== account.credential.credentialVersion || !membership || !mode || row?.value.type !== "git" ||
+        row.value.connectorId !== connectorId || (sourceRevision !== undefined && row.revision !== sourceRevision)) {
+        throw new PersistenceError("not_found");
+      }
+      const repositoryId = githubId.safeParse(Number(row.value.configuration.repository));
+      if (!repositoryId.success || String(repositoryId.data) !== row.value.configuration.repository || !allowedRepository(repositoryId.data)) return deny();
+      const grants = (await state.bounded("iam_grants",{ workspaceId },256)).map(r => r.value);
+      let validUntil = Date.parse(session.expiresAt);
+      for (const permission of ["knowledge:read","knowledge:update"] as const) {
+        const result = evaluateScopedPermission({ workspace,organisation,user: account.user,membership,grants,now,action: permission,
+          resource: { type: "knowledge-source",id: sourceId,workspaceId } });
+        if (!result.decision.allowed) return deny();
+        validUntil = Math.min(validUntil,result.validUntil ?? Infinity);
+      }
+      const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode.authorityRevision,mode.dependencyRevision,validUntil);
+      return { request,row,repositoryId: repositoryId.data,configuration: row.value.configuration };
+    },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS })).catch((error:unknown) => {
+      if (error instanceof PersistenceError && error.code === "not_found") return deny();
+      throw error;
+    });
+    return { admitted,budget,actor,sourceId,connectorId };
+  }
   return {
     verificationKey: signer.verificationKey,
     async inventory(proof: { sessionToken: string },input: unknown,control: GitHubOperationControl) {
-      const parsed = inventoryRequest.safeParse(input);
+      const parsed = githubInventoryRequest.safeParse(input);
       if (!parsed.success) return deny();
       const { workspaceId,connectorId } = parsed.data,budget = githubOperationBudget(clock,control);
       const actor = await budget.run(() => credentialReadActor(runtime,clock,organisationId,workspaceId,proof));
@@ -38,7 +76,7 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
         if (ids.length > 64) return deny();
         const repositories: number[] = [];
         let selected: Awaited<ReturnType<MongoCredentialLifecycle["activeGitHub"]>> | undefined,validUntil = Infinity;
-        for (const id of [...new Set(ids)].sort((a,b) => a-b)) {
+        for (const id of [...new Set(ids)].filter(allowedRepository).sort((a,b) => a-b)) {
           const active = await lifecycle.activeGitHub(actor,connectorId,id,configurationPin,tx).catch((error: unknown) => {
             if (error instanceof PersistenceError && error.code === "not_found") return null;
             throw error;
@@ -55,35 +93,12 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
       },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS }));
     },
 
+    async inspectSnapshot(proof:z.input<typeof credentialSessionProof>,input:unknown,control:GitHubOperationControl) {
+      await admitSnapshot(proof,input,control);
+    },
+
     async snapshot(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
-      const parsed = sourceRequest.safeParse(input);
-      if (!parsed.success) return deny();
-      const { workspaceId,sourceId,connectorId } = parsed.data,budget = githubOperationBudget(clock,control);
-      const actor = await budget.run(() => credentialActor(runtime,clock,organisationId,workspaceId,proof));
-      const admitted = await budget.run(() => runtime.transaction("github-source-admission",async tx => {
-        const state = new IamState(tx,organisationId),now = clock.now();
-        const workspace = await state.workspace(workspaceId),organisation = await state.organisation();
-        const account = await state.account({ id: actor.principalId });
-        const session = await state.session({ id: actor.sessionId,userId: actor.principalId },now);
-        const membership = await state.one("iam_memberships",{ workspaceId,userId: actor.principalId,status: "active" });
-        const mode = await state.one("workspace_modes",{ workspaceId,status: "active" });
-        const row = await state.one("source_bindings",{ workspaceId,id: sourceId });
-        if (!workspace || workspace.type !== "knowledge" || workspace.status !== "active" || !organisation || !account || !session ||
-          session.credentialVersion !== account.credential.credentialVersion || !membership || !mode || row?.value.type !== "git" ||
-          row.value.connectorId !== connectorId) return deny();
-        const repositoryId = githubId.safeParse(Number(row.value.configuration.repository));
-        if (!repositoryId.success || String(repositoryId.data) !== row.value.configuration.repository) return deny();
-        const grants = (await state.bounded("iam_grants",{ workspaceId },256)).map(r => r.value);
-        let validUntil = Date.parse(session.expiresAt);
-        for (const permission of ["knowledge:read","knowledge:update"] as const) {
-          const result = evaluateScopedPermission({ workspace,organisation,user: account.user,membership,grants,now,action: permission,
-            resource: { type: "knowledge-source",id: sourceId,workspaceId } });
-          if (!result.decision.allowed) return deny();
-          validUntil = Math.min(validUntil,result.validUntil ?? Infinity);
-        }
-        const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode.authorityRevision,mode.dependencyRevision,validUntil);
-        return { request,row,repositoryId: repositoryId.data,configuration: row.value.configuration };
-      },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS }));
+      const { admitted,budget,actor,sourceId,connectorId } = await admitSnapshot(proof,input,control);
       const { request,row,repositoryId,configuration } = admitted;
       const rootPath = githubPath.safeParse(configuration.directory.startsWith("/")
         ? configuration.directory : configuration.directory.replace(/\/$/u,""));
@@ -162,11 +177,13 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
       const result = githubSourceBatch.parse({ items,failures,acquisitionId: fingerprint([actor,sourceId,ids.next("github-acquisition")]),
         credentialRevision: original.revision,validUntil: Math.min(request.deadline,original.validUntil,budget.deadline) });
       await budget.run(() => request.retrievalTransaction("github-source-seal",async rows => {
+        assertDeployment?.();
         const current = await rows.one("source_bindings",{ id: sourceId,revision: row.revision });
         const active = await lifecycle.activeGitHub(actor,connectorId,repositoryId,configurationPin,rows.tx);
         if (!current || fingerprint(current.value) !== fingerprint(row.value) || fingerprint(active) !== fingerprint(original)) return deny();
         await sealGitHubSource(rows,request,{ sourceId,sourceRevision: row.revision,configurationDigest: fingerprint(configuration),
           connectorId,repositoryId,ownerId,commitSha,versionId: original.reference.versionId },result,signer.sign);
+        assertDeployment?.();
       },transactionBudget));
       return result;
     }

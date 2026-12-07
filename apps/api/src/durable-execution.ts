@@ -1,7 +1,7 @@
 import { durableApprovals, jiraAuthority, matchesJiraInstallation, jiraDisclosure, workerJira, type DurableJiraControls, type JiraAuthorityControls } from "./durable-jira";
 import { isProtectedAwsDefinition, workerAws, type DurableAwsControls } from "./durable-aws";
 import { isProtectedAwsInvestigation } from "@agentcontext/contracts/lambda-tools";
-import { githubAgentReadId } from "@agentcontext/contracts/github-reads";
+import { githubAgentReadId,isGitHubRepositoryInvestigation } from "@agentcontext/contracts/github-reads";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, PersistenceError, fingerprint, verifyFoundation,
   type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";
@@ -125,9 +125,11 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
   const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(deps),deps.clock,deps.ids,workSignal,deps.github?.disclose);
   async function admit(raw: unknown) {
     const input = CreateExecutionInputDto.parse(raw);
-    if (input.investigation && !deps.aws || input.jiraTask && (!deps.jira || !input.idempotencyKey) || input.knowledgeQuestion || input.expectedPersonalSkill ||
+    if (input.investigation && !deps.aws || input.jiraTask && (!deps.jira || !input.idempotencyKey) ||
+        input.repositoryQuestion && (!deps.github || !input.idempotencyKey) || input.knowledgeQuestion || input.expectedPersonalSkill ||
         input.expectedGeneration !== undefined && input.expectedGeneration !== generation) return unavailable();
-    const protectedInput = input.investigation ? ToolArgumentsDto.parse(JSON.parse(JSON.stringify(input.investigation))) : input.jiraTask;
+    const protectedInput = input.investigation ? ToolArgumentsDto.parse(JSON.parse(JSON.stringify(input.investigation))) :
+      input.jiraTask ?? input.repositoryQuestion;
     if (input.idempotencyKey) {
       const replay = await store.findStart(input.idempotencyKey,protectedInput);
       if (replay) {
@@ -138,7 +140,8 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     }
     const { snapshot } = await runtime.transaction("execution-pin-profile",tx => composition(tx,actor,input.agentProfileId));
     if ((snapshot.graph.id === "graph-workflow") !== !!input.jiraTask ||
-        isProtectedAwsInvestigation(snapshot) !== !!input.investigation) return unavailable();
+        isProtectedAwsInvestigation(snapshot) !== !!input.investigation ||
+        isGitHubRepositoryInvestigation(snapshot) !== !!input.repositoryQuestion) return unavailable();
     if (input.expectedProfileVersionId && input.expectedProfileVersionId !== snapshot.agentProfileVersionId) throw new PersistenceError("conflict");
     const timestamp = deps.clock.now().toISOString(), limits = effectiveExecutionLimits(snapshot.executionLimits,deps.ceilings);
     const execution: ExecutionRecord = { id: deps.ids.next("execution"),organisationId: actor.organisationId,workspaceId: actor.workspaceId,
@@ -193,7 +196,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
       deps.github && execution.compositionSnapshot.tools.some(binding => binding.tool.id.startsWith("github.repository.")) ?
         workerGitHub(store,execution,lease,context,deps.github) : null;
     const handler = new LangGraphExecutionHandler({ catalog: context,model: deps.model,tools: governed?.tools ?? noTools,
-      ...(governed?.approvals && { approvals: governed.approvals }),
+      ...(governed?.approvals && { approvals: governed.approvals }),...(deps.github?.observations && { githubObservations: deps.github.observations }),
       ...(deps.modelCallCeiling && { modelCallCeiling: deps.modelCallCeiling }),...(deps.barrier && { barrier: async point => { if (point !== "after-checkpoint") await deps.barrier?.(point); } }) });
     const result = await handler.execute({ execution,signal,lease,checkpoint: await graph.checkpoint(),
       persistence: graph,persistCheckpoint: input => graph.persistCheckpoint(input),budget: graph,toolLedger: governed?.ledger ?? noLedger,...(governed && { toolEffects: governed.effects }),

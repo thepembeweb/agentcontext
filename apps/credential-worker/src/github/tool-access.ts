@@ -1,3 +1,4 @@
+import type { KeyObject } from "node:crypto";
 import { IamState,MongoExecutionStore,MongoExecutionTools,currentExecutionPolicy,fingerprint,githubDisclosureBasis,githubDisclosureRequestDigest,type ExecutionAuthority,
   type MongoCredentialLifecycle,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { githubAgentReadId,githubDisclosureDecision,githubDisclosureRequest,githubReadCapability,githubReadVersion } from "@agentcontext/contracts/github-reads";
@@ -9,10 +10,12 @@ import { githubOperationBudget,githubToolReadRequest,type GitHubCredentialAction
 import { GitHubFailure } from "./transport";
 import type { z } from "zod";
 
-const retrievalRequest = githubToolReadRequest.omit({ arguments: true,credentialRevision: true });
+import { githubRetrievalRequest } from "./workload-requests";
+export { githubRetrievalRequest } from "./workload-requests";
 
 export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: IdGenerator,organisationId: string,
-  lifecycle: MongoCredentialLifecycle,configurationPin: string,authority: ExecutionAuthority,action: GitHubCredentialAction) {
+  lifecycle: MongoCredentialLifecycle,configurationPin: string,authority: ExecutionAuthority,action: GitHubCredentialAction,
+  evidenceKeys: { privateKey: KeyObject; publicKey: KeyObject }) {
   const effectsFor = (store: MongoExecutionStore,fence: ExecutionFence) => new MongoExecutionTools(store,fence,async (unit,intent) => {
       const { row,scope,tx,now } = unit, { value: execution } = row;
       if (!row.authorityRole || execution.trigger || !githubAgentReadId(intent.tool.id) ||
@@ -33,7 +36,7 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
       if (decision.effect === "deny") throw new GitHubFailure("authority-denied");
       return { approvalRequired: decision.effect === "approval-required",
         validUntil: Math.min(row.authorityUntil,decision.validUntil ?? Infinity) };
-  },undefined,undefined,{ lifecycle,configurationPin });
+  },undefined,undefined,{ lifecycle,configurationPin,evidenceKeys });
   const open = async (proof: z.input<typeof credentialSessionProof>,workspaceId: string,fence: ExecutionFence,control: GitHubOperationControl) => {
     const budget = githubOperationBudget(clock,control);
     const actor = await budget.run(() => credentialActor(runtime,clock,organisationId,workspaceId,proof))
@@ -41,17 +44,25 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
     const store = new MongoExecutionStore(runtime,actor,fence.simulationGeneration,authority,clock,ids,budget.signal);
     return { actor,effects: effectsFor(store,fence),budget };
   };
+  async function admit(proof: z.input<typeof credentialSessionProof>,input: unknown,control:GitHubOperationControl) {
+    const request = githubToolReadRequest.safeParse(input);
+    if (!request.success) throw new GitHubFailure("authority-denied");
+    const { workspaceId,receipt,principalId,sessionId } = request.data;
+    const { actor,effects,budget } = await open(proof,workspaceId,receipt.fence,control);
+    if (principalId !== actor.principalId || sessionId !== actor.sessionId) throw new GitHubFailure("authority-denied");
+    return { effects,data:request.data,budget };
+  }
   return {
+    async inspectExecution(proof:z.input<typeof credentialSessionProof>,input:unknown,control:GitHubOperationControl) {
+      const { effects,data,budget } = await admit(proof,input,control);
+      await action.inspectRead(effects,data,budget);
+    },
     async execute(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
-      const request = githubToolReadRequest.safeParse(input);
-      if (!request.success) throw new GitHubFailure("authority-denied");
-      const { workspaceId,receipt,principalId,sessionId } = request.data;
-      const { actor,effects,budget } = await open(proof,workspaceId,receipt.fence,control);
-      if (principalId !== actor.principalId || sessionId !== actor.sessionId) throw new GitHubFailure("authority-denied");
-      return action.executeRead(effects,request.data,budget);
+      const { effects,data,budget } = await admit(proof,input,control);
+      return action.executeRead(effects,data,budget);
     },
     async retrieve(proof: z.input<typeof credentialSessionProof>,input: unknown,control: GitHubOperationControl) {
-      const request = retrievalRequest.safeParse(input);
+      const request = githubRetrievalRequest.safeParse(input);
       if (!request.success) throw new GitHubFailure("authority-denied");
       const { workspaceId,receipt,principalId,sessionId,tool,connectorId } = request.data;
       const { actor,effects,budget } = await open(proof,workspaceId,receipt.fence,control);
@@ -82,7 +93,7 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
         const actor = await budget.run(() => credentialReadActor(runtime,clock,organisationId,workspaceId,proof));
         const store = new MongoExecutionStore(runtime,actor,simulationGeneration,authority,clock,ids,budget.signal);
         const observe = () => budget.run(() => store.withExecution(executionId,"result",async u => {
-          const basis = await githubDisclosureBasis(u);
+          const basis = await githubDisclosureBasis(u,request.kind);
           if (basis.digest !== request.dependencies) throw new GitHubFailure("authority-denied");
           const observations = [];
           for (const { receipt } of basis.dependencies) {
@@ -92,7 +103,10 @@ export function githubToolAccess(runtime: MongoInfrastructure,clock: Clock,ids: 
           return observations;
         },undefined,undefined,txBudget));
         const initial = await observe();
-        for (const { active } of initial) await action.readCustody(active,budget);
+        // Every observation has its own signed evidence and policy check. Observations
+        // sharing the exact material reference and proof need one physical custody read.
+        const material = new Map(initial.map(({ active }) => [fingerprint([active.reference,active.github.proof]),active]));
+        for (const active of material.values()) await action.readCustody(active,budget);
         const latest = await observe();
         const validUntil = Math.min(budget.deadline,...latest.map(entry => entry.validUntil));
         if (fingerprint(latest) !== fingerprint(initial) || validUntil <= clock.now().getTime()) throw new GitHubFailure("authority-denied");

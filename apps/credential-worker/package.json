@@ -12,6 +12,12 @@
     "./aws-acceptance-plan": { "node": "./src/aws-acceptance-plan.ts" },
     "./aws-acceptance-deployment": { "node": "./src/aws-acceptance-deployment.ts" },
     "./aws-acceptance-budget": { "node": "./src/aws-acceptance-budget.ts" },
+    "./workload-channel-io": { "node": "./src/workload-channel-io.ts" },
+    "./github-workload-channel": { "node": "./src/github/workload-channel.ts" },
+    "./github-acceptance-entry": { "node": "./src/github/acceptance-entry.ts" },
+    "./github-acceptance-edge": { "node": "./src/github/management-edge.ts" },
+    "./github-acceptance-plan": { "node": "./src/github/acceptance-plan.ts" },
+    "./github-deployment-manifest": { "node": "./src/github/acceptance-deployment.ts" },
     "./permission": { "node": "./src/permission.ts" },
     "./session": { "node": "./src/session.ts" }
   },

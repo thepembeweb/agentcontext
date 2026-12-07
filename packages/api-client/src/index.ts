@@ -101,6 +101,38 @@ export class AgentContextApiClient {
     this.controller.abort();
   }
 
+  async listGitHubSetups(query: import("@agentcontext/contracts").GitHubManagementListQuery, signal?: AbortSignal) {
+    const response = await this.client.listGitHubSetups({ query, fetchOptions: signal ? { signal } : {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async createGitHubSetup(query: import("@agentcontext/contracts").GitHubManagementScope,
+    body: z.input<typeof apiContract.createGitHubSetup.body>) {
+    const response = await this.client.createGitHubSetup({ query, body });
+    if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async inspectGitHubSetup(query: import("@agentcontext/contracts").GitHubManagementScope, connectorId: string, signal?: AbortSignal) {
+    const response = await this.client.inspectGitHubSetup({ query, params: { connectorId }, fetchOptions: signal ? { signal } : {} });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async operateGitHubSetup(query: import("@agentcontext/contracts").GitHubManagementScope, connectorId: string,
+    body: import("@agentcontext/contracts").GitHubManagementCommand) {
+    const response = await this.client.operateGitHubSetup({ query, params: { connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async submitGitHubPat(workspaceId: string, connectorId: string, body: import("@agentcontext/contracts").GitHubPatSubmission) {
+    const response = await this.client.submitGitHubPat({ query: { workspaceId }, params: { connectorId }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
   async login(email: string, password: string) {
     const response = await this.client.login({ body: { email, password } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
@@ -565,9 +597,9 @@ export class AgentContextApiClient {
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     return r.body.data;
   }
-  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion"|"jiraTask"|"monitoring",signal?:AbortSignal) {
+  async runResult(id:string,executionId:string,kind:"investigation"|"knowledgeQuestion"|"jiraTask"|"monitoring"|"repositoryQuestion",signal?:AbortSignal) {
     const request={params:{id,executionId},...(signal && {fetchOptions:{signal}})};
-    const r=kind==="monitoring" ? await this.client.getMonitoringResult(request) : kind==="jiraTask"?await this.client.getJiraTaskResult(request):kind==="investigation"?await this.client.getInvestigationResult(request):await this.client.getKnowledgeAnswer(request);
+    const r=kind==="repositoryQuestion" ? await this.client.getRepositoryInvestigation(request) : kind==="monitoring" ? await this.client.getMonitoringResult(request) : kind==="jiraTask"?await this.client.getJiraTaskResult(request):kind==="investigation"?await this.client.getInvestigationResult(request):await this.client.getKnowledgeAnswer(request);
     if(r.status!==200) throw new AgentContextApiError(ApiError.parse(r.body));
     if (r.body.data.executionId !== executionId) throw new Error("Execution result scope changed");
     return r.body.data;

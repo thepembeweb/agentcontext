@@ -43,8 +43,9 @@ const portablePath = (path: string) => path.split("/").map(encodeURIComponent).j
 export class GitHubRepositoryReads {
   private readonly transport: GitHubTransport;
 
-  constructor(send: GitHubFetch,private readonly clock: Clock,private readonly verifier: GitHubVerification) {
-    this.transport = new GitHubTransport(send,clock);
+  constructor(send: GitHubFetch,private readonly clock: Clock,private readonly verifier: GitHubVerification,
+    reservePhysicalRequest?: () => void) {
+    this.transport = new GitHubTransport(send,clock,reservePhysicalRequest);
   }
 
   async read<K extends Read>(id: K,args: GitHubReadArguments<K>,connection: GitHubConnection,material: GitHubMaterial,

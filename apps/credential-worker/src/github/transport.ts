@@ -18,6 +18,10 @@ export class GitHubFailure extends Error {
   }
 }
 
+export class GitHubLocalCredentialExpiry extends GitHubFailure {
+  constructor() { super("invalid-credential"); }
+}
+
 export type GitHubFetch = (url: URL, request: RequestInit) => Promise<Response>;
 
 export interface VerificationAuthority {
@@ -127,7 +131,8 @@ async function providerFailure(response: Response, missing: RequestOptions["miss
 }
 
 export class GitHubTransport {
-  constructor(private readonly send: GitHubFetch, private readonly clock: Clock) {}
+  constructor(private readonly send: GitHubFetch, private readonly clock: Clock,
+    private readonly reservePhysicalRequest?: () => void) {}
 
   async request<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, request: RequestOptions, authority: VerificationAuthority) {
     const url = new URL(request.path, origin);
@@ -144,9 +149,10 @@ export class GitHubTransport {
         await requireCurrent(authority, signal);
 
         if (request.credentialDeadline !== undefined && !(this.clock.now().getTime() < request.credentialDeadline)) {
-          throw new GitHubFailure("invalid-credential");
+          throw new GitHubLocalCredentialExpiry();
         }
         authority.beforeDispatch?.();
+        this.reservePhysicalRequest?.();
 
         let response: Response;
         let definitive = false;

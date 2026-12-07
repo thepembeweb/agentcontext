@@ -188,6 +188,10 @@ for (const { directory, manifest } of workspacePackages.values()) {
           path.relative(root,file).replaceAll("\\","/") !== "apps/api/src/aws-controlled-worker.ts") {
         errors.push(`${path.relative(root,file)} imports the controlled AWS composition outside its protected entry point.`);
       }
+      if (specifier === "@agentcontext/credential-worker/github-acceptance-entry" &&
+          path.relative(root,file).replaceAll("\\","/") !== "apps/api/src/github-acceptance-worker.ts") {
+        errors.push(`${path.relative(root,file)} imports the controlled GitHub composition outside its protected entry point.`);
+      }
       if (specifier === "@agentcontext/credential-worker/aws-credentials" && manifest.name !== "@agentcontext/credential-worker") {
         errors.push(`${path.relative(root,file)} imports runtime AWS credentials outside the protected worker.`);
       }

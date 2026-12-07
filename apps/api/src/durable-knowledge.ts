@@ -16,15 +16,15 @@ export type ProductionRetrievalOptions = { embedding: EmbeddingProvider; voyage:
   supportedEmbeddings?: readonly EmbeddingProvider[]; allowProfileMigration?: boolean;
   defaultTier: RetrievalTier; chunking?: ChunkingProfile; retryUncertain?: boolean };
 type GitHubSourceChannel = {
-  connectorId: string;
   verificationKey: string;
   inventory(proof: { sessionToken: string },input: { workspaceId: string; connectorId: string },
     control: { deadline: number }): Promise<unknown>;
-  snapshot(proof: { sessionToken: string; csrfToken: string },input: { workspaceId: string; connectorId: string; sourceId: string },
+  snapshot(proof: { sessionToken: string; csrfToken: string },input: { workspaceId: string; connectorId: string; sourceId: string; sourceRevision: number },
     control: { deadline: number }): Promise<unknown>;
 };
 export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
-  githubSources?: readonly GitHubSourceChannel[];
+  githubSources?: readonly (GitHubSourceChannel & { connectorId: string })[];
+  canonicalGitHubSources?: GitHubSourceChannel & { workspaceId: string };
   productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
 type Authenticator = (state: IamState,token: string,csrf?: string) => Promise<{ user: User; sessionId: string; deadline: number }>;
 const missing = (): never => { throw new PlatformNotFoundError("Knowledge resource unavailable"); };
@@ -58,10 +58,14 @@ type Admission = Awaited<ReturnType<typeof admit>>;
 function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions,proof: { sessionToken: string; csrfToken: string }) {
   const { request,workspace,organisation } = a, { clock,actor,runtime } = request;
   const github = new Map(options.githubSources?.map(channel => [channel.connectorId,channel]));
+  const canonical = options.canonicalGitHubSources?.workspaceId === workspace.id ? options.canonicalGitHubSources : undefined;
   const control = () => ({ deadline: Math.min(request.deadline,clock.now().getTime()+30_000) });
+  const inventory = (channel: GitHubSourceChannel,connectorId: string) =>
+    channel.inventory({ sessionToken: proof.sessionToken },{ workspaceId: workspace.id,connectorId },control()).catch(() => missing());
   const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? [],
-    new Map([...github].map(([connectorId,channel]) => [connectorId,() => channel.inventory({ sessionToken: proof.sessionToken },{ workspaceId: workspace.id,connectorId },control())
-      .catch(() => missing())])),new Map([...github].map(([connectorId,channel]) => [connectorId,channel.verificationKey])));
+    new Map([...github].map(([connectorId,channel]) => [connectorId,() => inventory(channel,connectorId)])),
+    new Map([...github].map(([connectorId,channel]) => [connectorId,channel.verificationKey])),
+    canonical && { inventory: connectorId => inventory(canonical,connectorId),verificationKey: canonical.verificationKey });
   const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
@@ -114,12 +118,15 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const deps = { authorisation,clock,ids,audit,workspaces,organisations };
   const sources = new SourceService({ ...deps,reader: sourceRepo,transactions: sourceRepo,knowledge: documents,governance,
     ingestion: sourceRepo,refinery: refineryRepo,
-    repositorySource: { manages: id => github.has(id),async snapshot(source) {
-      const channel = github.get(source.connectorId);
+    repositorySource: { manages: id => sourceRepo.managesGitHub(workspace.id,id),async snapshot(source) {
+      const channel = github.get(source.connectorId) ?? canonical;
       const projection = await sourceRepo.githubProjection(workspace.id,source.connectorId);
       if (!proof.csrfToken || !channel || !projection) return missing();
+      const saved = await request.retrievalTransaction("github-source-revision", rows => rows.one("source_bindings",{ id: source.id }));
+      if (!saved || fingerprint(saved.value) !== fingerprint(source)) return missing();
       const result = githubSourceBatch.safeParse(await channel.snapshot(proof,
-        { workspaceId: workspace.id,connectorId: source.connectorId,sourceId: source.id },control()).catch(() => missing()));
+        { workspaceId: workspace.id,connectorId: source.connectorId,sourceId: source.id,sourceRevision: saved.revision },control())
+        .catch(() => missing()));
       if (!result.success || result.data.credentialRevision !== projection.credentialRevision) return missing();
       request.narrow(result.data.validUntil);
       await request.disclose();

@@ -3,6 +3,8 @@ import { ClaimDto, DocumentRevisionDto, EvaluationCaseDto, EvaluationDatasetDto,
   IngestionJobDto, IngestionOutputDto, KnowledgeChunkDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
   PublicationDto, PublicationReviewDto, QuickNoteDto, RefinementSessionDto, RefineryRecordDto, SourceSnapshotDto } from "@agentcontext/contracts";
 
+import { githubSourceSeal } from "./github-source-seal-schema";
+
 const id = KnowledgeDocumentDto.shape.id;
 const positive = z.number().int().positive().safe();
 const ordinal = z.number().int().nonnegative().safe();
@@ -28,7 +30,7 @@ export const knowledgeSchemas = {
   knowledge_documents: row(KnowledgeDocumentDto),
   knowledge_revisions: row(DocumentRevisionDto),
   knowledge_notes: row(QuickNoteDto),
-  knowledge_snapshots: row(SourceSnapshotDto).extend({ bindingVersion: positive, ordinal }),
+  knowledge_snapshots: row(SourceSnapshotDto).extend({ bindingVersion: positive, ordinal,githubAcquisition: githubSourceSeal.optional() }),
   knowledge_jobs: row(IngestionJobDto).extend({ bindingVersion: positive,createdBy: id,updatedBy: id.nullable(),
     stageOperationId: id.optional(),stageAuthorityUntil: ordinal.nullable().optional(),updatedAt: IngestionJobDto.shape.createdAt }),
   knowledge_job_evidence: extraction,

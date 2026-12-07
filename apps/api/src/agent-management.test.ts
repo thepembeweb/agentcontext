@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { alex, incident, privateDraft, proposal, question, viewer } from "./management-test-fixture";
+import { githubAgentReadId, githubAgentReads, githubReadVersion } from "@agentcontext/contracts/github-reads";
 import { KnowledgeAnswerDto } from "@agentcontext/contracts/knowledge-assistant";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
 import { fixture, owner, workspace } from "./graph-test-fixture";
@@ -203,8 +204,11 @@ describe("Agent Workspace management", () => {
         .filter((e) => e.template)
         .map((e) => e.template!.name)
         .sort()
-    ).toEqual(["Knowledge Assistant", "Lambda Insights"]);
-    expect(catalog.tools.filter((t) => t.registered)).toHaveLength(8);
+    ).toEqual(["GitHub Repository Investigation", "Knowledge Assistant", "Lambda Insights"]);
+    const registered = catalog.tools.filter(t => t.registered).map(t => t.definition);
+    expect(registered.filter(t => !githubAgentReadId(t.id))).toHaveLength(8);
+    expect(registered.filter(t => githubAgentReadId(t.id)).map(({ id, version }) => ({ id, version })))
+      .toEqual(githubAgentReads.map(id => ({ id, version: githubReadVersion })));
     expect(catalog.tools.some((t) => !t.registered)).toBe(true);
     await expect(m.bindings(viewer, workspace)).rejects.toThrow();
     await expect(m.publish(viewer, workspace, p)).rejects.toThrow();
