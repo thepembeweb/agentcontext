@@ -108,7 +108,8 @@ export const CreateAgentInput = z.object({
 export const HealthResponse = z.object({
   status: z.literal("ok"),
   mode: z.enum(["mock", "simulated", "live"]),
-  timestamp: z.string().datetime()
+  timestamp: z.string().datetime(),
+  qa: QaFixtureIdentity.optional()
 }).strict();
 
 export const ErrorDetails = z.record(z.unknown()).optional();
@@ -122,7 +123,7 @@ export const AgentsResponse = z.object({ data: z.array(AgentDto) }).strict();
 export const AgentResponse = z.object({ data: AgentDto }).strict();
 export const ResetInput = z.object({}).strict();
 export * from "./scenario-lab";
-import { ControlPin, DemoScenariosResponse, LabCommand } from "./scenario-lab";
+import { ControlPin, DemoScenariosResponse, LabCommand, QaFixtureIdentity } from "./scenario-lab";
 export const WorkspaceParams = z.object({ id: z.string().min(1) }).strict();
 export const AgentParams = WorkspaceParams.extend({ agentId: z.string().min(1) }).strict();
 export const MemberParams = WorkspaceParams.extend({ memberId: z.string().min(1) }).strict();

@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { awsProjectionTrust, IamState, MongoInfrastructure, PersistenceError, fingerprint, verifyFoundation } from "@agentcontext/adapters-mongodb";
@@ -18,6 +19,7 @@ const ids = { next: (kind: string) => kind + "-" + randomUUID() };
 const denied = (): never => { throw new PersistenceError("not_found"); };
 
 async function main() {
+  rejectQaMode(process.env);
   const [mode,input,...extra] = process.argv.slice(2);
   const { AWS_ACCEPTANCE_PLAN_FILE, AWS_ACCEPTANCE_APPROVAL_FILE, AWS_ACCEPTANCE_CHANNEL_FILE,
     AWS_ACCEPTANCE_SOCKET, AWS_ACCEPTANCE_SESSION_FILE, AWS_ACCEPTANCE_CANDIDATE_SHA,MONGODB_URI,

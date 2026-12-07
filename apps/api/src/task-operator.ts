@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { EventBridgeSchedules, S3ArtifactStorage } from "@agentcontext/adapters-aws-runtime";
 import { MongoArtifactUploads, MongoInfrastructure, reconcileTaskSchedules, retireTaskSchedules,
   settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
@@ -9,6 +10,7 @@ function required(name: string) {
   return value;
 }
 async function main() {
+  rejectQaMode(process.env);
   const command = process.argv[2], env = process.env, clock = { now: () => new Date() };
   const config = settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT });
   const runtime = await MongoInfrastructure.open(config);

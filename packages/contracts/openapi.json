@@ -146336,6 +146336,37 @@
                     "timestamp": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "qa": {
+                      "type": "object",
+                      "properties": {
+                        "fixtureVersion": {
+                          "type": "number",
+                          "enum": [
+                            1
+                          ]
+                        },
+                        "profileId": {
+                          "type": "string",
+                          "enum": [
+                            "blank",
+                            "minimal",
+                            "full",
+                            "security",
+                            "aws",
+                            "github",
+                            "knowledge",
+                            "approvals",
+                            "tasks",
+                            "failures"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "fixtureVersion",
+                        "profileId"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -161325,6 +161356,253 @@
                             "retrieval-regression"
                           ]
                         },
+                        "qa": {
+                          "type": "object",
+                          "properties": {
+                            "fixtureVersion": {
+                              "type": "number",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "profileId": {
+                              "type": "string",
+                              "enum": [
+                                "blank",
+                                "minimal",
+                                "full",
+                                "security",
+                                "aws",
+                                "github",
+                                "knowledge",
+                                "approvals",
+                                "tasks",
+                                "failures"
+                              ]
+                            },
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "mock",
+                                "simulated"
+                              ]
+                            },
+                            "scenarioId": {
+                              "type": "string",
+                              "enum": [
+                                "healthy",
+                                "new-organisation",
+                                "restricted-user",
+                                "suspended-account",
+                                "temporary-password",
+                                "cross-workspace-denial",
+                                "explicit-resource-denial",
+                                "indexing-failure",
+                                "lambda-investigation",
+                                "lambda-task-conversation",
+                                "knowledge-assistant",
+                                "jira-follow-up",
+                                "scout-anomaly",
+                                "connector-outage",
+                                "stale-documentation",
+                                "retrieval-regression"
+                              ]
+                            },
+                            "defaultOwnerId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            },
+                            "authentication": {
+                              "type": "string",
+                              "enum": [
+                                "normal-password"
+                              ]
+                            },
+                            "personas": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "displayName": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100
+                                  },
+                                  "email": {
+                                    "type": "string",
+                                    "format": "email",
+                                    "maxLength": 254
+                                  },
+                                  "organisationRole": {
+                                    "type": "string",
+                                    "enum": [
+                                      "organisation-owner",
+                                      "organisation-member"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "userId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "purpose": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "accountState": {
+                                    "type": "string",
+                                    "enum": [
+                                      "active",
+                                      "password-change-required",
+                                      "suspended"
+                                    ]
+                                  },
+                                  "switchEligibility": {
+                                    "type": "string",
+                                    "enum": [
+                                      "normal-login",
+                                      "negative-test"
+                                    ]
+                                  },
+                                  "memberships": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "workspaceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 128
+                                        },
+                                        "role": {
+                                          "type": "string",
+                                          "enum": [
+                                            "owner",
+                                            "editor",
+                                            "viewer"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "workspaceId",
+                                        "role"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "aliases": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "profiles": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "blank",
+                                        "minimal",
+                                        "full",
+                                        "security",
+                                        "aws",
+                                        "github",
+                                        "knowledge",
+                                        "approvals",
+                                        "tasks",
+                                        "failures"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "displayName",
+                                  "email",
+                                  "organisationRole",
+                                  "id",
+                                  "userId",
+                                  "purpose",
+                                  "accountState",
+                                  "switchEligibility",
+                                  "memberships",
+                                  "aliases",
+                                  "profiles"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "variants": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "scenarioId": {
+                                    "type": "string",
+                                    "enum": [
+                                      "healthy",
+                                      "new-organisation",
+                                      "restricted-user",
+                                      "suspended-account",
+                                      "temporary-password",
+                                      "cross-workspace-denial",
+                                      "explicit-resource-denial",
+                                      "indexing-failure",
+                                      "lambda-investigation",
+                                      "lambda-task-conversation",
+                                      "knowledge-assistant",
+                                      "jira-follow-up",
+                                      "scout-anomaly",
+                                      "connector-outage",
+                                      "stale-documentation",
+                                      "retrieval-regression"
+                                    ]
+                                  },
+                                  "purpose": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "modes": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "mock",
+                                        "simulated"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "scenarioId",
+                                  "purpose",
+                                  "modes"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "fixtureVersion",
+                            "profileId",
+                            "mode",
+                            "scenarioId",
+                            "defaultOwnerId",
+                            "authentication",
+                            "personas",
+                            "variants"
+                          ],
+                          "additionalProperties": false
+                        },
                         "scenarios": {
                           "type": "array",
                           "items": {
@@ -162033,6 +162311,253 @@
                             "stale-documentation",
                             "retrieval-regression"
                           ]
+                        },
+                        "qa": {
+                          "type": "object",
+                          "properties": {
+                            "fixtureVersion": {
+                              "type": "number",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "profileId": {
+                              "type": "string",
+                              "enum": [
+                                "blank",
+                                "minimal",
+                                "full",
+                                "security",
+                                "aws",
+                                "github",
+                                "knowledge",
+                                "approvals",
+                                "tasks",
+                                "failures"
+                              ]
+                            },
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "mock",
+                                "simulated"
+                              ]
+                            },
+                            "scenarioId": {
+                              "type": "string",
+                              "enum": [
+                                "healthy",
+                                "new-organisation",
+                                "restricted-user",
+                                "suspended-account",
+                                "temporary-password",
+                                "cross-workspace-denial",
+                                "explicit-resource-denial",
+                                "indexing-failure",
+                                "lambda-investigation",
+                                "lambda-task-conversation",
+                                "knowledge-assistant",
+                                "jira-follow-up",
+                                "scout-anomaly",
+                                "connector-outage",
+                                "stale-documentation",
+                                "retrieval-regression"
+                              ]
+                            },
+                            "defaultOwnerId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            },
+                            "authentication": {
+                              "type": "string",
+                              "enum": [
+                                "normal-password"
+                              ]
+                            },
+                            "personas": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "displayName": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100
+                                  },
+                                  "email": {
+                                    "type": "string",
+                                    "format": "email",
+                                    "maxLength": 254
+                                  },
+                                  "organisationRole": {
+                                    "type": "string",
+                                    "enum": [
+                                      "organisation-owner",
+                                      "organisation-member"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "userId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "purpose": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "accountState": {
+                                    "type": "string",
+                                    "enum": [
+                                      "active",
+                                      "password-change-required",
+                                      "suspended"
+                                    ]
+                                  },
+                                  "switchEligibility": {
+                                    "type": "string",
+                                    "enum": [
+                                      "normal-login",
+                                      "negative-test"
+                                    ]
+                                  },
+                                  "memberships": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "workspaceId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 128
+                                        },
+                                        "role": {
+                                          "type": "string",
+                                          "enum": [
+                                            "owner",
+                                            "editor",
+                                            "viewer"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "workspaceId",
+                                        "role"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "aliases": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "profiles": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "blank",
+                                        "minimal",
+                                        "full",
+                                        "security",
+                                        "aws",
+                                        "github",
+                                        "knowledge",
+                                        "approvals",
+                                        "tasks",
+                                        "failures"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "displayName",
+                                  "email",
+                                  "organisationRole",
+                                  "id",
+                                  "userId",
+                                  "purpose",
+                                  "accountState",
+                                  "switchEligibility",
+                                  "memberships",
+                                  "aliases",
+                                  "profiles"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "variants": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "scenarioId": {
+                                    "type": "string",
+                                    "enum": [
+                                      "healthy",
+                                      "new-organisation",
+                                      "restricted-user",
+                                      "suspended-account",
+                                      "temporary-password",
+                                      "cross-workspace-denial",
+                                      "explicit-resource-denial",
+                                      "indexing-failure",
+                                      "lambda-investigation",
+                                      "lambda-task-conversation",
+                                      "knowledge-assistant",
+                                      "jira-follow-up",
+                                      "scout-anomaly",
+                                      "connector-outage",
+                                      "stale-documentation",
+                                      "retrieval-regression"
+                                    ]
+                                  },
+                                  "purpose": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "modes": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "mock",
+                                        "simulated"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "scenarioId",
+                                  "purpose",
+                                  "modes"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "fixtureVersion",
+                            "profileId",
+                            "mode",
+                            "scenarioId",
+                            "defaultOwnerId",
+                            "authentication",
+                            "personas",
+                            "variants"
+                          ],
+                          "additionalProperties": false
                         },
                         "scenarios": {
                           "type": "array",

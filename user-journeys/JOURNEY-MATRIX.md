@@ -4,7 +4,7 @@ The catalogue contains 29 journeys, including the 25 initial IDs and four cross-
 
 For a first run, start with [UJ-001](organisation-owner/uj-001.md) for the owner and workspace setup. Use [UJ-002](organisation-owner/uj-002.md) and [UJ-025](cross-role/uj-025.md) for membership and denial. In Simulated, proceed to [UJ-009](knowledge-consumer/uj-009.md), [UJ-011](agent-operator/uj-011.md), [UJ-015](approval-reviewer/uj-015.md), and [UJ-018](agent-operator/uj-018.md). Reset between unrelated fixtures.
 
-| Journey ID | Objective | Actors | Runtime | Required scenario | Linked QA cases | Availability | Future seed profiles |
+| Journey ID | Objective | Actors | Runtime | Required scenario | Linked QA cases | Availability | Related QA profiles |
 |---|---|---|---|---|---|---|---|
 | [UJ-001](organisation-owner/uj-001.md) | Set up a new organisation | P-ORG-OWNER | Mock, Simulated | **New organisation** (`new-organisation`) | [QA-AUTH-001](../qa-tests/scenarios/01-authentication/qa-auth-001.md), [QA-WS-001](../qa-tests/scenarios/03-workspaces/qa-ws-001.md) | Partial | `blank` |
 | [UJ-002](organisation-owner/uj-002.md) | Create users and assign workspace membership | P-ORG-OWNER, P-AGENT-OWNER, invitee, P-KNOWLEDGE-OWNER | Mock, Simulated | **Healthy organisation** (`healthy`) | [QA-USR-001](../qa-tests/scenarios/02-user-management/qa-usr-001.md), [QA-USR-002](../qa-tests/scenarios/02-user-management/qa-usr-002.md), [QA-USR-003](../qa-tests/scenarios/02-user-management/qa-usr-003.md) | Fully executable | `minimal`, `security` |

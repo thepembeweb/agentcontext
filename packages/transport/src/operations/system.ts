@@ -31,7 +31,8 @@ export function systemOperations(deps: TransportDependencies) {
 
   return {
     health: async () => ({
-      status: 200, body: { status: "ok", mode: deps.mode, timestamp: deps.clock.now().toISOString() }
+      status: 200, body: { status: "ok", mode: deps.mode, timestamp: deps.clock.now().toISOString(),
+        ...(deps.qaEnvironment && { qa: deps.qaEnvironment }) }
     }),
     resetDemo: request => replace(request, "reset"),
     loadDemoScenario: request => replace(request, "load"),

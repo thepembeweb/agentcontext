@@ -1,0 +1,173 @@
+import { expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { QaFixtureStatus, QaProfileId } from "@agentcontext/contracts";
+import { BrowserDemoTokenProvider, createDemoRuntime, demoOrganisation, demoOrganisationId, demoPassword, qaOwner, qaProfile,
+  VirtualClock, type QaProfileId as Profile, type QaRuntimeMode } from "@agentcontext/demo-runtime";
+import type { DurableIdentityRepository, DurableIdentityState } from "@agentcontext/ports";
+import { simulatedGraphHandler } from "./simulated-graph";
+import { validateQaFixtures } from "./qa-validation";
+
+const platform = "workspace-platform";
+const repositoryWorkspace = "workspace-qa-repository";
+const lambda = "agent-lambda-investigator";
+const allowed = () => true;
+const actor = (name: string) => ({ principalId: "user-" + name, organisationId: demoOrganisationId, requestId: "qa-runtime-test" });
+const clock = () => new VirtualClock(new Date("2026-01-15T12:00:00.000Z"));
+const hasher = { hash: async (input: string) => "fixture-" + input, verify: async (input: string, hash: string) => hash === "fixture-" + input };
+function runtime(profileId: Profile, mode: QaRuntimeMode, identities?: DurableIdentityRepository) {
+  return createDemoRuntime({
+    qaProfileId: profileId, clock: clock(), hasher, tokens: new BrowserDemoTokenProvider(),
+    ...(identities && { identities }),
+    ...(mode === "simulated" && { executionHandlerFactory: (catalog, tools, approvals, elapsed, consume, scheduler) =>
+      simulatedGraphHandler(elapsed, catalog, tools, scheduler, approvals, undefined, consume) })
+  });
+}
+
+it("validates the accepted QA catalogue, canonical scenarios and preparation prerequisites", async () => {
+  expect(await validateQaFixtures(fileURLToPath(new URL("../../../", import.meta.url)))).toMatchObject({
+    personas: 14, workspaces: 10, scenarios: 16, tests: 49, journeys: 29
+  });
+});
+
+it.each(QaProfileId.options.flatMap(profile => qaProfile(profile).modes.map(mode => ({ profile, mode }))))(
+  "prepares $profile in $mode without external fetch", async ({ profile, mode }) => {
+    const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("QA must not dispatch network requests"));
+    let active: Awaited<ReturnType<typeof runtime>> | undefined;
+    try {
+      active = await runtime(profile, mode);
+      const state = active.state;
+      const status = QaFixtureStatus.parse(active.inspect().qa);
+      expect(status.scenarioId).toBe(qaProfile(profile).baseScenarioId);
+      const owner = await state.authentication.login("qa-owner@example.test", demoPassword, "owner", "login");
+      expect(owner.user).toMatchObject({ id: status.defaultOwnerId, organisationRole: "organisation-owner" });
+      expect((await state.identity.workspaces.listByOrganisation(demoOrganisationId)).length).toBe(qaProfile(profile).workspaces.length);
+      if (profile === "full" || profile === "knowledge") {
+        expect((await state.publication.list(actor("maya"), "workspace-checkout")).some(review => review.status === "awaiting-review")).toBe(true);
+      }
+      if (profile === "full" || profile === "github") {
+        const setups = await state.githubManagement(actor("olivia"), "fixture").list({});
+        expect(setups.setups[0]).toMatchObject({ progress: "activated", shares: [
+          { workspaceId: platform, repositoryIds: [60], usable: true },
+          { workspaceId: "workspace-engineering", repositoryIds: [61], usable: true }
+        ] });
+        expect(await state.sources.listSources(actor("maya"), "workspace-engineering"))
+          .toEqual(expect.arrayContaining([expect.objectContaining({ name: "QA Managed Runbooks README" })]));
+      }
+      if (profile === "aws") {
+        const inventory = await state.awsConnectors.discover(actor("priya"), repositoryWorkspace);
+        expect(inventory.some(connector => connector.mode === "independent" && connector.resources.length > 0)).toBe(true);
+        expect(await state.awsConnectors.discover(actor("daniel"), "workspace-cloud")).toEqual([]);
+      }
+      if (profile === "tasks") {
+        expect((await state.tasks.list(actor("daniel"), platform, allowed)).data).toMatchObject([
+          { status: "draft", nextRunAt: null, version: { configuration: { notificationPolicy: { kind: "first_match" } } } }
+        ]);
+        expect(state.executionQueue.pendingCount()).toBe(0);
+      }
+      if (profile === "failures") expect(active.inspect().activeFaults).toEqual([{ id: "indexing-failure", remaining: 1 }]);
+      expect(request).not.toHaveBeenCalled();
+    } finally { await active?.state.stopWorker(); request.mockRestore(); }
+  }
+);
+
+it("keeps organisation, membership, exact grants and account lifecycle checks authoritative", async () => {
+  const active = await runtime("security", "simulated");
+  const state = active.state;
+  const proof = (name: string, action: "agent:read" | "agent:update" | "agent:execute", id = lambda) =>
+    state.authorisation.require({ ...actor(name), workspaceId: platform, action, resource: { id, type: "agent", workspaceId: platform } });
+  const login = (name: string) => state.authentication.login(name + "@example.test", demoPassword, name, "qa-test");
+  try {
+    await expect(state.workspaces.listMembers(actor("daniel"), platform)).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ user: expect.objectContaining({ id: "user-thomas" }) })
+    ]));
+    await expect(proof("olivia", "agent:read")).rejects.toThrow();
+    await expect(proof("alex", "agent:update")).resolves.toBeDefined();
+    await expect(proof("jordan", "agent:update")).rejects.toThrow();
+    await expect(proof("thomas", "agent:read")).rejects.toThrow();
+    await expect(proof("thomas", "agent:update", "agent-checkout-knowledge")).resolves.toBeDefined();
+    await expect(proof("james", "agent:execute", "agent-checkout-knowledge")).rejects.toThrow();
+    await expect(login("james")).resolves.toMatchObject({ user: { id: "user-james" } });
+    const run = await state.executionService.create(actor("james"), platform, { agentProfileId: lambda });
+    expect(run.status).toBe("queued");
+    await state.executionWorker.processNext();
+    expect(await state.executionRepository.findById(run.id)).toMatchObject({ status: "succeeded" });
+    await expect(login("emma")).resolves.toMatchObject({ user: { id: "user-emma" } });
+    await expect(proof("emma", "agent:read")).rejects.toThrow();
+    await expect(login("temporary")).resolves.toMatchObject({ user: { mustChangePassword: true } });
+    await expect(proof("temporary", "agent:read")).rejects.toThrow();
+    await expect(login("suspended")).rejects.toThrow();
+  } finally { await state.stopWorker(); }
+});
+
+it("scopes the Independent GitHub credential to Priya's workspace", async () => {
+  const active = await runtime("github", "simulated");
+  const state = active.state;
+  try {
+    const personal = state.githubManagement(actor("priya"), "fixture");
+    const [setup] = (await personal.list({ workspaceId: repositoryWorkspace })).setups;
+    expect(setup).toMatchObject({ selected: [60], credentialStatus: "active" });
+    await expect(personal.inspect({ workspaceId: "workspace-checkout" }, setup!.id)).rejects.toThrow();
+    await expect(state.githubManagement(actor("daniel"), "fixture").inspect({ workspaceId: repositoryWorkspace }, setup!.id)).rejects.toThrow();
+  } finally { await state.stopWorker(); }
+});
+
+it("uses Sarah's real Jira review authority and preserves Maya's accepted reviewer alias", async () => {
+  const active = await runtime("approvals", "simulated");
+  const state = active.state;
+  try {
+    const run = await state.executionService.create(actor("daniel"), platform, { agentProfileId: "agent-checkout-follow-up",
+      idempotencyKey: "qa-sarah-jira", jiraTask: { question: "Create a follow-up task for the checkout investigation." } });
+    await state.executionWorker.processNext();
+    const [row] = (await state.approvals.list(actor("sarah"), platform, allowed)).data;
+    expect(row?.status).toBe("pending");
+    expect((await state.approvals.detail(actor("maya"), platform, row!.id, allowed)).data.relationship).toBe("eligible-reviewer");
+    await expect(state.approvals.resolve(actor("sarah"), "workspace-cloud", row!.id,
+      { expectedRevision: row!.revision, decision: "approved", reason: "outside-purpose" }, allowed)).rejects.toThrow();
+    await expect(state.approvals.resolve(actor("jordan"), platform, row!.id,
+      { expectedRevision: row!.revision, decision: "approved", reason: "reviewed" }, allowed)).rejects.toThrow();
+    await state.approvals.resolve(actor("sarah"), platform, row!.id,
+      { expectedRevision: row!.revision, decision: "denied", reason: "insufficient-evidence" }, allowed);
+    await state.executionWorker.processNext();
+    expect((await state.approvals.detail(actor("sarah"), platform, row!.id, allowed)).data.status).toBe("denied");
+    expect(await state.executionRepository.findById(run.id)).not.toMatchObject({ status: "succeeded" });
+  } finally { await state.stopWorker(); }
+});
+
+it("preserves a valid generation after failed replacement, then fences its session on reset", async () => {
+  let snapshot: DurableIdentityState = { organisation: demoOrganisation, accounts: [{
+    user: qaOwner,
+    credential: { userId: "user-olivia", passwordHash: await hasher.hash(demoPassword),
+      passwordChangedAt: clock().now().toISOString(), credentialVersion: 1 }
+  }], ownershipAudit: [] };
+  const store = { load: vi.fn(async () => structuredClone(snapshot)), save: async (state: DurableIdentityState) => { snapshot = state; } };
+  const active = await runtime("minimal", "mock", store);
+  try {
+    const previous = active.state;
+    const owner = await previous.authentication.login("qa-owner@example.test", demoPassword, "restart", "login");
+    const session = await previous.authentication.observationSession(owner.token);
+    store.load.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error("candidate failed"));
+    await expect(active.reset()).rejects.toThrow("candidate failed");
+    expect(active.state).toBe(previous);
+    expect(session.current()).toBe(true);
+    await active.reset();
+    expect(active.state.simulationGeneration).toBe(previous.simulationGeneration + 1);
+    expect(session.current()).toBe(false);
+    await expect(active.state.authentication.login("qa-owner@example.test", demoPassword, "restart", "login"))
+      .resolves.toMatchObject({ user: { id: "user-olivia" } });
+  } finally { await active.state.stopWorker(); }
+});
+
+it("rebuilds one task draft or Scout schedule per generation without creating startup runs", async () => {
+  const active = await runtime("tasks", "simulated");
+  try {
+    for (const scenario of ["lambda-task-conversation", "scout-anomaly"] as const) {
+      await active.load(scenario);
+      const before = active.state.triggerRepository.all();
+      expect(before).toHaveLength(1);
+      const { generation, status, nextDue } = before[0]!;
+      await active.reset();
+      expect(active.state.triggerRepository.all()).toMatchObject([{ generation: generation + 1, status, nextDue }]);
+      expect(active.state.executionQueue.pendingCount()).toBe(0);
+    }
+  } finally { await active.state.stopWorker(); }
+});

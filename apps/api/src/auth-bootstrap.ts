@@ -4,9 +4,11 @@ import { SystemClock } from "@agentcontext/demo-runtime";
 import { bootstrapPath, createBootstrap } from "./bootstrap";
 import { ScryptPasswordHasher } from "./security";
 
+import { rejectQaMode } from "./qa-environment";
 import { passwordPrompt } from "./password-prompt";
 
 async function main(): Promise<void> {
+  rejectQaMode(process.env);
   if (!stdin.isTTY || !stdout.isTTY) throw new Error("Bootstrap requires an interactive terminal");
   const reader = createInterface({ input: stdin, output: stdout });
   const email = await reader.question("Owner email: ");

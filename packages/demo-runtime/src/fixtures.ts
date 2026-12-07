@@ -113,3 +113,29 @@ export const demoQuickNotes: readonly QuickNote[] = [
     tags: ["checkout", "question"], createdBy: "user-sam", createdAt: timestamp, updatedAt: timestamp, status: "active", version: 1
   }
 ];
+
+export const qaOwner: User = { ...user("olivia", "QA Owner", { owner: true }), email: "qa-owner@example.test" };
+export const qaUsers = [
+  user("sarah", "Sarah"), user("james", "James"), user("priya", "Priya"), user("thomas", "Thomas"), user("emma", "Emma")
+] as const;
+
+export const qaWorkspaces = [
+  workspace("workspace-qa-repository", "Repository Intelligence", "agent", "priya", "independent"),
+  workspace("workspace-qa-business-operations", "Business Operations", "agent", "daniel"),
+  workspace("workspace-qa-business-knowledge", "Business Knowledge", "knowledge", "maya"),
+  workspace("workspace-qa-empty-agent", "Empty Agent Workspace", "agent", "daniel"),
+  workspace("workspace-qa-empty-knowledge", "Empty Knowledge Workspace", "knowledge", "maya")
+] as const;
+
+export const qaMemberships = [
+  ...qaWorkspaces.map(ws => membership(ws.id, ws.createdBy.slice(5), "owner", ws.createdBy.slice(5))),
+  membership("workspace-platform", "sarah", "owner", "daniel"),
+  membership("workspace-platform", "james", "viewer", "daniel"),
+  membership("workspace-platform", "thomas", "editor", "daniel")
+];
+
+export const qaGrants: readonly ResourceGrant[] = [
+  { ...demoGrants[0]!, id: "grant-qa-james-execute", subjectId: "user-james", actions: ["agent:execute"], effect: "allow" },
+  { ...demoGrants[0]!, id: "grant-qa-thomas-allow", subjectId: "user-thomas", actions: ["agent:read", "agent:execute"], effect: "allow" },
+  { ...demoGrants[0]!, id: "grant-qa-thomas-deny", subjectId: "user-thomas", actions: ["agent:read", "agent:execute", "agent:update"] }
+];

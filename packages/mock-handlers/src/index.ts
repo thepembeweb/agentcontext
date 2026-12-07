@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import { apiContract } from "@agentcontext/contracts";
+import { apiContract, QaProfileId } from "@agentcontext/contracts";
 import { demoTransportContext, BrowserDemoPasswordHasher, BrowserDemoTokenProvider, createDemoRuntime, SystemClock } from "@agentcontext/demo-runtime";
 import {
   MAX_BODY_BYTES, discloseResponse, executeOperation, operationCoordinatesExecution, operationWorkspaceScope, responseCookies, sessionCookieName, type Operation, type TransportRequest, type TransportResponse
@@ -74,12 +74,7 @@ export function createContractHandler(
 const demoHasher = new BrowserDemoPasswordHasher();
 const demoTokens = new BrowserDemoTokenProvider();
 
-export function createMockHandlers(clock: Clock = new SystemClock()) {
-  let runtime: ReturnType<typeof createDemoRuntime> | undefined;
-  const getRuntime = () => {
-    runtime ??= createDemoRuntime({ clock, hasher: demoHasher, tokens: demoTokens });
-    return runtime;
-  };
+function handlersFor(getRuntime: () => ReturnType<typeof createDemoRuntime>) {
   return (Object.keys(apiContract) as Operation[]).map((operation) => {
     const route = apiContract[operation];
     return createContractHandler(route, async (request) => {
@@ -89,6 +84,18 @@ export function createMockHandlers(clock: Clock = new SystemClock()) {
         : current.run(() => executeOperation(operation, request, deps), operationWorkspaceScope(operation, request.params));
     });
   });
+}
+
+export function createMockHandlers(clock: Clock = new SystemClock()) {
+  let runtime: ReturnType<typeof createDemoRuntime> | undefined;
+  return handlersFor(() => runtime ??= createDemoRuntime({ clock, hasher: demoHasher, tokens: demoTokens }));
+}
+
+export async function createQaMockHandlers(profile: unknown) {
+  const qaProfileId = QaProfileId.parse(profile);
+  const runtime = createDemoRuntime({ clock: new SystemClock(), hasher: demoHasher, tokens: demoTokens, qaProfileId });
+  await runtime;
+  return handlersFor(() => runtime);
 }
 
 export const mockHandlers = createMockHandlers();

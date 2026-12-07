@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { createPrivateKey,createPublicKey,randomBytes,randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod,readFile } from "node:fs/promises";
@@ -49,6 +50,7 @@ function protectedExecution(plan: GitHubDeploymentPlan): ExecutionAuthority {
 
 export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: Parameters<typeof createGitHubAcceptanceWorker>[0]["send"],
   hostMode: Parameters<typeof openGitHubAcceptanceRuntime>[0]["hostMode"] = "linux-filtered") {
+  rejectQaMode(env);
   if (env.GITHUB_ACCEPTANCE_MODE !== "controlled" || env.CREDENTIAL_PROVIDER_MODE !== "live") throw denied();
   const scope = acceptanceSnapshot(shared+"plan.json");
   const { plan } = offlineGitHubPlan(scope.value);

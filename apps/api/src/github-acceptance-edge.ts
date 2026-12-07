@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { createHash,X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { checkServerIdentity } from "node:tls";
@@ -27,6 +28,7 @@ function pin(servername: string,accepted: string,ca: Buffer,client: { key: Buffe
 }
 
 async function main() {
+  rejectQaMode(process.env);
   const { plan } = offlineGitHubPlan(await readDocument(common+"plan.json"));
   if (plan.version !== 2 || plan.candidate !== process.env.GITHUB_ACCEPTANCE_CANDIDATE_SHA) throw unavailable();
   const { manifest } = verifyGitHubDeployment(await readDocument(common+"manifest.json"),plan);

@@ -1,5 +1,7 @@
 # Browser mock
 
+For the QA profile, run `pnpm qa:seed --profile full` and `pnpm qa:dev:mock`, then open `http://127.0.0.1:5183/`. Sign in as `qa-owner@example.test` or an applicable fixture persona. Approvals and tasks profiles require Simulated. See the [QA seed operator guide](../seed-operator-guide.md).
+
 From the repository root, install frozen dependencies as described under [Setup](../../README.md#setup). Run:
 
 ```powershell

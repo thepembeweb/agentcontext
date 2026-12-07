@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { settings,MongoInfrastructure } from "@agentcontext/adapters-mongodb";
@@ -5,6 +6,7 @@ import { openDurableIam } from "./durable-iam";
 import type { DurableExecutionDependencies } from "./durable-execution";
 
 async function main() {
+  rejectQaMode(process.env);
   const env = process.env;
   if (!env.WORKER_COMPOSITION || !env.AGENTCONTEXT_ORGANISATION_ID || !env.AGENTCONTEXT_API_ORIGIN) throw Error("Missing API configuration");
   const origin = new URL(env.AGENTCONTEXT_API_ORIGIN);

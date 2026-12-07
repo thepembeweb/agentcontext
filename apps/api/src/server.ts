@@ -6,6 +6,8 @@ import { demoTransportContext, createDemoRuntime, SystemClock, type DemoRuntimeO
 import { discloseResponse, executeOperation, MAX_BODY_BYTES, operationCoordinatesExecution, operationWorkspaceScope, readSessionCookie, responseCookies } from "@agentcontext/transport";
 import type { AccountRecord, Clock } from "@agentcontext/ports";
 import { openIdentityStore } from "./bootstrap";
+import { createQaNamespace } from "./qa-namespace";
+import { QaConfigurationError, qaPorts, validateQaEnvironment } from "./qa-environment";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
 import { simulatedGraphHandler } from "./simulated-graph";
 import { runRefineryGraph } from "@agentcontext/agent-framework";
@@ -13,16 +15,30 @@ import { runRefineryGraph } from "@agentcontext/agent-framework";
 const demoHasher = new ScryptPasswordHasher();
 const demoTokens = new CryptoSessionTokenProvider();
 
-export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; trustedWebPort?: number } & Pick<DemoRuntimeOptions, "executionHandlerFactory" | "jiraFaults" | "beforeTraceAppend"> = {}) {
-  const port = options.trustedWebPort ?? 5173;
+export function buildServer(clock: Clock = new SystemClock(), options: { bootstrapOwner?: AccountRecord | null; identityPath?: string; trustedWebPort?: number; environment?: NodeJS.ProcessEnv } & Pick<DemoRuntimeOptions, "executionHandlerFactory" | "jiraFaults" | "beforeTraceAppend"> = {}) {
+  const env = options.environment ?? process.env;
+  const qaEnabled = env.AGENTCONTEXT_QA_MODE !== undefined && env.AGENTCONTEXT_QA_MODE !== "false";
+  if (qaEnabled) {
+    validateQaEnvironment(env, "simulated");
+    if (options.bootstrapOwner !== undefined || options.identityPath !== undefined || options.executionHandlerFactory !== undefined)
+      throw new QaConfigurationError("QA requires the isolated built-in Simulated composition");
+  }
+  const port = qaEnabled ? qaPorts(env).web : options.trustedWebPort ?? 5173;
   const trustedOrigins = [`http://localhost:${port}`, `http://127.0.0.1:${port}`];
   const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, genReqId: () => crypto.randomUUID() });
   let identities: Awaited<ReturnType<typeof openIdentityStore>> | undefined;
+  let qa: Awaited<ReturnType<ReturnType<typeof createQaNamespace>["openRuntime"]>> | undefined;
+  const closeIdentity = async () => {
+    try { if (identities) await identities.close(); }
+    finally { if (qa) { const lease = qa; qa = undefined; await lease.release(); } }
+  };
   const runtime = (async () => {
-    if (options.bootstrapOwner === undefined) identities = await openIdentityStore(options.identityPath);
     try {
+      if (qaEnabled) qa = await createQaNamespace().openRuntime(env, "simulated");
+      if (options.bootstrapOwner === undefined) identities = await openIdentityStore(qa?.identityPath ?? options.identityPath);
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
+        ...(qa && { qaProfileId: qa.profileId }),
         ...(options.jiraFaults && { jiraFaults: options.jiraFaults }),
         ...(options.beforeTraceAppend && { beforeTraceAppend: options.beforeTraceAppend }),
         executionHandlerFactory: options.executionHandlerFactory ?? ((catalog, tools, approvals, elapsedClock, consume, scheduler) => simulatedGraphHandler(elapsedClock, catalog, tools, scheduler, approvals, undefined, consume)),
@@ -31,14 +47,16 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         ...(identities ? { identities } : {})
       });
     } catch (error) {
-      if (identities) await identities.close();
+      await closeIdentity();
+      if (qaEnabled && !(error instanceof QaConfigurationError))
+        throw new QaConfigurationError("QA Simulated preparation failed. Check the fixture profile and current isolated identity policy");
       throw error;
     }
   })();
   const streams=new AbortController();
   app.addHook("preClose",async()=>{streams.abort();await (await runtime).state.stopWorker();});
   app.addHook("onReady", async () => { await runtime; });
-  app.addHook("onClose", async () => { if (identities) await identities.close(); });
+  app.addHook("onClose", closeIdentity);
   app.removeContentTypeParser("application/json");
   app.removeContentTypeParser("text/plain");
   app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => done(null, body));
@@ -91,11 +109,18 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
   return app;
 }
 
+export async function startSimulatedServer(env = process.env) {
+  const app = buildServer(undefined, { environment: env });
+  const port = env.AGENTCONTEXT_QA_MODE === "true" ? qaPorts(env).api : 3001;
+  try { await app.listen({ host: "127.0.0.1", port }); }
+  catch (error) { await app.close().catch(() => {}); throw error; }
+  console.log("AgentContext simulated API listening on http://127.0.0.1:" + port);
+  return app;
+}
+
 const isEntry = process.argv[1]?.replaceAll("\\", "/").endsWith("/apps/api/src/server.ts") ?? false;
 if (isEntry) {
-  const app = buildServer();
-  await app.listen({ host: "127.0.0.1", port: 3001 });
-  console.log("AgentContext simulated API listening on http://127.0.0.1:3001");
+  const app = await startSimulatedServer();
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return;

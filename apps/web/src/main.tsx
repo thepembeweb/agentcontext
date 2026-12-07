@@ -7,8 +7,10 @@ const runtimeMode = import.meta.env.VITE_RUNTIME_MODE === "mock" ? "mock" : impo
 async function bootstrap() {
   if (runtimeMode === "mock") {
     const { setupWorker } = await import("msw/browser");
-    const { mockHandlers } = await import("@agentcontext/mock-handlers");
-    await setupWorker(...mockHandlers).start({ onUnhandledRequest: "error" });
+    const { createQaMockHandlers, mockHandlers } = await import("@agentcontext/mock-handlers");
+    const qaProfile: unknown = import.meta.env.VITE_QA_PROFILE;
+    const handlers = qaProfile === null ? mockHandlers : await createQaMockHandlers(qaProfile);
+    await setupWorker(...handlers).start({ onUnhandledRequest: "error" });
   }
 
   createRoot(document.getElementById("root")!).render(
@@ -18,4 +20,7 @@ async function bootstrap() {
   );
 }
 
-void bootstrap();
+void bootstrap().catch(() => {
+  const root = document.getElementById("root");
+  if (root) root.textContent = "Application startup failed. Check the local development server and QA fixture configuration.";
+});
