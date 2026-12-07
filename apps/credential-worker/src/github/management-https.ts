@@ -10,8 +10,6 @@ import { GitHubManagementHttpError as Rejection, type githubManagementContext } 
 import { githubManagementOperation,githubSetupCallbackPath } from "./management-routes";
 export { githubManagementOperation,githubSetupCallbackPath } from "./management-routes";
 
-type Operation = keyof typeof contract;
-
 async function boundedBody(request: IncomingMessage) {
   const declared = Number(request.headers["content-length"]);
   if (declared > githubProtectedBodyLimit) throw new Rejection(413, "PAYLOAD_TOO_LARGE", "GitHub setup request is too large");

@@ -11,7 +11,11 @@ const hopByHop = new Set(["connection","keep-alive","proxy-authenticate","proxy-
 const inNamespace = (path: string, base: string) => path.toLowerCase() === base || path.toLowerCase().startsWith(base+"/");
 
 function classify(method: string | undefined,target: string,origin: string) {
-  if (!target.startsWith("/") || target.startsWith("//") || /[\\#\u0000-\u0020\u007f]/u.test(target)) return "reject";
+  if (!target.startsWith("/") || target.startsWith("//") || /[\\#]/u.test(target)) return "reject";
+  for (const character of target) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x20 || code === 0x7f) return "reject";
+  }
   const raw = target.split("?",1)[0]!;
   const canonical = new URL(target,origin).pathname;
   const decoded = decodeURIComponent(canonical);

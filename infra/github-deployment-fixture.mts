@@ -589,7 +589,10 @@ try {
   for (const network of networksCreated) cleanup(["network","rm",network]);
   for (const name of volumesCreated) cleanup(["volume","rm",name]);
   const resolved = await realpath(temporary);
-  if (dirname(resolved) !== await realpath(tmpdir()) || !basename(resolved).startsWith("m69e-deployment-"))
-    throw new Error("Fixture cleanup path does not match the disposable directory");
-  await rm(resolved,{ recursive:true,force:true });
+  if (dirname(resolved) !== await realpath(tmpdir()) || !basename(resolved).startsWith("m69e-deployment-")) {
+    console.error("Fixture cleanup path does not match the disposable directory");
+    process.exitCode = 1;
+  } else {
+    await rm(resolved,{ recursive:true,force:true });
+  }
 }

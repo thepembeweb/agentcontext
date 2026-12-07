@@ -17,7 +17,7 @@ import { githubRetrievalRequest } from "./tool-access";
 import { GitHubFailure,type GitHubFetch } from "./transport";
 import { protectedGitHubServer } from "./workload-channel";
 import { githubAuthorityDenied,githubBootstrapIsolation,verifyGitHubCanonicalAdmission } from "./acceptance-isolation";
-import type { OriginalGitHubObservation,retainGitHubObservations } from "./acceptance-observation";
+import type { retainGitHubObservations } from "./acceptance-observation";
 
 export const gitHubAcceptanceEnrollment = z.object({
   managed: githubWorkloadEnrollment,

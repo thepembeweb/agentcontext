@@ -234,7 +234,7 @@ export async function composeGitHubCredentialWorkload(runtime: MongoInfrastructu
       initialManagementCandidate: repo.initialManagementCandidate.bind(repo,actor),
       prepareReplacement: repo.prepareReplacement.bind(repo,actor),
       create: operations.create.bind(null,actor), status: operations.status.bind(null,actor),
-      select(raw: Parameters<typeof repo.select>[1]) {
+      async select(raw: Parameters<typeof repo.select>[1]) {
         const input = inputOf(githubSelection,raw);
         assertRepositories(input.repositoryIds);
         return operations.select(actor,input);
