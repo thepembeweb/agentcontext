@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dependencyErrors, importsProtectedGitHubWorkload, sourceImports } from "./boundary-helpers.mjs";
+import { dependencyErrors, importsProtectedOnboardingWorkload, sourceImports } from "./boundary-helpers.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const workspacePaths = ["apps", "packages"];
@@ -195,8 +195,8 @@ for (const { directory, manifest } of workspacePackages.values()) {
       if (specifier === "@agentcontext/credential-worker/aws-credentials" && manifest.name !== "@agentcontext/credential-worker") {
         errors.push(`${path.relative(root,file)} imports runtime AWS credentials outside the protected worker.`);
       }
-      if (importsProtectedGitHubWorkload(manifest.name,specifier)) {
-        errors.push(`${path.relative(root, file)} imports the protected GitHub workload outside the credential worker.`);
+      if (importsProtectedOnboardingWorkload(manifest.name,specifier)) {
+        errors.push(`${path.relative(root, file)} imports a protected connector onboarding workload outside the credential worker.`);
       }
       if (specifier === "@aws-sdk/client-secrets-manager" && manifest.name !== "@agentcontext/adapters-secrets-manager") {
         errors.push(`${path.relative(root, file)} imports the connector secret SDK outside its isolated adapter.`);

@@ -47,8 +47,10 @@ export function sourceImports(file, source) {
   return imports;
 }
 
-export function importsProtectedGitHubWorkload(packageName, specifier) {
+export function importsProtectedOnboardingWorkload(packageName, specifier) {
   return packageName !== "@agentcontext/credential-worker" &&
     (specifier === "@agentcontext/credential-worker/github-onboarding" ||
-      specifier === "@agentcontext/adapters-mongodb/github-onboarding");
+      specifier === "@agentcontext/adapters-mongodb/github-onboarding" ||
+      specifier === "@agentcontext/credential-worker/atlassian-onboarding" ||
+      specifier === "@agentcontext/adapters-mongodb/atlassian-onboarding");
 }

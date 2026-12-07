@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./github-onboarding": { "node": "./src/github/onboarding.ts" },
+    "./atlassian-onboarding": { "node": "./src/atlassian/onboarding.ts" },
     "./aws-setup": "./src/aws-setup.ts",
     "./aws-credentials": "./src/aws-credentials.ts",
     "./aws-controlled-worker": { "node": "./src/aws-controlled-worker.ts" },

@@ -18,7 +18,7 @@ export type AtlassianFailureCode =
   "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
   "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
   "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
-  "authority-denied" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
+  "authority-denied" | "grant-conflict" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
 
 export class AtlassianFailure extends Error {
   constructor(readonly code: AtlassianFailureCode, readonly retryAt: number | null = null) {
@@ -127,15 +127,15 @@ function retryTime(value: string | null, now: number) {
   return Number.isSafeInteger(time) ? Math.max(time, now) : null;
 }
 
-async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
+export async function readAtlassianJson(response: Response, signal: AbortSignal, limit = maxResponseBytes): Promise<unknown> {
   const size = response.headers.get("content-length");
-  if (size !== null && /^\d+$/u.test(size) && Number(size) > maxResponseBytes) {
+  if (size !== null && /^\d+$/u.test(size) && Number(size) > limit) {
     throw new AtlassianFailure("response-limit");
   }
   const reader = response.body?.getReader();
   if (!reader) throw new AtlassianFailure("malformed-response");
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  const body = new Uint8Array(maxResponseBytes);
+  const body = new Uint8Array(limit);
   let bytes = 0;
   let disposal: Promise<void> | undefined;
   const cancel = () => { disposal ??= reader.cancel().catch(() => {}); };
@@ -145,7 +145,7 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
       signal.throwIfAborted();
       const { done, value } = await reader.read();
       if (done) break;
-      if (bytes + value.byteLength > maxResponseBytes) throw new AtlassianFailure("response-limit");
+      if (bytes + value.byteLength > limit) throw new AtlassianFailure("response-limit");
       body.set(value, bytes);
       bytes += value.byteLength;
     }
@@ -216,7 +216,7 @@ export class AtlassianTransport {
         status: response.status,
         retryAt: retryTime(response.headers.get("retry-after"), this.clock.now().getTime()),
         link: response.headers.get("link"),
-        data: response.ok ? await readJson(response, signal) : undefined
+        data: response.ok ? await readAtlassianJson(response, signal) : undefined
       };
     } finally {
       if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
