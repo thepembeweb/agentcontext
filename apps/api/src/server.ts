@@ -35,7 +35,9 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
   const runtime = (async () => {
     try {
       if (qaEnabled) qa = await createQaNamespace().openRuntime(env, "simulated");
-      if (options.bootstrapOwner === undefined) identities = await openIdentityStore(qa?.identityPath ?? options.identityPath);
+      if (options.bootstrapOwner === undefined) {
+        identities = await openIdentityStore(qa?.identityPath ?? options.identityPath, qa?.initializationId);
+      }
       return await createDemoRuntime({
         clock, hasher: demoHasher, tokens: demoTokens,
         ...(qa && { qaProfileId: qa.profileId }),

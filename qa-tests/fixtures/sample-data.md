@@ -18,4 +18,6 @@ Use the [canonical Scenario Lab manifests](../../packages/demo-runtime/src/scena
 
 `full` and `knowledge` prepare reviewed knowledge, source synchronization and a Refinery example, an independent publication review awaiting action, and the Checkout order processing retrieval dataset. `full` and `github` prepare admitted GitHub fixture scopes. Native Simulated also prepares the template-based QA Repository Investigator. Use the profile's listed recipes to generate runs, traces, evaluation evidence, approvals, notifications and artifacts through the app. `aws`, `approvals`, `tasks`, and `failures` describe their own fixture prerequisites and controls in the [implementation record](../../docs/engineering/qa-001b-seed-framework.md).
 
+These are base-profile preparations. Use the owner-authorized Scenario Lab response to inspect the active generation's completed steps and skip reasons after a scenario change. Current IAM and connector state remain authoritative after tests mutate fixtures.
+
 The [seed operator guide](../seed-operator-guide.md) lists implemented CLI commands. The [engineering handoff](../../docs/engineering/qa-001b-seed-framework.md#qa-001c-handoff) defines the safe QA fixture contract.

@@ -39,6 +39,24 @@ export const QaFixtureStatus = QaFixtureIdentity.extend({
   variants: z.array(z.object({ scenarioId: DemoScenarioId, purpose: label, modes: z.array(DemoMode) }).strict())
 }).strict();
 export type QaFixtureStatus = z.infer<typeof QaFixtureStatus>;
+
+export const QaPreparationId = z.enum([
+  "independent-github", "managed-github", "independent-aws", "retrieval-dataset", "knowledge-review", "task-draft", "repository-investigator"
+]);
+export type QaPreparationId = z.infer<typeof QaPreparationId>;
+export const QaGenerationPreparation = z.object({
+  version: z.literal(1),
+  applied: z.array(QaPreparationId).max(QaPreparationId.options.length),
+  skipped: z.array(z.object({
+    preparationId: QaPreparationId,
+    reason: z.enum(["alternate-scenario", "empty-scenario", "unsupported-runtime"])
+  }).strict()).max(QaPreparationId.options.length)
+}).strict().refine(({ applied, skipped }) =>
+  new Set([...applied, ...skipped.map(step => step.preparationId)]).size === applied.length + skipped.length,
+"QA preparation steps must be unique");
+export type QaGenerationPreparation = z.infer<typeof QaGenerationPreparation>;
+export const QaActiveFixtureStatus = QaFixtureStatus.extend({ preparation: QaGenerationPreparation }).strict();
+
 export const ControlPin = z.object({
   expectedGeneration: z.number().int().positive().safe(), expectedRevision: z.number().int().nonnegative().safe()
 }).strict();
@@ -53,7 +71,7 @@ export const LabCommand = z.discriminatedUnion("operation", [
 ]);
 export type LabChange = z.infer<typeof LabCommand>;
 export const DemoScenariosResponse = z.object({ data: z.object({
-  current: DemoScenarioId, qa: QaFixtureStatus.optional(), scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
+  current: DemoScenarioId, qa: QaActiveFixtureStatus.optional(), scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
   generation: z.number().int().positive().safe(), revision: z.number().int().nonnegative().safe(),
   now: z.string().datetime(), supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
   activity: z.array(z.object({ operation: label, timestamp: z.string().datetime(), revision: z.number().int().nonnegative() }).strict()).max(24)

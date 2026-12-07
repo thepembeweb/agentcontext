@@ -10,9 +10,21 @@ First seed writes a private staged directory and publishes it as one rename. Rep
 
 At startup and on owner-authorized Scenario Lab replacement, the existing generation builder applies QA personas and fixture steps before publication. A failed candidate preserves the active generation. Successful replacement uses the existing session invalidation, worker cancellation and late-result fencing. The observed host clock remains authoritative for login and elapsed execution. Fixed operational clocks and generation-local IDs make published fixtures repeatable. Mock loses all state on page reload. Simulated keeps only the data supported by the existing file identity repository. Operational changes, schedules, notifications, provider fixture state and sessions last for the generation.
 
+## R01 namespace provenance
+
+The reviewed candidate `7431c622d4266a39d27fa33aee79aed9569fc90a` accepted a separately generated, valid normal bootstrap copied over the QA identity. The original `loadBootstrap()` check accepted the shared synthetic organisation and owner IDs. In a disposable home, inspect, repeated seed, dry-run, reset, the runtime lease, and Simulated startup all accepted the substitution. Simulated sign-in used the substituted bootstrap's synthetic password. The original normal identity and unrelated sentinel retained their bytes.
+
+Namespace marker version 2 pairs `initializationId` with the same identifier in a version-1 QA identity envelope around the ordinary bootstrap or durable snapshot. First seed creates both files in the existing private staging directory. Inspect, repeat seed, dry-run, reset, and both startup paths require matching identifiers. Simulated checks the binding again when it opens the locked identity store and carries it forward in each atomic save. Ordinary bootstrap readers continue using their original format.
+
+Identity updates use the existing repository and IAM rules. Password rotation, name changes, ownership transfer, persisted account changes and organisation policies can change without affecting the binding. The binding does not depend on the owner's email or credential hash. The current IAM API does not offer an email-change operation. A persistence regression verifies that a valid changed email remains loadable and can sign in after restart. Reset preserves the entire identity envelope and updates only the profile in the marker.
+
+Pre-R01 namespaces lack evidence to bind an existing identity. The runtime refuses them and leaves the old files in place. Use the [operator recovery procedure](../../qa-tests/seed-operator-guide.md#recover-an-unbound-qa-namespace) to archive a verified disposable namespace and seed fresh state. This pairing protects against accidental substitution and incorrect local configuration. It assumes a trusted OS account and cooperative locks. A local actor who can rewrite both files or modify the executable can defeat it. POSIX enforces private modes, current UID and single-link files. Windows relies on the OS user's profile ACL inheritance and the same path and junction checks.
+
 ## Profiles and variants
 
 Profiles reference the existing 16 Scenario Lab manifests. A listed variant occupies its own generation. Where a recipe creates an approval, execution, source, or schedule, use the ordinary interface so the actual application service generates the evidence.
+
+The configured profile persists across Scenario Lab replacement. Each published QA generation carries a version-1 preparation receipt at `data.qa.preparation`. `applied` records completed steps and `skipped` reports the reason for each configured step omitted from that generation. An alternate usually skips base preparation. The canonical `retrieval-regression` scenario is an exception because it creates the same retrieval dataset. Mock reports the native Repository Investigator step as unsupported on its GitHub base profiles. A failed candidate leaves the previous generation and its receipt published. The receipt is historical once a generation starts. Connector revocation and IAM changes take effect through the normal services, while the receipt still describes what the generation originally prepared.
 
 | Profile | Base scenario | Runtime | Prepared features and follow-up |
 |---|---|---|---|
@@ -44,7 +56,7 @@ Known gaps include case-specific resource withdrawal evidence, GitHub replacemen
 ## QA-001C handoff
 
 - Use the existing health response's optional `qa` object to detect a prepared QA runtime. It returns fixture version and profile ID. Ordinary runtime health omits the field.
-- The existing owner-authorized `GET /api/v1/demo/scenarios` returns optional `qa` metadata typed by `QaFixtureStatus`. It includes scenario, mode, default owner ID, normal-password strategy, safe persona definitions, expected memberships, state categories and variant modes. The browser-safe profile registry also supports tooling and inspection.
+- The existing owner-authorized `GET /api/v1/demo/scenarios` returns active scenario and generation in `data.current` and `data.generation`. Its optional `data.qa`, typed by `QaActiveFixtureStatus`, includes configured profile, mode, default owner ID, normal-password strategy, safe persona definitions, fixture expectations and the applied/skipped receipt. The CLI's `qa:inspect` reports configured expectations and lock presence. It has no live receipt.
 - Treat the manifest as fixture intent. Actual email, status, role, permissions and membership come from the normal current-session and workspace APIs. A non-owner cannot query Scenario Lab. If later switching needs catalog refresh from a non-owner session, review a narrowly scoped development interface in QA-001C.
 - Use normal sign-in/logout. Replace the old session and its CSRF context, cancel old authenticated requests, clear per-user caches, reload current workspace permissions and navigate only to an authorized workspace. Keep the normal password-change and suspended-account behavior.
 

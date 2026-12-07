@@ -72,12 +72,33 @@ const identitySchema = z.object({
   }
 });
 
-function parseIdentity(contents: string): DurableIdentityState {
+export const QaInitializationId = z.string().uuid();
+
+const qaIdentityEnvelope = z.object({
+  qaIdentityVersion: z.literal(1),
+  initializationId: QaInitializationId,
+  identity: z.unknown()
+}).strict();
+
+function serializeIdentity(identity: unknown, qaInitializationId?: string): string {
+  const value = qaInitializationId === undefined ? identity :
+    qaIdentityEnvelope.parse({ qaIdentityVersion: 1, initializationId: qaInitializationId, identity });
+  return JSON.stringify(value) + "\n";
+}
+
+function parseIdentity(contents: string, qaInitializationId?: string): DurableIdentityState {
   let parsed: unknown;
   try { parsed = JSON.parse(contents) as unknown; }
   catch (error) {
     if (error instanceof SyntaxError) throw new Error("Bootstrap file is not valid JSON", { cause: error });
     throw error;
+  }
+  if (qaInitializationId !== undefined) {
+    const envelope = qaIdentityEnvelope.safeParse(parsed);
+    if (!envelope.success || envelope.data.initializationId !== qaInitializationId) {
+      throw new Error("QA identity initialization binding does not match the namespace");
+    }
+    parsed = envelope.data.identity;
   }
   const legacy = bootstrapSchema.safeParse(parsed);
   if (legacy.success) {
@@ -111,8 +132,8 @@ export function bootstrapPath(): string {
 }
 
 /** One complete legacy snapshot. The file-backed writer publishes by atomic rename. */
-export async function readBootstrapIdentity(path: string): Promise<DurableIdentityState> {
-  return parseIdentity(await readFile(path,"utf8"));
+export async function readBootstrapIdentity(path: string, qaInitializationId?: string): Promise<DurableIdentityState> {
+  return parseIdentity(await readFile(path,"utf8"), qaInitializationId);
 }
 
 export async function loadBootstrap(path = bootstrapPath()): Promise<AccountRecord | null> {
@@ -132,7 +153,7 @@ export async function loadBootstrap(path = bootstrapPath()): Promise<AccountReco
   return owner;
 }
 
-export async function openIdentityStore(path = bootstrapPath()): Promise<DurableIdentityRepository & { close(): Promise<void> }> {
+export async function openIdentityStore(path = bootstrapPath(), qaInitializationId?: string): Promise<DurableIdentityRepository & { close(): Promise<void> }> {
   const lockPath = `${path}.lock`;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const token = randomUUID();
@@ -148,7 +169,7 @@ export async function openIdentityStore(path = bootstrapPath()): Promise<Durable
       }
       throw error;
     }
-    let snapshot = parseIdentity(contents);
+    let snapshot = parseIdentity(contents, qaInitializationId);
     let closed = false;
     async function verifyLock(): Promise<void> {
       if (closed) throw new Error("Identity repository is closed");
@@ -172,7 +193,7 @@ export async function openIdentityStore(path = bootstrapPath()): Promise<Durable
         const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
         let renamed = false;
         try {
-          const replacement = `${JSON.stringify(valid)}\n`;
+          const replacement = serializeIdentity(valid, qaInitializationId);
           await file.writeFile(replacement, "utf8");
           await file.sync();
           await file.close();
@@ -204,7 +225,8 @@ export async function openIdentityStore(path = bootstrapPath()): Promise<Durable
 }
 
 export async function createBootstrap(input: {
-  email: string; displayName: string; password: string; path: string; clock: Clock; hasher: PasswordHasher
+  email: string; displayName: string; password: string; path: string; clock: Clock; hasher: PasswordHasher;
+  qaInitializationId?: string
 }): Promise<void> {
   const email = input.email.trim().toLowerCase();
   const displayName = input.displayName.trim();
@@ -226,7 +248,7 @@ export async function createBootstrap(input: {
   await mkdir(dirname(input.path), { recursive: true, mode: 0o700 });
   const file = await open(input.path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try {
-    await file.writeFile(`${JSON.stringify(record)}\n`, "utf8");
+    await file.writeFile(serializeIdentity(record, input.qaInitializationId), "utf8");
     await file.sync();
   } finally {
     await file.close();

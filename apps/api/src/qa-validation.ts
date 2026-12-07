@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { QaFixtureStatus, QaProfileId, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto } from "@agentcontext/contracts";
+import { QaFixtureStatus, QaGenerationPreparation, QaProfileId, ResourceGrantDto, UserDto, WorkspaceDto, WorkspaceMembershipDto } from "@agentcontext/contracts";
 import { demoGrants, demoMemberships, demoScenarios, demoUsers, demoWorkspaces, qaFixturePlan, qaFixtureStatus,
   qaGrants, qaMemberships, qaOwner, qaProfile, qaUsers, qaWorkspaces } from "@agentcontext/demo-runtime";
 import { SeededAgents } from "@agentcontext/adapters-mock";
@@ -69,14 +69,18 @@ export async function validateQaFixtures(root: string) {
     requireValid(scenario && profile.modes.length && profile.modes.every(mode => scenario.modes.includes(mode)), "Incompatible base scenario");
     requireValid(profile.workspaces.every(id => workspaces.some(workspace => workspace.id === id)), "Unknown QA profile workspace");
     requireValid(profile.tests.every(id => tests.has(id)) && profile.journeys.every(id => journeys.has(id)), "Unknown QA catalogue reference");
-    const generation = qaFixturePlan(profile.id, profile.baseScenarioId);
-    requireValid(generation.preparation.every(step =>
-      (step !== "independent-github" && step !== "independent-aws") || generation.additionalWorkspaces.some(ws =>
-        ws.id === "workspace-qa-repository" && ws.connectorAccessMode === "independent")), "Missing Independent connector workspace");
-    requireValid(generation.preparation.every(step =>
-      (step !== "retrieval-dataset" && step !== "knowledge-review") || scenario.seed === "knowledge"), "Missing reviewed knowledge prerequisite");
+    unique(profile.preparation, "QA profile preparation");
     requireValid(profile.features.length && profile.recipes.length && profile.limitations.length, "Missing QA preparation metadata");
     for (const mode of profile.modes) {
+      const generation = qaFixturePlan(profile.id, profile.baseScenarioId, mode);
+      QaGenerationPreparation.parse({ version: 1, applied: generation.preparation, skipped: generation.skipped });
+      requireValid(generation.preparation.every(step =>
+        (step !== "independent-github" && step !== "independent-aws") || generation.additionalWorkspaces.some(ws =>
+          ws.id === "workspace-qa-repository" && ws.connectorAccessMode === "independent")), "Missing Independent connector workspace");
+      requireValid(generation.preparation.every(step =>
+        (step !== "retrieval-dataset" && step !== "knowledge-review") || scenario.seed === "knowledge"), "Missing reviewed knowledge prerequisite");
+      requireValid(!generation.preparation.includes("repository-investigator") ||
+        (mode === "simulated" && generation.preparation.includes("managed-github")), "Missing native Repository Investigator prerequisite");
       const expected = QaFixtureStatus.parse(qaFixtureStatus(profile.id, mode, profile.baseScenarioId));
       unique(expected.personas.flatMap(persona => [persona.id, ...persona.aliases]), "QA personas");
       requireValid(expected.personas.length === profile.personas.length &&

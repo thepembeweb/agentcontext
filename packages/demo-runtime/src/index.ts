@@ -9,14 +9,14 @@ import { prepareQaGitHub, prepareQaIndependentAws, prepareQaKnowledgeReview, pre
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, scenarioManifest } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
-import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contracts";
+import type { ControlVersion, LabChange, FaultName, QaPreparationId } from "@agentcontext/contracts";
 export { demoTransportContext } from "./transport-context";
 import { simulatedAwsSetup } from "./aws-setup";
 export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
 import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TaskMonitoring, TaskNotifications, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
 import { observedClock, InMemoryScouts, InMemoryTaskNotifications, InMemoryTriggers } from "@agentcontext/adapters-mock";
-import { AgentTaskConfigurationDto, maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
+import { AgentTaskConfigurationDto, maximumAdvanceMs, QaGenerationPreparation, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
 import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
@@ -175,13 +175,14 @@ async function buildState(
 ) {
   const manifest = scenarioManifest(scenario);
   const knowledgeScenario = manifest.seed === "knowledge", jiraScenario = manifest.seed === "jira", investigation = manifest.seed === "investigation";
-  const qa = host.qaProfileId && qaFixturePlan(host.qaProfileId, scenario);
+  const mode = host.executionHandler || host.executionHandlerFactory ? "simulated" : "mock";
+  const qa = host.qaProfileId && qaFixturePlan(host.qaProfileId, scenario, mode);
+  const completedPreparation = new Set<QaPreparationId>();
   const clock = new OperationalClock(host.clock, manifest.initialTime ?? (qa ? "2026-01-15T12:00:00.000Z" : null));
   const options = { ...host, clock };
   let initialising = true;
   const generationCurrent = () => currentGeneration() >= 0 && (initialising || simulationGeneration === currentGeneration());
-  const controls = new ScenarioControls(scenario, simulationGeneration, clock,
-    options.executionHandler || options.executionHandlerFactory ? "simulated" : "mock", generationCurrent);
+  const controls = new ScenarioControls(scenario, simulationGeneration, clock, mode, generationCurrent);
   const consume = (id: FaultName) => controls.consume(id);
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id),
@@ -552,18 +553,23 @@ async function buildState(
   }
   if (qa && qa.preparation.includes("independent-aws")) {
     await prepareQaIndependentAws(awsConnectors, organisation.id);
+    completedPreparation.add("independent-aws");
   }
   const managedGitHub = qa && qa.preparation.includes("managed-github")
     ? await prepareQaGitHub(githubManagement, organisation.id, fallbackOwner.user.id, clock) : undefined;
   if (qa && qa.preparation.includes("independent-github")) {
     await prepareQaGitHub(githubManagement, organisation.id, "user-priya", clock, "workspace-qa-repository");
+    completedPreparation.add("independent-github");
   }
   const sources = new SourceService({ catalogue: simulatedResources,
     fixtureGit: (connectorId, repository) => identity.isFixtureGitHubConnector(connectorId) ? githubFixtureSnapshot(Number(repository)) : null, governance: connectorGovernance, organisations: identity.organisations,
     ingestion: identity.ingestion, refinery: identity.refinery,
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
-  if (managedGitHub) await prepareQaRunbooksSource(sources, organisation.id, managedGitHub.id);
+  if (managedGitHub) {
+    await prepareQaRunbooksSource(sources, organisation.id, managedGitHub.id);
+    completedPreparation.add("managed-github");
+  }
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
   const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
@@ -585,7 +591,10 @@ async function buildState(
     await publication.publish(reviewer, workspaceId, approved.id, approved.version);
   }
   if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery,connectorGovernance);
-  if (qa && qa.preparation.includes("knowledge-review")) await prepareQaKnowledgeReview(organisation.id, knowledge, publication);
+  if (qa && qa.preparation.includes("knowledge-review")) {
+    await prepareQaKnowledgeReview(organisation.id, knowledge, publication);
+    completedPreparation.add("knowledge-review");
+  }
   const retrieval = new RetrievalService({ chunks: { ...identity.retrieval, listSearchCandidates: ws => consume("retrieval-degradation") ? Promise.resolve([]) : identity.retrieval.listChunks(ws) }, publications: identity.publication, knowledge, refinery });
   const knowledgeDeps: import("@agentcontext/application/execution").PublishedKnowledgeDependencies = {
     knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
@@ -941,6 +950,7 @@ async function buildState(
       await workspaces.addMember(owner, ws, fallbackOwner.user.email, "editor");
     }
     await prepareQaTaskDraft(tasks, connectorGovernance, issuer, owner, ws, simulationGeneration, generationCurrent);
+    completedPreparation.add("task-draft");
   }
   if (scenario === "scout-anomaly") {
     const ws = "workspace-platform", profile = "agent-lambda-scout";
@@ -961,8 +971,10 @@ async function buildState(
       policy:{metric:"Duration",unit:"Milliseconds",lookbackMinutes:15,minSamples:1,baseline:null,
         rule:{id:"checkout-duration",kind:"threshold",comparator:"gt",threshold:400}}},generationCurrent);
   }
-  if (managedGitHub && (host.executionHandlerFactory || host.executionHandler)) {
+  if (qa && qa.preparation.includes("repository-investigator")) {
+    if (!managedGitHub) throw new Error("QA Repository Investigator requires Managed GitHub preparation");
     await prepareQaRepositoryProfile(management, organisation.id, simulationGeneration, managedGitHub.id);
+    completedPreparation.add("repository-investigator");
   }
   if (scenario === "retrieval-regression" || (qa && qa.preparation.includes("retrieval-dataset"))) {
     const workspace = "workspace-checkout", principalId = "user-maya";
@@ -974,11 +986,19 @@ async function buildState(
         expectedCitationRevisionIds:[doc.searchableRevisionId],expectedEvidenceAvailability:"available"
       }]
     });
+    if (qa) completedPreparation.add("retrieval-dataset");
   }
+  if (qa && (qa.preparation.length !== completedPreparation.size || qa.preparation.some(step => !completedPreparation.has(step)))) {
+    throw new Error("QA generation did not complete its required preparation");
+  }
+  const qaStatus = qa && host.qaProfileId ? {
+    ...qaFixtureStatus(host.qaProfileId, mode, scenario),
+    preparation: QaGenerationPreparation.parse({ version: 1, applied: [...completedPreparation], skipped: qa.skipped })
+  } : undefined;
   controls.defaults();
   initialising = false;
   return {
-    controls, clock,
+    controls, clock, qaStatus,
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
     notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
@@ -1096,7 +1116,7 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
   const qaEnvironment = qa ? { fixtureVersion: qaFixtureVersion, profileId: qa.id } as const : undefined;
   const inspect = () => ({
     current: scenario, scenarios: structuredClone(demoScenarios), ...state.controls.snapshot(),
-    ...(qa && { qa: qaFixtureStatus(qa.id, mode, scenario) })
+    ...(state.qaStatus && { qa: structuredClone(state.qaStatus) })
   });
   async function manage(actor: RequestActor, session: () => boolean, input: LabChange | (ControlVersion & {operation:"load"; id:DemoScenarioIdType}) | (ControlVersion & {operation:"reset"})) {
     const permitted = await authority(actor,session);

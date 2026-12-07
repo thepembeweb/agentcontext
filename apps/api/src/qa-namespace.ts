@@ -4,16 +4,20 @@ import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { QaFixtureIdentity } from "@agentcontext/contracts";
-import { demoPassword, qaFixtureStatus, qaOwner, qaProfile, VirtualClock, type QaProfileId, type QaRuntimeMode } from "@agentcontext/demo-runtime";
+import { demoPassword, qaFixtureStatus, qaFixtureVersion, qaOwner, qaProfile, VirtualClock, type QaProfileId, type QaRuntimeMode } from "@agentcontext/demo-runtime";
 import type { PasswordHasher } from "@agentcontext/ports";
-import { createBootstrap, loadBootstrap } from "./bootstrap";
+import { createBootstrap, QaInitializationId, readBootstrapIdentity } from "./bootstrap";
 import { QaConfigurationError, validateQaEnvironment } from "./qa-environment";
 import { ScryptPasswordHasher } from "./security";
 
 const directoryName = ".agentcontext-qa";
 const markerName = "fixture.json";
 const identityName = "identity.json";
-const markerSchema = QaFixtureIdentity.extend({ owner: z.literal("agentcontext-disposable-qa") }).strict();
+const markerOwnership = z.object({ owner: z.literal("agentcontext-disposable-qa") }).strict();
+const markerSchema = QaFixtureIdentity.merge(markerOwnership).extend({
+  namespaceVersion: z.literal(2), initializationId: QaInitializationId
+}).strict();
+const unboundMarkerSchema = QaFixtureIdentity.merge(markerOwnership);
 type Marker = z.infer<typeof markerSchema>;
 
 function safeError(message: string): never { throw new QaConfigurationError(message); }
@@ -38,8 +42,7 @@ async function requirePath(path: string, directory = false, privateEntry = true)
   return stat;
 }
 
-async function writeMarker(path: string, profileId: QaProfileId) {
-  const marker = markerSchema.parse({ owner: "agentcontext-disposable-qa", fixtureVersion: 1, profileId });
+async function writeMarker(path: string, marker: Marker) {
   const file = await open(path, "wx", 0o600);
   try { await file.writeFile(JSON.stringify(marker) + "\n", "utf8"); await file.sync(); }
   finally { await file.close(); }
@@ -67,7 +70,14 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
     try { value = JSON.parse(await readFile(markerPath, "utf8")) as unknown; }
     catch { return safeError("QA namespace marker is invalid"); }
     const marker = markerSchema.safeParse(value);
-    if (!marker.success) return safeError("QA namespace ownership, profile or fixture version is invalid");
+    if (!marker.success) {
+      if (unboundMarkerSchema.safeParse(value).success) {
+        return safeError("Legacy QA namespace has no identity binding. See the QA seed operator guide before recreating it");
+      }
+      return safeError("QA namespace ownership, profile, fixture version or initialization binding is invalid");
+    }
+    try { await readBootstrapIdentity(identityPath, marker.data.initializationId); }
+    catch { return safeError("QA identity is invalid or its initialization binding does not match the namespace"); }
     return marker.data;
   }
 
@@ -90,11 +100,13 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
     const staging = await mkdtemp(join(accountHome, directoryName + "-init-"));
     const identity = join(staging, identityName);
     const marker = join(staging, markerName);
+    const initializationId = randomUUID();
     let published = false;
     try {
       await createBootstrap({ email: qaOwner.email, displayName: qaOwner.displayName, password: demoPassword,
-        path: identity, clock: new VirtualClock(new Date(qaOwner.createdAt)), hasher });
-      await writeMarker(marker, profileId);
+        path: identity, clock: new VirtualClock(new Date(qaOwner.createdAt)), hasher, qaInitializationId: initializationId });
+      await writeMarker(marker, { owner: "agentcontext-disposable-qa", fixtureVersion: qaFixtureVersion,
+        namespaceVersion: 2, profileId, initializationId });
       if (await find(namespace)) safeError("QA namespace appeared during initialization");
       await rename(staging, namespace);
       published = true;
@@ -108,12 +120,6 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
     if (mode && !qaProfile(marker.profileId).modes.includes(mode)) safeError("Selected QA profile is unavailable in this runtime");
   }
 
-  async function verifyIdentity() {
-    try { if (await loadBootstrap(identityPath)) return; }
-    catch { return safeError("QA identity is invalid. Inspect the isolated namespace before retrying"); }
-    return safeError("QA identity is missing");
-  }
-
   return {
     async inspect(env: NodeJS.ProcessEnv) {
       const selected = validateQaEnvironment(env);
@@ -121,7 +127,6 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
       const locked = !!await requirePath(lockPath) || !!(marker && await requirePath(identityLock));
       if (!marker) return { namespace, initialization: "missing" as const, locked };
       requireProfile(marker, selected);
-      await verifyIdentity();
       const profile = qaProfile(marker.profileId);
       return { namespace, initialization: "configured" as const, locked, profile,
         expectedFixtures: profile.modes.map(mode => qaFixtureStatus(marker.profileId, mode, profile.baseScenarioId)) };
@@ -130,12 +135,12 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
       const selected = validateQaEnvironment(env);
       if (selected && selected !== profileId) safeError("QA profile selection conflicts with the command");
       const existing = await read();
-      if (existing) { requireProfile(existing, profileId); await verifyIdentity(); }
+      if (existing) requireProfile(existing, profileId);
       if (dryRun) return existing ? "already-configured" : "would-initialize";
       const release = await lease();
       try {
         const latest = await read();
-        if (latest) { requireProfile(latest, profileId); await verifyIdentity(); return "already-configured"; }
+        if (latest) { requireProfile(latest, profileId); return "already-configured"; }
         await firstSeed(profileId);
         return "initialized";
       } finally { await release(); }
@@ -147,11 +152,11 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
       if (!await read()) safeError("QA reset requires an existing marked namespace");
       const release = await lease();
       try {
-        if (!await read()) return safeError("QA namespace changed during reset");
+        const marker = await read();
+        if (!marker) return safeError("QA namespace changed during reset");
         if (await requirePath(identityLock)) return safeError("QA identity is locked. Stop the QA runtime before resetting");
-        await verifyIdentity();
         const temporary = markerPath + "." + randomUUID() + ".tmp";
-        try { await writeMarker(temporary, profileId); await rename(temporary, markerPath); }
+        try { await writeMarker(temporary, { ...marker, profileId }); await rename(temporary, markerPath); }
         finally { await removeIfPresent(temporary); }
       } finally { await release(); }
     },
@@ -166,8 +171,7 @@ export function createQaNamespace(home = userInfo().homedir, hasher: PasswordHas
         if (!marker) return safeError("QA namespace changed during startup");
         requireProfile(marker, selected, mode);
         if (await requirePath(identityLock)) return safeError("QA identity is locked. Stop the QA runtime before restarting");
-        await verifyIdentity();
-        return { profileId: marker.profileId, identityPath, release };
+        return { profileId: marker.profileId, identityPath, initializationId: marker.initializationId, release };
       } catch (error) { await release(); throw error; }
     }
   };

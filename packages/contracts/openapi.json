@@ -161589,6 +161589,73 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "preparation": {
+                              "type": "object",
+                              "properties": {
+                                "version": {
+                                  "type": "number",
+                                  "enum": [
+                                    1
+                                  ]
+                                },
+                                "applied": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "enum": [
+                                      "independent-github",
+                                      "managed-github",
+                                      "independent-aws",
+                                      "retrieval-dataset",
+                                      "knowledge-review",
+                                      "task-draft",
+                                      "repository-investigator"
+                                    ]
+                                  },
+                                  "maxItems": 7
+                                },
+                                "skipped": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "preparationId": {
+                                        "type": "string",
+                                        "enum": [
+                                          "independent-github",
+                                          "managed-github",
+                                          "independent-aws",
+                                          "retrieval-dataset",
+                                          "knowledge-review",
+                                          "task-draft",
+                                          "repository-investigator"
+                                        ]
+                                      },
+                                      "reason": {
+                                        "type": "string",
+                                        "enum": [
+                                          "alternate-scenario",
+                                          "empty-scenario",
+                                          "unsupported-runtime"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "preparationId",
+                                      "reason"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 7
+                                }
+                              },
+                              "required": [
+                                "version",
+                                "applied",
+                                "skipped"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -161599,7 +161666,8 @@
                             "defaultOwnerId",
                             "authentication",
                             "personas",
-                            "variants"
+                            "variants",
+                            "preparation"
                           ],
                           "additionalProperties": false
                         },
@@ -162545,6 +162613,73 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "preparation": {
+                              "type": "object",
+                              "properties": {
+                                "version": {
+                                  "type": "number",
+                                  "enum": [
+                                    1
+                                  ]
+                                },
+                                "applied": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "enum": [
+                                      "independent-github",
+                                      "managed-github",
+                                      "independent-aws",
+                                      "retrieval-dataset",
+                                      "knowledge-review",
+                                      "task-draft",
+                                      "repository-investigator"
+                                    ]
+                                  },
+                                  "maxItems": 7
+                                },
+                                "skipped": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "preparationId": {
+                                        "type": "string",
+                                        "enum": [
+                                          "independent-github",
+                                          "managed-github",
+                                          "independent-aws",
+                                          "retrieval-dataset",
+                                          "knowledge-review",
+                                          "task-draft",
+                                          "repository-investigator"
+                                        ]
+                                      },
+                                      "reason": {
+                                        "type": "string",
+                                        "enum": [
+                                          "alternate-scenario",
+                                          "empty-scenario",
+                                          "unsupported-runtime"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "preparationId",
+                                      "reason"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 7
+                                }
+                              },
+                              "required": [
+                                "version",
+                                "applied",
+                                "skipped"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -162555,7 +162690,8 @@
                             "defaultOwnerId",
                             "authentication",
                             "personas",
-                            "variants"
+                            "variants",
+                            "preparation"
                           ],
                           "additionalProperties": false
                         },

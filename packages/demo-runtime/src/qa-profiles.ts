@@ -1,4 +1,4 @@
-import { DemoMode, type QaFixtureStatus, QaProfileId as QaProfileIdSchema } from "@agentcontext/contracts";
+import { DemoMode, type QaFixtureStatus, type QaGenerationPreparation, type QaPreparationId, QaProfileId as QaProfileIdSchema } from "@agentcontext/contracts";
 import type { WorkspaceMembership } from "@agentcontext/domain";
 import {
   demoMemberships, demoUsers, demoWorkspaces, qaMemberships, qaOwner, qaUsers, qaWorkspaces
@@ -40,13 +40,12 @@ const allWorkspaces = demoWorkspaces.map(workspace => workspace.id);
 const extras = ["workspace-qa-repository", "workspace-qa-empty-agent", "workspace-qa-empty-knowledge",
   "workspace-qa-business-operations", "workspace-qa-business-knowledge"] as const;
 
-type Preparation = "independent-github" | "managed-github" | "independent-aws" | "retrieval-dataset" | "knowledge-review" | "task-draft";
 type Variant = { scenarioId: DemoScenarioIdType; purpose: string };
 type ProfileDefinition = {
   baseScenarioId: DemoScenarioIdType;
   additions: readonly UserId[];
   extraWorkspaces: readonly string[];
-  preparation: readonly Preparation[];
+  preparation: readonly QaPreparationId[];
   variants: readonly Variant[];
   features: readonly string[];
   recipes: readonly string[];
@@ -73,7 +72,7 @@ const definitions = {
   },
   full: {
     baseScenarioId: "knowledge-assistant", additions: ["user-sarah", "user-james", "user-priya", "user-thomas", "user-emma"],
-    extraWorkspaces: extras, preparation: ["independent-github", "managed-github", "retrieval-dataset", "knowledge-review"],
+    extraWorkspaces: extras, preparation: ["independent-github", "managed-github", "retrieval-dataset", "knowledge-review", "repository-investigator"],
     variants: [variant("lambda-investigation", "Native Lambda reports"), variant("jira-follow-up", "Independent Jira decisions"),
       variant("lambda-task-conversation", "Task consent and delivery"), variant("scout-anomaly", "Scheduled Scout and report")],
     features: ["All personas", "Managed AWS and GitHub", "Independent GitHub", "Reviewed knowledge and pending review", "Retrieval dataset"],
@@ -99,7 +98,7 @@ const definitions = {
     tests: ["QA-CON-001", "QA-EXEC-001", "QA-SCOUT-001"], journeys: ["UJ-003", "UJ-011", "UJ-017", "UJ-021"]
   },
   github: {
-    baseScenarioId: "healthy", additions: ["user-james", "user-priya"], extraWorkspaces: [extras[0]], preparation: ["independent-github", "managed-github"],
+    baseScenarioId: "healthy", additions: ["user-james", "user-priya"], extraWorkspaces: [extras[0]], preparation: ["independent-github", "managed-github", "repository-investigator"],
     variants: [],
     features: ["GitHub App scope for checkout and runbooks", "Independent PAT scope for checkout", "Synchronized runbooks source"],
     recipes: ["Run QA Repository Investigator against admitted checkout repository 60 in Simulated. In Engineering Knowledge, run ingestion on the prepared runbooks source.",
@@ -158,7 +157,7 @@ function personaId(id: string) {
   return result;
 }
 
-export function qaFixturePlan(profileId: QaProfileId, scenario: DemoScenarioIdType) {
+export function qaFixturePlan(profileId: QaProfileId, scenario: DemoScenarioIdType, mode: QaRuntimeMode) {
   const profile = qaProfile(profileId);
   const empty = scenarioManifest(scenario).seed === "empty";
   const additionalUsers = empty ? [] : qaUsers.filter(user => profile.additions.some(id => user.id === id));
@@ -166,14 +165,25 @@ export function qaFixturePlan(profileId: QaProfileId, scenario: DemoScenarioIdTy
   const additionalMemberships = empty ? [] : qaMemberships.filter(member =>
     (additionalUsers.some(user => user.id === member.userId) || additionalWorkspaces.some(ws => ws.id === member.workspaceId)) &&
     (member.userId !== "user-sarah" || scenario === "jira-follow-up"));
-  return { additionalUsers, additionalWorkspaces, additionalMemberships,
-    preparation: !empty && scenario === profile.baseScenarioId ? profile.preparation : [] };
+  const preparation: QaPreparationId[] = [];
+  const skipped: QaGenerationPreparation["skipped"] = [];
+  for (const preparationId of profile.preparation) {
+    if (empty) skipped.push({ preparationId, reason: "empty-scenario" });
+    else if (preparationId === "retrieval-dataset" && scenario === "retrieval-regression") preparation.push(preparationId);
+    else if (scenario !== profile.baseScenarioId) skipped.push({ preparationId, reason: "alternate-scenario" });
+    else if (preparationId === "repository-investigator" && mode === "mock") {
+      skipped.push({ preparationId, reason: "unsupported-runtime" });
+    } else preparation.push(preparationId);
+  }
+  // The canonical retrieval scenario creates the same dataset even for profiles without that recipe.
+  if (scenario === "retrieval-regression" && !preparation.includes("retrieval-dataset")) preparation.push("retrieval-dataset");
+  return { additionalUsers, additionalWorkspaces, additionalMemberships, preparation, skipped };
 }
 
 export function qaFixtureStatus(profileId: QaProfileId, mode: QaRuntimeMode, scenario: DemoScenarioIdType): QaFixtureStatus {
   const profile = qaProfile(profileId);
   const manifest = scenarioManifest(scenario);
-  const { additionalUsers, additionalMemberships } = qaFixturePlan(profileId, scenario);
+  const { additionalUsers, additionalMemberships } = qaFixturePlan(profileId, scenario, mode);
   const users = manifest.seed === "empty" ? [qaOwner] : [qaOwner, ...demoUsers.slice(1), ...additionalUsers];
   const memberships: WorkspaceMembership[] = [...demoMemberships, ...additionalMemberships];
   if (scenario === "scout-anomaly" || (profileId === "tasks" && scenario === profile.baseScenarioId)) {
