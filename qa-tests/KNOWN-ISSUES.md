@@ -24,7 +24,7 @@ This is the development QA scope at baseline `f75f6f68393a4401ee5387e735b5085b87
 
 - Browser mock is page-local and uses labelled execution replay. Simulated API stores operational data in process memory and resets session state on generation replacement and restart. [Runtime guides](README.md)
 - MongoDB integration suites and operator commands each exercise their own supported slice. A durable repository does not establish a unified durable application start. [Durable local](environments/durable-local.md)
-- Fixture preparation and switching remain manual. Scenario Lab is the supported control plane. Seed commands, DEVUI and a QA runner are future QA-001 packages. [Fixture handoff](fixtures/sample-data.md)
+- QA profiles prepare the documented fixtures and Scenario Lab still controls replacement and faults. Use normal sign-in and sign-out to switch actors. DEVUI and the execution tracker remain later packages. [Seed operator guide](seed-operator-guide.md)
 - Playground Workspaces, public artifact sharing and advanced enterprise skill lifecycle remain future scope. [Implementation inventory](CAPABILITY-INVENTORY.md)
 
 ## Validation policy

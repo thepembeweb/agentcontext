@@ -1,5 +1,7 @@
 # Manual QA
 
+Use the [QA seed operator guide](seed-operator-guide.md) for consistent profile and persona preparation. Each manual case still specifies its required starting state. If it exercises initial configuration, load the named canonical scenario or use the standard runtime before starting.
+
 Start with [Mock](environments/mock.md) for a browser-only check or [Simulated](environments/simulated.md) for a shared local server and native synthetic execution. Use [Durable local](environments/durable-local.md) for the separate repository and integration compositions.
 
 1. Use disposable synthetic data. Pick a test in the [test matrix](TEST-MATRIX.md) or follow the [journey matrix](../user-journeys/JOURNEY-MATRIX.md).

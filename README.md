@@ -135,6 +135,10 @@ The [M3 integration report](docs/milestone-3/m3.14-integration-acceptance.md) re
 - [Generated OpenAPI](packages/contracts/openapi.json)
 - [Milestone 0 test evidence](docs/milestone-0-evidence.md)
 
+## Isolated QA profiles
+
+Use `pnpm qa:seed --profile full`, `pnpm qa:inspect`, then `pnpm qa:dev:simulated` or `pnpm qa:dev:mock`. The QA owner signs in as `qa-owner@example.test` using the public synthetic demo password below. Use the [QA seed operator guide](qa-tests/seed-operator-guide.md) for profile selection, ports and confirmed reset.
+
 ## Demo sign-in
 
 Browser mock users include `olivia@example.test` (organisation owner) and

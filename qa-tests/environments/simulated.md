@@ -1,5 +1,7 @@
 # Simulated Fastify and React
 
+For the preconfigured QA composition, run `pnpm qa:seed --profile full`, `pnpm qa:inspect`, and `pnpm qa:dev:simulated`. Open `http://127.0.0.1:5183/` and sign in as `qa-owner@example.test` with the public demo password. The QA API uses port 3011 by default. See the [QA seed operator guide](../seed-operator-guide.md). The steps below describe ordinary Simulated with a separately bootstrapped test identity.
+
 Use the repository's Node.js 22.19.0 and pnpm 10.26.0 CI pins for reproducibility. Install frozen dependencies using [Setup](../../README.md#setup). Close other local AgentContext processes using ports 3001 or 5173 before starting. Use a new user-private directory outside Git for each identity-isolated run. For example, in an interactive Windows PowerShell terminal:
 
 ```powershell

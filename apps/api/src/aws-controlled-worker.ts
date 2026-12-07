@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, readFile } from "node:fs/promises";
@@ -24,6 +25,7 @@ const unavailable = () => new PersistenceError("not_found");
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
 async function main(env: NodeJS.ProcessEnv,args: string[]) {
+  rejectQaMode(env);
   const { AWS_ACCEPTANCE_PLAN_FILE: scopeFile,AWS_ACCEPTANCE_APPROVAL_FILE: approvalFile,
     AWS_ACCEPTANCE_MANIFEST_FILE: manifestFile,AWS_ACCEPTANCE_CHANNEL_FILE: channelFile,
     AWS_ACCEPTANCE_BOOTSTRAP_RUN_ID: bootstrapRun,AWS_ACCEPTANCE_RUN_ID: runtimeRun,

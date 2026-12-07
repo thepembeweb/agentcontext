@@ -3,17 +3,20 @@ import { GitHubRepositoryInvestigation, githubRepositoryInvestigationSchema, git
 import { githubFixtureSnapshot } from "./github-repository-tools";
 import { githubRepositoryReplay } from "./github-repository-replay";
 import { fixtureGitHubManagement } from "./github-management";
+import { qaFixturePlan, qaFixtureStatus, qaFixtureVersion, qaOwner, qaProfile, type QaProfileId } from "./qa-profiles";
+import { qaGrants, qaUsers } from "./fixtures";
+import { prepareQaGitHub, prepareQaIndependentAws, prepareQaKnowledgeReview, prepareQaRepositoryProfile, prepareQaRunbooksSource, prepareQaTaskDraft } from "./qa-preparation";
 import { ScenarioControls } from "./scenario-controls";
 import { demoScenarios, scenarioManifest } from "./scenario-manifests";
 import { OperationalClock } from "./virtual-clock";
-import type { ControlVersion, LabChange, FaultName } from "@agentcontext/contracts";
+import type { ControlVersion, LabChange, FaultName, QaPreparationId } from "@agentcontext/contracts";
 export { demoTransportContext } from "./transport-context";
 import { simulatedAwsSetup } from "./aws-setup";
 export { demoScenarios } from "./scenario-manifests";
 import { createAuthoringModel } from "./skill-authoring";
 import { PlatformNotFoundError, AgentEvaluationService, AgentTasks, ScoutService, TaskMonitoring, TaskNotifications, TriggerAuthority, TriggerService, taskExecutionCurrent, triggerVersionForExecution } from "@agentcontext/application";
 import { observedClock, InMemoryScouts, InMemoryTaskNotifications, InMemoryTriggers } from "@agentcontext/adapters-mock";
-import { AgentTaskConfigurationDto, maximumAdvanceMs, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
+import { AgentTaskConfigurationDto, maximumAdvanceMs, QaGenerationPreparation, TemplateConfigurationDto, TemplatePublicationDto } from "@agentcontext/contracts";
 import { compatibleMonitoringPolicy } from "@agentcontext/domain";
 import { ScoutPolicyDto } from "@agentcontext/contracts";
 import { ArtifactService } from "@agentcontext/application";
@@ -92,6 +95,7 @@ export * from "./approval-fixtures";
 export * from "./tool-policy-fixtures";
 export * from "./browser-security";
 export * from "./fixtures";
+export { qaFixturePlan, qaFixtureStatus, qaFixtureVersion, qaProfile, type QaProfileId, type QaRuntimeMode } from "./qa-profiles";
 export { ScenarioControls } from "./scenario-controls";
 export { VirtualClock, OperationalClock } from "./virtual-clock";
 
@@ -123,6 +127,7 @@ export interface DemoRuntimeOptions {
   executionLeaseDurationMs?: number;
   executionCeilings?: RequestedExecutionLimits;
   minimumTaskIntervalMinutes?: number;
+  qaProfileId?: QaProfileId;
   bootstrapOwner?: AccountRecord;
   identities?: DurableIdentityRepository;
   refineryWorkflow?: (transition: () => Promise<RefineryRecord>) => Promise<RefineryRecord>;
@@ -131,17 +136,20 @@ export interface DemoRuntimeOptions {
 export type DemoScenarioIdType = (typeof DemoScenarioId.options)[number];
 const fixtureHashCache = new WeakMap<PasswordHasher, Promise<{ users: string[]; dummy: string }>>();
 
-function fixtureHashes(hasher: PasswordHasher): Promise<{ users: string[]; dummy: string }> {
-  const cached = fixtureHashCache.get(hasher);
+const qaHashCache = new WeakMap<PasswordHasher, Promise<{ users: string[]; dummy: string }>>();
+
+function fixtureHashes(hasher: PasswordHasher, includeQa = false): Promise<{ users: string[]; dummy: string }> {
+  const cache = includeQa ? qaHashCache : fixtureHashCache;
+  const cached = cache.get(hasher);
   if (cached) return cached;
   const pending = Promise.all([
-    Promise.all(demoUsers.map(() => hasher.hash(demoPassword))),
+    Promise.all([...demoUsers, ...(includeQa ? qaUsers : [])].map(() => hasher.hash(demoPassword))),
     hasher.hash("Synthetic-invalid-account-password!")
   ]).then(([users, dummy]) => ({ users, dummy })).catch((error: unknown) => {
-    fixtureHashCache.delete(hasher);
+    cache.delete(hasher);
     throw error;
   });
-  fixtureHashCache.set(hasher, pending);
+  cache.set(hasher, pending);
   return pending;
 }
 
@@ -167,12 +175,14 @@ async function buildState(
 ) {
   const manifest = scenarioManifest(scenario);
   const knowledgeScenario = manifest.seed === "knowledge", jiraScenario = manifest.seed === "jira", investigation = manifest.seed === "investigation";
-  const clock = new OperationalClock(host.clock, manifest.initialTime);
+  const mode = host.executionHandler || host.executionHandlerFactory ? "simulated" : "mock";
+  const qa = host.qaProfileId && qaFixturePlan(host.qaProfileId, scenario, mode);
+  const completedPreparation = new Set<QaPreparationId>();
+  const clock = new OperationalClock(host.clock, manifest.initialTime ?? (qa ? "2026-01-15T12:00:00.000Z" : null));
   const options = { ...host, clock };
   let initialising = true;
   const generationCurrent = () => currentGeneration() >= 0 && (initialising || simulationGeneration === currentGeneration());
-  const controls = new ScenarioControls(scenario, simulationGeneration, clock,
-    options.executionHandler || options.executionHandlerFactory ? "simulated" : "mock", generationCurrent);
+  const controls = new ScenarioControls(scenario, simulationGeneration, clock, mode, generationCurrent);
   const consume = (id: FaultName) => controls.consume(id);
   const snapshot = await repository.load();
   const identity = new InMemoryPlatformStore({ repository, snapshot }, (workspace, id): boolean => compositionConnectors.visible(workspace, id),
@@ -217,17 +227,19 @@ async function buildState(
   });
   const organisation = OrganisationDto.parse(snapshot.organisation);
   if (!await identity.seedOrganisation(organisation)) throw new Error("Duplicate demo organisation");
-  const passwordHashes = await fixtureHashes(options.hasher);
-  const hashes = demoUsers.map((user, index) => {
+  const includeQa = !!qa && qa.additionalUsers.length > 0;
+  const passwordHashes = await fixtureHashes(options.hasher, includeQa);
+  const hashes = [...demoUsers, ...(includeQa ? qaUsers : [])].flatMap((user, index) => {
+    if (index >= demoUsers.length && (!qa || !qa.additionalUsers.some(item => item.id === user.id))) return [];
     const passwordHash = passwordHashes.users[index];
     if (!passwordHash) throw new Error("Missing demo fixture password hash");
-    return {
+    return [{
       user: UserDto.parse(user),
       credential: {
         userId: user.id, passwordHash,
         passwordChangedAt: user.createdAt, credentialVersion: 1
       }
-    };
+    }];
   });
   for (const account of snapshot.accounts) {
     UserDto.parse(account.user);
@@ -245,11 +257,15 @@ async function buildState(
   const fallbackOwner = snapshot.accounts.find(({ user }) => user.organisationRole === "organisation-owner" &&
     user.status === "active" && !user.mustChangePassword);
   if (!fallbackOwner) throw new Error("Persistent identity has no active organisation owner");
-  for (const fixture of scenario === "new-organisation" ? [] : demoWorkspaces) {
+  const workspacesToSeed = [...demoWorkspaces, ...(qa ? qa.additionalWorkspaces : [])];
+  for (const fixture of scenario === "new-organisation" ? [] : workspacesToSeed) {
     const originalOwner = await identity.accounts.findById(fixture.createdBy);
     const usable = originalOwner?.user.status === "active" && !originalOwner.user.mustChangePassword;
+    if (!usable && qa && qa.additionalWorkspaces.some(ws => ws.id === fixture.id)) {
+      throw new PlatformConflictError("QA workspace owner is unavailable");
+    }
     const workspace = WorkspaceDto.parse(usable ? fixture : { ...fixture, createdBy: fallbackOwner.user.id });
-    const originalMembership = demoMemberships.find((member) => member.workspaceId === workspace.id &&
+    const originalMembership = [...demoMemberships, ...(qa ? qa.additionalMemberships : [])].find((member) => member.workspaceId === workspace.id &&
       member.userId === workspace.createdBy && member.role === "owner");
     const owner = originalMembership ?? {
       id: `membership-${workspace.id}-${workspace.createdBy}`, workspaceId: workspace.id, userId: workspace.createdBy,
@@ -284,9 +300,9 @@ async function buildState(
     id:"membership-knowledge-reader-" + workspaceId,userId:"user-daniel"
   }))] : investigation ? [...demoMemberships, { ...demoMemberships.find(m => m.workspaceId === "workspace-checkout" && m.role === "viewer")!,
     id: "membership-investigation-reader", userId: "user-daniel" }] : demoMemberships;
-  for (const fixture of scenario === "new-organisation" ? [] : memberships) {
+  for (const fixture of scenario === "new-organisation" ? [] : [...memberships, ...(qa ? qa.additionalMemberships : [])]) {
     const membership = WorkspaceMembershipDto.parse(fixture);
-    const workspace = demoWorkspaces.find((item) => item.id === membership.workspaceId);
+    const workspace = workspacesToSeed.find((item) => item.id === membership.workspaceId);
     if (!workspace) throw new Error("Demo membership has no workspace");
     if (!await identity.accounts.findById(membership.userId) ||
         await identity.memberships.findByWorkspaceAndUser(membership.workspaceId, membership.userId)) continue;
@@ -295,8 +311,12 @@ async function buildState(
     ], null);
     if (result !== "created") throw new Error(`Failed to seed membership: ${result}`);
   }
-  for (const fixture of scenario === "new-organisation" ? [] : demoGrants) {
+  const grantsToSeed = [...demoGrants, ...(!qa ? [] : qaGrants.filter(grant =>
+    qa.additionalMemberships.some(member => member.userId === grant.subjectId && member.workspaceId === grant.workspaceId)))];
+  for (const fixture of scenario === "new-organisation" ? [] : grantsToSeed) {
     const grant = ResourceGrantDto.parse(fixture);
+    if (fixture.id.startsWith("grant-qa-") &&
+        !await identity.memberships.findByWorkspaceAndUser(grant.workspaceId, grant.subjectId)) continue;
     if (!(await agents.listByWorkspace(grant.workspaceId)).some((agent) => agent.id === grant.resourceId)) {
       throw new Error("Demo grant references a missing resource");
     }
@@ -510,7 +530,8 @@ async function buildState(
   let seedConnectorId = scenario !== "new-organisation" && permitsCredential(organisation.connectorPolicy, "aws", "managed-role", false);
   const awsConnectors = new AwsConnectorService({ governance: connectorGovernance, repository: awsRepository, provider: awsProvider, clock: awsRepository.clock,
     iam: authorisation, current: authorisationCurrent, generationCurrent, workspaces: identity.workspaces, organisations: identity.organisations,
-    scheduler: options.executionScheduler ?? systemExecutionScheduler, audit, externalId: options.syntheticExternalId ?? (() => crypto.randomUUID()),
+    scheduler: options.executionScheduler ?? systemExecutionScheduler, audit,
+    externalId: options.syntheticExternalId ?? (qa ? () => ids.next("qa-external") : () => crypto.randomUUID()),
     nextId: () => {
       if (seedConnectorId) { seedConnectorId = false; return checkoutConnectorId; }
       return ids.next("aws");
@@ -530,11 +551,25 @@ async function buildState(
         [{ providerResourceId: checkout.providerResourceId, region: checkout.region,
         capabilities: ["lambda:inventory", "lambda:configuration", "cloudwatch:metrics"] }] });
   }
+  if (qa && qa.preparation.includes("independent-aws")) {
+    await prepareQaIndependentAws(awsConnectors, organisation.id);
+    completedPreparation.add("independent-aws");
+  }
+  const managedGitHub = qa && qa.preparation.includes("managed-github")
+    ? await prepareQaGitHub(githubManagement, organisation.id, fallbackOwner.user.id, clock) : undefined;
+  if (qa && qa.preparation.includes("independent-github")) {
+    await prepareQaGitHub(githubManagement, organisation.id, "user-priya", clock, "workspace-qa-repository");
+    completedPreparation.add("independent-github");
+  }
   const sources = new SourceService({ catalogue: simulatedResources,
     fixtureGit: (connectorId, repository) => identity.isFixtureGitHubConnector(connectorId) ? githubFixtureSnapshot(Number(repository)) : null, governance: connectorGovernance, organisations: identity.organisations,
     ingestion: identity.ingestion, refinery: identity.refinery,
     reader: identity.sources, knowledge: identity.knowledge, workspaces: identity.workspaces, transactions: identity, authorisation, clock: options.clock, ids, audit
   });
+  if (managedGitHub) {
+    await prepareQaRunbooksSource(sources, organisation.id, managedGitHub.id);
+    completedPreparation.add("managed-github");
+  }
   const ingestion = new IngestionService({ reader: identity.ingestion, transactions: identity, sources, clock: options.clock, audit });
   const refinery = new RefineryService({ reader: identity.refinery, knowledge: identity.knowledge, transactions: identity, ingestion, authorisation,
     clock: options.clock, ids, audit, workflow: options.refineryWorkflow ?? ((transition) => transition()) });
@@ -556,6 +591,10 @@ async function buildState(
     await publication.publish(reviewer, workspaceId, approved.id, approved.version);
   }
   if (knowledgeScenario) await seedKnowledgeScenario(organisation.id,knowledge,publication,resourceGrants,sources,ingestion,refinery,connectorGovernance);
+  if (qa && qa.preparation.includes("knowledge-review")) {
+    await prepareQaKnowledgeReview(organisation.id, knowledge, publication);
+    completedPreparation.add("knowledge-review");
+  }
   const retrieval = new RetrievalService({ chunks: { ...identity.retrieval, listSearchCandidates: ws => consume("retrieval-degradation") ? Promise.resolve([]) : identity.retrieval.listChunks(ws) }, publications: identity.publication, knowledge, refinery });
   const knowledgeDeps: import("@agentcontext/application/execution").PublishedKnowledgeDependencies = {
     knowledge,retrieval,iam:authorisation,current:authorisationCurrent,sourceGuard:c => identity.citationSourceGuard(c),
@@ -903,6 +942,16 @@ async function buildState(
     return due.length ? Math.min(...due) : null;
   }, () => options.clock.now().getTime());
   identity.observeAuthorityChanges(() => notifications.authorityChanged());
+  if (qa && qa.preparation.includes("task-draft")) {
+    const ws = "workspace-platform";
+    const owner = { principalId: "user-daniel", organisationId: organisation.id, requestId: "qa-task-draft" };
+    const issuer = { ...owner, principalId: fallbackOwner.user.id };
+    if (!await identity.memberships.findByWorkspaceAndUser(ws, issuer.principalId)) {
+      await workspaces.addMember(owner, ws, fallbackOwner.user.email, "editor");
+    }
+    await prepareQaTaskDraft(tasks, connectorGovernance, issuer, owner, ws, simulationGeneration, generationCurrent);
+    completedPreparation.add("task-draft");
+  }
   if (scenario === "scout-anomaly") {
     const ws = "workspace-platform", profile = "agent-lambda-scout";
     const owner = { principalId: "user-daniel", organisationId: organisation.id, requestId: "seed-monitoring-rule" };
@@ -922,7 +971,12 @@ async function buildState(
       policy:{metric:"Duration",unit:"Milliseconds",lookbackMinutes:15,minSamples:1,baseline:null,
         rule:{id:"checkout-duration",kind:"threshold",comparator:"gt",threshold:400}}},generationCurrent);
   }
-  if (scenario === "retrieval-regression") {
+  if (qa && qa.preparation.includes("repository-investigator")) {
+    if (!managedGitHub) throw new Error("QA Repository Investigator requires Managed GitHub preparation");
+    await prepareQaRepositoryProfile(management, organisation.id, simulationGeneration, managedGitHub.id);
+    completedPreparation.add("repository-investigator");
+  }
+  if (scenario === "retrieval-regression" || (qa && qa.preparation.includes("retrieval-dataset"))) {
     const workspace = "workspace-checkout", principalId = "user-maya";
     const doc = (await identity.knowledge.listDocuments(workspace)).find(d => d.slug === "checkout-order-flow");
     if (!doc?.searchableRevisionId) throw new PlatformConflictError("Checkout evaluation reference unavailable");
@@ -932,11 +986,19 @@ async function buildState(
         expectedCitationRevisionIds:[doc.searchableRevisionId],expectedEvidenceAvailability:"available"
       }]
     });
+    if (qa) completedPreparation.add("retrieval-dataset");
   }
+  if (qa && (qa.preparation.length !== completedPreparation.size || qa.preparation.some(step => !completedPreparation.has(step)))) {
+    throw new Error("QA generation did not complete its required preparation");
+  }
+  const qaStatus = qa && host.qaProfileId ? {
+    ...qaFixtureStatus(host.qaProfileId, mode, scenario),
+    preparation: QaGenerationPreparation.parse({ version: 1, applied: [...completedPreparation], skipped: qa.skipped })
+  } : undefined;
   controls.defaults();
   initialising = false;
   return {
-    controls, clock,
+    controls, clock, qaStatus,
     resourceGroups, groupRepository, migrations, artifacts, artifactRepository, artifactStorage, agentEvaluation, triggers, tasks, triggerRepository,
     notifications, notificationRepository, scouts, scoutRepository, reconcileApprovals: () => reconciler.tick(),
     stopWorker: async () => { await Promise.all([writeReconciler?.stop(), pump.stop()]); },
@@ -954,7 +1016,7 @@ export type DemoRuntimeState = Awaited<ReturnType<typeof buildState>>;
 
 export async function createDemoRuntime(host: DemoRuntimeOptions) {
   const options = {...host, clock:observedClock(host.clock)};
-  const fixture = demoUsers[0];
+  const fixture = options.qaProfileId ? qaOwner : demoUsers[0];
   if (!fixture) throw new Error("Missing demo owner");
   const initialOwner = options.bootstrapOwner ?? {
     user: UserDto.parse(fixture),
@@ -974,7 +1036,10 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
     load: async () => structuredClone(memorySnapshot),
     save: async (snapshot: DurableIdentityState) => { memorySnapshot = structuredClone(snapshot); }
   };
-  let scenario: DemoScenarioIdType = "healthy";
+  const qa = options.qaProfileId && qaProfile(options.qaProfileId);
+  const mode = options.executionHandlerFactory || options.executionHandler ? "simulated" : "mock";
+  if (qa && !qa.modes.includes(mode)) throw new PlatformInvalidInputError("QA profile is unavailable in this runtime");
+  let scenario: DemoScenarioIdType = qa ? qa.baseScenarioId : "healthy";
   let runtimeGeneration = 1;
   async function prepare(id:DemoScenarioIdType, generation:number) {
     let discarded = false;
@@ -1048,7 +1113,11 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
     return current;
   }
   const controlRevision = () => state.controls.controlRevision;
-  const inspect = () => ({current:scenario, scenarios:structuredClone(demoScenarios), ...state.controls.snapshot()});
+  const qaEnvironment = qa ? { fixtureVersion: qaFixtureVersion, profileId: qa.id } as const : undefined;
+  const inspect = () => ({
+    current: scenario, scenarios: structuredClone(demoScenarios), ...state.controls.snapshot(),
+    ...(state.qaStatus && { qa: structuredClone(state.qaStatus) })
+  });
   async function manage(actor: RequestActor, session: () => boolean, input: LabChange | (ControlVersion & {operation:"load"; id:DemoScenarioIdType}) | (ControlVersion & {operation:"reset"})) {
     const permitted = await authority(actor,session);
     const check = () => {
@@ -1152,6 +1221,7 @@ export async function createDemoRuntime(host: DemoRuntimeOptions) {
   return {
     get state(): DemoRuntimeState { return state; },
     get scenario(): DemoScenarioIdType { return scenario; },
+    qaEnvironment,
     run,
     runIngestion,
     runRefinery,

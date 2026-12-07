@@ -12,11 +12,12 @@ Base memberships in the [seed definition](../../packages/demo-runtime/src/fixtur
 
 **New organisation** has no workspaces. Existing references are names and IDs from the source. Manually created workspace IDs are generated. The **Workspace settings** mode change may open an assessment and review instead of directly migrating connector-bound resources. See the [mode specification](../../specs/12-connector-access-modes.md).
 
-| Required fixture | Existing equivalent | Gap | Proposed seed profile | Required test or journey |
-|---|---|---|---|---|
-| Checkout Agents, Infrastructure Operations | Platform and Cloud | Reuse existing rows with explicit scope and deliberately unshared resource | `aws`, `full` | [UJ-011](../../user-journeys/agent-operator/uj-011.md) |
-| Repository Intelligence and Business Operations | Manually create Independent Agent workspace, or use Platform for Jira | Seed pre-provisioned personal repository scope and separate task destination | `github`, `tasks` | [UJ-004](../../user-journeys/workspace-owner/uj-004.md), [UJ-019](../../user-journeys/agent-operator/uj-019.md) |
-| Checkout, Engineering and Business Knowledge | Checkout and Engineering exist | Business Knowledge and explicit restricted derived-publication dataset are absent | `knowledge`, `security` | [UJ-027](../../user-journeys/cross-role/uj-027.md) |
-| Empty Agent and Knowledge workspace | New organisation starts with zero workspaces | Create both empty workspace types through Workspaces | `blank`, `minimal` | [UJ-001](../../user-journeys/organisation-owner/uj-001.md) |
+| QA Workspace ID and name | Type / connector mode | Seeded membership | Profiles |
+|---|---|---|---|
+| `workspace-qa-repository` · Repository Intelligence | Agent / Independent | Priya owner | full, aws, github |
+| `workspace-qa-business-operations` · Business Operations | Agent / Managed | Daniel owner | full, tasks |
+| `workspace-qa-business-knowledge` · Business Knowledge | Knowledge / Managed | Maya owner | full, knowledge |
+| `workspace-qa-empty-agent` · Empty Agent Workspace | Agent / Managed | Daniel owner | full, minimal |
+| `workspace-qa-empty-knowledge` · Empty Knowledge Workspace | Knowledge / Managed | Maya owner | full, minimal |
 
-Playground Workspaces are Phase 2.
+Business and empty workspaces have no inherited connector scopes. The QA owner and Emma have no fixture membership. `blank` begins with zero workspaces. In `jira-follow-up`, Sarah has Platform owner membership when her profile supplies her account. Playground Workspaces are Phase 2.

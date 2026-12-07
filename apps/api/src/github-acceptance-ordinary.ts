@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { createHash,createPublicKey } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,6 +19,7 @@ const unavailable = () => new Error("GitHub ordinary host unavailable");
 
 type GitHubChannel = ReturnType<typeof protectedGitHubClient>;
 export async function startGitHubAcceptanceOrdinary(observations: "provider" | "fixture",fixtureChannel?: (channel:GitHubChannel) => GitHubChannel) {
+  rejectQaMode(process.env);
   if (fixtureChannel && observations !== "fixture") throw unavailable();
   const { plan } = offlineGitHubPlan(acceptanceSnapshot(common+"plan.json").value);
   if (plan.version !== 2 || plan.candidate !== process.env.GITHUB_ACCEPTANCE_CANDIDATE_SHA) throw unavailable();

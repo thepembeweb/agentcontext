@@ -1,5 +1,7 @@
 # Durable local
 
+QA-001B prepares Mock and Simulated only. Use the [QA seed operator guide](../seed-operator-guide.md) for those runtimes. The separate durable integration compositions below retain their own setup procedures.
+
 The accepted MongoDB adapters cover IAM, Knowledge and publications, connector/governance data, execution and recovery, task/trigger/delivery state and artifacts. [Repository coverage](../../docs/milestone-6/m6.01-repository-coverage.md) and the [adapter integration suite](../../packages/adapters-mongodb/test/mongodb.integration.ts) describe the actual persistence checks. A shared browser journey still starts with `pnpm dev:mock` or `pnpm dev:simulated`, whose composition does not switch to MongoDB when seeded.
 
 Use the [local MongoDB runbook](../../docs/milestone-6/m6.01-local-mongodb.md) for disposable Docker Compose v2 and the local replica set on port 27161. It gives the exact loopback configuration, isolated operator database, migration/validation calls and teardown. Run only the applicable existing command after its infrastructure is ready:

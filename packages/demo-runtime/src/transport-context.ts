@@ -8,6 +8,7 @@ export function demoTransportContext(runtime: Awaited<ReturnType<typeof createDe
     service: async () => state.agentService,
     clock:state.clock, generationCurrent:() => state === runtime.state,
     mode:state.controls.mode,
+    ...(runtime.qaEnvironment && { qaEnvironment: runtime.qaEnvironment }),
     lab: async () => runtime,
     authentication: async () => state.authentication,
     workspaces: async () => state.workspaces,

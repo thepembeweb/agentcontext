@@ -1,3 +1,4 @@
+import { rejectQaMode } from "./qa-environment";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,6 +8,7 @@ import { openDurableExecution, type DurableExecutionDependencies } from "./durab
 import { ServiceSettings,consumeOne,publishOne,reconcileSuspensions,serve } from "./queue-services";
 
 async function main() {
+  rejectQaMode(process.env);
   const [role,executionId,generation,epoch,operation] = process.argv.slice(2);
   if (!role || !["publisher","worker","health","reconcile"].includes(role)) throw Error("Invalid queue role");
   const env = process.env;

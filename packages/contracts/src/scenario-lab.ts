@@ -1,3 +1,4 @@
+import { UserDto, WorkspaceMembershipDto } from "./identity";
 import { TriggerIdDto } from "./trigger";
 import { z } from "zod";
 
@@ -22,6 +23,40 @@ export const DemoScenario = z.object({
   personas: z.array(label).min(1).max(4), workspaces: z.array(label).max(5),
   defaultFaults: z.array(FaultRule).max(4), steps: z.array(label).min(1).max(5), expected: label
 }).strict();
+export const QaProfileId = z.enum(["blank", "minimal", "full", "security", "aws", "github", "knowledge", "approvals", "tasks", "failures"]);
+export const QaFixtureIdentity = z.object({
+  fixtureVersion: z.literal(1), profileId: QaProfileId
+}).strict();
+export const QaFixtureStatus = QaFixtureIdentity.extend({
+  mode: DemoMode, scenarioId: DemoScenarioId, defaultOwnerId: label, authentication: z.literal("normal-password"),
+  personas: z.array(UserDto.pick({ displayName: true, email: true, organisationRole: true }).extend({
+    id: label, userId: label, purpose: label,
+    accountState: z.enum(["active", "password-change-required", "suspended"]),
+    switchEligibility: z.enum(["normal-login", "negative-test"]),
+    memberships: z.array(WorkspaceMembershipDto.pick({ workspaceId: true, role: true })),
+    aliases: z.array(label), profiles: z.array(QaProfileId)
+  })),
+  variants: z.array(z.object({ scenarioId: DemoScenarioId, purpose: label, modes: z.array(DemoMode) }).strict())
+}).strict();
+export type QaFixtureStatus = z.infer<typeof QaFixtureStatus>;
+
+export const QaPreparationId = z.enum([
+  "independent-github", "managed-github", "independent-aws", "retrieval-dataset", "knowledge-review", "task-draft", "repository-investigator"
+]);
+export type QaPreparationId = z.infer<typeof QaPreparationId>;
+export const QaGenerationPreparation = z.object({
+  version: z.literal(1),
+  applied: z.array(QaPreparationId).max(QaPreparationId.options.length),
+  skipped: z.array(z.object({
+    preparationId: QaPreparationId,
+    reason: z.enum(["alternate-scenario", "empty-scenario", "unsupported-runtime"])
+  }).strict()).max(QaPreparationId.options.length)
+}).strict().refine(({ applied, skipped }) =>
+  new Set([...applied, ...skipped.map(step => step.preparationId)]).size === applied.length + skipped.length,
+"QA preparation steps must be unique");
+export type QaGenerationPreparation = z.infer<typeof QaGenerationPreparation>;
+export const QaActiveFixtureStatus = QaFixtureStatus.extend({ preparation: QaGenerationPreparation }).strict();
+
 export const ControlPin = z.object({
   expectedGeneration: z.number().int().positive().safe(), expectedRevision: z.number().int().nonnegative().safe()
 }).strict();
@@ -36,7 +71,7 @@ export const LabCommand = z.discriminatedUnion("operation", [
 ]);
 export type LabChange = z.infer<typeof LabCommand>;
 export const DemoScenariosResponse = z.object({ data: z.object({
-  current: DemoScenarioId, scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
+  current: DemoScenarioId, qa: QaActiveFixtureStatus.optional(), scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
   generation: z.number().int().positive().safe(), revision: z.number().int().nonnegative().safe(),
   now: z.string().datetime(), supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
   activity: z.array(z.object({ operation: label, timestamp: z.string().datetime(), revision: z.number().int().nonnegative() }).strict()).max(24)

@@ -16,21 +16,20 @@ Use **Email**, **Password**, and **Sign in**. All fixture accounts below use the
 | P-TEMPORARY | `user-temporary`, Temporary User, `temporary@example.test` | member, invited | Platform viewer | Temporary sign-in requires password change before workspace access |
 | P-SUSPENDED | `user-suspended`, Suspended User, `suspended@example.test` | member, suspended | None | Authentication denied |
 | P-JIRA-REVIEWER | Maya, using P-KNOWLEDGE-OWNER credentials | member, active | Standard roles plus Platform owner in `jira-follow-up` | Independent of requester Daniel. `membership-jira-reviewer` is scenario-specific |
-| P-AGENT-OPERATOR | Daniel, using P-AGENT-OWNER credentials | member, active | Platform owner | Runs admitted resources/profiles in the named scenario. Separate least-privilege operator fixture is a seed gap |
+| P-AGENT-OPERATOR | Daniel, using P-AGENT-OWNER credentials | member, active | Platform owner | Runs admitted resources/profiles in the named scenario. The isolated QA profiles also offer James as the separate least-privilege operator |
 
 “Platform,” “Cloud,” “Restricted,” “Checkout” and “Engineering” map to the exact names in [workspaces](workspaces.md). Existing standard fixture users, memberships and the initial deny are defined in [fixtures](../../packages/demo-runtime/src/fixtures.ts). [Runtime seeding](../../packages/demo-runtime/src/index.ts) applies membership overrides and skips ordinary fixtures in **New organisation**. The configured bootstrap identity replaces Olivia's fixture administration in normal Simulated startup. Display/account ID can be checked in the owner UI and fixture metadata without opening or exporting the identity file.
 
-## QA-001B persona gaps
+## Isolated QA personas
 
-| Required fixture | Existing equivalent | Gap | Proposed profile | Required test or journey |
-|---|---|---|---|---|
-| Olivia / Daniel | P-ORG-OWNER / P-AGENT-OWNER | Standardized isolated owner namespace and explicit no-membership start | `blank`, `minimal` | [UJ-001](../../user-journeys/organisation-owner/uj-001.md), [UJ-002](../../user-journeys/organisation-owner/uj-002.md) |
-| Maya as knowledge editor | Sam is editor. Maya is owner | Use Sam for least privilege | `knowledge` | [UJ-008](../../user-journeys/knowledge-editor/uj-008.md) |
-| Alex as viewer | Jordan is a Platform viewer. Alex is only a viewer in Cloud | Document workspace-specific mapping | `minimal` | [UJ-025](../../user-journeys/cross-role/uj-025.md) |
-| Sarah as approval reviewer | Maya is a Platform owner only in the Jira scenario | Reuse scenario reviewer. A separately scoped reviewer fixture is absent | `approvals` | [UJ-015](../../user-journeys/approval-reviewer/uj-015.md) |
-| James as agent editor | Alex in Platform | Existing equivalent. Add explicit positive and negative resource cases for an operator distinct from owner | `full`, `aws`, `github` | [UJ-010](../../user-journeys/agent-builder/uj-010.md) |
-| Priya as Independent owner | Maya owns Independent Checkout Knowledge | Independent Agent owner and cross-workspace topologies require preparation | `full`, `github` | [UJ-004](../../user-journeys/workspace-owner/uj-004.md) |
-| Thomas as restricted editor | Taylor has explicit deny as viewer | Seed editor with deny, overlapping allow and removable exact grant | `security` | [UJ-005](../../user-journeys/workspace-owner/uj-005.md) |
-| Emma as active organisation member without workspaces | No standard active non-owner equivalent | Prepare synthetic member via membership invite, then remove that membership | `security` | [UJ-025](../../user-journeys/cross-role/uj-025.md) |
-| Jordan as suspended user | Suspended User. Jordan is active | Keep existing distinct identity | `security` | [QA-AUTH-002](../scenarios/01-authentication/qa-auth-002.md) |
-| Noah as temporary-password user | Temporary User | Keep existing invited fixture | `security` | [QA-AUTH-002](../scenarios/01-authentication/qa-auth-002.md) |
+QA mode replaces the fixture display name and email for `user-olivia` with **QA Owner** and `qa-owner@example.test`. The nine standard account IDs, workspace roles and functional aliases above remain available in nonblank profiles. These additional accounts are organisation members and use the public synthetic demo password.
+
+| Persona | Account and email | Seeded workspace access | Profiles |
+|---|---|---|---|
+| P-APPROVAL-REVIEWER | `user-sarah`, `sarah@example.test` | Platform owner in `jira-follow-up`. Jira requires a workspace owner. IAM can authorize Sarah for other eligible Platform approvals. | approvals, full |
+| P-LEAST-PRIVILEGE-OPERATOR | `user-james`, `james@example.test` | Platform viewer with exact `agent:execute` on Lambda Investigator. Knowledge Assistant execution is denied. | full, security, aws, github, tasks |
+| P-INDEPENDENT-OWNER | `user-priya`, `priya@example.test` | Repository Intelligence owner. The GitHub PAT or AWS role is scoped to that Independent workspace. | full, aws, github |
+| P-RESTRICTED-EDITOR | `user-thomas`, `thomas@example.test` | Platform editor. An exact Lambda Investigator deny wins over the role and overlapping allow. Checkout Knowledge on the Platform agent list is a positive control. | full, security |
+| P-NO-MEMBERSHIP | `user-emma`, `emma@example.test` | Active user with zero workspace memberships. | minimal, full, security |
+
+Persona roles and account categories describe the expected generation. The signed-in account and current IAM checks govern access. Temporary User requires password change. Suspended User cannot authenticate. See the [QA seed operator guide](../seed-operator-guide.md).
