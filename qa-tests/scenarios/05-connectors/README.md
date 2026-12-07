@@ -1,0 +1,3 @@
+# Connector case setup
+
+Use [connector fixtures](../../fixtures/connectors.md) and the runtime in each case. Cases that consume a Managed AWS or GitHub scope depend on explicitly saved shares; finish the consuming case before resetting the generation. For a protected GitHub withdrawal case, preserve the predecessor execution ID before removing its share. The [secret management cases](../21-secret-management/qa-sec-001.md) cover the Independent fixture's expiry, retirement and replacement surface. Actual provider setup and deployment acceptance are listed in [Known issues](../../KNOWN-ISSUES.md).

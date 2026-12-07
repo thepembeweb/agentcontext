@@ -1,0 +1,32 @@
+# Known issues and acceptance gates
+
+This is the development QA scope at baseline `f75f6f68393a4401ee5387e735b5085b87ac1f15`. The [QA-001 specification](../specs/engineering/qa-001-developer-testing-experience.md) and [roadmap amendment](../specs/14-implementation-package-roadmap.md) record an owner-authorized **development-testing merge exception for PR #71**. Its outstanding security findings and live gates still apply. [Owner merge exception](https://github.com/thepembeweb/agentcontext/pull/71#issuecomment-7479928320).
+
+| Finding | Status and consequence for this catalogue |
+|---|---|
+| M6.9e-P02-001 | Open. Ordinary database authority over authorization dependencies remains a concern. A passing browser denial exercises the local policy path and does not establish deployment-level authority isolation. |
+| M6.9e-P02-002 | Open. Retained source provenance downgrade remains a concern. The synthetic source withdrawal test checks supported current-authority behavior. |
+| M6.9e-P02-003 | Open. Exact-candidate protected deployment evidence is incomplete. An isolated developer runtime cannot close this evidence requirement. |
+
+| Gate | Accepted evidence and remaining dependency |
+|---|---|
+| Actual selected-provider service compatibility | Outstanding where required by the selected protected composition. Local MongoDB/Moto and fixture conformance are separate evidence. [Provider foundation](../docs/milestone-6/m6.11a-secret-management-foundation.md) · [Roadmap](../specs/14-implementation-package-roadmap.md) |
+| Actual AWS controlled live acceptance | M6.8e documents a protected composition and controlled acceptance plan. Separately approved real AWS, upstream observations and isolation evidence remain outstanding. [M6.8e](../docs/milestone-6/m6.08e-live-aws-acceptance.md) |
+| Actual GitHub controlled live acceptance | M6.9e adds management and protected deployment paths. Controlled live approval, actual selected-provider compatibility, upstream observations and recovery remain open. [M6.9e](../docs/milestone-6/m6.09e-github-management-live-acceptance.md) |
+| Actual protected deployment isolation | Exact-candidate Linux deployment isolation is unverified in the accepted QA baseline. Local probes and separate process/container tests are implementation evidence. [QA-001](../specs/engineering/qa-001-developer-testing-experience.md) |
+| Atlassian external OAuth | Independent site-restricted Offline OAuth design/verification was approved for conformance. External registration requires a separate decision. Managed installation remains blocked. [M6.10](../docs/milestone-6/m6.10-live-atlassian-connectors.md) |
+| Atlassian operational activation and refresh | Protected enrolment/activation and refresh/recovery boundaries are tracked as M6.10c–f follow-up. Synthetic Jira and Confluence workflows are executable on their fixture paths. [M6.10 gates](../docs/milestone-6/m6.10-live-atlassian-connectors.md#acceptance-gates) |
+| Durable background execution authority | Local scheduling, task/trigger/delivery persistence and simulated background observations exist. Live dispatch authority, scheduling integration and recovery gates remain separate. [Task foundation](../docs/milestone-6/m6.11b-triggers-durable-tasks-artifacts.md) · [Tasks spec](../specs/15-agent-tasks-notifications.md) |
+| M6.12 integrated acceptance | Open. End-to-end conformance, selected provider, recovery and model/retrieval quality prerequisites remain the roadmap gates. [Roadmap](../specs/14-implementation-package-roadmap.md) |
+| M7 production readiness | Open. M7 follows M6 acceptance and requires approved deployment, physical isolation, operational recovery, security and production acceptance evidence. [Roadmap](../specs/14-implementation-package-roadmap.md) |
+
+## Local limitations
+
+- Browser mock is page-local and uses labelled execution replay. Simulated API stores operational data in process memory and resets session state on generation replacement and restart. [Runtime guides](README.md)
+- MongoDB integration suites and operator commands each exercise their own supported slice. A durable repository does not establish a unified durable application start. [Durable local](environments/durable-local.md)
+- Fixture preparation and switching remain manual. Scenario Lab is the supported control plane. Seed commands, DEVUI and a QA runner are future QA-001 packages. [Fixture handoff](fixtures/sample-data.md)
+- Playground Workspaces, public artifact sharing and advanced enterprise skill lifecycle remain future scope. [Implementation inventory](CAPABILITY-INVENTORY.md)
+
+## Validation policy
+
+The checked-in [legacy CI](../.github/workflows/ci.yml) runs on pull requests and has no documentation path filter. [ENG-001](../docs/engineering/eng-001-ci-performance-optimization.md) keeps legacy checks during the shadow rollout. The impact-selected development workflow is conditional and its documentation allowlist covers paths in `docs/`, root `README.md` and top-level specs. The new root catalogue paths are outside that allowlist and trigger the planner's conservative full-suite fallback. The engineering policy requires fresh exact-candidate full evidence before independent review. Record actual job SHAs and results in the candidate handoff; local link checks and focused regressions complement these gates.
