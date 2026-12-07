@@ -34,6 +34,12 @@ export function systemOperations(deps: TransportDependencies) {
       status: 200, body: { status: "ok", mode: deps.mode, timestamp: deps.clock.now().toISOString(),
         ...(deps.qaEnvironment && { qa: deps.qaEnvironment }) }
     }),
+    getQaFixtureContext: async request => {
+      const data = deps.qaFixtureContext?.();
+      if (!deps.qaEnvironment || !data) throw new PlatformNotFoundError("QA fixture context unavailable");
+      const { current } = await (await deps.authentication()).observationSession(request.sessionToken ?? "");
+      return { status: 200, body: { data }, sessionCurrent: current };
+    },
     resetDemo: request => replace(request, "reset"),
     loadDemoScenario: request => replace(request, "load"),
     listDemoScenarios: async request => {
@@ -54,5 +60,5 @@ export function systemOperations(deps: TransportDependencies) {
       return { status: 200, body: { data }, sessionCurrent: current,
         policyCurrent: () => permitted() && lab.controlRevision() === data.revision };
     }
-  } satisfies Record<"health" | "resetDemo" | "listDemoScenarios" | "loadDemoScenario" | "changeScenarioLab", Handler>;
+  } satisfies Record<"health" | "getQaFixtureContext" | "resetDemo" | "listDemoScenarios" | "loadDemoScenario" | "changeScenarioLab", Handler>;
 }

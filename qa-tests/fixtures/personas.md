@@ -32,4 +32,4 @@ QA mode replaces the fixture display name and email for `user-olivia` with **QA 
 | P-RESTRICTED-EDITOR | `user-thomas`, `thomas@example.test` | Platform editor. An exact Lambda Investigator deny wins over the role and overlapping allow. Checkout Knowledge on the Platform agent list is a positive control. | full, security |
 | P-NO-MEMBERSHIP | `user-emma`, `emma@example.test` | Active user with zero workspace memberships. | minimal, full, security |
 
-Persona roles and account categories describe the expected generation. The signed-in account and current IAM checks govern access. Temporary User requires password change. Suspended User cannot authenticate. See the [QA seed operator guide](../seed-operator-guide.md).
+In isolated QA, the DEVUI **Users** tab uses these expectations for search and switching. Use normal sign-out and sign-in to exercise authentication cases or use changed credentials. Persona roles and account categories describe the expected generation. The signed-in account and current IAM checks govern access. Temporary User requires password change. Suspended User cannot authenticate. See the [QA seed operator guide](../seed-operator-guide.md).

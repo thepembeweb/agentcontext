@@ -107,7 +107,7 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
         return reply.status(result.status).send(result.status === 204 ? undefined : result.body);
   };
   registerBusinessRoutes(app,dispatch,true);
-  registerDemoRoutes(app,dispatch);
+  registerDemoRoutes(app,dispatch,qaEnabled);
   return app;
 }
 

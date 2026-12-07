@@ -8,7 +8,19 @@ export function demoTransportContext(runtime: Awaited<ReturnType<typeof createDe
     service: async () => state.agentService,
     clock:state.clock, generationCurrent:() => state === runtime.state,
     mode:state.controls.mode,
-    ...(runtime.qaEnvironment && { qaEnvironment: runtime.qaEnvironment }),
+    get qaEnvironment() {
+      return runtime.qaEnvironment && { ...runtime.qaEnvironment, generation: runtime.state.simulationGeneration };
+    },
+    qaFixtureContext: () => {
+      if (!state.qaStatus) return undefined;
+      const { fixtureVersion, profileId, scenarioId, mode, defaultOwnerId, preparation, personas } = state.qaStatus;
+      return {
+        fixtureVersion, profileId, scenarioId, mode, defaultOwnerId, preparation,
+        generation: state.simulationGeneration,
+        personas: personas.map(({ id, userId, displayName, email, purpose, organisationRole, accountState, switchEligibility, memberships, aliases }) =>
+          ({ id, userId, displayName, email, purpose, organisationRole, accountState, switchEligibility, memberships, aliases }))
+      };
+    },
     lab: async () => runtime,
     authentication: async () => state.authentication,
     workspaces: async () => state.workspaces,

@@ -28,8 +28,15 @@ export default defineConfig(({ mode, command }) => {
             this.error("Server-only provider module in browser bundle: " + output.fileName);
           }
         }
-        if (command !== "build" || mode === "mock" || mode === "simulated") return;
+        if (command !== "build") return;
         for (const output of Object.values(bundle)) {
+          if (output.type === "chunk" && Object.keys(output.modules).some(id => /[/\\]qa-devui(?:[/\\]|\.)/u.test(id)))
+            this.error("DEVUI module in browser build: " + output.fileName);
+        }
+        if (mode === "mock" || mode === "simulated") return;
+        for (const output of Object.values(bundle)) {
+          if (output.type === "chunk" && /\/api\/v1\/demo\/qa-context|Copy debug context|Retry sign out|Synthetic-demo-password-2026!/u.test(output.code))
+            this.error("QA user switching in live output: " + output.fileName);
           if (output.fileName === "mockServiceWorker.js" || (output.type === "chunk" && Object.keys(output.modules).some(id =>
             /[/\\\\](demo-runtime|adapters-mock|mock-handlers|msw)[/\\\\]|[/\\\\]scenario-lab\.tsx$/.test(id))))
             this.error("Simulation infrastructure in live output: " + output.fileName);
@@ -39,6 +46,8 @@ export default defineConfig(({ mode, command }) => {
     server: qa ? { host: "127.0.0.1", strictPort: true } : { proxy: { "/api": apiOrigin } },
     define: {
       "import.meta.env.VITE_QA_PROFILE": "null",
+      "import.meta.env.VITE_QA_DEVUI": "false",
+      "import.meta.env.VITE_QA_FIXTURE_PASSWORD": "null",
       "import.meta.env.VITE_RUNTIME_MODE": JSON.stringify(mode === "simulated" ? mode : mode === "mock" || (command === "serve" && mode === "development") ? "mock" : "live")
     }
   };

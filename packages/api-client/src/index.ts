@@ -5,7 +5,7 @@ import {RunStartDto,type RunPage} from "@agentcontext/contracts";
 import { initClient, type ApiFetcher } from "@ts-rest/core";
 import { z } from "zod";
 import {
-  apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,
+  applicationContract as apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,
   AuditEventsResponse, AuthSessionResponse, CreateGrantInput, CreateWorkspaceInput, CurrentUserResponse,
   DecisionResponse, DemoScenariosResponse, EvaluatePermissionInput, GovernanceOverviewResponse, GrantResponse, GrantsResponse, HealthResponse,
   MembersResponse, PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput, OrganisationConnectorPolicyResponse,
@@ -170,8 +170,8 @@ export class AgentContextApiClient {
     return OrganisationConnectorPolicyResponse.parse(response.body).data;
   }
 
-  async currentUser() {
-    const response = await this.client.currentUser();
+  async currentUser(signal?: AbortSignal) {
+    const response = await this.client.currentUser(signal ? { fetchOptions: { signal } } : {});
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return CurrentUserResponse.parse(response.body).data;
   }
@@ -187,8 +187,8 @@ export class AgentContextApiClient {
     return AuthSessionResponse.parse(response.body).data;
   }
 
-  async health(): Promise<HealthResponseType> {
-    const response = await this.client.health();
+  async health(signal?: AbortSignal): Promise<HealthResponseType> {
+    const response = await this.client.health(signal ? { fetchOptions: { signal } } : {});
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return HealthResponse.parse(response.body);
   }
