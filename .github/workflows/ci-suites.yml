@@ -146,6 +146,9 @@ jobs:
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:github:onboarding
       - run: pnpm test:aws:setup:providers
+      - name: Start fresh credential services for Atlassian onboarding
+        run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
+      - run: pnpm test:atlassian:onboarding
       - name: Start fresh credential services for GitHub credentials
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:github:credentials

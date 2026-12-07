@@ -45,9 +45,17 @@ export const materialSchema = z.discriminatedUnion("authentication", [
   z.object({ authentication: z.literal("atlassian-integration"), apiToken: protectedString }).strict(),
   z.object({ authentication: z.literal("atlassian-delegated-oauth"), refreshToken: protectedString, clientSecret: protectedString }).strict()
 ]);
-export type SecretMaterial = z.infer<typeof materialSchema>;
+/** New Atlassian grants resolve the application secret from protected deployment configuration. */
+export const atlassianRefreshMaterial = z.object({
+  authentication: z.literal("atlassian-delegated-oauth"),
+  grantVersion: z.literal(2),
+  refreshToken: protectedString
+}).strict();
+export type AtlassianRefreshMaterial = z.infer<typeof atlassianRefreshMaterial>;
+export type SecretMaterial = z.infer<typeof materialSchema> | AtlassianRefreshMaterial;
+const protectedMaterial = z.union([materialSchema, atlassianRefreshMaterial]);
 export function validateMaterial(input: unknown): SecretMaterial {
-  const parsed = materialSchema.safeParse(input);
+  const parsed = protectedMaterial.safeParse(input);
   if (!parsed.success || Buffer.byteLength(JSON.stringify(parsed.data)) > 32768) throw new SecretFailure("invalid-request");
   return parsed.data;
 }

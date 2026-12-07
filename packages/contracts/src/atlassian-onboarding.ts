@@ -1,0 +1,56 @@
+import { z } from "zod";
+import { AwsSetupCreate, AwsSetupRevision } from "./aws-connector";
+import { connectorOwnership } from "./knowledge-resources";
+import {
+  atlassianConnection, atlassianInstant, atlassianOpaqueId, atlassianPage, atlassianPathId, atlassianProject,
+  atlassianSelection, atlassianSpace
+} from "./atlassian-verification";
+
+const id = AwsSetupCreate.shape.operationId;
+const revision = AwsSetupRevision.shape.expectedRevision;
+export const atlassianOAuthProfile = z.enum(["jira", "confluence-spaces", "confluence-pages"]);
+export type AtlassianOAuthProfile = z.infer<typeof atlassianOAuthProfile>;
+export const atlassianProductForProfile = (profile: AtlassianOAuthProfile) => profile === "jira" ? "jira" : "confluence";
+export const atlassianScopesByProfile = {
+  jira: ["read:jira-user", "read:jira-work"],
+  "confluence-spaces": ["read:confluence-user", "read:space:confluence"],
+  "confluence-pages": ["read:confluence-user", "read:space:confluence", "read:page:confluence"]
+} as const satisfies Record<AtlassianOAuthProfile, readonly string[]>;
+export const atlassianSetupCreate = z.object({ operationId: id, profile: atlassianOAuthProfile }).strict();
+export const atlassianSetupKey = z.object({ id }).strict();
+export const atlassianSetupVersion = atlassianSetupKey.extend({ setupRevision: revision, accessRevision: revision });
+export const atlassianSetupCommand = atlassianSetupVersion.extend({ operationId: id });
+export const atlassianSelectSite = atlassianSetupCommand.extend({ cloudId: atlassianPathId });
+export const atlassianSelectResources = atlassianSetupCommand.extend({ selection: atlassianSelection });
+export const atlassianPageCandidate = z.object({ spaceId: atlassianPathId, pageId: atlassianPathId }).strict();
+export const atlassianResourceDiscovery = z.discriminatedUnion("product", [
+  z.object({ product: z.literal("jira"), projects: z.array(atlassianProject).max(1000), complete: z.boolean() }).strict(),
+  z.object({ product: z.literal("confluence"), spaces: z.array(atlassianSpace).max(1000), complete: z.boolean(),
+    page: atlassianPage.nullable() }).strict()
+]);
+export const atlassianOpaqueState = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const atlassianCallbackContinuation = z.object({ handle: atlassianOpaqueState }).strict();
+
+export const atlassianSetupProgress = z.enum([
+  "pending", "awaiting_authorization", "exchanging", "material_recovery_required", "site_selection", "resource_selection",
+  "verified_inactive", "authorization_denied", "exchange_unknown", "grant_conflict", "reauthorization_required", "abandoned"
+]);
+
+export const atlassianSetupStatus = atlassianSetupVersion.extend({
+  ownership: connectorOwnership.options[0], ownerId: id,
+  authentication: atlassianConnection.shape.authentication, product: atlassianConnection.shape.product,
+  profile: atlassianOAuthProfile, configurationRevision: revision,
+  progress: atlassianSetupProgress, accountId: atlassianOpaqueId.nullable(), cloudId: atlassianPathId.nullable(),
+  selection: atlassianSelection.nullable(), accessExpiresAt: atlassianInstant.nullable(),
+  verifiedAt: atlassianInstant.nullable(),
+  retirement: z.enum(["none", "due", "scheduled"]).default("none"),
+  createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+}).strict();
+
+export const atlassianAuthorizationStart = z.object({
+  setup: atlassianSetupStatus,
+  authorizationUrl: z.string().url().max(2048).nullable(),
+  expiresAt: atlassianInstant.nullable()
+}).strict();
+export type AtlassianSetupStatus = z.output<typeof atlassianSetupStatus>;
+export type AtlassianSetupCommand = z.input<typeof atlassianSetupCommand>;

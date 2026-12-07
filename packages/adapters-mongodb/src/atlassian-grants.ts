@@ -1,0 +1,89 @@
+import { fail, PersistenceError } from "./errors";
+import { decode, fingerprint } from "./schema";
+import { atlassianGrantReservation, type AtlassianGrantReservation } from "./atlassian-setup-schema";
+import type { MongoInfrastructure } from "./connection";
+import type { TransactionContext } from "./transaction";
+
+/**
+ * A grant owner and the exact acquisition generation live in one registry transaction.
+ * Both acquisition and cancellation write the generation key, including when no owner exists.
+ */
+export class MongoAtlassianGrantRegistry {
+  constructor(private readonly runtime: MongoInfrastructure) {}
+
+  private find(tx: TransactionContext, id: string) {
+    return tx.collection("atlassian_grant_reservations").findOne({ id });
+  }
+
+  private record(reservation: AtlassianGrantReservation, kind: "owner" | "held" | "closed") {
+    return decode("atlassian_grant_reservations", {
+      ...reservation, schemaVersion: 1, kind, id: kind === "owner" ? reservation.grantKey : reservation.generation
+    });
+  }
+
+  private matches(row: unknown, reservation: AtlassianGrantReservation, kind: "owner" | "held" | "closed") {
+    return !!row && fingerprint(decode("atlassian_grant_reservations", row)) === fingerprint(this.record(reservation, kind));
+  }
+
+  private async race<T>(run: () => Promise<T>) {
+    try { return await run(); }
+    catch (error) {
+      if (error instanceof PersistenceError && error.code === "duplicate") return run();
+      throw error;
+    }
+  }
+
+  acquire(raw: AtlassianGrantReservation) {
+    const reservation = atlassianGrantReservation.parse(raw);
+    return this.race(() => this.runtime.transaction("atlassian-grant-acquire", async tx => {
+      const generation = await this.find(tx, reservation.generation);
+      if (this.matches(generation, reservation, "closed")) return "closed" as const;
+      const owner = await this.find(tx, reservation.grantKey);
+      if (generation) {
+        if (!this.matches(generation, reservation, "held") || !this.matches(owner, reservation, "owner")) fail("conflict");
+        return "held" as const;
+      }
+      if (owner) return "occupied" as const;
+      const collection = tx.collection("atlassian_grant_reservations");
+      await collection.insertOne(this.record(reservation, "held"));
+      await collection.insertOne(this.record(reservation, "owner"));
+      return "held" as const;
+    }));
+  }
+
+  assertHeld(raw: AtlassianGrantReservation) {
+    const reservation = atlassianGrantReservation.parse(raw);
+    return this.runtime.transaction("atlassian-grant-check", async tx => {
+      const generation = await this.find(tx, reservation.generation);
+      const owner = await this.find(tx, reservation.grantKey);
+      if (!this.matches(generation, reservation, "held") || !this.matches(owner, reservation, "owner")) fail("conflict");
+    });
+  }
+
+  release(raw: AtlassianGrantReservation) {
+    const reservation = atlassianGrantReservation.parse(raw);
+    const closed = this.record(reservation, "closed");
+    return this.race(() => this.runtime.transaction("atlassian-grant-release", async tx => {
+      const generation = await this.find(tx, reservation.generation);
+      if (this.matches(generation, reservation, "closed")) return;
+      const collection = tx.collection("atlassian_grant_reservations");
+      if (!generation) {
+        await collection.insertOne(closed);
+        return;
+      }
+      if (!this.matches(generation, reservation, "held")) fail("conflict");
+      const held = this.record(reservation, "held"), owner = this.record(reservation, "owner");
+      if (!(await collection.replaceOne(held, closed)).modifiedCount ||
+          !(await collection.deleteOne(owner)).deletedCount) fail("conflict");
+    }));
+  }
+
+  assertReleased(raw: AtlassianGrantReservation) {
+    const reservation = atlassianGrantReservation.parse(raw);
+    return this.runtime.transaction("atlassian-grant-release-check", async tx => {
+      const generation = await this.find(tx, reservation.generation);
+      const owner = await this.find(tx, reservation.grantKey);
+      if (!this.matches(generation, reservation, "closed") || this.matches(owner, reservation, "owner")) fail("conflict");
+    });
+  }
+}

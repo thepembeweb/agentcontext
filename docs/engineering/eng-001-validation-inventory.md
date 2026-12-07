@@ -31,6 +31,7 @@ Baseline 37d81e55057e1b41fe5d8f19885c2a724862e05d. Package test globs are relati
 | pnpm test:secrets:integration | Worker test/*.integration.ts, including archive, restore, task and GitHub upgrades | Local Mongo and AWS Secrets Manager emulator, default fixture provider | credentials, selected and Tier 3 |
 | pnpm test:secrets:provider | Worker test/*.integration.ts through run-mongo-provider.mjs | Local Mongo vault with fixture key and provider override | credentials, selected and Tier 3 |
 | pnpm test:github:onboarding | Worker test/{github-onboarding,github-upgrade}.integration.ts | Both secret providers in dedicated onboarding phase | credentials, selected and Tier 3 |
+| pnpm test:atlassian:onboarding | Worker test/atlassian-onboarding.integration.ts | Dedicated fresh credential fixture phase for both providers with injected Atlassian sender | credentials, selected and Tier 3 |
 | pnpm test:github:credentials | Worker test/github-credentials.integration.ts and its isolated issue/revoke child processes | Both secret providers in the recreated GitHub workload phase | credentials, selected and Tier 3 |
 | pnpm test:github:reads | Worker src/github/reads.test.ts | Deterministic GitHub transport. Included in workspace tests | offline and Tier 3 |
 | pnpm test:github:reads:providers | Governed read, snapshot publication integrity and historical disclosure cases in worker test/github-credentials.integration.ts | Both secret providers in a recreated GitHub read phase | credentials, selected and Tier 3 |

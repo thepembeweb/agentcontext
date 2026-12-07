@@ -326,8 +326,8 @@ it("applies 009 to populated 008, preserves the catalogue on interruption and re
       ["010-durable-tasks-and-artifacts","1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee"],
       ["011-github-onboarding","7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc"]
     ];
-    expect(before.applied.map(({ id,checksum }) => [id,checksum])).toEqual(published);
-    expect(before.applied.map(({ version }) => version)).toEqual([1,2,3,4,5,6,7,8,9,10,11]);
+    expect(before.applied.slice(0,11).map(({ id,checksum }) => [id,checksum])).toEqual(published);
+    expect(before.applied.map(({ version }) => version)).toEqual([1,2,3,4,5,6,7,8,9,10,11,12]);
     await f.db.collection("aws_connector_setups").drop();
     const accepted = before.applied.slice(0,8);
     await registry.updateOne({ _id: "registry" },{ $set: { applied: accepted,revision: before.revision-(before.applied.length-accepted.length) } });

@@ -10,8 +10,11 @@ export const credentialSchemas = {
   connector_credential_grants: ConnectorGrantDto.omit({ effectiveStatus: true,effectivePurposes: true }).extend({ schemaVersion: z.literal(1),credentialId: digest }),
   connector_credentials: base.extend({
     binding: credentialBinding, revision: time, activeVersion: digest.nullable(), initialOperation: internalId,
-    createdBy: internalId, createdAt: time, revokedAt: time.nullable(), cleanup: z.enum(["none","due","scheduled"])
-  }).refine(r => r.organisationId === r.binding.organisationId && (r.revokedAt === null || r.activeVersion === null)),
+    createdBy: internalId, createdAt: time, revokedAt: time.nullable(), cleanup: z.enum(["none","due","scheduled"]),
+    pendingAtlassian: z.literal(true).optional()
+  }).refine(r => r.organisationId === r.binding.organisationId && (r.revokedAt === null || r.activeVersion === null) &&
+    (!r.pendingAtlassian || (r.activeVersion === null && r.binding.authentication === "atlassian-delegated-oauth" &&
+      r.binding.workspaceId !== null && r.binding.ownerId !== null))),
   connector_credential_versions: base.extend({ operationId: internalId, ref: reference, expiresAt: time.nullable(),
     createdAt: time, createdBy: internalId }).refine(r => r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId),
   connector_credential_operations: base.extend({ command: storageCommand, operationId: internalId, proof: digest,

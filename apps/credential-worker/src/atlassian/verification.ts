@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { atlassianResourceDiscovery, atlassianScopesByProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import {
   atlassianConnection, atlassianFingerprint, atlassianIndependentScope, atlassianInstant, atlassianOpaqueId,
   atlassianPage, atlassianPathId, atlassianProject, atlassianSelection, atlassianSiteDiscovery, atlassianSpace,
@@ -47,7 +48,7 @@ const sites = z.array(z.object({
   // Accessible resources does not prove organisation membership. An organisation claim is ambiguous.
   organisationId: z.never().optional(), organizationId: z.never().optional(), orgId: z.never().optional()
 })).max(256);
-const scopeByProduct = { jira: ["read:jira-user", "read:jira-work"], confluence: ["read:confluence-user", "read:space:confluence"] };
+
 const jiraIdentity = z.object({ accountId: atlassianOpaqueId, active: z.boolean() });
 const confluenceIdentity = z.object({ accountId: atlassianOpaqueId, type: z.literal("known") });
 const project = atlassianProject.extend({
@@ -93,7 +94,7 @@ function knownProducts(scopes: readonly string[]) {
   ));
 }
 
-async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean) {
+async function siteInventory(transport: AtlassianTransport, selectedProduct: Enrollment["connection"]["product"]) {
   const { data } = await transport.read({ operation: "sites" }, sites, "site-inaccessible");
   const siteIds = new Map<string, string>();
   const productSites = new Map<string, (typeof data)[number]>();
@@ -109,14 +110,30 @@ async function observeSites(transport: AtlassianTransport, connection: Enrollmen
       const key = product + ":" + site.id;
       if (observed.has(key)) throw new AtlassianFailure("malformed-response");
       observed.add(key);
-      if (product === connection.product) productSites.set(site.id, site);
+      if (product === selectedProduct) productSites.set(site.id, site);
     }
   }
+  return { siteIds, productSites };
+}
+
+export async function observePendingSites(transport: AtlassianTransport, product: Enrollment["connection"]["product"],
+  required: readonly string[]) {
+  const { productSites } = await siteInventory(transport, product);
+  const eligible = [...productSites.values()].filter(site => required.every(scope => site.scopes.includes(scope)));
+  if (eligible.length > 64) throw new AtlassianFailure("pagination-limit");
+  return transport.finish(atlassianSiteDiscovery, {
+    sites: eligible.map(site => ({ cloudId: site.id, name: site.name })), availableSiteCount: eligible.length
+  });
+}
+
+async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean) {
+  const { siteIds, productSites } = await siteInventory(transport, connection.product);
   if (!siteIds.has(connection.cloudId)) throw new AtlassianFailure("site-inaccessible");
   const selected = productSites.get(connection.cloudId);
   if (!selected) throw new AtlassianFailure("product-inaccessible");
-  const required = [...scopeByProduct[connection.product], ...(needsPage ? ["read:page:confluence"] : [])];
-  const eligible = (site: (typeof data)[number]) => required.every(scope => site.scopes.includes(scope));
+  const required: readonly string[] = atlassianScopesByProfile[connection.product === "jira" ? "jira" :
+    needsPage ? "confluence-pages" : "confluence-spaces"];
+  const eligible = (site: typeof selected) => required.every(scope => site.scopes.includes(scope));
   if (!eligible(selected)) throw new AtlassianFailure("insufficient-scope");
   return {
     sites: [{ cloudId: selected.id, name: selected.name }],
@@ -138,11 +155,20 @@ function requireSelected<T>(resources: ReadonlyMap<string, T>, id: string, compl
   return value;
 }
 
-async function observeJira(transport: AtlassianTransport, connection: Enrollment["connection"], ids: readonly string[]) {
-  const { cloudId, accountId } = connection;
-  const identity = await transport.read({ operation: "jira-identity", cloudId }, jiraIdentity, "product-inaccessible");
-  if (identity.data.accountId !== accountId) throw new AtlassianFailure("account-mismatch");
-  if (!identity.data.active) throw new AtlassianFailure("invalid-credential");
+export async function observePendingAccount(transport: AtlassianTransport, product: Enrollment["connection"]["product"],
+  cloudId: string, expectedAccount?: string) {
+  if (product === "jira") {
+    const { data } = await transport.read({ operation: "jira-identity", cloudId }, jiraIdentity, "product-inaccessible");
+    if (expectedAccount && data.accountId !== expectedAccount) throw new AtlassianFailure("account-mismatch");
+    if (!data.active) throw new AtlassianFailure("invalid-credential");
+    return data.accountId;
+  }
+  const { data } = await transport.read({ operation: "confluence-identity", cloudId }, confluenceIdentity, "product-inaccessible");
+  if (expectedAccount && data.accountId !== expectedAccount) throw new AtlassianFailure("account-mismatch");
+  return data.accountId;
+}
+
+async function jiraInventory(transport: AtlassianTransport, cloudId: string) {
   const resources = new Map<string, z.output<typeof project>>();
   let startAt = 0;
   let complete = false;
@@ -157,6 +183,13 @@ async function observeJira(transport: AtlassianTransport, connection: Enrollment
     // Jira's nextPage is display data. The next request uses only the verified offset and fixed route.
     startAt += data.values.length;
   }
+  return { resources, complete };
+}
+
+async function observeJira(transport: AtlassianTransport, connection: Enrollment["connection"], ids: readonly string[]) {
+  const { cloudId, accountId } = connection;
+  await observePendingAccount(transport, "jira", cloudId, accountId);
+  const { resources, complete } = await jiraInventory(transport, cloudId);
   const selected = ids.map(id => requireSelected(resources, id, complete, "project-inaccessible"));
   const projects = [];
   for (const item of selected) {
@@ -174,11 +207,7 @@ async function observeJira(transport: AtlassianTransport, connection: Enrollment
 
 type ConfluenceSelection = Extract<Enrollment["selection"], { product: "confluence" }>["selection"];
 
-async function observeConfluence(transport: AtlassianTransport, connection: Enrollment["connection"],
-  selection: ConfluenceSelection) {
-  const { cloudId, accountId } = connection;
-  const identity = await transport.read({ operation: "confluence-identity", cloudId }, confluenceIdentity, "product-inaccessible");
-  if (identity.data.accountId !== accountId) throw new AtlassianFailure("account-mismatch");
+async function confluenceInventory(transport: AtlassianTransport, cloudId: string) {
   const resources = new Map<string, z.output<typeof space>>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -194,6 +223,14 @@ async function observeConfluence(transport: AtlassianTransport, connection: Enro
     if (cursors.has(cursor)) throw new AtlassianFailure("malformed-response");
     cursors.add(cursor);
   }
+  return { resources, complete };
+}
+
+async function observeConfluence(transport: AtlassianTransport, connection: Enrollment["connection"],
+  selection: ConfluenceSelection) {
+  const { cloudId, accountId } = connection;
+  await observePendingAccount(transport, "confluence", cloudId, accountId);
+  const { resources, complete } = await confluenceInventory(transport, cloudId);
   const ids = selection.kind === "spaces" ? selection.spaceIds : [selection.spaceId];
   for (const id of ids) requireSelected(resources, id, complete, "space-inaccessible");
   const spaces = [];
@@ -211,6 +248,31 @@ async function observeConfluence(transport: AtlassianTransport, connection: Enro
     id: page.id, spaceId: page.spaceId, parentId: page.parentId ?? null, version: page.version.number,
     observation: selection.kind === "page" ? "page-metadata-visible" as const : "tree-root-metadata-visible" as const
   } };
+}
+
+export async function observePendingResources(transport: AtlassianTransport, connection: Enrollment["connection"],
+  pageCandidate?: { spaceId: string; pageId: string }) {
+  const { cloudId, accountId, product } = connection;
+  await observePendingAccount(transport, product, cloudId, accountId);
+  if (product === "jira") {
+    if (pageCandidate) throw new AtlassianFailure("invalid-configuration");
+    const { resources, complete } = await jiraInventory(transport, cloudId);
+    const projects = [...resources.values()].filter(item => !item.archived && (!item.status || item.status === "live"))
+      .map(item => atlassianProject.strip().parse(item));
+    return transport.finish(atlassianResourceDiscovery, { product, projects, complete });
+  }
+  const { resources, complete } = await confluenceInventory(transport, cloudId);
+  let page: z.infer<typeof atlassianPage> | null = null;
+  if (pageCandidate) {
+    requireSelected(resources, pageCandidate.spaceId, complete, "space-inaccessible");
+    const { data } = await transport.read({ operation: "confluence-page", cloudId, id: pageCandidate.pageId },
+      pageResponse, "page-inaccessible");
+    if (data.id !== pageCandidate.pageId || data.spaceId !== pageCandidate.spaceId) throw new AtlassianFailure("page-inaccessible");
+    page = { id: data.id, spaceId: data.spaceId, parentId: data.parentId ?? null, version: data.version.number };
+  }
+  return transport.finish(atlassianResourceDiscovery, {
+    product, spaces: [...resources.values()].filter(item => !item.status || item.status === "current"), complete, page
+  });
 }
 
 export class AtlassianVerification {
