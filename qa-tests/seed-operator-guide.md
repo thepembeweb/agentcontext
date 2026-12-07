@@ -10,15 +10,25 @@ pnpm qa:inspect
 pnpm qa:dev:simulated
 ```
 
-Open `http://127.0.0.1:5183/`. The Simulated API listens on loopback port 3011. Sign in as **QA Owner** using `qa-owner@example.test` and the [intentionally public synthetic demo password](../README.md#demo-sign-in). Use the same demo password for the listed fixture personas unless a test changes their credentials. Use the display-name menu to sign out and then sign in normally. Use separate browser profiles if ordinary AgentContext and QA run together, since web cookies can be shared across ports on the same host.
+Open `http://127.0.0.1:5183/`. The Simulated API listens on loopback port 3011. Sign in as **QA Owner** using `qa-owner@example.test` and the [intentionally public synthetic demo password](../README.md#demo-sign-in). Use the same demo password for the listed fixture personas unless a test changes their credentials. Use separate browser profiles if ordinary AgentContext and QA run together, since web cookies can be shared across ports on the same host.
 
 ```powershell
 pnpm qa:dev:mock
 ```
 
-Mock starts a new browser-local generation per page. It supports labelled replay and uses the same expected personas and scopes for shared capabilities. The `approvals` and `tasks` profiles require Simulated. Simulated shares one operational generation across browser sessions and retains the isolated identity and organisation policy on restart.
+Open the same URL for Mock when using the default port. Mock starts a new browser-local generation per page. It supports labelled replay and uses the same expected personas and scopes for shared capabilities. The `approvals` and `tasks` profiles require Simulated. Simulated shares one operational generation across browser sessions and retains the isolated identity and organisation policy on restart.
 
 `qa:seed` establishes the selected startup configuration and the isolated owner. Preparation runs on startup. Use `qa:seed --profile full --dry-run` to preview initialization and `qa:inspect --json` for machine-readable fixture expectations. Inspect reports configured expectations and lock presence, which can also indicate an interrupted runtime. For the active scenario, generation and completed preparation, use the existing owner-authorized Scenario Lab response. Its receipt describes generation creation. Use current account and workspace APIs to check authority after manual changes. `qa:validate` checks the profile registry, relationships and catalogue references. The [test matrix](TEST-MATRIX.md) keeps manual outcomes separate.
+
+## Switch QA personas
+
+1. Sign in normally as QA Owner and open **DEVUI** in the bottom-right corner.
+2. In **Users**, search by display name, synthetic email or testing purpose. Select **Switch to** for an available persona. The session changes on the same page and the synthetic application state stays in the current generation.
+3. Reopen **DEVUI** to verify the actual account and organisation role. Open **Workspaces** and pick an available workspace. Administrative visibility and resource access are shown separately. A persona such as Emma can sign in and have zero workspace memberships.
+4. Use **Return to QA Owner** to sign in as the default fixture identity. After an ownership transfer, that fixture may have the organisation-member role.
+5. If a fixture password has changed or the switch fails, follow the on-screen recovery. Use the display-name menu to sign out and the normal sign-in screen with the account’s current password. Exercise Temporary User and Suspended User through normal sign-in.
+
+The **Debug** tab shows the configured profile, active scenario, generation and its applied or skipped preparation. Its copy action includes synthetic environment and actual role context. The preparation receipt describes generation creation. For scenario load or reset, use **Demo environment** from a session authorized to manage it. A replacement revokes old sessions and requires normal sign-in.
 
 ## Switch profiles and reset
 

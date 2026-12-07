@@ -76,7 +76,8 @@ export interface TransportDependencies {
   service: () => Promise<AgentService>;
   clock: Clock;
   mode: "mock" | "simulated";
-  qaEnvironment?: Pick<NonNullable<LabSnapshot["qa"]>, "fixtureVersion" | "profileId">;
+  qaEnvironment?: Pick<NonNullable<LabSnapshot["qa"]>, "fixtureVersion" | "profileId"> & { generation: number } | undefined;
+  qaFixtureContext?: () => import("@agentcontext/contracts").QaFixtureContext | undefined;
   lab: () => Promise<{
     authority(actor: RequestActor, current: () => boolean): Promise<() => boolean>;
     inspect(): LabSnapshot;

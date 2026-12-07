@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { QaProfileId } from "@agentcontext/contracts";
-import { qaProfile, type QaRuntimeMode } from "@agentcontext/demo-runtime";
+import { demoPassword, qaProfile, type QaRuntimeMode } from "@agentcontext/demo-runtime";
 import { createQaNamespace } from "./qa-namespace";
 import { QaConfigurationError, qaPorts, validateQaEnvironment } from "./qa-environment";
 import { validateQaFixtures } from "./qa-validation";
@@ -41,7 +41,11 @@ async function start(mode: QaRuntimeMode, env: NodeJS.ProcessEnv) {
     web = await vite.createServer({
       root: webRoot, mode,
       plugins: [{ name: "agentcontext-qa-validated-startup" }],
-      define: { "import.meta.env.VITE_QA_PROFILE": JSON.stringify(mock?.profileId ?? null) },
+      define: {
+        "import.meta.env.VITE_QA_PROFILE": JSON.stringify(mock?.profileId ?? null),
+        "import.meta.env.VITE_QA_DEVUI": "true",
+        "import.meta.env.VITE_QA_FIXTURE_PASSWORD": JSON.stringify(demoPassword)
+      },
       server: { host: "127.0.0.1", port: ports.web, strictPort: true,
         ...(mode === "simulated" && { proxy: { "/api": "http://127.0.0.1:" + ports.api } }) }
     });

@@ -269,6 +269,47 @@ it.each([["simulated", "jira-follow-up"], ["mock", "explicit-resource-denial"]] 
   }
 );
 
+it.each(["mock", "simulated"] as const)("serves only safe generation context to signed-in QA members in %s", async mode => {
+  const ordinary = await runtime(undefined, mode);
+  const active = await runtime("full", mode);
+  const invoke = (target: Runtime, operation: "getQaFixtureContext" | "listDemoScenarios" | "health", sessionToken: string | null = null) =>
+    executeOperation(operation, { ...transportRequest, sessionToken }, demoTransportContext(target));
+  try {
+    expect((await invoke(ordinary, "getQaFixtureContext")).status).toBe(404);
+    expect((await invoke(ordinary, "health")).body).not.toHaveProperty("qa");
+    expect((await invoke(active, "getQaFixtureContext")).status).toBe(401);
+    expect((await invoke(active, "health")).body).toMatchObject({ qa: { fixtureVersion: 1, profileId: "full", generation: 1 } });
+    const emma = await active.state.authentication.login("emma@example.test", demoPassword, "qa-context", "login");
+    expect((await invoke(active, "listDemoScenarios", emma.token)).status).toBe(403);
+    await active.state.users.update(actor("olivia"), "user-emma", { displayName: "Changed account label" });
+    expect((await active.state.authentication.authenticate(emma.token)).displayName).toBe("Changed account label");
+    const result = await invoke(active, "getQaFixtureContext", emma.token);
+    expect(result.status).toBe(200);
+    const { data } = apiContract.getQaFixtureContext.responses[200].parse(result.body);
+    expect(data.personas).toHaveLength(14);
+    expect(data.personas.find(row => row.userId === "user-emma")).toMatchObject({ displayName: "Emma", memberships: [] });
+    expect(data.personas.find(row => row.userId === "user-olivia")?.email).toBe("qa-owner@example.test");
+    expect(data.preparation).toEqual(active.inspect().qa?.preparation);
+    expect(JSON.stringify(result.body)).not.toMatch(/passwordHash|csrfToken|initializationId|sessionToken|accessToken|Synthetic-demo-password/u);
+    for (const persona of data.personas) {
+      expect(Object.keys(persona).sort()).toEqual([
+        "accountState", "aliases", "displayName", "email", "id", "memberships", "organisationRole", "purpose", "switchEligibility", "userId"
+      ]);
+    }
+
+    await loadScenario(active, "new-organisation");
+    expect((await invoke(active, "getQaFixtureContext", emma.token)).status).toBe(401);
+    expect((await invoke(active, "health")).body).toMatchObject({ qa: { generation: 2 } });
+    const owner = await active.state.authentication.login(qaOwner.email, demoPassword, "qa-context", "login");
+    const blank = apiContract.getQaFixtureContext.responses[200].parse((await invoke(active, "getQaFixtureContext", owner.token)).body).data;
+    expect(blank.generation).toBe(2);
+    expect(blank.personas.map(row => row.userId)).toEqual([qaOwner.id]);
+    expect(blank.preparation.skipped.map(step => step.reason)).toEqual(Array.from({ length: 5 }, () => "empty-scenario"));
+  } finally {
+    await Promise.all([active.state.stopWorker(), ordinary.state.stopWorker()]);
+  }
+});
+
 it("records the canonical retrieval dataset when the alternate scenario itself prepares it", async () => {
   const active = await runtime("full", "mock");
   try {

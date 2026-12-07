@@ -27,15 +27,16 @@ export const QaProfileId = z.enum(["blank", "minimal", "full", "security", "aws"
 export const QaFixtureIdentity = z.object({
   fixtureVersion: z.literal(1), profileId: QaProfileId
 }).strict();
+const QaPersona = UserDto.pick({ displayName: true, email: true, organisationRole: true }).extend({
+  id: label, userId: label, purpose: label,
+  accountState: z.enum(["active", "password-change-required", "suspended"]),
+  switchEligibility: z.enum(["normal-login", "negative-test"]),
+  memberships: z.array(WorkspaceMembershipDto.pick({ workspaceId: true, role: true })),
+  aliases: z.array(label)
+});
 export const QaFixtureStatus = QaFixtureIdentity.extend({
   mode: DemoMode, scenarioId: DemoScenarioId, defaultOwnerId: label, authentication: z.literal("normal-password"),
-  personas: z.array(UserDto.pick({ displayName: true, email: true, organisationRole: true }).extend({
-    id: label, userId: label, purpose: label,
-    accountState: z.enum(["active", "password-change-required", "suspended"]),
-    switchEligibility: z.enum(["normal-login", "negative-test"]),
-    memberships: z.array(WorkspaceMembershipDto.pick({ workspaceId: true, role: true })),
-    aliases: z.array(label), profiles: z.array(QaProfileId)
-  })),
+  personas: z.array(QaPersona.extend({ profiles: z.array(QaProfileId) })),
   variants: z.array(z.object({ scenarioId: DemoScenarioId, purpose: label, modes: z.array(DemoMode) }).strict())
 }).strict();
 export type QaFixtureStatus = z.infer<typeof QaFixtureStatus>;
@@ -57,8 +58,16 @@ export const QaGenerationPreparation = z.object({
 export type QaGenerationPreparation = z.infer<typeof QaGenerationPreparation>;
 export const QaActiveFixtureStatus = QaFixtureStatus.extend({ preparation: QaGenerationPreparation }).strict();
 
+const Generation = z.number().int().positive().safe();
+export const QaRuntimeHealth = QaFixtureIdentity.extend({ generation: Generation }).strict();
+export const QaFixtureContextResponse = /* @__PURE__ */ (() => z.object({ data: QaActiveFixtureStatus
+  .pick({ fixtureVersion: true, profileId: true, mode: true, scenarioId: true, defaultOwnerId: true, preparation: true })
+  .extend({ generation: Generation, personas: z.array(QaPersona.strict()) }).strict()
+}).strict())();
+export type QaFixtureContext = z.infer<typeof QaFixtureContextResponse>["data"];
+
 export const ControlPin = z.object({
-  expectedGeneration: z.number().int().positive().safe(), expectedRevision: z.number().int().nonnegative().safe()
+  expectedGeneration: Generation, expectedRevision: z.number().int().nonnegative().safe()
 }).strict();
 export type ControlVersion = z.infer<typeof ControlPin>;
 export const maximumAdvanceMs = 86400000;

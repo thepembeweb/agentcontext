@@ -11,6 +11,8 @@ import { useBuilderPublication } from "./builder-publication";
 import { readCitationLink } from "./citation-link";
 import { readTaskLink } from "./task-links";
 const ScenarioLab = import.meta.env.VITE_RUNTIME_MODE === "live" ? null : lazy(() => import("./scenario-lab"));
+const QaDevui = import.meta.env.DEV && import.meta.env.VITE_QA_DEVUI === true
+  ? lazy(() => import("./qa-devui/panel")) : null;
 const SkillAuthoring = lazy(() => import("./skill-authoring"));
 const AgentBuilder = lazy(() => import("./agent-builder"));
 
@@ -54,6 +56,11 @@ const initialGitHubReturn = readGitHubReturn();
 
 interface AppProps { runtimeMode: "mock" | "simulated" | "live" }
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
+export type SessionTransition = (signal: AbortSignal) => Promise<{
+  message?: string;
+  email?: string;
+  recover?: SessionTransition;
+}>;
 let nextRealmId = 0;
 function createRealm() {
   return {
@@ -77,29 +84,84 @@ const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Note
   "Skill Authoring", "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts", "Tasks", "Notifications", "Task execution"]);
 
 export default function App({ runtimeMode }: AppProps) {
-  const [realm, setRealm] = useState(createRealm);
+  const [realm, setRealm] = useState<ReturnType<typeof createRealm> | null>(createRealm);
   const currentRealm = useRef(realm);
-  function replaceRealm(expected: typeof realm) {
-    if (currentRealm.current !== expected) return;
-    expected.client.dispose();
-    void expected.queries.cancelQueries();
-    expected.queries.clear();
-    const next = createRealm();
+  const transition = useRef<AbortController>(null);
+  const retrying = useRef(false);
+  const [recovery, setRecovery] = useState<Awaited<ReturnType<SessionTransition>>>();
+  const [handoff, setHandoff] = useState<{ message?: string; email?: string }>();
+
+  useEffect(() => () => transition.current?.abort(), []);
+
+  function installRealm(next: typeof realm) {
+    const previous = currentRealm.current;
     currentRealm.current = next;
+    if (previous) {
+      previous.client.dispose();
+      void previous.queries.cancelQueries();
+      previous.queries.clear();
+    }
     setRealm(next);
   }
+
+  function replaceRealm(expected: NonNullable<typeof realm>) {
+    if (currentRealm.current !== expected) return;
+    setHandoff(undefined);
+    installRealm(createRealm());
+  }
+
+  async function runTransition(operation: SessionTransition, controller: AbortController) {
+    if (retrying.current || controller.signal.aborted) return;
+    retrying.current = true;
+    setRecovery(undefined);
+    try {
+      const result = await operation(controller.signal);
+      if (transition.current !== controller || controller.signal.aborted) return;
+      if (result.recover) setRecovery(result);
+      else {
+        transition.current = null;
+        setHandoff(result);
+        installRealm(createRealm());
+      }
+    } finally { retrying.current = false; }
+  }
+
+  function beginTransition(expected: NonNullable<typeof realm>, operation: SessionTransition) {
+    if (currentRealm.current !== expected || transition.current) return;
+    const controller = new AbortController();
+    transition.current = controller;
+    window.history.replaceState(null, "", window.location.pathname);
+    installRealm(null);
+    void runTransition(operation, controller);
+  }
+
+  if (!realm) return QaDevui && <main className="auth-page">
+    <section className="auth-card" aria-label="Session transition">
+      <p role="status">{recovery?.message ?? "Switching session…"}</p>
+      {recovery?.recover && <button type="button" onClick={() => {
+        const controller = transition.current;
+        if (controller && recovery.recover) void runTransition(recovery.recover, controller);
+      }}>Retry sign out</button>}
+    </section>
+  </main>;
+
   realm.client.onSessionInvalidated = () => replaceRealm(realm);
-  return <QueryClientProvider client={realm.queries}>
-    <SessionApp key={realm.id}
-      runtimeMode={runtimeMode} client={realm.client} replaceRealm={() => replaceRealm(realm)} />
+  return <QueryClientProvider key={realm.id} client={realm.queries}>
+    <SessionApp runtimeMode={runtimeMode} client={realm.client} replaceRealm={() => replaceRealm(realm)}
+      handoff={handoff} beginTransition={QaDevui ? operation => beginTransition(realm, operation) : undefined} />
   </QueryClientProvider>;
 }
 
-function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: AgentContextApiClient; replaceRealm: () => void }) {
+function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransition }: AppProps & {
+  client: AgentContextApiClient;
+  replaceRealm: () => void;
+  handoff: { message?: string; email?: string } | undefined;
+  beginTransition: ((operation: SessionTransition) => void) | undefined;
+}) {
   const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
   const [authoringStart,setAuthoringStart] = useState<{ws:string; base:import("./builder-fields").Pin | null; profile?:string}>();
   const gitHubReturn = runtimeMode === "live" ? initialGitHubReturn : null;
-  const [page, setPage] = useState(gitHubReturn ? "Organisation" : "Agents");
+  const [page, setPage] = useState(gitHubReturn ? "Organisation" : handoff ? "Overview" : "Agents");
   const [taskHash, setTaskHash] = useState(() => window.location.hash);
   const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
   const sourceLink = readCitationLink(taskHash);
@@ -123,7 +185,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
   const [scout, setScout] = useState<{ ws: string; value: ScoutHandoff }>();
   const [reviewedSchedules] = useState(() => new Map<string, ScoutHandoff>());
   const [workspaceId, setWorkspaceId] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(handoff?.email ?? "");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const user = useQuery({ queryKey: ["user"], queryFn: () => client.currentUser(), retry: false });
@@ -148,6 +210,13 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
   const publication = useBuilderPublication(user.data?.organisationId, selectedWorkspace?.id);
   const signOut = () => logout.mutate();
+  function selectWorkspace(id: string) {
+    if (workspaces.isError || !workspaces.data?.some(item => item.id === id)) return;
+    setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);
+    if (sourceLink) setActive("Collections");
+    if (taskLink) setActive(taskLink.kind === "task" || taskLink.kind === "execution" ? "Tasks" : "Notifications");
+    setWorkspaceId(id);
+  }
 
   if (user.isLoading) return <main className="auth-page">
     <p>Loading session...</p><span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
@@ -162,6 +231,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         <h1>{needsChange ? "Change your temporary password" : "Welcome back"}</h1>
         <p>{needsChange ? "Set a new password before accessing your workspace." : "Sign in to your organisation."}</p>
         <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
+        {handoff?.message && <p className="notice" role="status">{handoff.message}</p>}
         {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
         {!needsChange ? <form className="stack" onSubmit={(event) => { event.preventDefault(); login.mutate(); }}>
           <label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
@@ -213,12 +283,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <header className="topbar">
         <div><p className="topbar-label">Organisation</p><strong>{currentUser.organisationId}</strong></div>
         <div className="topbar-actions">
-          <label>Workspace<select value={workspace?.id ?? ""} onChange={(event) => {
-            setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);
-            if (sourceLink) setActive("Collections");
-            if (taskLink) setActive(taskLink.kind === "task" || taskLink.kind === "execution" ? "Tasks" : "Notifications");
-            setWorkspaceId(event.target.value);
-          }}>
+          <label>Workspace<select value={workspace?.id ?? ""} onChange={event => selectWorkspace(event.target.value)}>
             {!workspace && <option value="">No accessible workspace</option>}
             {workspaces.data?.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.access.canAccessResources ? " (admin only)" : ""}</option>)}
           </select></label>
@@ -236,6 +301,7 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
       <main className="content" id="main-content">
         <p className="breadcrumbs">AgentContext <span>/</span> {active}</p>
         {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
+        {handoff?.message && <p className="notice" role="status">{handoff.message}</p>}
         <ErrorMessage error={logout.error || workspaces.error} />
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         <Suspense fallback={<p>Loading workspace panel...</p>}>
@@ -312,6 +378,11 @@ function SessionApp({ runtimeMode, client, replaceRealm }: AppProps & { client: 
         </Suspense>
       </main>
     </div>
+    {QaDevui && beginTransition && runtimeMode !== "live" && <Suspense fallback={null}>
+      <QaDevui key={currentUser.id} mode={runtimeMode} client={client} user={currentUser} workspace={workspace}
+        workspaces={workspaces.isError ? undefined : workspaces.data} selectWorkspace={selectWorkspace}
+        signOutPending={logout.isPending} beginTransition={beginTransition} />
+    </Suspense>}
   </div>;
 }
 

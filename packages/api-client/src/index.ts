@@ -5,7 +5,7 @@ import {RunStartDto,type RunPage} from "@agentcontext/contracts";
 import { initClient, type ApiFetcher } from "@ts-rest/core";
 import { z } from "zod";
 import {
-  apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,
+  applicationContract as apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,
   AuditEventsResponse, AuthSessionResponse, CreateGrantInput, CreateWorkspaceInput, CurrentUserResponse,
   DecisionResponse, DemoScenariosResponse, EvaluatePermissionInput, GovernanceOverviewResponse, GrantResponse, GrantsResponse, HealthResponse,
   MembersResponse, PermissionsResponse, ResetCredentialResponse, UpdateMemberInput, UpdateUserInput, OrganisationConnectorPolicyResponse,
