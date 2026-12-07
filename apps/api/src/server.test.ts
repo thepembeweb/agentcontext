@@ -1077,7 +1077,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listUsers", "getUser", "updateUser", "revokeUserSessions", "resetUserCredentials",
         "getPermissions", "listResourceGrants", "createResourceGrant", "deleteResourceGrant", "evaluatePermission",
         "startAgentRun","listAgentRuns","readExecutionTrace","readRunEvents","getRunQuestion","cancelAgentRun","getJiraTaskResult","getMonitoringResult","getRepositoryInvestigation",
-        "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "changeScenarioLab", "listDemoScenarios", "loadDemoScenario",
+        "startKnowledgeQuestion", "getKnowledgeAnswer", "startInvestigation", "getInvestigationResult", "governanceOverview", "listAuditEvents", "getAuditEvent", "changeScenarioLab", "listDemoScenarios", "loadDemoScenario", "getQaFixtureContext",
         "getOrganisationConnectorPolicy", "updateOrganisationConnectorPolicy",
         "getOrganisationPublicationPolicy", "updateOrganisationPublicationPolicy", "updateWorkspacePublicationPolicy",
         "listPublicationReviews", "submitPublicationReview", "requestPublicationChanges", "approvePublicationReview",
@@ -1117,7 +1117,9 @@ for (const mode of ["mock", "simulated"] as const) {
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
       await check("getRepositoryInvestigation", 401);
-      expect(await check("health", 200)).toMatchObject({ status: "ok", mode });
+      const health = await check("health", 200);
+      expect(health).toMatchObject({ status: "ok", mode });
+      expect(health).not.toHaveProperty("qa");
       await check("listAgents", 200, { principal: owner });
       await check("getAgent", 200, { principal: owner });
       await check("createAgent", 201, { principal: owner, body: JSON.stringify({ name: "Coverage", archetype: "workflow" }) });
@@ -1127,6 +1129,10 @@ for (const mode of ["mock", "simulated"] as const) {
       });
       expect(loginResponse.body).toMatchObject({ data: { user: { lastLoginAt: "2026-11-25T19:53:57.589Z" } } });
       const loggedIn = session(loginResponse);
+      // Ordinary Simulated leaves the route unregistered. Ordinary Mock rejects it through the shared transport.
+      const fixtureContext = await send("getQaFixtureContext", loggedIn);
+      expect(fixtureContext.status).toBe(404);
+      if (mode === "mock") expect(ApiError.parse(fixtureContext.body).code).toBe("NOT_FOUND");
       expect(await check("currentUser", 200, loggedIn)).toMatchObject({
         data: { lastLoginAt: "2026-11-25T19:53:57.589Z" }
       });
