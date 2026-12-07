@@ -39,6 +39,10 @@ Real mode is intentionally unavailable:
 pnpm real:unsupported
 ```
 
+## Manual QA
+
+Use the [manual QA catalogue](qa-tests/README.md) for isolated test setup, cases and evidence templates. The [user journeys](user-journeys/README.md) cover role handoffs and expected outcomes. See the [QA-001 engineering specification](specs/engineering/qa-001-developer-testing-experience.md) for package scope.
+
 ## Validation
 
 Hosted validation, exact-candidate acceptance and rollout instructions are in the [CI engineering guide](docs/engineering/eng-001-ci-performance-optimization.md).
