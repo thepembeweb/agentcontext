@@ -49,9 +49,29 @@ export const atlassianGrantReservation = grantIdentity.extend({ generation: dige
   .refine(value => value.generation === reservationGeneration(value));
 export type AtlassianGrantReservation = z.infer<typeof atlassianGrantReservation>;
 const registryRecord = grantIdentity.extend({
-  generation: digest, id: digest, schemaVersion: z.literal(1), kind: z.enum(["owner", "held", "closed"])
+  generation: digest, id: digest, schemaVersion: z.literal(1), kind: z.enum(["owner", "held", "closed"]),
+  fence: atlassianInstant.optional()
 }).refine(row => row.generation === reservationGeneration(row) &&
-  row.id === (row.kind === "owner" ? row.grantKey : row.generation));
+  row.id === (row.kind === "owner" ? row.grantKey : row.generation) &&
+  (row.fence === undefined || row.kind === "held"));
+
+const refreshIntent = z.object({ proof: digest, ref: reference }).strict();
+const refreshPhase = z.discriminatedUnion("phase", [
+  z.object({ phase: z.literal("claimed") }).strict(),
+  z.object({ phase: z.literal("dispatched") }).strict(),
+  z.object({ phase: z.literal("admitting"), intent: refreshIntent }).strict(),
+  z.object({ phase: z.literal("committed"), intent: refreshIntent }).strict(),
+  z.object({ phase: z.literal("blocked"), reason: z.enum(["rejected", "scope-withdrawn", "outcome-unknown"]) }).strict()
+]);
+const refreshAttempt = z.object({
+  schemaVersion: z.literal(1), id: digest, generation: digest, previous: reference,
+  attemptId: internalId, authority: digest, fence: atlassianInstant.positive(), deadline: atlassianInstant,
+  changedAt: atlassianInstant, outcome: refreshPhase
+}).strict().refine(row => row.id === fingerprint([row.generation, row.previous.versionId]) &&
+  (!("intent" in row.outcome) || (row.outcome.intent.ref.organisationId === row.previous.organisationId &&
+    row.outcome.intent.ref.credentialId === row.previous.credentialId && row.outcome.intent.ref.store === row.previous.store &&
+    row.outcome.intent.ref.versionId !== row.previous.versionId)));
+export type AtlassianRefreshAttempt = z.infer<typeof refreshAttempt>;
 
 const attempt = identity.extend({
   binding: attemptBinding,
@@ -81,7 +101,7 @@ export const atlassianSetupSchemas = {
       data.product === atlassianProductForProfile(data.profile) &&
       (!data.selection || data.selection.product === data.product) &&
       (!data.cloudId || !!data.accountId) && (!data.accountId || !!row.grantKey) &&
-      (data.progress === "verified_inactive") === !!evidence &&
+      (["verified_inactive", "operational"].includes(data.progress)) === !!evidence &&
       (evidence === null || (data.verifiedAt === evidence.observation.observedAt &&
         evidence.attemptId === row.attemptId && evidence.setupRevision === data.setupRevision &&
         evidence.accessRevision === data.accessRevision && evidence.observation.identity.cloudId === data.cloudId &&
@@ -108,5 +128,9 @@ export const atlassianSetupSchemas = {
   atlassian_setup_operations: identity.extend({
     ownerId: internalId, workspaceId: internalId, setupId: internalId, commandDigest: digest
   }),
-  atlassian_grant_reservations: registryRecord
+  atlassian_grant_reservations: registryRecord,
+  atlassian_refresh_attempts: refreshAttempt,
+  atlassian_application_revisions: z.object({
+    schemaVersion: z.literal(1), id: internalId, revision, pin: digest, fence: atlassianInstant
+  }).strict()
 };

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AwsSetupCreate, AwsSetupRevision } from "./aws-connector";
 import { connectorOwnership } from "./knowledge-resources";
 import {
-  atlassianConnection, atlassianInstant, atlassianOpaqueId, atlassianPage, atlassianPathId, atlassianProject,
+  atlassianConnection, atlassianFingerprint, atlassianInstant, atlassianOpaqueId, atlassianPage, atlassianPathId, atlassianProject,
   atlassianSelection, atlassianSpace
 } from "./atlassian-verification";
 
@@ -33,8 +33,39 @@ export const atlassianCallbackContinuation = z.object({ handle: atlassianOpaqueS
 
 export const atlassianSetupProgress = z.enum([
   "pending", "awaiting_authorization", "exchanging", "material_recovery_required", "site_selection", "resource_selection",
-  "verified_inactive", "authorization_denied", "exchange_unknown", "grant_conflict", "reauthorization_required", "abandoned"
+  "verified_inactive", "operational", "authorization_denied", "exchange_unknown", "grant_conflict", "reauthorization_required", "abandoned"
 ]);
+
+export const atlassianActionTarget = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("jira-project"), projectId: atlassianOpaqueId }).strict(),
+  z.object({ kind: z.literal("confluence-space"), spaceId: atlassianPathId }).strict(),
+  z.object({ kind: z.literal("confluence-page"), ...atlassianPageCandidate.shape }).strict(),
+  z.object({ kind: z.literal("confluence-tree-root"), ...atlassianPageCandidate.shape }).strict()
+]);
+
+export const atlassianOperationalBinding = atlassianSetupVersion.extend({
+  enrollmentId: id,
+  configurationRevision: revision,
+  grantGeneration: atlassianFingerprint,
+  credentialId: atlassianFingerprint,
+  credentialVersion: atlassianFingerprint,
+  accountId: atlassianOpaqueId,
+  cloudId: atlassianPathId,
+  product: atlassianConnection.shape.product
+});
+export const atlassianVerificationAction = atlassianOperationalBinding.extend({
+  operation: z.literal("verify-resource"),
+  target: atlassianActionTarget,
+  deadline: atlassianInstant,
+  requestBudget: z.number().int().min(1).max(175)
+});
+export const atlassianVerificationActionResult = z.object({
+  binding: atlassianOperationalBinding,
+  target: atlassianActionTarget,
+  observedAt: atlassianInstant
+}).strict();
+export type AtlassianOperationalBinding = z.infer<typeof atlassianOperationalBinding>;
+export type AtlassianVerificationAction = z.infer<typeof atlassianVerificationAction>;
 
 export const atlassianSetupStatus = atlassianSetupVersion.extend({
   ownership: connectorOwnership.options[0], ownerId: id,

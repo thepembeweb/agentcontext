@@ -34,6 +34,7 @@ type AtlassianPending = {
   ref: SecretReference;
   creatorSessionId: string;
   data: { createdBy: string; setupRevision: number };
+  rotation?: { previous: SecretReference; proof: string; signal?: AbortSignal };
 };
 type PendingSetupAdmission = { setup: AwsSetup | GitHubSetup | AtlassianPending; fence: SetupFence; disabledRecovery?: true };
 function pendingBinding(row: AwsSetup | GitHubSetup | AtlassianPending) {
@@ -106,7 +107,7 @@ export class MongoCredentialLifecycle {
       if (!org || !workspace || workspace.status !== "active" || !Number.isFinite(validUntil)) fail("not_found");
       const { connectorPolicy: policy } = org;
       const credential = await state.one("connector_credentials",key);
-      if (credential && (credential.pendingAtlassian || fingerprint(credential.binding) !== fingerprint(binding))) fail("not_found");
+      if (credential && (credential.pendingAtlassian || credential.operationalAtlassian || fingerprint(credential.binding) !== fingerprint(binding))) fail("not_found");
       const connector = await state.one("connector_activations",{ ...tenantOf(actor),id: binding.connectorId,originId: binding.originId,
         mode: workspace.mode,status: "active" });
       const managed = binding.workspaceId === null;
@@ -259,10 +260,106 @@ export class MongoCredentialLifecycle {
     inspector: SecretInspector, retirement: SecretRetirement, fence: SetupFence) {
     const pending = this.atlassianAdmission(attempt, setupRevision, fence, true);
     const actor = actorOf(who);
+    const operational = await this.retireOperationalAtlassian(actor, attempt, inspector, retirement, fence);
+    if (operational) return operational;
     await this.recoverDisabledSetup(actor, pending, "reconcile", inspector, retirement);
     const result = await this.recoverDisabledSetup(actor, pending, "cleanup", inspector, retirement);
     return result.status;
   }
+  private async retireOperationalAtlassian(actor: Attribution, attempt: AtlassianAttempt,
+    inspector: SecretInspector, retirement: SecretRetirement, fence: SetupFence) {
+    const { binding, grant } = attempt;
+    if (!grant) fail("conflict");
+    const key = { organisationId: actor.organisationId, credentialId: grant.ref.credentialId };
+    const check = <T>(work: (ctx: StorageContext) => Promise<T>) =>
+      this.runtime.transaction("atlassian-operational-retirement", async tx => {
+        const deadline = await fence(tx);
+        const state = new IamState(tx, actor.organisationId);
+        const current = await state.one("atlassian_oauth_attempts", { id: attempt.id });
+        requireMatch(current?.status === "retiring" && fingerprint(current) === fingerprint(attempt));
+        const credential = await state.one("connector_credentials", key);
+        if (credential?.operationalAtlassian) requireMatch(credential.revokedAt !== null &&
+          credential.activeVersion === null && fingerprint(binding) === fingerprint(credential.binding));
+        const result = await work({ tx, state, actor, binding, key, credential });
+        assertLive(this.clock.now().getTime(), deadline);
+        return result;
+      });
+    const next = await check(async ({ tx, credential }) => {
+      if (!credential?.operationalAtlassian) return null;
+      if (credential.cleanup === "scheduled") return { kind: "done" as const };
+      const operations = tx.collection("connector_credential_operations");
+      const unknown = await operations.findOne({ ...key, state: { $in: ["admitted", "unknown", "failed"] } });
+      if (unknown) return { kind: "uncertain" as const, op: decode("connector_credential_operations", unknown) };
+      if (this.storageProvider === "aws-secrets-manager") return { kind: "container" as const, ref: grant.ref };
+      const installed = await operations.findOne({ ...key, atlassianRetiredAt: { $exists: false } });
+      if (!installed) return { kind: "complete" as const };
+      const op = decode("connector_credential_operations", installed);
+      return { kind: "version" as const, op, ref: op.ref };
+    });
+    if (!next) return null;
+    if (next.kind === "done") return "retirement-scheduled";
+    if (next.kind === "uncertain" && await inspector.inspect(next.op.ref) !== "present") return "cleanup-due";
+    if (next.kind === "version" || next.kind === "container") await retirement.scheduleDeletion(next.ref);
+    await check(async context => {
+      const { credential, state, tx } = context;
+      requireMatch(credential?.operationalAtlassian);
+      if (next.kind === "uncertain" || next.kind === "version") {
+        const op = await this.operation(state, binding, next.op.operationId);
+        requireMatch(fingerprint(op.ref) === fingerprint(next.op.ref));
+        if (next.kind === "uncertain" && ["admitted", "unknown", "failed"].includes(op.state)) {
+          await this.update(tx, op, { state: "orphan" });
+        } else if (next.kind === "version") {
+          await this.update(tx, op, { atlassianRetiredAt: this.clock.now().getTime() });
+        }
+      } else {
+        await this.completeCleanup(context, credential.revision);
+      }
+    });
+    return next.kind === "version" || next.kind === "uncertain" ? "cleanup-due" : "retirement-scheduled";
+  }
+
+  private atlassianRotation(attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
+    command: StorageCommand, proof: string, fence: SetupFence, signal?: AbortSignal): PendingSetupAdmission {
+    if (!attempt.grant || previous.credentialId !== attempt.grant.ref.credentialId) fail("conflict");
+    return { fence, setup: { atlassian: attempt, id: attempt.binding.connectorId, creatorSessionId: attempt.sessionId,
+      command, ref: versionReference(attempt.binding, command.operationId, this.storageProvider),
+      data: { createdBy: attempt.binding.ownerId, setupRevision }, rotation: { previous, proof, ...(signal && { signal }) } } };
+  }
+
+  storeAtlassianRotation(who: Attribution, attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
+    command: StorageCommand, proof: string, material: SecretMaterial, writer: SecretWriter, inspector: SecretInspector,
+    fence: SetupFence, signal: AbortSignal) {
+    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence, signal);
+    return this.submitMaterial(who, attempt.binding, command, material, writer, inspector, pending);
+  }
+
+  reconcileAtlassianRotation(who: Attribution, attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
+    command: StorageCommand, proof: string, inspector: SecretInspector, fence: SetupFence) {
+    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence);
+    return this.reconcileStorage(who, attempt.binding, command.operationId, inspector, pending);
+  }
+
+  async publishAtlassianVersion(tx: TransactionContext, actor: Attribution, binding: CredentialBinding, ref: SecretReference,
+    operationId: string, proof: string, previous: SecretReference | null, vault: VaultAccess | undefined) {
+    const state = new IamState(tx, actor.organisationId);
+    const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
+    const credential = await state.one("connector_credentials", key);
+    const op = await this.operation(state, binding, operationId);
+    const version = await state.one("connector_credential_versions", { ...key, operationId });
+    requireMatch(credential && fingerprint(credential.binding) === fingerprint(binding) && credential.revokedAt === null &&
+      credential.cleanup === "none" && credential.activeVersion === (previous?.versionId ?? null) &&
+      (previous ? credential.operationalAtlassian === true : credential.pendingAtlassian === true) &&
+      op.state === "stored" && op.proof === proof && op.command.expectedRevision === credential.revision &&
+      version && fingerprint(op.ref) === fingerprint(ref) && fingerprint(version.ref) === fingerprint(ref));
+    await vault?.fence(tx, { ref, authentication: binding.authentication });
+    assertLive(this.clock.now().getTime(), version.expiresAt);
+    const changed = await tx.collection("connector_credentials").updateOne({ ...key, revision: credential.revision, revokedAt: null },
+      { $inc: { revision: 1 }, $set: { activeVersion: ref.versionId, operationalAtlassian: true }, $unset: { pendingAtlassian: "" } });
+    requireMatch(changed.modifiedCount);
+    await this.update(tx, op, { state: "activated", verifiedAt: this.clock.now().getTime() });
+    await this.audit(tx, actor, key.credentialId, previous ? "rotated" : "activated", operationId);
+  }
+
   private atlassianStorage<T>(actor: Attribution, binding: CredentialBinding, intent: "manage" | "recover",
     work: (ctx: StorageContext) => Promise<T>, pending: PendingSetupAdmission, setup: AtlassianPending) {
     return this.runtime.transaction("atlassian-pending-credential-" + intent, async tx => {
@@ -273,11 +370,23 @@ export class MongoCredentialLifecycle {
         current.data.setupRevision !== setup.data.setupRevision ||
         current.data.ownerId !== actor.principalId || current.data.ownerId !== binding.ownerId ||
         current.data.ownership.workspaceId !== actor.workspaceId || binding.workspaceId !== actor.workspaceId ||
-        (pending.disabledRecovery ? attempt.status !== "retiring" : attempt.status !== "admitting") ||
+        (pending.disabledRecovery ? attempt.status !== "retiring" : attempt.status !== (setup.rotation ? "stored" : "admitting")) ||
         fingerprint(attempt) !== fingerprint(setup.atlassian) || fingerprint(attempt.binding) !== fingerprint(binding) ||
         fingerprint(setup.ref) !== fingerprint(versionReference(binding, setup.command.operationId, this.storageProvider))) fail("not_found");
       const reservation = atlassianReservation(attempt);
       if (!reservation || !this.atlassianGrants) fail("not_found");
+      if (setup.rotation) {
+        if (current.data.progress !== "operational" || current.configurationPin !== attempt.configurationPin) fail("conflict");
+        const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
+        const credential = await state.one("connector_credentials", key);
+        const operation = await state.one("connector_credential_operations", { ...key, operationId: setup.command.operationId });
+        requireMatch(credential?.operationalAtlassian && credential.activeVersion === setup.rotation.previous.versionId &&
+          credential.revokedAt === null && credential.revision === setup.command.expectedRevision &&
+          (!operation || (operation.proof === setup.rotation.proof && fingerprint(operation.ref) === fingerprint(setup.ref) &&
+            fingerprint(operation.command) === fingerprint(setup.command))));
+        assertLive(this.clock.now().getTime(), localDeadline);
+        return work({ tx, state, actor, binding, key, credential });
+      }
       let deadline = localDeadline;
       if (!pending.disabledRecovery) {
         if (current.data.progress !== "material_recovery_required" || current.configurationPin !== attempt.configurationPin ||
@@ -394,7 +503,8 @@ export class MongoCredentialLifecycle {
     const proof = resubmissionProof(this.receiptKey,ref,material);
     const atlassian = pending && "atlassian" in pending.setup ? pending.setup.atlassian : undefined;
     const protectedGrant = "grantVersion" in material;
-    if (protectedGrant !== !!atlassian || (atlassian && proof !== atlassian.grant?.proof)) fail("invalid_input");
+    const expectedProof = pending && "atlassian" in pending.setup ? pending.setup.rotation?.proof ?? atlassian?.grant?.proof : undefined;
+    if (protectedGrant !== !!atlassian || (atlassian && proof !== expectedProof)) fail("invalid_input");
     const vault = await this.materialAuthority();
     const admitted = await this.storageTransaction(actor,binding,"manage",async ({ state,tx,key,credential,original }) => {
       await vault?.fence(tx);
@@ -440,7 +550,9 @@ export class MongoCredentialLifecycle {
           requireMatch(op.state === "admitted" && credential?.revokedAt === null && credential.revision === command.expectedRevision);
           assertLive(this.clock.now().getTime(),command.expiresAt);
         },pending);
-        await writer.store(ref,material,command.expectedRevision === 0);
+        const signal = pending && "atlassian" in pending.setup ? pending.setup.rotation?.signal : undefined;
+        signal?.throwIfAborted();
+        await writer.store(ref,material,command.expectedRevision === 0,signal);
       }
     } catch (error) {
       const failure = error instanceof SecretFailure ? error.code : "unknown-outcome";

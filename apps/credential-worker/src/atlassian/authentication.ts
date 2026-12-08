@@ -3,10 +3,10 @@ import { z } from "zod";
 import { AtlassianFailure } from "./transport";
 
 export const atlassianBearer = z.string().min(1).max(16_384).regex(/^[A-Za-z0-9._~+/-]+=*$/u);
-const refreshToken = z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/u);
+export const atlassianRefreshToken = z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/u);
 const response = z.object({
   access_token: atlassianBearer,
-  refresh_token: refreshToken.optional(),
+  refresh_token: atlassianRefreshToken.optional(),
   token_type: z.string().regex(/^bearer$/iu),
   expires_in: z.number().int().positive().safe()
 });

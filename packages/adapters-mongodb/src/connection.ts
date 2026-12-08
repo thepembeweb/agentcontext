@@ -54,6 +54,14 @@ export class MongoInfrastructure {
     });
   }
 
+  /** Operational fixtures share the same disposable replica, including its grant registry database. */
+  sharesCredentialFixture(other: MongoInfrastructure) {
+    const uri = "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true";
+    return this.config.environment === "test" && other.config.environment === "test" &&
+      this.config.uri === uri && other.config.uri === uri &&
+      [this.db.databaseName, other.db.databaseName].every(name => /^ac_m611a_test_[a-z0-9_]+$/u.test(name));
+  }
+
   private track<T>(work: Promise<T>) {
     this.outstanding.add(work);
     const settled = () => { this.outstanding.delete(work); };

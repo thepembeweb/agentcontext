@@ -22,7 +22,9 @@ export class MongoAtlassianGrantRegistry {
   }
 
   private matches(row: unknown, reservation: AtlassianGrantReservation, kind: "owner" | "held" | "closed") {
-    return !!row && fingerprint(decode("atlassian_grant_reservations", row)) === fingerprint(this.record(reservation, kind));
+    if (!row) return false;
+    const { fence: _fence, ...identity } = decode("atlassian_grant_reservations", row);
+    return fingerprint(identity) === fingerprint(this.record(reservation, kind));
   }
 
   private async race<T>(run: () => Promise<T>) {
@@ -49,6 +51,19 @@ export class MongoAtlassianGrantRegistry {
       await collection.insertOne(this.record(reservation, "owner"));
       return "held" as const;
     }));
+  }
+
+  /** This write and exact-generation release contend on the same document. */
+  async fence(tx: TransactionContext, reservation: AtlassianGrantReservation) {
+    const database = this.runtime.db.databaseName;
+    const collection = tx.collection("atlassian_grant_reservations", database);
+    const generation = this.record(reservation, "held");
+    const owner = this.record(reservation, "owner");
+    if (!this.matches(await collection.findOne({ id: owner.id }), reservation, "owner")) fail("conflict");
+    const result = await collection.updateOne({
+      ...generation, $or: [{ fence: { $exists: false } }, { fence: { $lt: Number.MAX_SAFE_INTEGER } }]
+    }, { $inc: { fence: 1 } });
+    if (!result.modifiedCount) fail("conflict");
   }
 
   assertHeld(raw: AtlassianGrantReservation) {

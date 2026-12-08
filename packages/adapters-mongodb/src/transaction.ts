@@ -43,8 +43,8 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
   const context = {
     signal: controller.signal,
     remainingMS: allowance,
-    collection<T extends Document = Document>(name: string) {
-      const c = db.collection<T>(name);
+    collection<T extends Document = Document>(name: string, database?: string) {
+      const c = (database === undefined ? db : db.client.db(database)).collection<T>(name);
       return {
         findOne: (filter: Filter<T>) => run(o => c.findOne(filter,{ ...o,signal: controller.signal })),
         list: (filter: Filter<T>, limit: number) => run(o => c.find(filter,{ ...o,signal: controller.signal }).sort({ id: 1 }).limit(limit).toArray()),

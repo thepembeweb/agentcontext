@@ -11,9 +11,12 @@ export const credentialSchemas = {
   connector_credentials: base.extend({
     binding: credentialBinding, revision: time, activeVersion: digest.nullable(), initialOperation: internalId,
     createdBy: internalId, createdAt: time, revokedAt: time.nullable(), cleanup: z.enum(["none","due","scheduled"]),
-    pendingAtlassian: z.literal(true).optional()
+    pendingAtlassian: z.literal(true).optional(),
+    operationalAtlassian: z.literal(true).optional()
   }).refine(r => r.organisationId === r.binding.organisationId && (r.revokedAt === null || r.activeVersion === null) &&
     (!r.pendingAtlassian || (r.activeVersion === null && r.binding.authentication === "atlassian-delegated-oauth" &&
+      r.binding.workspaceId !== null && r.binding.ownerId !== null)) &&
+    (!r.operationalAtlassian || (!r.pendingAtlassian && r.revision > 0 && r.binding.authentication === "atlassian-delegated-oauth" &&
       r.binding.workspaceId !== null && r.binding.ownerId !== null))),
   connector_credential_versions: base.extend({ operationId: internalId, ref: reference, expiresAt: time.nullable(),
     createdAt: time, createdBy: internalId }).refine(r => r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId),
@@ -33,7 +36,8 @@ export const credentialSchemas = {
       configurationRevision: time, accessRevision: time, workloadPrincipal: AwsSetupPrincipal,
       workloadRoleId: AwsCustomerIdentity.shape.roleId, customerRoleId: AwsCustomerIdentity.shape.roleId, desired: verifiedTargets
     }).strict().optional(),
-    authorityRevision: time.nullable(), dependencyRevision: time.nullable(), githubRetiredAt: time.optional()
+    authorityRevision: time.nullable(), dependencyRevision: time.nullable(), githubRetiredAt: time.optional(),
+    atlassianRetiredAt: time.optional()
   }).refine(r => r.operationId === r.command.operationId && r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId)
 };
 type Index = { collection: keyof typeof credentialSchemas; name: string; keys: string[]; unique: boolean };
