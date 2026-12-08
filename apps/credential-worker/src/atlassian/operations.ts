@@ -371,8 +371,9 @@ export async function composeAtlassianOperations(settings: Configuration) {
         const executionAuthority = settings.jiraExecutionAuthority;
         if (!executionAuthority) deny();
         return withForeground(request.id, request.credentialVersion, cancellation, async signal => {
-          if (request.deadline <= now()) throw new AtlassianFailure("timeout");
-          const bounded = AbortSignal.any([signal, settings.signal, AbortSignal.timeout(Math.min(30_000, request.deadline - now()))]);
+          const remaining = Math.min(30_000, request.deadline - now());
+          if (remaining <= 0) throw new AtlassianFailure("timeout");
+          const bounded = AbortSignal.any([signal, settings.signal, AbortSignal.timeout(remaining)]);
           const pin = atlassianOperationalBinding.strip().parse(request);
           const active = await interruptible(load(pin.id), bounded);
           if (fingerprint(active.pin) !== fingerprint(pin)) deny();
@@ -382,6 +383,8 @@ export async function composeAtlassianOperations(settings: Configuration) {
               const fresh = await current(tx, actor, pin.id);
               if (fingerprint(fresh.pin) !== fingerprint(resultPin)) deny();
               selectJira(request, fresh.selection);
+              const rotation = await refresh.current(tx, fresh.reservation.generation, fresh.version.ref);
+              if (rotation && rotation.outcome.phase !== "claimed") deny();
             });
           const prior = historical ? await execution.existing(pin) : null;
           if (!historical) await execution.admit();
@@ -401,6 +404,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
             }, () => execution.assertCurrent(historical));
           if (prior) {
             if (fingerprint(prior.binding) !== fingerprint(result.binding) || fingerprint(prior.result) !== fingerprint(result.result)) deny();
+            if (fingerprint(await execution.existing(result.binding)) !== fingerprint(prior)) deny();
           } else await execution.publish(result);
           return result;
         });
