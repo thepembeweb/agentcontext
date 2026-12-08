@@ -62,8 +62,9 @@ test("uses the canonical library and confirms load and reset while retaining the
   await loginOwner(page);
   const initial = await state(page);
   const view = await tab(page, "Scenarios");
-  expect(await view.getByRole("combobox", { name: "Scenario", exact: true }).locator("option").evaluateAll(options =>
-    options.map(option => (option as HTMLOptionElement).value))).toEqual(initial.scenarios.map(scenario => scenario.id));
+  const options = view.getByRole("combobox", { name: "Scenario", exact: true }).locator("option");
+  await expect.poll(() => options.evaluateAll(rows => rows.map(row => (row as HTMLOptionElement).value)))
+    .toEqual(initial.scenarios.map(scenario => scenario.id));
   const dialog = await reviewLoad(page, "scout-anomaly");
   await expect(dialog).toContainText("Scheduled checkout anomaly");
   await expect(dialog).toContainText("generation " + initial.generation);
@@ -164,7 +165,7 @@ test("changes finite and persistent faults and shows safe activity only to the a
   await load(page, "retrieval-regression");
   const faults = await tab(page, "Faults");
   const options = faults.getByLabel("Provider fault").locator("option");
-  expect(await options.allTextContents()).toEqual((await state(page)).supportedFaults);
+  await expect(options).toHaveText((await state(page)).supportedFaults);
   await faults.getByLabel("Provider fault").selectOption("model-refusal");
   await faults.getByLabel("Matching attempts").selectOption("2");
   await faults.getByRole("button", { name: "Activate fault", exact: true }).click();
