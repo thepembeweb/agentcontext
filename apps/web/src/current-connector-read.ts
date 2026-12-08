@@ -4,17 +4,21 @@ import { useEffect, useId, useState } from "react";
 export const protectedReadAgeMs = 2000;
 export const protectedPollMs = 800;
 
-export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal: AbortSignal) => Promise<T>) {
+export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal: AbortSignal) => Promise<T>, {
+  shared = false, maxAgeMs = protectedReadAgeMs, pollMs = protectedPollMs, pollInBackground = true, refreshOnFocus = false
+} = {}) {
   const instance = useId();
   const cache = useQueryClient();
-  const queryKey = [...key, instance];
-  const query = useQuery({ queryKey, enabled, gcTime: 0, retry: false, refetchInterval: protectedPollMs, refetchIntervalInBackground: true,
+  const queryKey = shared ? key : [...key, instance];
+  const query = useQuery({ queryKey, enabled, gcTime: 0, retry: false, refetchInterval: pollMs, refetchIntervalInBackground: pollInBackground,
+    ...(refreshOnFocus && { refetchOnWindowFocus: "always" as const }),
     queryFn: async ({ signal }) => {
-      const deadline = performance.now() + protectedReadAgeMs;
+      const deadline = performance.now() + maxAgeMs;
       const timeout = new AbortController();
       const scoped = AbortSignal.any([signal, timeout.signal]);
-      const timer = window.setTimeout(() => timeout.abort(), protectedReadAgeMs);
+      const timer = window.setTimeout(() => timeout.abort(), maxAgeMs);
       try {
+        scoped.throwIfAborted();
         const expired = new Promise<never>((_, reject) => scoped.addEventListener("abort",
           () => reject(new Error("Access must be refreshed.")), { once: true }));
         const value = await Promise.race([read(scoped), expired]);
@@ -43,7 +47,7 @@ export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal
     return enabled && state?.status === "success" && !state.isInvalidated && snapshot &&
       performance.now() < snapshot.deadline ? snapshot.value : undefined;
   };
-  return { ...query, isCurrent, readLatest, data: isCurrent() ? query.data?.value : undefined };
+  return { ...query, isCurrent, readLatest, lastValue: query.data?.value, data: isCurrent() ? query.data?.value : undefined };
 }
 
 export const useCurrentConnectorRead = useCurrentRead;

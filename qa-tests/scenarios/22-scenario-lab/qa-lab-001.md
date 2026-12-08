@@ -13,7 +13,7 @@
 - Required fixture: Isolated runtime; use separate observer browser only in Simulated
 - Estimated manual effort: 10 minutes
 - Related specification: [Scenario Lab specification](../../../specs/03-mock-simulation.md)
-- Related automated tests: [scenario-lab.spec.ts](../../../apps/web/tests/scenario-lab.spec.ts)
+- Related automated tests: [scenario-lab.spec.ts](../../../apps/web/tests/scenario-lab.spec.ts), [qa-scenario-control.spec.ts](../../../apps/web/tests/qa-scenario-control.spec.ts)
 
 ## Objective
 
@@ -35,6 +35,8 @@ Select **Retrieval regression**; fault `model-refusal`, matching attempts `2`.
 | 2 | Sign back in as owner, open Demo environment, select **Advance 5 minutes**, then set **Provider fault** to `model-refusal`, **Matching attempts** `2`, and choose **Activate fault**. | The operational clock advances five minutes and the fault appears with two matching attempts. |
 | 3 | Choose **Clear model-refusal**. Choose **Reset demo** → **Confirm reset**. | The fault disappears after clear. Reset replaces the generation and returns the session to sign-in. |
 | 4 | Sign in as Daniel and inspect navigation. | If **Demo environment** is visible, open it and confirm the owner-only access message. Scenario mutation controls are unavailable. |
+
+With isolated QA startup, the owner can use **DEVUI → Scenarios → Load scenario → Confirm load**, then sign in normally. Use **Clock** for the advance and **Faults** for activation and clearing. Use **Scenarios → Reset current scenario → Confirm reset** to replace the operational generation. Before confirming, **Cancel** should preserve the current generation. As Daniel, open **DEVUI → Scenarios** and verify the organisation-owner explanation and unavailable controls.
 
 ## Negative verification
 

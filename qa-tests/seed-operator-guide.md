@@ -28,7 +28,22 @@ Open the same URL for Mock when using the default port. Mock starts a new browse
 4. Use **Return to QA Owner** to sign in as the default fixture identity. After an ownership transfer, that fixture may have the organisation-member role.
 5. If a switch is waiting for a sign-in or sign-out response, wait for the transition to settle. If **Retry sign out** appears, use it to verify the browser session before signing in. Use the normal sign-in screen with the account’s current password when prompted. Exercise Temporary User and Suspended User through normal sign-in.
 
-The **Debug** tab shows the configured profile, active scenario, generation and its applied or skipped preparation. Its copy action includes synthetic environment and actual role context. The preparation receipt describes generation creation. For scenario load or reset, use **Demo environment** from a session authorized to manage it. A replacement revokes old sessions and requires normal sign-in.
+The **Debug** tab shows the configured profile, active scenario, generation and its applied or skipped preparation. Its copy action includes synthetic environment and actual role context. The preparation receipt describes generation creation.
+
+
+## Use Scenario Lab from DEVUI
+
+Open **DEVUI** in the bottom-right corner while signed in as an actual organisation owner. Workspace ownership alone is insufficient. **Users**, **Workspaces**, and the safe **Debug** context remain available to signed-in QA members. **Return to QA Owner** uses normal credentials and the account's actual role. An ownership transfer can leave the default fixture account without control access.
+
+1. In **Scenarios**, use **Category** and **Scenario** to browse the canonical library. Check the **Journey modes**, fixture personas, workspace context and expected outcome. An applicable **Configured profile variant** is marked in the preview. Mock can load fixtures for some Simulated journeys and displays the native execution requirement.
+2. Choose **Load scenario**, review the scenario, generation and revision, and choose **Confirm load**. Use **Cancel** to keep testing in the current generation. To restore the active scenario's operational fixtures, choose **Reset current scenario**, then **Confirm reset**.
+3. Sign in normally at **Welcome back** after either replacement. All sessions in the replaced environment end and old in-flight work is retired. Isolated persistent identities and applicable organisation policies survive. Use **Users** and **Workspaces** to hand off to the required test persona after signing in.
+4. In **Clock**, read **Operational time (UTC)**. Use **Advance 5 minutes**, **Advance 15 minutes**, **Advance 1 hour**, **Advance 1 day**, or enter 1–1440 whole **Custom minutes** and choose **Advance custom interval**. **Advance to my next occurrence** requires an active occurrence within the next day that the signed-in owner can read in the selected agent workspace. Consult **Triggers**, **Scouts**, **Tasks**, **Executions**, **Notifications**, or **Trace Explorer** to see actual work. The clock change can admit synthetic work, which settles through the worker.
+5. In **Faults**, select a **Provider fault** and **Matching attempts** from 1–32 or **Until cleared**, then choose **Activate fault**. Read **Active faults** after an affected workflow consumes a rule. Use **Clear** followed by the fault ID, **Clear all faults**, or **Restore default faults**. A restored scenario default can become active again. Run a fresh feature attempt after clearing and retain the old run as evidence.
+
+Use **Refresh control state** when asked to review a changed revision. Close a stale confirmation and review the current scenario again before deliberately retrying. If a replacement response was interrupted, use **Check current session** when available. Sign in normally if prompted. Reopen **DEVUI** and wait for fixture verification, then check the active scenario, generation, operational time and faults before deliberately retrying. An interrupted response can follow a committed replacement. **Debug** includes the current authorized revision, clock, faults and recent activity when available.
+
+The **Demo environment** page offers the same Scenario Lab operations. Scenario replacement retains the configured QA profile. Use the next section to change that startup profile.
 
 ## Switch profiles and reset
 
@@ -39,7 +54,7 @@ pnpm qa:reset --profile full
 pnpm qa:dev:simulated
 ```
 
-Use `--yes` for a noninteractive confirmed reset. Reset replaces the startup profile in the isolated namespace and starts fresh operational fixtures on the next launch. It preserves the identity binding, isolated owner password, persistent owner-derived accounts, organisation policies and ownership audit. In a running QA app, the existing owner-authorized **Demo environment** control can load an applicable [variant](fixtures/sample-data.md). That replaces the operational generation and invalidates old sessions. The configured profile remains selected when an alternate scenario skips its base preparation. Returning to the base scenario recreates that preparation. To get back to the configured profile baseline, restart the QA app.
+Use `--yes` for a noninteractive confirmed reset. Reset replaces the startup profile in the isolated namespace and starts fresh operational fixtures on the next launch. It preserves the identity binding, isolated owner password, persistent owner-derived accounts, organisation policies and ownership audit. In a running QA app, an organisation owner can use **DEVUI → Scenarios** or **Demo environment** to load an applicable [variant](fixtures/sample-data.md). That replaces the operational generation and invalidates old sessions. The configured profile remains selected when an alternate scenario skips its base preparation. Returning to the base scenario recreates that preparation. To get back to the configured profile baseline, restart the QA app.
 
 ## Recover an unbound QA namespace
 

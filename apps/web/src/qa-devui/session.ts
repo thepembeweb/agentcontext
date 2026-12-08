@@ -5,9 +5,11 @@ import type { SessionTransition } from "../App";
 type Mode = QaFixtureContext["mode"];
 type Persona = QaFixtureContext["personas"][number];
 
+export const qaObservationAgeMs = 12_000;
+
 // Deadlines bound observations. The transition must await cookie-writing requests before recovery.
 function observationDeadline(signal: AbortSignal) {
-  return AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  return AbortSignal.any([signal, AbortSignal.timeout(qaObservationAgeMs)]);
 }
 
 async function qaHealth(client: AgentContextApiClient, mode: Mode, signal: AbortSignal) {
@@ -15,7 +17,7 @@ async function qaHealth(client: AgentContextApiClient, mode: Mode, signal: Abort
   return health.mode === mode ? health.qa : undefined;
 }
 
-function sameGeneration(
+export function sameGeneration(
   health: Awaited<ReturnType<typeof qaHealth>>,
   expected: QaFixtureContext
 ) {
@@ -28,12 +30,13 @@ export async function loadQaContext(client: AgentContextApiClient, mode: Mode, s
   const health = await qaHealth(client, mode, read);
   if (!health) return null;
   const response = await fetch(route.path, { method: route.method, credentials: "same-origin", cache: "no-store", signal: read });
-  // Keep the realm's normal invalidation path without delaying the rejection of stale metadata.
-  if (response.status === 401) void client.currentUser(read).catch(() => undefined);
+  // Reconciliation outlives this fixture observation, and the owning client still aborts it on realm disposal.
+  const recheckSession = () => void client.currentUser(AbortSignal.timeout(qaObservationAgeMs)).catch(() => undefined);
+  if (response.status === 401) recheckSession();
   if (!response.ok) throw new Error("QA fixture context unavailable");
   const { data } = route.responses[200].parse(await response.json());
   if (data.mode !== mode || !sameGeneration(health, data) || !sameGeneration(await qaHealth(client, mode, read), data)) {
-    void client.currentUser(read).catch(() => undefined);
+    recheckSession();
     throw new Error("QA fixture generation changed");
   }
   read.throwIfAborted();
