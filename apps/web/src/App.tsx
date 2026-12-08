@@ -197,7 +197,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const [email, setEmail] = useState(handoff?.email ?? "");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const verifySession = import.meta.env.VITE_RUNTIME_MODE !== "live" && handoff?.verifySession;
+  const verifySession = QaDevui && runtimeMode !== "live" && handoff?.verifySession;
   const user = useQuery({
     queryKey: ["user"], retry: false,
     queryFn: query => verifySession

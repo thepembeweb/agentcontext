@@ -1,6 +1,6 @@
 # Known issues and acceptance gates
 
-This is the development QA scope at baseline `f75f6f68393a4401ee5387e735b5085b87ac1f15`. The [QA-001 specification](../specs/engineering/qa-001-developer-testing-experience.md) and [roadmap amendment](../specs/14-implementation-package-roadmap.md) record an owner-authorized **development-testing merge exception for PR #71**. Its outstanding security findings and live gates still apply. [Owner merge exception](https://github.com/thepembeweb/agentcontext/pull/71#issuecomment-7479928320).
+The integrated development QA baseline is `752485fdc6192bd87962d9f4557ee7666f0f605e`. See the [integrated acceptance record](../docs/engineering/qa-001-integrated-acceptance.md). The [QA-001 specification](../specs/engineering/qa-001-developer-testing-experience.md) and [roadmap amendment](../specs/14-implementation-package-roadmap.md) record an owner-authorized **development-testing merge exception for PR #71**. Its outstanding security findings and live gates still apply. [Owner merge exception](https://github.com/thepembeweb/agentcontext/pull/71#issuecomment-7479928320).
 
 | Finding | Status and consequence for this catalogue |
 |---|---|
@@ -25,6 +25,7 @@ This is the development QA scope at baseline `f75f6f68393a4401ee5387e735b5085b87
 - Browser mock is page-local and uses labelled execution replay. Simulated API stores operational data in process memory and resets session state on generation replacement and restart. [Runtime guides](README.md)
 - MongoDB integration suites and operator commands each exercise their own supported slice. A durable repository does not establish a unified durable application start. [Durable local](environments/durable-local.md)
 - QA profiles prepare the documented fixtures and Scenario Lab still controls replacement and faults. Use DEVUI for eligible fixture persona handoffs and local manual result tracking. [Interactive runner guide](runner-guide.md)
+- Runner sessions live in the current page and clear on reload. There is no shared QA result store. The report shows application build identity as unavailable. Verify manual prerequisites and each stage's expected state directly in the app. Workspace and fixture verification are sequential observations. Report redaction covers recognized patterns. Review free text before sharing. Automatic Playwright generation remains deferred. [Runner guide](runner-guide.md) · [QA-001E evidence](../docs/engineering/qa-001e-interactive-runner.md)
 - Playground Workspaces, public artifact sharing and advanced enterprise skill lifecycle remain future scope. [Implementation inventory](CAPABILITY-INVENTORY.md)
 
 ## Validation policy

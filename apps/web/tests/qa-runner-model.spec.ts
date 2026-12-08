@@ -153,13 +153,13 @@ test("formats a deterministic allowlisted report with credential redaction and e
   const started = selectEntry(startRun(context, catalogue.digest, deps), "cases", manualCase.id, deps);
   const notes = "## Fake heading\n<a href='javascript:alert(1)'>link</a>\n[C](https://bad.invalid)\nPassword: fake-password" +
     "\nAuthorization: Bearer fake-token\nCookie: sid=fake-cookie\nmongodb://test:fake-mongo@local/" +
-    "\nAKIA1234567890ABCDEF\nCSRF_TOKEN=fake-csrf\nghp_12345678901234567890\nExpected denial\nSynthetic-demo-password-2026!";
+    "\nAKIA1234567890ABCDEF\nAWS Access Key ID: fake-access-id\nAWS Secret Access Key: fake-aws-secret\nCSRF_TOKEN=fake-csrf\nghp_12345678901234567890\nExpected denial\nSynthetic-demo-password-2026!";
   const run = recordAttempt(started, manualCase.id, { outcome: "pass", reason: "initial", notes, defect: "QA-42" }, context, deps);
   const report = formatRunReport(run, catalogue, provenance(context), deps.now());
   expect(formatRunReport(run, catalogue, provenance(context), deps.now())).toBe(report);
   expect(report).toContain("Expected denial");
   expect(report).toContain("revision 0");
-  expect(report).not.toMatch(/## Fake|<a|javascript:|https:\/\/bad|fake-(password|token|cookie|mongo|csrf)|AKIA1234|ghp_|Synthetic-demo-password/u);
+  expect(report).not.toMatch(/## Fake|<a|javascript:|https:\/\/bad|fake-(password|token|cookie|mongo|csrf|access-id|aws-secret)|AKIA1234|ghp_|Synthetic-demo-password/u);
   expect(report).toContain("QA&#45;42");
   expect(safeDefect("https://bad.invalid")).toBe("");
   expect(sanitizeNotes("Bearer\tfake-token")).not.toContain("fake-token");

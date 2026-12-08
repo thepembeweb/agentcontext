@@ -101,7 +101,7 @@ function sameFixture(a: Provenance, b: Provenance) {
 export const stageKey = (id: string, index: number) => id + "/" + (index + 1);
 
 const secretValues = /\b(?:gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|(?:sk|xox[baprs])-[a-z0-9_-]{12,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})\b/giu;
-const credentialLabels = /(?:^|[\s"'{,;])(?:[\w-]*password[\w-]*|passwd|[\w-]*secret[\w-]*|[\w-]*token[\w-]*|[\w-]*cookie[\w-]*|authorization|proxy-authorization|[\w-]*api[-_ ]?key[\w-]*|aws[-_ ]?access[-_ ]?key[\w-]*|(?:github[-_ ]?)?pat|mongodb_uri|database_url|credential(?:s)?|environment variable|provider response)["']?\s*(?::|=|\bis\b)\s*.*$/iu;
+const credentialLabels = /(?:^|[\s"'{,;])(?:[\w-]*password[\w-]*|passwd|[\w-]*secret[\w-]*|[\w-]*token[\w-]*|[\w-]*cookie[\w-]*|authorization|proxy-authorization|[\w-]*api[-_ ]?key[\w-]*|aws[-_ ]?(?:secret[-_ ]?)?access[-_ ]?key(?:[-_ ]?id)?[\w-]*|(?:github[-_ ]?)?pat|mongodb_uri|database_url|credential(?:s)?|environment variable|provider response)["']?\s*(?::|=|\bis\b)\s*.*$/iu;
 
 export function sanitizeNotes(raw: string) {
   return raw.normalize("NFKC").split(/\r\n|[\r\n\u2028\u2029]/u).map(line => line
