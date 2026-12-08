@@ -345,8 +345,8 @@ async function investigation(page: Page, previous: string[] = []) {
     (await request(page, apiContract.listAgentRuns.path.replace(":id", "workspace-platform"))).body).data.runs;
   await selectAgent(page, "lambda");
   await page.getByText("Investigation scope and UTC windows", { exact: true }).click();
-  await page.getByLabel("Region", { exact: true }).selectOption("eu-west-1");
-  await page.getByLabel("Function", { exact: true }).selectOption({ label: "arn:aws:lambda:eu-west-1:000000000000:function:checkout · eu-west-1" });
+  await page.getByRole("combobox", { name: "Region", exact: true }).selectOption("eu-west-1");
+  await page.getByRole("combobox", { name: "Function", exact: true }).selectOption({ label: "arn:aws:lambda:eu-west-1:000000000000:function:checkout · eu-west-1" });
   await sendQuestion(page, durationQuestion);
   await expect.poll(async () => (await runs()).find(run => !previous.includes(run.id))?.status, { timeout: 20000 })
     .toMatch(/^(failed|succeeded)$/);
