@@ -47,7 +47,8 @@ it("recovers migration 010 over populated 009 without changing the pending insta
     expect(upgraded?.applied).toEqual([...baseline,expect.objectContaining({ version: 10,
       id: "010-durable-tasks-and-artifacts", checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" }),
       expect.objectContaining({ version: 11, id: "011-github-onboarding", checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" }),
-      expect.objectContaining({ version: 12,id: "012-atlassian-onboarding" })]);
+      expect.objectContaining({ version: 12,id: "012-atlassian-onboarding" }),
+      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" })]);
     await applyMigrations(f.runtime,clock);
     await verifyFoundation(f.db);
     await validateRecords(f.db);

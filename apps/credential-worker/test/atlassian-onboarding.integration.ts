@@ -106,7 +106,7 @@ it("extends an accepted 011 registry and preserves its complete migration receip
     await applyMigrations(f.runtime, clock);
     const after = await migrationStatus(f.db);
     expect(after?.applied.slice(0, 11)).toEqual(published);
-    expect(after?.applied.at(-1)).toMatchObject({ version: 12, id: "012-atlassian-onboarding" });
+    expect(after?.applied[11]).toMatchObject({ version: 12, id: "012-atlassian-onboarding" });
     await verifyIndexes(f.db);
   } finally { await f.close(); }
 }, 30_000);
@@ -233,6 +233,329 @@ it("rechecks organisation policy and revoked local authority before dispatch or 
     });
     await expect(api.continueCallback(handle)).rejects.toMatchObject({ code: "not_found" });
     expect(t.send).not.toHaveBeenCalled();
+  } finally { await t.f.close(); }
+}, 30_000);
+
+async function operationalEnrollment(t: TestFixture, profile: AtlassianOAuthProfile = "jira",
+  overrides: Partial<AtlassianOnboardingConfiguration> = {}, registry = t.f.runtime) {
+  await t.independent();
+  const { api, service } = await t.attach(t.f.runtime, registry, { operationalFixtures: true, ...overrides });
+  const created = await api.create({ operationId: "create", profile });
+  const started = await api.begin(command(created, "consent"));
+  const callback = await service.stageCallback(t.f.actor.organisationId, t.callback(started.authorizationUrl));
+  const admitted = await api.continueCallback(callback);
+  const bound = await selectSite(api, admitted);
+  const selection = profile === "jira" ? { product: "jira", projectIds: [project.id] } :
+    { product: "confluence", selection: { kind: "page-tree", spaceId: space.id, pageId: page.id } };
+  const selected = await api.selectResources({ ...command(bound, "select"), selection });
+  const verified = await api.verify(command(selected, "verify"));
+  if (!api.operational) throw new Error("Expected deterministic operational composition");
+  return { api, service, verified, operations: api.operational };
+}
+
+const verifyTarget = { kind: "jira-project", projectId: project.id } as const;
+const action = (pin: Awaited<ReturnType<NonNullable<Api["operational"]>["binding"]>>,
+  target: unknown = verifyTarget, clockOffset = 90_000) => ({
+  ...pin, operation: "verify-resource", deadline: clock.now().getTime() + clockOffset, requestBudget: 16, target
+});
+const rotated = "synthetic-successor-refresh";
+const rotatedAccess = "synthetic-successor-access";
+const refreshResponse = (replacement = rotated) => Response.json({
+  access_token: rotatedAccess, refresh_token: replacement, token_type: "Bearer", expires_in: 30
+});
+function setRefresh(t: TestFixture, exchange: () => Response | Promise<Response> = () => refreshResponse()) {
+  const observed = vi.fn(exchange);
+  t.send.mockImplementation(async (url, init) => {
+    if (url.origin === "https://auth.atlassian.com") {
+      expect(url.href).toBe("https://auth.atlassian.com/oauth/token");
+      expect(init.method).toBe("POST");
+      expect(init.redirect).toBe("error");
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        grant_type: "refresh_token", client_id: application.clientId, client_secret: secret
+      });
+      return observed();
+    }
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + rotatedAccess);
+    return response(url, { ...init, headers: { authorization: "Bearer " + access } });
+  });
+  return observed;
+}
+
+it("preserves the complete migration 012 registry while adding operational indexes", async () => {
+  const f = await testDatabase();
+  try {
+    const before = await migrationStatus(f.db);
+    const published = before?.applied.slice(0, 12);
+    expect(published?.at(-1)).toMatchObject({ version: 12, id: "012-atlassian-onboarding" });
+    await f.db.collection<{ _id: string }>("schema_control").updateOne({ _id: "registry" }, {
+      $set: { applied: published! }, $inc: { revision: -1 }
+    });
+    for (const name of ["atlassian_refresh_attempts", "atlassian_application_revisions"]) await f.db.collection(name).drop();
+    await applyMigrations(f.runtime, clock);
+    const after = await migrationStatus(f.db);
+    expect(after?.applied.slice(0, 12)).toEqual(published);
+    expect(after?.applied.at(-1)).toMatchObject({ version: 13, id: "013-atlassian-operational-authority" });
+    await verifyIndexes(f.db);
+  } finally { await f.close(); }
+}, 30_000);
+
+it("activates explicitly, admits only exact foreground verification and rotates provider-bound material", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  try {
+    const { operations, verified, api, service } = await operationalEnrollment(t, "jira", {}, registry.runtime);
+    const old = await stored(t);
+    await expect(operations.binding({ id: verified.id })).rejects.toMatchObject({ code: "not_found" });
+    const pin = await operations.activate(command(verified, "activate"));
+    expect(await operations.activate(command(verified, "activate"))).toEqual(pin);
+    const outside = await service.authenticate(t.f.actor.organisationId, "different-workspace", t.proof);
+    await expect(outside.operational?.verify(action(pin))).rejects.toBeDefined();
+    const invalid = [
+      { operation: "jira-issue-write" }, { grantGeneration: "0".repeat(64) },
+      { credentialVersion: "0".repeat(64) }, { cloudId: secondCloud }, { product: "confluence" },
+      { purpose: "background" }, { store: "other-provider" }, { target: { ...verifyTarget, projectId: "another-project" } }
+    ];
+    t.send.mockClear();
+    for (const changed of invalid) await expect(operations.verify({ ...action(pin), ...changed })).rejects.toBeDefined();
+    expect(t.send).not.toHaveBeenCalled();
+    const exchanges = setRefresh(t);
+    const result = await operations.verify(action(pin));
+    expect(result).toMatchObject({ binding: { ...pin, credentialVersion: expect.not.stringMatching("^" + pin.credentialVersion + "$") },
+      target: verifyTarget });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    await expect(operations.verify(action(result.binding))).resolves.toMatchObject({ target: verifyTarget });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    const exact = await t.f.db.collection("connector_credential_versions").findOne({ "ref.versionId": result.binding.credentialVersion });
+    expect(exact?.ref).toMatchObject({ store: old.store, credentialId: old.credentialId });
+    const history = await registry.db.collection("atlassian_refresh_attempts").findOne({});
+    expect(history).toMatchObject({ previous: old, outcome: { phase: "committed", intent: { ref: exact?.ref } } });
+    noDisclosure([result, exact, history]);
+    expect(JSON.stringify([result, exact, history])).not.toContain(rotated);
+    const status = await api.status({ id: pin.id });
+    const retired = await api.retire(command(status, "retire-operational"));
+    expect(retired.progress).toBe("reauthorization_required");
+    const atRevocation = t.send.mock.calls.length;
+    await expect(operations.verify(action(result.binding))).rejects.toBeDefined();
+    expect(t.send).toHaveBeenCalledTimes(atRevocation);
+    let current = retired;
+    for (let index = 0; index < 4 && current.retirement !== "scheduled"; index++) {
+      current = await api.recoverRetirement(command(current, "clean-exact-" + index));
+    }
+    expect(current.retirement).toBe("scheduled");
+    expect(await registry.db.collection("atlassian_grant_reservations").findOne({ id: pin.grantGeneration }))
+      .toMatchObject({ kind: "closed" });
+  } finally { await registry.close(); await t.f.close(); }
+}, 30_000);
+
+it("fences a second worker and leaves a cancelled dispatched rotation unknown across restart", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  const held = deferred<Response>(), entered = deferred<void>();
+  try {
+    const { operations, verified, service } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const other = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    const exchanges = setRefresh(t, () => { entered.resolve(); return held.promise; });
+    const control = new AbortController();
+    const first = operations.verify(action(pin), control.signal);
+    const outcome = first.then(() => null, (error: unknown) => error);
+    await Promise.race([entered.promise, outcome.then(error => { throw error ?? new Error("Expected a held refresh"); })]);
+    await expect(other.verify(action(pin))).rejects.toMatchObject({ code: "unknown-refresh-exchange" });
+    control.abort();
+    expect(await outcome).toBeInstanceOf(Error);
+    let drained = false;
+    const drain = service.drain().then(() => { drained = true; });
+    expect(drained).toBe(false);
+    t.advance(16_000);
+    await expect(other.verify(action(pin))).rejects.toMatchObject({ code: "unknown-refresh-exchange" });
+    held.resolve(refreshResponse());
+    await drain;
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({})).toMatchObject({
+      outcome: { phase: "blocked", reason: "outcome-unknown" }
+    });
+    expect(await other.binding({ id: pin.id })).toEqual(pin);
+  } finally { held.resolve(refreshResponse()); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it("allows takeover only for an expired claim that never dispatched", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  try {
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const broken = (await t.attach(child, child, { operationalFixtures: true,
+      readClientSecret: async () => { throw new Error("fixture resolver unavailable"); } })).api.operational!;
+    const exchanges = setRefresh(t);
+    await expect(broken.verify(action(pin))).rejects.toBeDefined();
+    expect(exchanges).not.toHaveBeenCalled();
+    expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({})).toMatchObject({ outcome: { phase: "claimed" }, fence: 1 });
+    t.advance(15_000);
+    await expect(operations.verify(action(pin))).resolves.toMatchObject({ target: verifyTarget });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({})).toMatchObject({ outcome: { phase: "committed" }, fence: 2 });
+  } finally { await child.close(); await t.f.close(); }
+}, 30_000);
+
+it.each([
+  ["rejected", () => Response.json({ error: "invalid_grant", error_description: secret }, { status: 403 })],
+  ["scope-withdrawn", () => Response.json({ error: "invalid_scope" }, { status: 400 })],
+  ["outcome-unknown", () => Response.json({ access_token: rotatedAccess, refresh_token: refresh, token_type: "Bearer", expires_in: 30 })],
+  ["outcome-unknown", () => Response.json({ error: secret }, { status: 429 })],
+  ["outcome-unknown", () => Response.json({ error: secret }, { status: 503 })],
+  ["outcome-unknown", () => Response.redirect("https://example.test/oauth/token")],
+  ["outcome-unknown", () => new Response("x".repeat(65_537), { headers: { "content-type": "application/json" } })]
+] as const)("classifies refresh %s and never replays a consumed or ambiguous token", async (reason, reply) => {
+  const t = await fixture();
+  try {
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const exchanges = setRefresh(t, reply);
+    const error: unknown = await operations.verify(action(pin)).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    noDisclosure(error);
+    const journal = await t.f.db.collection("atlassian_refresh_attempts").findOne({});
+    expect(journal).toMatchObject({ outcome: { phase: "blocked", reason } });
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "unknown-refresh-exchange" });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+  } finally { await t.f.close(); }
+}, 30_000);
+
+it("denies an unselected descendant before refresh and denies stale activation evidence", async () => {
+  const t = await fixture();
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "confluence-pages");
+    const pin = await operations.activate(command(verified, "activate"));
+    t.send.mockClear();
+    await expect(operations.verify(action(pin, { kind: "confluence-tree-root", spaceId: space.id, pageId: "descendant" })))
+      .rejects.toMatchObject({ code: "authority-denied" });
+    expect(t.send).not.toHaveBeenCalled();
+    const exchange = setRefresh(t);
+    const root = { kind: "confluence-tree-root", spaceId: space.id, pageId: page.id };
+    await expect(operations.verify(action(pin, root))).resolves.toMatchObject({ target: root, binding: { product: "confluence" } });
+    expect(exchange).toHaveBeenCalledTimes(1);
+  } finally { await t.f.close(); }
+  const stale = await fixture();
+  try {
+    const { operations, verified } = await operationalEnrollment(stale);
+    stale.advance(3_600_000);
+    await expect(operations.activate(command(verified, "activate-expired"))).rejects.toBeDefined();
+  } finally { await stale.f.close(); }
+}, 30_000);
+
+it("recovers the exact successor after a committed provider write loses its acknowledgement", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  const storage = provider.composeStorage;
+  let interrupted = false;
+  try {
+    vi.spyOn(provider, "composeStorage").mockImplementation(async (...args) => {
+      const ports = await storage(...args);
+      return { ...ports, writer: async () => {
+        const writer = await ports.writer();
+        return { ...writer, async store(ref: Parameters<typeof writer.store>[0], value: Parameters<typeof writer.store>[1],
+          initial: boolean, signal?: AbortSignal) {
+          await writer.store(ref, value, initial, signal);
+          if (!initial && !interrupted) {
+            interrupted = true;
+            throw new Error("synthetic-lost-write-ack");
+          }
+        } };
+      } };
+    });
+    const { operations, verified } = await operationalEnrollment(t);
+    const binding = await operations.activate(command(verified, "activate"));
+    let sequence = 0;
+    const exchanges = setRefresh(t, () => refreshResponse(++sequence === 1 ? rotated : rotated + "-again"));
+    await expect(operations.verify(action(binding))).rejects.toBeDefined();
+    expect(interrupted).toBe(true);
+    expect((await operations.binding({ id: binding.id })).credentialVersion).toBe(binding.credentialVersion);
+    const uncertain = await t.f.db.collection("atlassian_refresh_attempts").findOne({});
+    expect(uncertain?.outcome?.phase).toBe("admitting");
+    t.advance(15_000);
+    const reopened = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    const verifiedAgain = await reopened.verify(action(binding));
+    expect(exchanges).toHaveBeenCalledTimes(2);
+    const recovered = await t.f.db.collection("atlassian_refresh_attempts").findOne({ id: uncertain?.id });
+    expect(recovered).toMatchObject({ fence: 2, outcome: { phase: "committed", intent: uncertain?.outcome?.intent } });
+    const postRecovery = await t.f.db.collection("atlassian_refresh_attempts").findOne({
+      "previous.versionId": uncertain?.outcome?.intent?.ref?.versionId
+    });
+    expect(postRecovery).toMatchObject({ outcome: { phase: "committed", intent: { ref: { versionId: verifiedAgain.binding.credentialVersion } } } });
+  } finally { vi.restoreAllMocks(); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it("reads a committed local rotation after a lost acknowledgement without replaying its old refresh", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  try {
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const pending = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await pending(name, ...args);
+      if (name === "atlassian-refresh-publish") throw new Error("synthetic-lost-publication-ack");
+      return result;
+    });
+    const exchanges = setRefresh(t);
+    await expect(operations.verify(action(pin))).rejects.toBeDefined();
+    const reopened = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    const successor = await reopened.binding({ id: pin.id });
+    expect(successor.credentialVersion).not.toBe(pin.credentialVersion);
+    await expect(reopened.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it.each(["connector", "configuration", "session", "workspace"] as const)(
+  "fences refresh publication when %s authority changes during physical dispatch", async withdrawal => {
+    const t = await fixture(), child = await openChild(t.f.database);
+    const held = deferred<Response>(), entered = deferred<void>();
+    try {
+      const { operations, api, verified, service } = await operationalEnrollment(t);
+      const pin = await operations.activate(command(verified, "activate"));
+      const exchanges = setRefresh(t, () => { entered.resolve(); return held.promise; });
+      const running = operations.verify(action(pin));
+      const outcome = running.then(() => null, (error: unknown) => error);
+      await Promise.race([entered.promise, outcome.then(error => { throw error ?? new Error("Expected a held refresh"); })]);
+      if (withdrawal === "connector") await api.abandon(command(await api.status({ id: pin.id }), "abandon-during-refresh"));
+      if (withdrawal === "configuration") await t.attach(child, child, { operationalFixtures: true,
+        currentApplication: () => ({ ...application, revision: 2, grantRegistryDatabase: t.f.database }) });
+      if (withdrawal === "session") await t.f.db.collection("iam_sessions").updateOne({ id: t.f.actor.sessionId },
+        { $set: { expiresAt: clock.now().toISOString() } });
+      if (withdrawal === "workspace") await t.f.db.collection("workspace_modes").updateOne({ workspaceId: t.f.actor.workspaceId },
+        { $set: { mode: "managed" }, $inc: { authorityRevision: 1 } });
+      held.resolve(refreshResponse());
+      expect(await outcome).toBeInstanceOf(Error);
+      await service.drain();
+      expect(exchanges).toHaveBeenCalledTimes(1);
+      expect(await t.f.db.collection("connector_credential_versions").countDocuments()).toBe(1);
+      expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({})).toMatchObject({ outcome: { phase: "dispatched" } });
+      await expect(operations.verify(action(pin))).rejects.toBeDefined();
+      expect(exchanges).toHaveBeenCalledTimes(1);
+    } finally { held.resolve(refreshResponse()); await child.close(); await t.f.close(); }
+  }, 30_000
+);
+
+it("accounts for the refresh budget and exclusive access-token expiry", async () => {
+  const t = await fixture();
+  try {
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    let sequence = 0;
+    const exchanges = setRefresh(t, () => refreshResponse(++sequence === 1 ? rotated : rotated + "-again"));
+    const abort = new AbortController();
+    abort.abort();
+    await expect(operations.verify(action(pin), abort.signal)).rejects.toBeDefined();
+    await expect(operations.verify({ ...action(pin), requestBudget: 0 })).rejects.toBeDefined();
+    expect(exchanges).toHaveBeenCalledTimes(0);
+    const first = await operations.verify(action(pin));
+    t.advance(29_999);
+    await expect(operations.verify(action(first.binding))).resolves.toMatchObject({ target: verifyTarget });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    t.advance(1);
+    const next = await operations.verify(action(first.binding));
+    expect(next.binding.credentialVersion).not.toBe(first.binding.credentialVersion);
+    expect(exchanges).toHaveBeenCalledTimes(2);
+    t.send.mockClear();
+    await expect(operations.verify({ ...action(next.binding), requestBudget: 1 })).rejects.toBeDefined();
+    expect(t.send).toHaveBeenCalledTimes(1);
   } finally { await t.f.close(); }
 }, 30_000);
 

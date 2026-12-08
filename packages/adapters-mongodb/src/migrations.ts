@@ -76,6 +76,12 @@ const atlassianSetupIndexes = [
   index("atlassian_setup_operations","atlassian_setup_operation",["organisationId","id"]),
   index("atlassian_grant_reservations","atlassian_grant_reservation",["id"])
 ];
+const atlassianRefreshIndexes = [
+  index("atlassian_application_revisions","atlassian_application_revision",["id"]),
+  index("atlassian_refresh_attempts","atlassian_refresh_version",["id"]),
+  index("atlassian_refresh_attempts","atlassian_refresh_recovery",["generation","outcome.phase","id"],false)
+];
+
 const migrations = [{ version: 1, id: "001-workspace-migration-foundation", indexes: foundationIndexes,
   checksum: fingerprint({ version: 1, codecVersion: 1, indexes: foundationIndexes }) },
 { version: 2, id: "002-durable-iam", indexes: iamIndexes,
@@ -99,7 +105,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 11, id: "011-github-onboarding", indexes: githubSetupIndexes,
   checksum: fingerprint({ version: 11,codecVersion: 1,indexes: githubSetupIndexes }) },
 { version: 12, id: "012-atlassian-onboarding", indexes: atlassianSetupIndexes,
-  checksum: fingerprint({ version: 12,codecVersion: 3,indexes: atlassianSetupIndexes }) }];
+  checksum: fingerprint({ version: 12,codecVersion: 3,indexes: atlassianSetupIndexes }) },
+{ version: 13, id: "013-atlassian-operational-authority", indexes: atlassianRefreshIndexes,
+  checksum: fingerprint({ version: 13,codecVersion: 1,indexes: atlassianRefreshIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {

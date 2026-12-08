@@ -1,13 +1,13 @@
 import type { z } from "zod";
 import {
   atlassianAuthorizationStart, atlassianProductForProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate,
-  atlassianSetupStatus, type atlassianSetupVersion
+  atlassianOperationalBinding, atlassianSetupStatus, type atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSelection, AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
 import { storeFor, versionReference } from "@agentcontext/credential-management";
 import type { StorageProvider } from "@agentcontext/credential-management";
-import { permitsCredential } from "@agentcontext/domain";
+import { defaultConnectorRestrictions, permitsCredential } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import type { CredentialPermission } from "./credential-lifecycle";
@@ -19,6 +19,8 @@ import { atlassianReservation, atlassianSetupBinding, type AtlassianAttempt, typ
   type AtlassianSiteCandidate } from "./atlassian-setup-schema";
 import type { MongoAtlassianGrantRegistry } from "./atlassian-grants";
 export { MongoAtlassianGrantRegistry } from "./atlassian-grants";
+export { MongoAtlassianRefresh } from "./atlassian-refresh";
+export type { AtlassianRefreshAttempt } from "./atlassian-setup-schema";
 export { atlassianReservation } from "./atlassian-setup-schema";
 import type { TransactionContext } from "./transaction";
 
@@ -45,6 +47,20 @@ const exchangeMs = 30 * 1000;
 
 function exact(row: AtlassianSetup, version: Version) {
   if (row.data.setupRevision !== version.setupRevision || row.data.accessRevision !== version.accessRevision) fail("conflict");
+}
+
+function matchesObservation(selection: AtlassianSelection, observation: AtlassianVerificationResult) {
+  if (observation.coverage !== "complete") return false;
+  if (observation.product === "jira" && selection.product === "jira") {
+    return fingerprint(observation.projects.map(project => project.id)) === fingerprint(selection.projectIds);
+  }
+  if (observation.product !== "confluence" || selection.product !== "confluence") return false;
+  const scope = selection.selection;
+  const ids = scope.kind === "spaces" ? scope.spaceIds : [scope.spaceId];
+  return fingerprint(observation.spaces.map(space => space.id)) === fingerprint(ids) &&
+    (scope.kind === "spaces" ? observation.page === null : observation.page?.id === scope.pageId &&
+      observation.page.spaceId === scope.spaceId &&
+      observation.page.observation === (scope.kind === "page" ? "page-metadata-visible" : "tree-root-metadata-visible"));
 }
 
 /** All writes use the protected session and a current transactional setup/authority fence. */
@@ -458,22 +474,65 @@ export class MongoAtlassianSetup {
         observation.expiresAt !== accessExpiresAt || scope.organisationId !== row.organisationId ||
         scope.workspaceId !== row.data.ownership.workspaceId || scope.ownerId !== row.data.ownerId ||
         scope.connectorId !== row.id || scope.configurationRevision !== row.data.configurationRevision) fail("conflict");
-      const selection = row.data.selection;
-      if (observation.product === "jira" && selection.product === "jira") {
-        if (fingerprint(observation.projects.map(project => project.id)) !== fingerprint(selection.projectIds)) fail("conflict");
-      } else if (observation.product === "confluence" && selection.product === "confluence") {
-        const scopeSelection = selection.selection;
-        const ids = scopeSelection.kind === "spaces" ? scopeSelection.spaceIds : [scopeSelection.spaceId];
-        if (fingerprint(observation.spaces.map(space => space.id)) !== fingerprint(ids) ||
-          (scopeSelection.kind === "spaces" ? observation.page !== null :
-            observation.page?.id !== scopeSelection.pageId || observation.page.spaceId !== scopeSelection.spaceId ||
-            observation.page.observation !== (scopeSelection.kind === "page" ? "page-metadata-visible" : "tree-root-metadata-visible"))) fail("conflict");
-      } else fail("conflict");
+      if (!matchesObservation(row.data.selection, observation)) fail("conflict");
       return this.change(state, actor, row, { evidence: {
         attemptId: attempt.id, setupRevision: row.data.setupRevision + 1, accessRevision: row.data.accessRevision,
         credential: ref, observation
       } }, { progress: "verified_inactive", verifiedAt: observation.observedAt }, "verified-inactive", auditId);
     }, snapshot);
+  }
+
+  activate(who: Attribution, command: Command, snapshot: AtlassianSetupSnapshot,
+    publish: (tx: TransactionContext, attempt: AtlassianAttempt, reservation: ReturnType<MongoAtlassianSetup["reservationOf"]>) => Promise<void>) {
+    return this.mutate(who, command, "operational", async (state, actor, { row, attempt }, auditId) => {
+      const { evidence, data } = row;
+      const now = this.clock.now().getTime();
+      if (data.progress !== "verified_inactive" || attempt?.status !== "stored" || !evidence || !data.selection ||
+        now >= evidence.observation.expiresAt || evidence.observation.observedAt > now ||
+        !matchesObservation(data.selection, evidence.observation)) fail("conflict");
+      const { ref } = await this.assertStored(state, attempt);
+      if (fingerprint(evidence.credential) !== fingerprint(ref)) fail("conflict");
+      await publish(state.tx, attempt, this.reservationOf(attempt));
+      const setupRevision = data.setupRevision + 1, accessRevision = data.accessRevision + 1;
+      return this.change(state, actor, row, { evidence: { ...evidence, setupRevision, accessRevision } },
+        { progress: "operational", accessRevision }, "operational", auditId);
+    }, snapshot);
+  }
+
+  async operational(tx: TransactionContext, who: Attribution, id: string) {
+    const actor = actorOf(who), state = new IamState(tx, actor.organisationId);
+    const snapshot = await this.current(state, actor, id);
+    const { row, attempt } = snapshot;
+    const { data, evidence } = row;
+    if (data.progress !== "operational" || attempt?.status !== "stored" || !attempt.grant || !evidence ||
+      !data.selection || !data.cloudId || !data.accountId || data.configurationRevision !== this.configuration.revision ||
+      !matchesObservation(data.selection, evidence.observation) ||
+      fingerprint(attempt.grant.ref) !== fingerprint(evidence.credential)) fail("not_found");
+    const reservation = this.reservationOf(attempt);
+    if (reservation.grantKey !== row.grantKey || attempt.reservation?.candidate.accountId !== data.accountId) fail("conflict");
+    const key = { credentialId: attempt.grant.ref.credentialId };
+    const credential = await state.one("connector_credentials", key);
+    if (!credential?.operationalAtlassian || !credential.activeVersion || credential.revokedAt !== null || credential.cleanup !== "none" ||
+      credential.initialOperation !== attempt.grant.command.operationId ||
+      fingerprint(credential.binding) !== fingerprint(attempt.binding)) fail("not_found");
+    const version = await state.one("connector_credential_versions", { ...key, "ref.versionId": credential.activeVersion });
+    if (!version || version.ref.store !== storeFor(this.provider) ||
+      fingerprint(version.ref) !== fingerprint(versionReference(attempt.binding, version.operationId, this.provider))) fail("not_found");
+    const operation = await state.one("connector_credential_operations", { ...key, operationId: version.operationId });
+    if (!operation || operation.state !== "activated" || fingerprint(operation.ref) !== fingerprint(version.ref) ||
+      operation.command.expectedRevision + 1 !== credential.revision || operation.command.expiresAt !== version.expiresAt) fail("conflict");
+    const org = await state.orgRow();
+    if (!org) fail("not_found");
+    const rules = org.connectorPolicy.restrictions ?? defaultConnectorRestrictions;
+    const deadline = Math.min(snapshot.deadline, version.expiresAt ?? Infinity, credential.createdAt + rules.maxPersonalLifetimeMs);
+    if (this.clock.now().getTime() >= deadline) fail("not_found");
+    const pin = parse(atlassianOperationalBinding, {
+      id, setupRevision: data.setupRevision, accessRevision: data.accessRevision, enrollmentId: attempt.id,
+      configurationRevision: data.configurationRevision, grantGeneration: reservation.generation,
+      credentialId: version.credentialId, credentialVersion: version.ref.versionId,
+      accountId: data.accountId, cloudId: data.cloudId, product: data.product
+    });
+    return { ...snapshot, attempt, deadline, reservation, pin, version, operation, credential, selection: data.selection };
   }
 
   async prepareRetirement(who: Attribution, command: Command, abandon: boolean) {
@@ -486,11 +545,12 @@ export class MongoAtlassianSetup {
           const { ref } = attempt.grant;
           const identity = { organisationId: actor.organisationId, credentialId: ref.credentialId };
           const credential = await state.one("connector_credentials", identity);
-          if (credential && (credential.activeVersion || fingerprint(credential.binding) !== fingerprint(attempt.binding))) fail("conflict");
+          if (credential && (fingerprint(credential.binding) !== fingerprint(attempt.binding) ||
+            (credential.activeVersion && !credential.operationalAtlassian))) fail("conflict");
           if (credential && credential.revokedAt === null) {
             const changed = await state.tx.collection("connector_credentials").updateOne({
-              ...identity, revision: 0, activeVersion: null, revokedAt: null
-            }, { $inc: { revision: 1 }, $set: { revokedAt: this.clock.now().getTime(), cleanup: "due" } });
+              ...identity, revision: credential.revision, activeVersion: credential.activeVersion, revokedAt: null
+            }, { $inc: { revision: 1 }, $set: { activeVersion: null, revokedAt: this.clock.now().getTime(), cleanup: "due" } });
             if (!changed.modifiedCount) fail("conflict");
           }
         }

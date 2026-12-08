@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { IamState, MongoCredentialLifecycle, fingerprint, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import type { Attribution, MongoInfrastructure } from "@agentcontext/adapters-mongodb";
-import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
+import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianRefresh, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianSetupSnapshot } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import {
   atlassianCallbackContinuation, atlassianOAuthProfile, atlassianPageCandidate, atlassianSelectResources,
@@ -24,6 +24,7 @@ import {
   atlassianOAuthApplication, authorizationUrl, callbackQuery, exchangeAuthorizationCode
 } from "./oauth";
 import type { AtlassianCallback } from "./oauth";
+import { composeAtlassianOperations } from "./operations";
 import { AtlassianFailure, AtlassianTransport } from "./transport";
 import type { AtlassianSender, VerificationAuthority } from "./transport";
 import {
@@ -74,6 +75,8 @@ export interface AtlassianOnboardingConfiguration {
   signal?: AbortSignal;
   trackTransport?(work: Promise<unknown>): void;
   reserveTransport?(): void;
+  /** Internal synthetic fixture seam. Deployment entry points have no operational sender. */
+  operationalFixtures?: true;
 }
 
 /** Compose only in the protected offline worker. There are no default network senders or public routes. */
@@ -81,6 +84,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   clock: Clock, ids: IdGenerator, settings: AtlassianOnboardingConfiguration) {
   const application = inputOf(atlassianOAuthApplication, settings.currentApplication());
   const receiptKey = Uint8Array.from(settings.receiptKey);
+  if (settings.operationalFixtures && (settings.env.CREDENTIAL_PROVIDER_MODE !== "local-test" ||
+    !runtime.sharesCredentialFixture(grantRegistryRuntime))) throw new AtlassianFailure("invalid-configuration");
   if (receiptKey.length !== 32 || grantRegistryRuntime.db.databaseName !== application.grantRegistryDatabase ||
     (configuredProvider(settings.env.SECRET_MANAGEMENT_PROVIDER) === "aws-secrets-manager" &&
     settings.env.CREDENTIAL_PROVIDER_MODE !== "local-test")) throw new AtlassianFailure("invalid-configuration");
@@ -103,6 +108,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   const activities = new Map<string, Set<AbortController>>();
   const stopping = settings.signal ?? new AbortController().signal;
   const pendingTransport = new Set<Promise<unknown>>();
+
   const discardVolatile = () => { transient.clear(); access.clear(); continuations.clear(); };
   stopping.addEventListener("abort", discardVolatile, { once: true });
 
@@ -110,6 +116,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     const current = inputOf(atlassianOAuthApplication, settings.currentApplication());
     if (stopping.aborted || fingerprint(["atlassian-onboarding-v1", current, storage.provider]) !== pin) {
       discardVolatile();
+      operations?.invalidate();
       throw new AtlassianFailure("authority-denied");
     }
   }
@@ -134,7 +141,17 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     settings.trackTransport?.(work);
   }
 
+  const operations = settings.operationalFixtures ? await composeAtlassianOperations({
+    runtime, repo, lifecycle, storage, application, clock, ids, receiptKey, track,
+    refresh: new MongoAtlassianRefresh(application.grantRegistryDatabase, registry, clock, {
+      id: application.id, revision: application.revision, pin: fingerprint(application)
+    }),
+    currentConfig, readClientSecret: reference => settings.readClientSecret(reference),
+    send: settings.send, signal: stopping, ...(settings.reserveTransport && { reserve: settings.reserveTransport })
+  }) : undefined;
+
   function invalidate(id: string, attemptId?: string) {
+    operations?.invalidate(id);
     if (attemptId) { transient.delete(attemptId); access.delete(attemptId); }
     for (const activity of activities.get(id) ?? []) activity.abort();
   }
@@ -547,7 +564,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     async authenticate(organisationId: string, workspaceId: string, proof: z.input<typeof credentialSessionProof>) {
       currentConfig();
       const actor = await credentialActor(runtime, clock, inputOf(internalId, organisationId), inputOf(internalId, workspaceId), proof);
-      return management(actor);
+      return { ...management(actor), operational: operations?.authenticate(actor) };
     },
     async stageCallback(organisationId: string, query: unknown) {
       currentConfig();

@@ -4,7 +4,7 @@ import type { AtlassianOAuthProfile } from "@agentcontext/contracts/atlassian-on
 import { atlassianInstant, atlassianOpaqueId } from "@agentcontext/contracts/atlassian-verification";
 import { internalId, interruptible } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
-import { interpretAtlassianExchange } from "./authentication";
+import { atlassianRefreshToken, interpretAtlassianExchange } from "./authentication";
 import { AtlassianFailure, readAtlassianJson } from "./transport";
 import type { AtlassianSender } from "./transport";
 
@@ -80,12 +80,26 @@ function requireScope(profile: AtlassianOAuthProfile, body: unknown) {
     returned.some(value => value !== "offline_access" && !required.includes(value))) throw new AtlassianFailure("insufficient-scope");
 }
 
-/** Protected one-claim transport. No default sender and no OAuth request retry. */
-export async function exchangeAuthorizationCode(send: AtlassianSender, clock: Clock, application: AtlassianOAuthApplication,
+type TokenGrant = { kind: "authorization"; value: string } | { kind: "refresh"; value: string };
+
+export function exchangeAuthorizationCode(send: AtlassianSender, clock: Clock, application: AtlassianOAuthApplication,
   profile: AtlassianOAuthProfile, value: string, clientSecret: string, authority: ExchangeAuthority) {
-  if (!code.safeParse(value).success || !code.safeParse(clientSecret).success || !application.profiles.includes(profile)) {
+  return tokenExchange(send, clock, application, profile, { kind: "authorization", value }, clientSecret, authority);
+}
+
+export function refreshAtlassianGrant(send: AtlassianSender, clock: Clock, application: AtlassianOAuthApplication,
+  profile: AtlassianOAuthProfile, value: string, clientSecret: string, authority: ExchangeAuthority) {
+  return tokenExchange(send, clock, application, profile, { kind: "refresh", value }, clientSecret, authority);
+}
+
+/** Protected one-claim transport. No default sender and no OAuth request retry. */
+async function tokenExchange(send: AtlassianSender, clock: Clock, application: AtlassianOAuthApplication,
+  profile: AtlassianOAuthProfile, grant: TokenGrant, clientSecret: string, authority: ExchangeAuthority) {
+  const format = grant.kind === "refresh" ? atlassianRefreshToken : code;
+  if (!format.safeParse(grant.value).success || !code.safeParse(clientSecret).success || !application.profiles.includes(profile)) {
     throw new AtlassianFailure("invalid-configuration");
   }
+  const unknown = grant.kind === "refresh" ? "unknown-refresh-exchange" : "unknown-authorization-exchange";
   const end = Math.min(authority.deadline, clock.now().getTime() + requestMs);
   const timer = AbortSignal.timeout(Math.min(requestMs, Math.max(0, end - clock.now().getTime())));
   const signal = AbortSignal.any([authority.signal, timer]);
@@ -99,8 +113,10 @@ export async function exchangeAuthorizationCode(send: AtlassianSender, clock: Cl
     const fence = await interruptible(authority.assertCurrent(), signal);
     if (!(fence instanceof AbortSignal)) throw new AtlassianFailure("authority-denied");
     check(fence);
-    const body = JSON.stringify({ grant_type: "authorization_code", client_id: application.clientId,
-      client_secret: clientSecret, code: value, redirect_uri: application.redirectUri });
+    const client = { client_id: application.clientId, client_secret: clientSecret };
+    const body = JSON.stringify(grant.kind === "authorization" ? {
+      grant_type: "authorization_code", ...client, code: grant.value, redirect_uri: application.redirectUri
+    } : { grant_type: "refresh_token", ...client, refresh_token: grant.value });
     let tracked = false;
     const physical = Promise.resolve().then(async () => {
       if (!tracked) throw new AtlassianFailure("authority-denied");
@@ -115,8 +131,10 @@ export async function exchangeAuthorizationCode(send: AtlassianSender, clock: Cl
       try {
         check(fence);
         if (response.redirected || (response.url && response.url !== tokenUrl) ||
-          (response.status >= 300 && response.status < 400)) throw new AtlassianFailure("unknown-authorization-exchange");
-        if (![200, 400, 401, 403].includes(response.status)) throw new AtlassianFailure("unknown-authorization-exchange");
+          (response.status >= 300 && response.status < 400)) throw new AtlassianFailure(unknown);
+        if (grant.kind === "refresh" && response.status === 429) throw new AtlassianFailure("rate-limited");
+        if (grant.kind === "refresh" && response.status >= 500) throw new AtlassianFailure("provider-unavailable");
+        if (![200, 400, 401, 403].includes(response.status)) throw new AtlassianFailure(unknown);
         return { status: response.status, body: await readAtlassianJson(response, signal, tokenResponseBytes) };
       } finally {
         if (response.body && !response.body.locked) await response.body.cancel().catch(() => {});
@@ -127,15 +145,18 @@ export async function exchangeAuthorizationCode(send: AtlassianSender, clock: Cl
     tracked = true;
     const response = await interruptible(physical, signal);
     check(fence);
-    const result = interpretAtlassianExchange({ kind: "authorization", offline: true }, response, clock.now().getTime());
+    const result = interpretAtlassianExchange(grant.kind === "authorization" ? { kind: "authorization", offline: true }
+      : { kind: "refresh", previousToken: grant.value }, response, clock.now().getTime());
     requireScope(profile, response.body);
-    if (!result.refreshToken) throw new AtlassianFailure("unknown-authorization-exchange");
+    if (!result.refreshToken) throw new AtlassianFailure(unknown);
     const publicationFence = await interruptible(authority.assertCurrent(), signal);
     check(publicationFence);
     return { ...result, refreshToken: result.refreshToken };
   } catch (error) {
     if (error instanceof AtlassianFailure &&
       ["invalid-credential", "insufficient-scope", "authority-denied", "invalid-configuration"].includes(error.code)) throw error;
-    throw new AtlassianFailure(dispatched ? "unknown-authorization-exchange" : "authority-denied");
+    if (grant.kind === "refresh" && error instanceof AtlassianFailure &&
+      ["rate-limited", "provider-unavailable", "timeout", "response-limit", "malformed-response"].includes(error.code)) throw error;
+    throw new AtlassianFailure(dispatched ? unknown : "authority-denied");
   }
 }
