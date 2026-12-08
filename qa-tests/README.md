@@ -17,3 +17,4 @@ P0 covers critical paths and authority boundaries. P1 covers supported lifecycle
 - [Implementation inventory](CAPABILITY-INVENTORY.md)
 - [Workspace fixtures](fixtures/workspaces.md), [connectors](fixtures/connectors.md), and [sample data and future profiles](fixtures/sample-data.md)
 - [QA-001 engineering specification](../specs/engineering/qa-001-developer-testing-experience.md)
+- [QA-001 integrated acceptance record](../docs/engineering/qa-001-integrated-acceptance.md)

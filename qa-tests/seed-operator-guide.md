@@ -4,7 +4,10 @@ Use Node.js 22.19.0 and pnpm 10.26.0. Run `pnpm install --frozen-lockfile` from 
 
 ## First startup
 
+Run these commands from the repository root in a shell without normal bootstrap, database or external provider configuration. QA creates a separate namespace under the current OS account. See the [profile inventory](fixtures/sample-data.md) before choosing a profile.
+
 ```powershell
+pnpm qa:validate
 pnpm qa:seed --profile full
 pnpm qa:inspect
 pnpm qa:dev:simulated
@@ -16,7 +19,7 @@ Open `http://127.0.0.1:5183/`. The Simulated API listens on loopback port 3011. 
 pnpm qa:dev:mock
 ```
 
-Open the same URL for Mock when using the default port. Mock starts a new browser-local generation per page. It supports labelled replay and uses the same expected personas and scopes for shared capabilities. The `approvals` and `tasks` profiles require Simulated. Simulated shares one operational generation across browser sessions and retains the isolated identity and organisation policy on restart.
+Stop Simulated with Ctrl+C and wait for it to exit before starting Mock with the default ports. Open the same URL for Mock. Mock starts a new browser-local generation per page. It supports labelled replay and uses the same expected personas and scopes for shared capabilities. The `approvals` and `tasks` profiles require Simulated. Simulated shares one operational generation across browser sessions and retains the isolated identity and organisation policy on restart.
 
 `qa:seed` establishes the selected startup configuration and the isolated owner. Preparation runs on startup. Use `qa:seed --profile full --dry-run` to preview initialization and `qa:inspect --json` for machine-readable fixture expectations. Inspect reports configured expectations and lock presence, which can also indicate an interrupted runtime. For the active scenario, generation and completed preparation, use the existing owner-authorized Scenario Lab response. Its receipt describes generation creation. Use current account and workspace APIs to check authority after manual changes. `qa:validate` checks the profile registry, relationships and catalogue references. The [test matrix](TEST-MATRIX.md) keeps manual outcomes separate.
 
@@ -44,6 +47,10 @@ Open **DEVUI** in the bottom-right corner while signed in as an actual organisat
 Use **Refresh control state** when asked to review a changed revision. Close a stale confirmation and review the current scenario again before deliberately retrying. If a replacement response was interrupted, use **Check current session** when available. Sign in normally if prompted. Reopen **DEVUI** and wait for fixture verification, then check the active scenario, generation, operational time and faults before deliberately retrying. An interrupted response can follow a committed replacement. **Debug** includes the current authorized revision, clock, faults and recent activity when available.
 
 The **Demo environment** page offers the same Scenario Lab operations. Scenario replacement retains the configured QA profile. Use the next section to change that startup profile.
+
+## Record and export results
+
+Open **DEVUI → QA** after verifying the current persona, workspace and fixture. **Tests** and **Journeys** show their documented prerequisites and expected results. Start a local session, add the entry, perform the application steps and record the actual outcome. **Results → Download Markdown report** exports the current page's evidence. Review the file before sharing. Export before reloading or stopping the runtime. Follow the [interactive runner guide](runner-guide.md) for handoffs, corrections and fixture changes.
 
 ## Switch profiles and reset
 
