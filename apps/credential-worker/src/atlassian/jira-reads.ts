@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { atlassianPathId, atlassianProject } from "@agentcontext/contracts/atlassian-verification";
-import { jiraIssueReference, jiraNumericId, jiraReadCatalogue, jiraReadLimits, type AtlassianJiraRead } from "@agentcontext/contracts/jira-reads";
+import { jiraIssueReference, jiraNumericId, jiraReadCatalogue, jiraReadLimits, jiraReadOffset, type AtlassianJiraRead } from "@agentcontext/contracts/jira-reads";
 import { z } from "zod";
 import { AtlassianFailure, jiraSearchPageToken, type AtlassianTransport } from "./transport";
 
@@ -52,12 +52,14 @@ function issueSummary(raw: z.output<typeof issue>) {
     assignee: fields.assignee?.displayName ?? null, labels: fields.labels, createdAt: fields.created, updatedAt: fields.updated };
 }
 
-const page = z.object({ startAt: z.number().int().nonnegative(), maxResults: z.number().int().positive() });
+const page = z.object({
+  startAt: jiraReadOffset, maxResults: z.number().int().positive().safe(),
+  total: z.number().int().nonnegative().safe().optional(), isLast: z.boolean().optional()
+});
 const search = z.object({
   issues: z.array(issueIdentity).max(jiraReadLimits.pageSize), isLast: z.boolean(), nextPageToken: jiraSearchPageToken.optional()
 });
 const commentPage = page.extend({
-  total: z.number().int().nonnegative().safe(),
   comments: z.array(z.object({
     id: jiraNumericId, body: adf, created: time, updated: time,
     visibility: z.object({ type: z.enum(["group", "role"]), identifier: name }).optional()
@@ -86,11 +88,9 @@ function searchCursor(key: Uint8Array, context: unknown) {
 
 const fields = z.object({ required: z.boolean(), schema: z.object({ type: name }) });
 const issueTypes = page.extend({
-  total: z.number().int().nonnegative().safe().optional(),
   issueTypes: z.array(subtype).max(jiraReadLimits.pageSize)
 });
 const createFields = page.extend({
-  total: z.number().int().nonnegative().safe().optional(),
   fields: z.array(fields.extend({ fieldId: atlassianPathId, schema: fields.shape.schema.optional() })).max(jiraReadLimits.pageSize)
 });
 const editFields = z.object({ fields: z.record(atlassianPathId, fields) });
@@ -98,15 +98,21 @@ const transitions = z.object({ transitions: z.array(z.object({
   id: jiraNumericId, name, to: subtype, fields: z.record(z.object({ required: z.boolean() })).optional()
 })).max(64) });
 
-function nextOffset<T>(rows: T[], returned: z.infer<typeof page> & { total?: number | undefined }, startAt: number, limit: number) {
-  if (returned.startAt !== startAt || rows.length > Math.min(returned.maxResults, limit) ||
-      (returned.total !== undefined && returned.total < startAt + rows.length && rows.length !== 0)) {
+function nextOffset(rowCount: number, returned: z.infer<typeof page>, startAt: number, limit: number) {
+  const next = startAt + rowCount;
+  const { total, isLast } = returned;
+  const moreByTotal = total === undefined ? undefined : next < total;
+  if (returned.startAt !== startAt || rowCount > Math.min(returned.maxResults, limit) ||
+      (total !== undefined && rowCount > 0 && next > total) ||
+      (moreByTotal !== undefined && isLast !== undefined && moreByTotal === isLast)) {
     throw new AtlassianFailure("malformed-response");
   }
-  const next = startAt + rows.length;
-  const hasMore = returned.total === undefined ? rows.length === limit : next < returned.total;
-  if (hasMore && (!rows.length || next >= jiraReadLimits.pageSize * jiraReadLimits.pages)) throw new AtlassianFailure("pagination-limit");
-  return hasMore ? next : null;
+  // Without completion metadata, even a short page can be followed by more visible rows.
+  const hasMore = isLast === undefined ? moreByTotal ?? rowCount > 0 : !isLast;
+  if (!hasMore) return null;
+  if (rowCount === 0) throw new AtlassianFailure("malformed-response");
+  if (!jiraReadOffset.safeParse(next).success) throw new AtlassianFailure("pagination-limit");
+  return next;
 }
 
 export async function observeJiraRead(transport: AtlassianTransport, request: AtlassianJiraRead,
@@ -184,7 +190,7 @@ export async function observeJiraRead(transport: AtlassianTransport, request: At
       const startAt = args.startAt ?? 0, limit = args.limit ?? jiraReadLimits.pageSize;
       const { data } = await transport.read({ operation: "jira-comments", cloudId, issueId: target.id, startAt, limit },
         commentPage, "issue-inaccessible");
-      const next = nextOffset(data.comments, data, startAt, limit);
+      const next = nextOffset(data.comments.length, data, startAt, limit);
       const comments = data.comments.map(row => ({ id: row.id, body: plainText(row.body), visibility: row.visibility ?? null,
         createdAt: row.created, updatedAt: row.updated }));
       await requireUnchanged(target);
@@ -206,12 +212,12 @@ export async function observeJiraRead(transport: AtlassianTransport, request: At
       if (issueTypeId === undefined) {
         const { data } = await transport.read(query, issueTypes, "project-inaccessible");
         return finish({ trust, projectId, issueTypes: data.issueTypes, fields: [],
-          next: nextOffset(data.issueTypes, data, startAt, limit) });
+          next: nextOffset(data.issueTypes.length, data, startAt, limit) });
       }
       const { data } = await transport.read({ ...query, issueTypeId }, createFields, "project-inaccessible");
       return finish({ trust, projectId, issueTypes: [], fields: data.fields.map(row => ({
         id: row.fieldId, required: row.required, type: row.schema?.type ?? null
-      })), next: nextOffset(data.fields, data, startAt, limit) });
+      })), next: nextOffset(data.fields.length, data, startAt, limit) });
     }
     case "jira.issue.edit-metadata": {
       const target = await readIssue(args.issue, args.projectId);

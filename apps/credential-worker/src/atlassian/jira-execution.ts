@@ -7,7 +7,7 @@ import { CheckpointJsonDto, ToolArgumentsDto } from "@agentcontext/contracts/exe
 import type { AtlassianOperationalBinding } from "@agentcontext/contracts/atlassian-onboarding";
 import { atlassianJiraEvidence, atlassianJiraReadResult, jiraReadCapability, jiraReadVersion, type AtlassianJiraRead } from "@agentcontext/contracts/jira-reads";
 import { canonicalJson, guardrailLimits, inspectJson, sha256 } from "@agentcontext/domain";
-import { sameToolAttemptReceipt, type ToolInvocationIntent } from "@agentcontext/domain/execution";
+import type { ToolInvocationIntent } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
 import { AtlassianFailure } from "./transport";
@@ -18,12 +18,19 @@ type Unit = Parameters<Parameters<MongoExecutionStore["withExecution"]>[2]>[0];
 
 export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attribution, clock: Clock, ids: IdGenerator,
   authority: JiraExecutionAuthority, request: AtlassianJiraRead, cancellation: AbortSignal,
-  currentConnector: (tx: TransactionContext, binding: AtlassianOperationalBinding) => Promise<void>) {
+  currentConnector: (tx: TransactionContext, binding: AtlassianOperationalBinding, result: boolean) => Promise<number>) {
   const { receipt, projects } = request, { fence } = receipt;
   const args = ToolArgumentsDto.parse(request.args);
-  const deadline = Math.min(request.deadline, clock.now().getTime() + 30_000);
+  let deadline = Math.min(request.deadline, clock.now().getTime() + 30_000);
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(Math.max(0, deadline - clock.now().getTime()))]);
-  const budget = { signal, remainingMS: () => deadline - clock.now().getTime() };
+  const budget = { signal, remainingMS: () => signal.aborted ? 0 : deadline - clock.now().getTime() };
+  function checkLocal() {
+    if (signal.aborted || budget.remainingMS() <= 0) deny();
+  }
+  function bound(until: number) {
+    deadline = Math.min(deadline, until);
+    checkLocal();
+  }
   const store = new MongoExecutionStore(runtime, actor, fence.simulationGeneration, authority, clock, ids, signal);
   const argumentHash = sha256(canonicalJson(args));
   let admittedEpoch: number | undefined, publicationPin: AtlassianOperationalBinding | undefined;
@@ -61,38 +68,40 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
     // Protected read composition currently admits operations that require no human approval.
     if (decision.effect !== "allow" || (admittedEpoch !== undefined && decision.epoch !== admittedEpoch)) return deny();
     admittedEpoch ??= decision.epoch;
-    return { approvalRequired: false, validUntil: Math.min(row.authorityUntil, decision.validUntil ?? Infinity, deadline) };
+    if (u.dispatchUntil === undefined) return deny();
+    bound(Math.min(u.dispatchUntil, decision.validUntil ?? Infinity));
   }
 
   const effects = new MongoExecutionTools(store, fence, async (u, intent, phase) => {
-    const policy = await check(u, intent);
-    if (phase === "result") {
+    await check(u, intent);
+    if (phase === "issue" || phase === "result") {
       if (!publicationPin) return deny();
-      await currentConnector(u.tx, publicationPin);
+      bound(await currentConnector(u.tx, publicationPin, phase === "result"));
+      // Also contend in a historical retrieval transaction, which does not settle the ledger.
+      u.fenceProtectedTool();
     }
-    return policy;
+    return { approvalRequired: false, validUntil: deadline };
   });
 
   return {
-    async admit() {
+    checkLocal,
+    remainingMS: budget.remainingMS,
+    async admit(binding: AtlassianOperationalBinding) {
+      publicationPin = binding;
       const invocation = await effects.find(receipt.invocationId);
-      if (!invocation || !await effects.markIssue(receipt, invocation.idempotencyKey, args)) deny();
+      if (!invocation || !await effects.markIssue(receipt, invocation.idempotencyKey, args, budget)) deny();
+      checkLocal();
     },
-    async assertCurrent(historical = false) {
-      await store.withExecution(fence.executionId, "tool", async u => {
-        const state = new IamState(u.tx, u.scope.organisationId);
-        const row = await state.one("exec_invocations", { ...u.scope, "value.invocationId": receipt.invocationId });
-        const attempt = await state.one("exec_attempts", { ...u.scope, "value.attemptId": receipt.attemptId });
-        if (row?.value.status !== (historical ? "succeeded" : "running") || !attempt?.issuedAt ||
-            (historical ? attempt.outcome?.effect !== "completed" : attempt.outcome !== null) ||
-            !sameToolAttemptReceipt(attempt.value, receipt)) return deny();
-        const { validUntil } = await check(u, row.value);
-        if (clock.now().getTime() >= validUntil) deny();
-      }, fence, undefined, budget);
+    fence(tx: TransactionContext, historical: boolean) {
+      return store.withProtectedToolExecution(tx, fence, async u => {
+        const intent = await effects.issuedInvocation(u, receipt, historical);
+        await check(u, intent);
+      });
     },
     async existing(binding: AtlassianOperationalBinding) {
       publicationPin = binding;
-      const stored = await effects.retrieve(receipt.invocationId, "tool:" + receipt.attemptId);
+      const stored = await effects.retrieve(receipt.invocationId, "tool:" + receipt.attemptId, budget);
+      checkLocal();
       const evidence = atlassianJiraEvidence.safeParse(stored?.value);
       if (!stored || !evidence.success || stored.attemptId !== receipt.attemptId ||
           fingerprint(evidence.data.binding) !== fingerprint(binding) ||
@@ -112,6 +121,7 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
         tool, connectorId: request.id, attemptId: receipt.attemptId, argumentHash: argsHash,
         resource: invocation.resource, value: CheckpointJsonDto.parse(atlassianJiraEvidence.parse({ ...value, args, projects }))
       }, budget);
+      checkLocal();
     }
   };
 }

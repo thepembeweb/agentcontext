@@ -29,12 +29,17 @@ export interface ExecutionUnit {
   scope: ReturnType<typeof executionScope>;
   now: number;
   readonly dispatchUntil?: number;
+  fenceProtectedTool(): void;
   activity(type: ExecutionActivity, ordinal?: number): Promise<void>;
   trace(detail: TraceDetail): Promise<void>;
 }
 export function unit(tx: TransactionContext, row: ExecutionRow, now: number): ExecutionUnit {
   const scope = executionScope(row.value), at = new Date(now).toISOString();
   return { tx, row, scope, now,
+    fenceProtectedTool() {
+      // Lease replacement, cancellation and recovery all write this row. Keep the lease epoch intact.
+      row.protectedToolFence = !row.protectedToolFence;
+    },
     async activity(type, ordinal) {
       const sequence = row.eventHead = next(row.eventHead);
       await tx.collection("exec_events").insertOne(decode("exec_events",{ ...scope,schemaVersion: 1,revision: row.value.revision,

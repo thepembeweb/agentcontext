@@ -8,12 +8,12 @@ export const jiraNumericId = z.string().regex(/^[1-9][0-9]{0,31}$/u);
 export const jiraIssueReference = z.union([jiraNumericId, z.string().regex(/^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,15}$/u)]);
 export const jiraProjectId = atlassianPathId.max(128);
 export const jiraPageSize = z.number().int().min(1).max(jiraReadLimits.pageSize);
-const offset = z.number().int().min(0).max(jiraReadLimits.pages * jiraReadLimits.pageSize - 1);
+export const jiraReadOffset = z.number().int().min(0).max(jiraReadLimits.pages * jiraReadLimits.pageSize - 1);
 const name = z.string().min(1).max(256);
 const cursor = z.string().min(1).max(jiraReadLimits.cursor).regex(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/u);
 const projectArgs = z.object({ projectId: jiraProjectId }).strict();
 const issueArgs = projectArgs.extend({ issue: jiraIssueReference });
-const pageArgs = { startAt: offset.optional(), limit: jiraPageSize.optional() };
+const pageArgs = { startAt: jiraReadOffset.optional(), limit: jiraPageSize.optional() };
 const issueLabel = z.object({ id: atlassianPathId, name }).strict();
 const issue = z.object({
   id: jiraNumericId, key: jiraIssueReference, project: atlassianProject.pick({ id: true, key: true }),
@@ -45,7 +45,7 @@ export const jiraReadCatalogue = {
     result: z.object({ ...result, issue: issue.extend({ description: z.string().max(jiraReadLimits.text).nullable() }) }).strict() },
   "jira.issue.comments.list": { args: issueArgs.extend(pageArgs),
     result: z.object({ ...result, issueId: jiraNumericId, comments: z.array(comment).max(jiraReadLimits.pageSize),
-      next: offset.nullable() }).strict() },
+      next: jiraReadOffset.nullable() }).strict() },
   "jira.issue.transitions.list": { args: issueArgs,
     result: z.object({ ...result, issueId: jiraNumericId, transitions: z.array(z.object({
       id: jiraNumericId, name, destination: issueLabel, requiresFields: z.boolean()
@@ -53,7 +53,7 @@ export const jiraReadCatalogue = {
   "jira.issue.create-metadata": { args: projectArgs.extend({ issueTypeId: jiraNumericId.optional(), ...pageArgs }),
     result: z.object({ ...result, projectId: jiraProjectId,
       issueTypes: z.array(issueLabel).max(jiraReadLimits.pageSize),
-      fields: z.array(field).max(jiraReadLimits.pageSize), next: offset.nullable()
+      fields: z.array(field).max(jiraReadLimits.pageSize), next: jiraReadOffset.nullable()
     }).strict() },
   "jira.issue.edit-metadata": { args: issueArgs,
     result: z.object({ ...result, issueId: jiraNumericId, fields: z.array(field).max(64) }).strict() }

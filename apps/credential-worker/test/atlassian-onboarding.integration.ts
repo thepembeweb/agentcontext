@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { applyMigrations, IamState, migrationStatus, MongoAuditEvents, MongoExecutionStore, MongoExecutionTools, MongoGraphState,
+import { applyMigrations, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState,
   verifyIndexes, type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianOAuthProfile, AtlassianOperationalBinding, AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
@@ -12,7 +12,7 @@ import type { AuthorisationService } from "@agentcontext/ports";
 import { scopedAccess } from "../../api/src/durable-execution";
 import { fenceCurrentPermission } from "../../api/src/current-iam";
 import { atlassianJiraEvidence, jiraReadCatalogue, jiraReadVersion, type JiraReadId } from "@agentcontext/contracts/jira-reads";
-import { canonicalJson, evaluateToolPolicies, sha256, type ModelJsonObject } from "@agentcontext/domain";
+import { canonicalJson, evaluateToolPolicies, sha256, type ModelJsonObject, type ToolPermissionPolicy } from "@agentcontext/domain";
 import { executionBudgetSnapshot, toolOperationKey } from "@agentcontext/domain/execution";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
@@ -100,7 +100,7 @@ async function fixture() {
     const begun = await api.begin(command(created, "consent"));
     return { api, service, created, begun, query: callback(begun.authorizationUrl) };
   };
-  return { f, attach, initialize, callback, independent, send, proof, advance: (ms: number) => { time += ms; } };
+  return { f, attach, initialize, callback, independent, send, proof, testClock, advance: (ms: number) => { time += ms; } };
 }
 
 
@@ -1246,8 +1246,8 @@ const jiraExecutionAuthority: ExecutionAuthority = {
 };
 
 async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, operation: JiraReadId, args: ModelJsonObject,
-  projects = [project.id], sequence = 1) {
-  const { actor, runtime } = t.f;
+  projects = [project.id], sequence = 1, leaseMs = 30_000) {
+  const { actor, runtime } = t.f, clock = t.testClock;
   const { organisationId, workspaceId, principalId } = actor;
   const tool = { id: operation, version: jiraReadVersion };
   const base = executionFixture(), timestamp = clock.now().toISOString(), executionId = "jira-read-" + sequence;
@@ -1270,7 +1270,7 @@ async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, o
   });
   const store = new MongoExecutionStore(runtime, actor, 1, jiraExecutionAuthority, clock, ids);
   expect(await store.create(execution)).toBe("created");
-  const leased = await store.acquireLease(executionId, "jira-fixture", 30_000);
+  const leased = await store.acquireLease(executionId, "jira-fixture", leaseMs);
   if (leased.status !== "acquired") throw Error("Fixture lease missing");
   const lease = leased.lease;
   expect((await store.transition(lease, 1, "running", null)).status).toBe("updated");
@@ -1425,6 +1425,155 @@ it("denies out-of-scope Jira projects, forged operations and stale receipts befo
     for (const invalid of denials) await expect(operations.readJira(invalid)).rejects.toBeDefined();
     expect(t.send).not.toHaveBeenCalled();
   } finally { await t.f.close(); await registry.close(); }
+}, 45_000);
+
+it("does not claim refresh or acquire credentials after the originating Jira lease is superseded", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  const entered = deferred<void>(), release = deferred<void>();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const { request, store, execution } = await admitJiraRead(t, pin, "jira.project.get", { projectId: project.id });
+    const exchange = setRefresh(t);
+    t.send.mockClear();
+    const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...args) => {
+      if (args[0] === "atlassian-refresh-claim") {
+        entered.resolve();
+        await release.promise;
+      }
+      return transaction(...args);
+    });
+    pending = operations.readJira(request).catch((error: unknown) => error);
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Jira action ended before refresh admission"); })]);
+    expect(await store.releaseLease(request.receipt.fence)).toBe(true);
+    expect(await store.acquireLease(execution.id, "successor", 30_000)).toMatchObject({ status: "acquired" });
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ code: "authority-denied" });
+    expect(exchange).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(await registry.db.collection("atlassian_refresh_attempts").countDocuments({})).toBe(0);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ invocationId: request.receipt.invocationId })).toBe(0);
+  } finally {
+    release.resolve();
+    await pending;
+    vi.restoreAllMocks();
+    await t.f.close();
+    await registry.close();
+  }
+}, 45_000);
+
+it.each([
+  { change: "lease expiry", boundary: "atlassian-refresh-claim" },
+  { change: "tool policy withdrawal", boundary: "atlassian-refresh-claim" },
+  { change: "attempt invalidation", boundary: "atlassian-refresh-claim" },
+  { change: "cached token lease withdrawal", boundary: "atlassian-action-check" },
+  { change: "lease withdrawal before refresh dispatch", boundary: "atlassian-refresh-dispatch-fence" },
+  { change: "lease withdrawal before rotation publication", boundary: "atlassian-refresh-publish" },
+  { change: "historical result withdrawal", boundary: "atlassian-action-check" }
+])("fences protected Jira work after $change", async ({ change, boundary }) => {
+  const t = await fixture(), registry = await testDatabase();
+  const entered = deferred<void>(), release = deferred<void>();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const reads = vi.fn();
+    const compose = provider.composeStorage;
+    const custodySpy = vi.spyOn(provider, "composeStorage").mockImplementation(async (...args) => {
+      const ports = await compose(...args);
+      return { ...ports, async reader() {
+        const reader = await ports.reader();
+        return {
+          readExact: (...params: Parameters<typeof reader.readExact>) => {
+            reads();
+            return reader.readExact(...params);
+          },
+          close: () => reader.close()
+        };
+      } };
+    });
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const args = { projectId: project.id }, exchange = setRefresh(t);
+    const respond = t.send.getMockImplementation()!;
+    t.send.mockImplementation(async (url, init) => url.pathname.endsWith("/project/" + project.id)
+      ? Response.json(project) : respond(url, init));
+    const history = change === "historical result withdrawal", cached = change === "cached token lease withdrawal";
+    const initial = await admitJiraRead(t, pin, "jira.project.get", args, [project.id], 1, change === "lease expiry" ? 1_000 : 30_000);
+    let subject = initial;
+    if (cached || history) {
+      await expect(operations.readJira(initial.request)).resolves.toMatchObject({ result: { project } });
+      const current = await operations.binding({ id: pin.id });
+      subject = history ? { ...initial, request: { ...initial.request, ...current } }
+        : await admitJiraRead(t, current, "jira.project.get", args, [project.id], 2);
+    }
+    const { request, ledger, store, execution } = subject;
+    const receipt = request.receipt;
+    const tenant = { organisationId: t.f.actor.organisationId, workspaceId: t.f.actor.workspaceId };
+    const actorId = t.f.actor.principalId, timestamp = t.testClock.now().toISOString();
+    const policy: ToolPermissionPolicy = { id: "jira-read-policy", ...tenant, name: "Jira read policy", revision: 1,
+      subject: { kind: "members" }, tool: { id: request.operation, version: jiraReadVersion, kind: "exact" },
+      agentProfileId: null, scope: { kind: "any" }, effect: "allow", status: "active", expiresAt: null,
+      createdBy: actorId, updatedBy: actorId, createdAt: timestamp, updatedAt: timestamp };
+    const policyWriter = new MongoExecutionPolicies(store);
+    const event = { ...tenant, actorId, resourceType: "tool-policy", resourceId: policy.id, outcome: "success" as const,
+      timestamp, metadata: {} };
+    if (change === "tool policy withdrawal") {
+      expect(await policyWriter.commit(execution.id, policy, 0, 0,
+        { ...event, id: "jira-allow", requestId: "jira-allow", action: "tool-policy:create" })).toBe(true);
+    }
+    const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+    let held = false;
+    const barrier = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...params) => {
+      if (!held && params[0] === boundary) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return transaction(...params);
+    });
+    reads.mockClear();
+    exchange.mockClear();
+    t.send.mockClear();
+    pending = (history ? operations.retrieveJira(request) : operations.readJira(request)).catch((error: unknown) => error);
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Jira action ended before " + boundary); })]);
+    const priorReads = reads.mock.calls.length, priorSends = t.send.mock.calls.length;
+    if (change === "lease expiry") {
+      t.advance(1_000);
+    } else if (change === "tool policy withdrawal") {
+      expect(await policyWriter.commit(execution.id, { ...policy, effect: "deny", revision: 2 }, 1, 1,
+        { ...event, id: "jira-deny", requestId: "jira-deny", action: "tool-policy:update" })).toBe(true);
+      expect(await t.f.db.collection("exec_policy_current").findOne({ "value.id": policy.id }))
+        .toMatchObject({ epoch: 2, value: { revision: 2, effect: "deny" } });
+    } else if (change === "attempt invalidation") {
+      const record = await ledger.find(receipt.invocationId);
+      expect(await ledger.settle(receipt, record!.revision, { effect: "unknown", code: "unobserved" })).toBeDefined();
+      expect(await ledger.find(receipt.invocationId)).toMatchObject({ attempts: [{ evidence: { effect: "unknown" } }] });
+    } else {
+      expect(await store.releaseLease(receipt.fence)).toBe(true);
+    }
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ code: expect.stringMatching(/^(authority-denied|cancelled)$/u) });
+    expect(reads).toHaveBeenCalledTimes(priorReads);
+    expect(t.send).toHaveBeenCalledTimes(priorSends);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ invocationId: receipt.invocationId })).toBe(history ? 1 : 0);
+    if (change === "lease withdrawal before rotation publication") {
+      expect(exchange).toHaveBeenCalledTimes(1);
+      expect(await registry.db.collection("atlassian_refresh_attempts").findOne({ "previous.versionId": pin.credentialVersion }))
+        .toMatchObject({ outcome: { phase: "admitting", intent: { ref: { credentialId: pin.credentialId } } } });
+      expect((await operations.binding({ id: pin.id })).credentialVersion).toBe(pin.credentialVersion);
+    } else {
+      expect(exchange).not.toHaveBeenCalled();
+    }
+    barrier.mockRestore();
+    custodySpy.mockRestore();
+  } finally {
+    release.resolve();
+    await pending;
+    vi.restoreAllMocks();
+    await t.f.close();
+    await registry.close();
+  }
 }, 45_000);
 
 it("rejects an issue that moves out of the selected Jira project after initial resolution", async () => {

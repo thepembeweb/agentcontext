@@ -27,6 +27,7 @@ type AwsSetup = Row<"aws_connector_setups">;
 type StorageContext = { tx: TransactionContext; state: IamState; actor: Attribution; binding: CredentialBinding;
   key: { organisationId: string; credentialId: string }; credential: Credential | null; original?: Operation["original"] };
 type SetupFence = (tx: TransactionContext) => Promise<number>;
+type AtlassianPhysicalGuard = { beforePhysical(): void; budget: TransactionBudget };
 type AtlassianPending = {
   atlassian: AtlassianAttempt;
   id: string;
@@ -34,7 +35,7 @@ type AtlassianPending = {
   ref: SecretReference;
   creatorSessionId: string;
   data: { createdBy: string; setupRevision: number };
-  rotation?: { previous: SecretReference; proof: string; signal?: AbortSignal };
+  rotation?: { previous: SecretReference; proof: string; signal?: AbortSignal; guard?: AtlassianPhysicalGuard };
 };
 type PendingSetupAdmission = { setup: AwsSetup | GitHubSetup | AtlassianPending; fence: SetupFence; disabledRecovery?: true };
 function pendingBinding(row: AwsSetup | GitHubSetup | AtlassianPending) {
@@ -319,23 +320,23 @@ export class MongoCredentialLifecycle {
   }
 
   private atlassianRotation(attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
-    command: StorageCommand, proof: string, fence: SetupFence, signal?: AbortSignal): PendingSetupAdmission {
+    command: StorageCommand, proof: string, fence: SetupFence, signal?: AbortSignal, guard?: AtlassianPhysicalGuard): PendingSetupAdmission {
     if (!attempt.grant || previous.credentialId !== attempt.grant.ref.credentialId) fail("conflict");
     return { fence, setup: { atlassian: attempt, id: attempt.binding.connectorId, creatorSessionId: attempt.sessionId,
       command, ref: versionReference(attempt.binding, command.operationId, this.storageProvider),
-      data: { createdBy: attempt.binding.ownerId, setupRevision }, rotation: { previous, proof, ...(signal && { signal }) } } };
+      data: { createdBy: attempt.binding.ownerId, setupRevision }, rotation: { previous, proof, ...(signal && { signal }), ...(guard && { guard }) } } };
   }
 
   storeAtlassianRotation(who: Attribution, attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
     command: StorageCommand, proof: string, material: SecretMaterial, writer: SecretWriter, inspector: SecretInspector,
-    fence: SetupFence, signal: AbortSignal) {
-    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence, signal);
+    fence: SetupFence, signal: AbortSignal, guard?: AtlassianPhysicalGuard) {
+    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence, signal, guard);
     return this.submitMaterial(who, attempt.binding, command, material, writer, inspector, pending);
   }
 
   reconcileAtlassianRotation(who: Attribution, attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
-    command: StorageCommand, proof: string, inspector: SecretInspector, fence: SetupFence) {
-    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence);
+    command: StorageCommand, proof: string, inspector: SecretInspector, fence: SetupFence, guard?: AtlassianPhysicalGuard) {
+    const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence, undefined, guard);
     return this.reconcileStorage(who, attempt.binding, command.operationId, inspector, pending);
   }
 
@@ -385,7 +386,9 @@ export class MongoCredentialLifecycle {
           (!operation || (operation.proof === setup.rotation.proof && fingerprint(operation.ref) === fingerprint(setup.ref) &&
             fingerprint(operation.command) === fingerprint(setup.command))));
         assertLive(this.clock.now().getTime(), localDeadline);
-        return work({ tx, state, actor, binding, key, credential });
+        const result = await work({ tx, state, actor, binding, key, credential });
+        assertLive(this.clock.now().getTime(), localDeadline);
+        return result;
       }
       let deadline = localDeadline;
       if (!pending.disabledRecovery) {
@@ -409,7 +412,7 @@ export class MongoCredentialLifecycle {
       } });
       assertLive(this.clock.now().getTime(), deadline);
       return value;
-    });
+    }, "snapshot", setup.rotation?.guard?.budget);
   }
 
   private storageTransaction<T>(actor: Attribution,binding: CredentialBinding,intent: "manage" | "recover",
@@ -543,16 +546,18 @@ export class MongoCredentialLifecycle {
       return { state: "admitted" as const,retry: !!old };
     },pending);
     if (admitted.state !== "admitted") return admitted.state;
+    const rotation = pending && "atlassian" in pending.setup ? pending.setup.rotation : undefined;
     try {
+      rotation?.guard?.beforePhysical();
       if (!admitted.retry || await inspector.inspect(ref) !== "present") {
         await this.storageTransaction(actor,binding,"manage",async ({ state,credential }) => {
           const op = await this.operation(state,binding,command.operationId);
           requireMatch(op.state === "admitted" && credential?.revokedAt === null && credential.revision === command.expectedRevision);
           assertLive(this.clock.now().getTime(),command.expiresAt);
         },pending);
-        const signal = pending && "atlassian" in pending.setup ? pending.setup.rotation?.signal : undefined;
-        signal?.throwIfAborted();
-        await writer.store(ref,material,command.expectedRevision === 0,signal);
+        rotation?.guard?.beforePhysical();
+        rotation?.signal?.throwIfAborted();
+        await writer.store(ref,material,command.expectedRevision === 0,rotation?.signal);
       }
     } catch (error) {
       const failure = error instanceof SecretFailure ? error.code : "unknown-outcome";
@@ -574,6 +579,7 @@ export class MongoCredentialLifecycle {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
     const op = await this.storageTransaction(actor,binding,"recover",({ state }) => this.operation(state,binding,operationId),pending);
     if (!["admitted","unknown","failed"].includes(op.state)) return op.state;
+    if (pending && "atlassian" in pending.setup) pending.setup.rotation?.guard?.beforePhysical();
     const observation = await inspector.inspect(op.ref);
     return this.storageTransaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
       const current = await this.operation(state,binding,operationId);

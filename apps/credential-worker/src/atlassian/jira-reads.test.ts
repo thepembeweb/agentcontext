@@ -127,6 +127,66 @@ describe("bounded protected Jira reads", () => {
     });
   });
 
+  it("continues after a full provider-clamped create metadata page without a total", async () => {
+    const issueTypes = Array.from({ length: 5 }, (_, index) => ({ id: String(index + 1), name: "Task " + index }));
+    const f = fixture(async () => Response.json({ startAt: 0, maxResults: 5, issueTypes }));
+    await expect(f.run(request("jira.issue.create-metadata", { projectId: project.id, limit: 10 })))
+      .resolves.toMatchObject({ next: 5 });
+  });
+
+  it.each([
+    { size: 3, total: undefined, next: 3 },
+    { size: 5, total: 8, next: 5 },
+    { size: 5, total: 5, next: null },
+    { size: 0, total: 0, next: null },
+    { size: 5, total: undefined, isLast: true, next: null }
+  ])("projects a bounded create field page with next=$next", async ({ size, total, isLast, next }) => {
+    const fields = Array.from({ length: size }, (_, index) => ({ fieldId: "customfield_" + index, required: false }));
+    const f = fixture(async url => {
+      expect(url.pathname).toContain("/issuetypes/2");
+      return Response.json({ startAt: 0, maxResults: 5, total, isLast, fields });
+    });
+    const args = { projectId: project.id, issueTypeId: "2", limit: 10 };
+    await expect(f.run(request("jira.issue.create-metadata", args))).resolves.toMatchObject({ next });
+    if (next !== null) expect(request("jira.issue.create-metadata", { ...args, startAt: next }).args).toMatchObject({ startAt: next });
+  });
+
+  it.each([
+    { offset: 0, startAt: 1, maxResults: 5, size: 1, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 0, size: 0, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 1.5, size: 1, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 6, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 11, size: 11, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 2, total: 1, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 0, total: 1, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 0, isLast: false, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 1, total: 2, isLast: true, code: "malformed-response" },
+    { offset: 0, startAt: 0, maxResults: 5, size: 1, total: 1, isLast: false, code: "malformed-response" },
+    { offset: 99, startAt: 99, maxResults: 5, size: 1, total: 101, code: "pagination-limit" }
+  ])("rejects an inconsistent or unbounded comments page %# with $code",
+    async ({ offset, startAt, maxResults, size, total, isLast, code }) => {
+      const comments = Array.from({ length: size }, (_, index) => ({
+        id: String(index + 1), body: adf("Visible"), created, updated: created
+      }));
+      const f = fixture(async url => url.pathname.endsWith("/comment")
+        ? Response.json({ startAt, maxResults, total, isLast, comments }) : Response.json(issue()));
+      await expect(f.run(request("jira.issue.comments.list", {
+        issue: "OPS-7", projectId: project.id, startAt: offset, limit: 10
+      }))).rejects.toMatchObject({ code });
+    });
+
+  it("returns contract-valid comment offsets through the final accepted offset", async () => {
+    const f = fixture(async url => {
+      if (!url.pathname.endsWith("/comment")) return Response.json(issue());
+      const startAt = Number(url.searchParams.get("startAt"));
+      return Response.json({ startAt, maxResults: 5, total: 100,
+        comments: [{ id: String(startAt + 1), body: adf("Visible"), created, updated: created }] });
+    });
+    const args = { issue: "OPS-7", projectId: project.id, startAt: 98 };
+    await expect(f.run(request("jira.issue.comments.list", args))).resolves.toMatchObject({ next: 99 });
+    await expect(f.run(request("jira.issue.comments.list", { ...args, startAt: 99 }))).resolves.toMatchObject({ next: null });
+  });
+
   it.each([
     [400, "invalid-query"], [429, "rate-limited"], [302, "malformed-response"], [503, "provider-unavailable"]
   ] as const)("sanitizes Jira HTTP %d as %s", async (status, code) => {
