@@ -1459,6 +1459,7 @@ it("lists only the selected Jira project when the upstream site also returns an 
       ? Response.json({ startAt: 0, maxResults: 50, isLast: true, values: [project,
         { id: "9999", key: "PRIVATE", name: "Unselected project" }] })
       : fallback(url, init));
+    t.send.mockClear();
     await expect(operations.readJira(request)).resolves.toMatchObject({ result: { projects: [project] } });
     expect(t.send.mock.calls.filter(([url]) => url.pathname.endsWith("/mypermissions"))
       .map(([url]) => url.searchParams.get("projectId"))).toEqual([project.id]);
