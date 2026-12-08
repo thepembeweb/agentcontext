@@ -1103,3 +1103,4 @@ export const apiContract: typeof applicationContract & { getQaFixtureContext: ty
   ...applicationContract,
   getQaFixtureContext: qaFixtureContextRoute
 };
+export type { QaCase, QaCatalogue, QaCatalogueEntry, QaJourney } from "./qa-catalogue";

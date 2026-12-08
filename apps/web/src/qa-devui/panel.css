@@ -44,3 +44,28 @@
 @media (max-height: 400px) {
   .qa-devui-heading, .qa-devui-user, .qa-devui-content { padding-block: 4px; }
 }
+
+.qa-run { display: grid; gap: 8px; }
+.qa-run h3, .qa-run h4 { margin: 6px 0 0; }
+.qa-run-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.qa-run-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; }
+.qa-run select, .qa-run textarea { width: 100%; }
+.qa-run textarea { resize: vertical; }
+.qa-run details { border-block-start: 1px solid #a4afc949; padding-block: 5px; }
+.qa-run summary { cursor: pointer; font-weight: 600; }
+.qa-run table { display: block; overflow-x: auto; }
+.qa-run-notes { white-space: pre-wrap; }
+.qa-run-form { display: grid; gap: 5px; }
+.qa-run-form .qa-run-check { display: flex; align-items: start; gap: 8px; }
+.qa-run-form input[type="checkbox"] { width: auto; }
+
+@media (prefers-color-scheme: dark) {
+  .qa-devui-panel { color-scheme: dark; color: #e7eefb; background: #162238; border-color: #3d4e69; }
+  .qa-devui-panel :is(h2, h3, h4, p, label, .quiet, a) { color: #dce8fa; }
+  .qa-devui-panel :is(input, select, textarea, pre, code, .notice, .mode, .secondary) {
+    color: #e7eefb; background: #243550; border-color: #536887;
+  }
+  .qa-devui-panel :is(.qa-devui-heading, .qa-devui-runtime, .qa-devui-tabs, li) { border-color: #3d4e69; }
+  .qa-devui-tabs button { color: #bbd4ff; }
+  .qa-devui-tabs [aria-selected="true"], .qa-run [aria-pressed="true"] { background: #344d76; }
+}

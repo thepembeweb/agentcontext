@@ -8,6 +8,7 @@ import { demoPassword, qaProfile, type QaRuntimeMode } from "@agentcontext/demo-
 import { createQaNamespace } from "./qa-namespace";
 import { QaConfigurationError, qaPorts, validateQaEnvironment } from "./qa-environment";
 import { validateQaFixtures } from "./qa-validation";
+import { projectQaCatalogue } from "./qa-catalogue";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const commands = {
@@ -22,10 +23,11 @@ async function start(mode: QaRuntimeMode, env: NodeJS.ProcessEnv) {
   validateQaEnvironment(env, mode);
   const ports = qaPorts(env);
   const webRoot = join(root, "apps", "web");
+  const catalogueModule = join(webRoot, "src", "qa-devui", "catalogue-data.ts").replaceAll("\\", "/");
   const webRequire = createRequire(join(webRoot, "package.json"));
   const vite = await import(pathToFileURL(webRequire.resolve("vite")).href) as {
     createServer: (options: {
-      root: string; mode: QaRuntimeMode; plugins: { name: string }[]; define: Record<string, string>;
+      root: string; mode: QaRuntimeMode; plugins: { name: string; load?(id: string): Promise<string | undefined> }[]; define: Record<string, string>;
       server: { host: string; port: number; strictPort: boolean; proxy?: Record<string, string> };
     }) => Promise<{ listen(): Promise<unknown>; close(): Promise<void> }>;
   };
@@ -40,7 +42,14 @@ async function start(mode: QaRuntimeMode, env: NodeJS.ProcessEnv) {
     if (mode === "simulated") api = await (await import("./server")).startSimulatedServer(env);
     web = await vite.createServer({
       root: webRoot, mode,
-      plugins: [{ name: "agentcontext-qa-validated-startup" }],
+      plugins: [{
+        name: "agentcontext-qa-validated-startup",
+        async load(id) {
+          if (id === catalogueModule) {
+            return "export default " + JSON.stringify(await projectQaCatalogue(root));
+          }
+        }
+      }],
       define: {
         "import.meta.env.VITE_QA_PROFILE": JSON.stringify(mock?.profileId ?? null),
         "import.meta.env.VITE_QA_DEVUI": "true",
