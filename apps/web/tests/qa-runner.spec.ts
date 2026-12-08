@@ -255,13 +255,29 @@ test("keeps old result provenance across fixture revision and ambiguous replacem
   const path = apiContract.loadDemoScenario.path.replace(":id", "healthy");
   const count = () => page.evaluate(path => window.qaBarrier.count("POST", path), path);
   const before = await count();
+  let outage = false;
+  let failedSessionReads = 0;
+  if (info.project.name === "simulated") {
+    // Start the outage at commit admission, before a background fixture read
+    // can see the revoked cookie and retire the original realm independently.
+    await page.route("**/api/**", route => {
+      const request = route.request();
+      const requestedPath = new URL(request.url()).pathname;
+      if (request.method() === "POST" && requestedPath === path) outage = true;
+      if (outage && request.method() === "GET") {
+        if (requestedPath === apiContract.currentUser.path) failedSessionReads++;
+        return route.abort("failed");
+      }
+      return route.continue();
+    });
+  }
   await arm(page, "lost-qa-report-context", path, "POST", "after");
   await page.getByRole("dialog").getByRole("button", { name: "Confirm load", exact: true }).click();
   await entered(page, "lost-qa-report-context");
   if (info.project.name === "simulated") {
-    const me = apiContract.currentUser.path;
-    await page.route("**" + me, route => route.abort("failed"));
-    expect((await page.request.get(qaOrigin + me)).status()).toBe(401);
+    const health = apiContract.health.responses[200].parse(await (await page.request.get(qaOrigin + apiContract.health.path)).json());
+    expect(health.qa?.generation).toBe(initial.generation + 1);
+    expect((await page.request.get(qaOrigin + apiContract.currentUser.path)).status()).toBe(401);
   }
   await release(page, "lost-qa-report-context", "fail");
 
@@ -270,10 +286,13 @@ test("keeps old result provenance across fixture revision and ambiguous replacem
     await expect(retry).toBeVisible();
     await expect(launcher(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Download Markdown report" })).toHaveCount(0);
+    await expect(retry).toBeEnabled();
+    const previousFailures = failedSessionReads;
     await retry.click();
+    await expect.poll(() => failedSessionReads).toBeGreaterThan(previousFailures);
     await expect(retry).toBeEnabled();
     expect(await count()).toBe(before + 1);
-    await page.unroute("**" + apiContract.currentUser.path);
+    outage = false;
     await retry.click();
   }
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
