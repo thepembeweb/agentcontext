@@ -34,3 +34,24 @@ The file download uses an allowlisted Markdown formatter. Observations redact re
 | AC-14 and AC-15 | Exact candidate, worktree, hosted job and evidence status are recorded on the draft PR |
 
 Durable-local, live-gated and planned entries retain their documented boundaries. Existing production, provider compatibility, M6.12 and M7 gates remain governed by the roadmap. [Roadmap](../../specs/14-implementation-package-roadmap.md)
+
+## QA-001E-R01 source review remediation
+
+The reviewed candidate was `18c333a688e3ba75246d6dfcae8bd9ed24f1f61e` on the accepted main base `1bf3de959303a2976ee29d427fd2b38851996fa2`. [Draft PR #78](https://github.com/thepembeweb/agentcontext/pull/78)
+
+**QA-001E-001** came from using the latest record's append order to check journey execution order. On the reviewed implementation, appending a note correction to a passing first stage left both stages marked pass and made the journey incomplete.
+
+Each initial execution and genuine rerun takes its own execution order from the run's monotonic recording counter. A correction appends a new record with the corrected execution's order and original provenance. The latest record supplies the effective outcome. The stage prerequisites, Results view and export use the same ordered-pass check. An earlier rerun invalidates downstream completion until those stages are rerun in order. Single-scenario journeys still require one fixture generation. Partial and unsupported journeys remain ineligible for full completion. The Markdown attempt history includes the execution order so a correction can be matched to its original execution.
+
+**QA-001E-002** came from using the first workspace response for both fixture observations. The reviewed runner accepted a save after a real membership removal or a role change that removed resource permissions. It also accepted an export after membership removal. The Simulated regressions verified that the mutations changed the real authorized workspace projection while the actor, fixture generation and control revision stayed the same.
+
+The runner compares the selected workspace against the existing authorized list API before the first fixture read and again after the last fixture read. Both observations must match the workspace identity, name, status, membership role, resource-access eligibility and permission set pinned by the action. The final response supplies the verified context for recording or download. A workspace selection that changes and returns to its original value retires the pending action. The existing session transition and abort checks still fence realm changes, and the observations share the existing deadline. The permission projection is used in memory for action verification and its extra attributes are excluded from reports.
+
+These reads remain separate observations. The runner rejects observed changes through the final workspace read and the current application selection check. It cannot establish an atomic snapshot across services or prevent a change immediately after a successful read. Resource-specific authorization remains the responsibility of the ordinary application operation. Rejected actions leave historical attempts intact. An operator can explicitly retry after the appropriate context is restored.
+
+| Finding | Regression coverage |
+|---|---|
+| QA-001E-001 | Model checks for successive corrections, changed outcomes, preserved provenance, ineligible corrections, genuine reruns, generation constraints and unsupported journeys. UJ-025 browser coverage checks current results and export after a correction, then re-executes the documented stages to restore completion. |
+| QA-001E-002 | Simulated browser cases revoke membership, archive a workspace and verify loss of a resource permission while membership and role remain active, and reject an export until access is restored. Both runtimes test a pending export across a workspace selection change. Stable-context recording and export continue to pass. |
+
+The local runs against the reviewed source failed at the correction completion assertion and all three stale-workspace rejection assertions before the fixes were applied. [Model regressions](../../apps/web/tests/qa-runner-model.spec.ts) · [Browser regressions](../../apps/web/tests/qa-runner.spec.ts)

@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { QaCatalogue, QaCatalogueEntry } from "@agentcontext/contracts";
 import { filterCases, journeyProgress, lastAttempt, maxAttempts, maxNotes, outcomeLabel, outcomes, prerequisites, provenance,
-  canCorrectAttempt, recordAttempt, samePin, selectEntry, stageKey, startRun, summarize, type Attempt, type ManualRun, type Recorded, type RunContext } from "./run-model";
+  canCorrectAttempt, precedingStagesPassed, recordAttempt, sameRunContext, selectEntry, stageKey, startRun, summarize, type Attempt, type ManualRun, type Recorded, type RunContext } from "./run-model";
 import { loadCursor, rememberCursor, replaceRun, useManualRun } from "./run-store";
 import { downloadRunReport, formatRunReport } from "./run-report";
 
@@ -49,7 +49,7 @@ function History({ run, entryKey, actor }: { run: ManualRun; entryKey: string; a
 interface Props {
   admission: Admission | undefined;
   checking: boolean;
-  verify: (admission: Admission, signal: AbortSignal) => Promise<boolean>;
+  verify: (admission: Admission, signal: AbortSignal) => Promise<RunContext | undefined>;
   openSetup: (tab: "Users" | "Workspaces" | "Scenarios") => void;
 }
 
@@ -81,7 +81,7 @@ function RunPanel({ catalogue, admission, checking, verify, openSetup }: Props &
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef<AbortController | undefined>(undefined);
-  const live = useRef({ admission, verify });
+  const live = useRef(admission);
   const run = useManualRun(admission);
   const mountedRun = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -91,7 +91,7 @@ function RunPanel({ catalogue, admission, checking, verify, openSetup }: Props &
     }
     mountedRun.current = run?.id;
   }, [run?.id, admission]);
-  useLayoutEffect(() => { live.current = { admission, verify }; }, [admission, verify]);
+  useLayoutEffect(() => { live.current = admission; }, [admission]);
   useLayoutEffect(() => () => operation.current?.abort(), []);
 
   const cases = filterCases(catalogue.cases, filters, run);
@@ -106,9 +106,7 @@ function RunPanel({ catalogue, admission, checking, verify, openSetup }: Props &
   const stage = journey?.stages[stepIndex];
   const key = journey ? stageKey(journey.id, stepIndex) : testCase?.id;
   const selectedForRun = !!(testCase && run?.cases.includes(testCase.id) || journey && run?.journeys.includes(journey.id));
-  const previousStages = journey && run ? journey.stages.slice(0, stepIndex).map((_, index) => lastAttempt(run, stageKey(journey.id, index))) : [];
-  const precedingPass = previousStages.every(previous => previous?.outcome === "pass" &&
-    (journey && journey.scenarios.length > 1 || previous.context.generation === ctx?.generation));
+  const precedingPass = !journey || !run || precedingStagesPassed(run, journey, stepIndex, ctx);
 
   function show(nextView: View, id = "") {
     operation.current?.abort();
@@ -130,11 +128,11 @@ function RunPanel({ catalogue, admission, checking, verify, openSetup }: Props &
     setBusy(true);
     setStatus("Verifying the current QA context…");
     try {
-      const ok = await verify(admission, controller.signal);
+      const verified = await verify(admission, controller.signal);
       if (controller.signal.aborted) { setStatus(""); return; }
-      const current = live.current.admission;
-      if (!ok || !current || admission.organisation !== current.organisation ||
-          !samePin(admission.context, current.context) || admission.context.workspaceSelection !== current.context.workspaceSelection || !apply(current)) {
+      const current = live.current;
+      if (!verified || !current || admission.organisation !== current.organisation ||
+          !sameRunContext(verified, current.context) || !apply({ organisation: current.organisation, context: verified })) {
         setStatus("The result was not saved or exported. Review the current fixture, actor and workspace and retry.");
       } else setStatus("QA session updated.");
     } catch {
@@ -325,7 +323,7 @@ function AttemptForm({ last, context, full, disabled, compatible, stage, onSave 
   const [notes, setNotes] = useState("");
   const [defect, setDefect] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const current = pin && samePin(pin, context) && pin.workspaceSelection === context.workspaceSelection;
+  const current = pin && sameRunContext(pin, context);
   const canCorrect = last && canCorrectAttempt(last, context);
   const reason = last ? intent : "initial";
   function open(next: Attempt["reason"]) {

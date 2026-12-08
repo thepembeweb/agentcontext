@@ -17,7 +17,7 @@ function lines(attempts: Attempt[], exporter: string) {
   if (!attempts.length) return ["- Not run"];
   return attempts.flatMap((attempt, index) => {
     const row = ["- Attempt " + (index + 1) + " · " + outcomeLabel[attempt.outcome] + " · " + attempt.reason +
-      " · " + text(attempt.at), "  - " + context(attempt.context)];
+      " · Execution " + attempt.executionOrder + " · " + text(attempt.at), "  - " + context(attempt.context)];
     if (attempt.context.actor === exporter) {
       if (attempt.notes) row.push("  - Observation · " + text(sanitizeNotes(attempt.notes)));
       if (safeDefect(attempt.defect)) row.push("  - Defect · " + text(safeDefect(attempt.defect)));

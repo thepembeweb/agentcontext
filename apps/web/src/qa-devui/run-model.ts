@@ -1,3 +1,4 @@
+import type { AgentContextApiClient } from "@agentcontext/api-client";
 import type { QaCase, QaCatalogueEntry, QaFixtureContext, QaJourney } from "@agentcontext/contracts";
 
 export const outcomes = ["not-run", "pass", "fail", "blocked"] as const;
@@ -7,6 +8,8 @@ export const outcomeLabel: Record<Outcome, string> = { "not-run": "Not run", pas
 export const maxNotes = 800;
 export const maxAttempts = 8;
 export const maxCases = 64;
+
+type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
 
 export interface RunContext {
   mode: QaFixtureContext["mode"];
@@ -22,11 +25,14 @@ export interface RunContext {
   workspaceName: string | null;
   workspaceSelection: string | null;
   resourceAccess: boolean;
+  workspaceRole: Workspace["access"]["membershipRole"];
+  workspaceStatus: Workspace["status"] | null;
+  workspacePermissions: readonly Workspace["access"]["permissions"][number][];
 }
 
 // Only public synthetic workspace identifiers are kept in results. Other workspaces are checked
 // at the point of use, with their application ID and name left in the authorization realm.
-export type Provenance = Omit<RunContext, "aliases" | "workspaceName" | "workspaceSelection" | "resourceAccess">;
+export type Provenance = Omit<RunContext, "aliases" | "workspaceName" | "workspaceSelection" | "resourceAccess" | "workspaceRole" | "workspaceStatus" | "workspacePermissions">;
 
 export function provenance(context: RunContext): Provenance {
   const { mode, profile, version, generation, revision, scenario, actor, persona, workspace } = context;
@@ -42,6 +48,7 @@ export interface Attempt {
   outcome: Recorded;
   at: string;
   order: number;
+  executionOrder: number;
   context: Provenance;
   reason: "initial" | "correction" | "rerun";
   notes: string;
@@ -76,8 +83,15 @@ export function lastAttempt(run: ManualRun | undefined, key: string) {
   return run?.attempts[key]?.at(-1);
 }
 
-export function samePin(a: Provenance, b: Provenance) {
+function samePin(a: Provenance, b: Provenance) {
   return sameFixture(a, b) && a.revision === b.revision && a.actor === b.actor && a.persona === b.persona && a.workspace === b.workspace;
+}
+
+export function sameRunContext(a: RunContext, b: RunContext) {
+  return samePin(a, b) && a.workspaceSelection === b.workspaceSelection && a.workspaceName === b.workspaceName &&
+    a.resourceAccess === b.resourceAccess && a.workspaceRole === b.workspaceRole && a.workspaceStatus === b.workspaceStatus &&
+    a.workspacePermissions.length === b.workspacePermissions.length &&
+    a.workspacePermissions.every(permission => b.workspacePermissions.includes(permission));
 }
 
 function sameFixture(a: Provenance, b: Provenance) {
@@ -127,7 +141,10 @@ export function recordAttempt(run: ManualRun, key: string, input: { outcome: Rec
   if (input.outcome !== "pass" && !notes) return run;
   const at = deps.now();
   const attempt: Attempt = { outcome: input.outcome, notes, defect: safeDefect(input.defect), reason: input.reason,
-    context: provenance(context), at, order: run.nextAttempt };
+    at, order: run.nextAttempt,
+    ...(correction && last
+      ? { context: last.context, executionOrder: last.executionOrder }
+      : { context: provenance(context), executionOrder: run.nextAttempt }) };
   return { ...run, updated: at, nextAttempt: run.nextAttempt + 1, attempts: { ...run.attempts, [key]: [...records, attempt] } };
 }
 
@@ -138,16 +155,27 @@ export function summarize(run: ManualRun) {
   return { ...counts, selected: run.cases.length, recorded, progress: run.cases.length ? recorded / run.cases.length : null };
 }
 
+function orderedStagePasses(stages: (Attempt | undefined)[], journey: QaJourney, fixture: Provenance | undefined) {
+  return stages.every((result, index) => {
+    const previous = stages[index - 1];
+    return result?.outcome === "pass" && journey.modes.includes(result.context.mode) &&
+      (journey.scenarios.length > 1 || !!fixture && sameFixture(fixture, result.context)) &&
+      (!previous || result.executionOrder > previous.executionOrder);
+  });
+}
+
+export function precedingStagesPassed(run: ManualRun, journey: QaJourney, index: number, context: RunContext | undefined) {
+  const stages = journey.stages.slice(0, index).map((_, stage) => lastAttempt(run, stageKey(journey.id, stage)));
+  return orderedStagePasses(stages, journey, context);
+}
+
 export function journeyProgress(run: ManualRun, journey: QaJourney) {
   const stages = journey.stages.map((_, index) => lastAttempt(run, stageKey(journey.id, index)));
   const first = stages[0];
   const recorded = stages.filter(Boolean).length;
   const passed = stages.filter(result => result?.outcome === "pass").length;
-  // Require current attempts in stage order, proven in one generation for single-scenario journeys.
-  const verified = !!first && stages.every((result, index) => result?.outcome === "pass" &&
-    (journey.scenarios.length > 1 || sameFixture(first.context, result.context)) &&
-    (index === 0 || result.order > (stages[index - 1]?.order ?? 0)));
-  return { recorded, passed, complete: journey.status === "Fully executable" && verified };
+  const complete = journey.status === "Fully executable" && !!first && orderedStagePasses(stages, journey, first.context);
+  return { recorded, passed, complete };
 }
 
 export function filterCases(cases: QaCase[], options: { query: string; feature: string; priority: string;

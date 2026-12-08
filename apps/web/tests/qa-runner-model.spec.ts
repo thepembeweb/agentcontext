@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import type { QaCase, QaCatalogue, QaJourney } from "@agentcontext/contracts";
-import { filterCases, journeyProgress, maxAttempts, maxNotes, prerequisites, provenance, recordAttempt, safeDefect, sanitizeNotes,
+import { filterCases, journeyProgress, maxAttempts, maxNotes, precedingStagesPassed, prerequisites, provenance, recordAttempt, safeDefect, sameRunContext, sanitizeNotes,
   selectEntry, stageKey, startRun, summarize, type RunContext } from "../src/qa-devui/run-model";
 import { formatRunReport } from "../src/qa-devui/run-report";
 import { currentRun, replaceRun, transferRun } from "../src/qa-devui/run-store";
 
 const context: RunContext = { mode: "mock", profile: "full", version: 1, generation: 1, revision: 0,
   scenario: "knowledge-assistant", actor: "user-daniel", persona: "P-AGENT-OWNER", aliases: ["P-AGENT-OPERATOR"],
-  workspace: "workspace-platform", workspaceName: "Platform Engineering Agents", workspaceSelection: "workspace-platform", resourceAccess: true };
+  workspace: "workspace-platform", workspaceName: "Platform Engineering Agents", workspaceSelection: "workspace-platform", resourceAccess: true,
+  workspaceRole: "owner", workspaceStatus: "active", workspacePermissions: ["workspace:read", "agent:update"] };
 const deps = { now: () => "2026-12-08T12:00:00.000Z", id: () => "test-run" };
 const manualCase: QaCase = {
   id: "QA-AB-001", title: "Build and publish", source: "qa-tests/test.md", runtime: "Mock, Simulated", modes: ["mock", "simulated"],
@@ -21,6 +22,16 @@ const journey: QaJourney = { ...manualCase, id: "UJ-010", status: "Fully executa
   stages: [{ title: "Stage 1", markdown: "Prepare" }, { title: "Stage 2", markdown: "Observe" }] };
 const catalogue: QaCatalogue = { digest: "sha256:fixture", cases: [manualCase, outside], journeys: [journey],
   workspaces: [{ id: "workspace-platform", name: "Platform Engineering Agents" }] };
+
+test("compares canonical workspace authorization without retaining it in evidence", () => {
+  expect(sameRunContext(context, { ...context, workspacePermissions: [...context.workspacePermissions].reverse() })).toBe(true);
+  expect(sameRunContext(context, { ...context, workspacePermissions: ["workspace:read"] })).toBe(false);
+  expect(sameRunContext(context, { ...context, workspaceRole: "editor" })).toBe(false);
+  expect(sameRunContext(context, { ...context, workspaceStatus: "archived" })).toBe(false);
+  expect(provenance(context)).not.toHaveProperty("workspacePermissions");
+  expect(provenance(context)).not.toHaveProperty("workspaceRole");
+  expect(provenance(context)).not.toHaveProperty("workspaceStatus");
+});
 
 test("filters canonical catalogue metadata and evaluates fixture prerequisites", () => {
   const filters = { query: "build", feature: "Agent builder", priority: "P0", runtime: "mock", persona: "P-AGENT-OPERATOR", outcome: "not-run" };
@@ -72,11 +83,46 @@ test("keeps journey completion distinct from related case passes and previous ge
   const second = recordAttempt(first, stageKey(journey.id, 1), pass, { ...context, revision: 2 }, deps, journey.stages.length);
   expect(journeyProgress(second, journey)).toEqual({ passed: 2, recorded: 2, complete: true });
   expect(journeyProgress(second, { ...journey, status: "Partial" }).complete).toBe(false);
+  const correctedNotes = recordAttempt(second, stageKey(journey.id, 0),
+    { ...pass, reason: "correction", notes: "Clarified the first stage." }, context, deps, journey.stages.length);
+  expect(journeyProgress(correctedNotes, journey)).toEqual({ passed: 2, recorded: 2, complete: true });
+  const earlyKey = stageKey(journey.id, 0);
+  const lateKey = stageKey(journey.id, 1);
+  const correctedDefect = recordAttempt(correctedNotes, earlyKey,
+    { ...pass, reason: "correction", notes: "Clarified the first stage.", defect: "#22" }, context, deps, journey.stages.length);
+  expect(journeyProgress(correctedDefect, journey).complete).toBe(true);
+  expect(correctedDefect.attempts[earlyKey]?.map(attempt => [attempt.order, attempt.executionOrder, attempt.reason]))
+    .toEqual([[2, 2, "initial"], [4, 2, "correction"], [5, 2, "correction"]]);
+  expect(correctedDefect.attempts[earlyKey]?.[0]).toBe(first.attempts[earlyKey]?.[0]);
+
+  for (const outcome of ["fail", "blocked"] as const) {
+    const changed = recordAttempt(correctedDefect, earlyKey,
+      { ...pass, reason: "correction", outcome, notes: "Corrected outcome." }, context, deps, journey.stages.length);
+    expect(journeyProgress(changed, journey).complete).toBe(false);
+    const restored = recordAttempt(changed, earlyKey,
+      { ...pass, reason: "correction" }, context, deps, journey.stages.length);
+    expect(journeyProgress(restored, journey).complete).toBe(true);
+    expect(restored.attempts[earlyKey]?.at(-1)).toMatchObject({ order: 7, executionOrder: 2, outcome: "pass" });
+  }
+
+  expect(recordAttempt(correctedDefect, earlyKey, { ...pass, reason: "correction" },
+    { ...context, actor: "user-jordan" }, deps, journey.stages.length)).toBe(correctedDefect);
+  expect(journeyProgress(correctedDefect, { ...journey, modes: [] }).complete).toBe(false);
+  expect(journeyProgress(correctedDefect, { ...journey, modes: ["simulated"] }).complete).toBe(false);
+  expect(precedingStagesPassed(correctedDefect, journey, 2, context)).toBe(true);
   const replaced = recordAttempt(second, stageKey(journey.id, 1), { ...pass, reason: "rerun" },
     { ...context, generation: 2 }, deps, journey.stages.length);
   expect(journeyProgress(replaced, journey).complete).toBe(false);
-  const outOfOrder = recordAttempt(second, stageKey(journey.id, 0), { ...pass, reason: "rerun" }, context, deps, journey.stages.length);
+  const outOfOrder = recordAttempt(correctedDefect, earlyKey, { ...pass, reason: "rerun" }, context, deps, journey.stages.length);
   expect(journeyProgress(outOfOrder, journey).complete).toBe(false);
+  expect(precedingStagesPassed(outOfOrder, journey, 2, context)).toBe(false);
+  expect(outOfOrder.attempts[earlyKey]?.at(-1)).toMatchObject({ order: 6, executionOrder: 6 });
+  const lateContext = { ...context, revision: 2 };
+  const staleCorrection = recordAttempt(outOfOrder, lateKey, { ...pass, reason: "correction" }, lateContext, deps, journey.stages.length);
+  expect(journeyProgress(staleCorrection, journey).complete).toBe(false);
+  const inOrder = recordAttempt(staleCorrection, lateKey, { ...pass, reason: "rerun" }, lateContext, deps, journey.stages.length);
+  expect(journeyProgress(inOrder, journey).complete).toBe(true);
+  expect(inOrder.attempts[lateKey]?.at(-1)).toMatchObject({ order: 8, executionOrder: 8 });
 });
 
 test("stores runs only for the verified page scope and explicit handoff destination", () => {

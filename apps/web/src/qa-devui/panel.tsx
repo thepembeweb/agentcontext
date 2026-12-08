@@ -10,7 +10,7 @@ import {
 } from "../scenario-control-fields";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { sessionWriteKey } from "../realm-write";
-import { samePin, type RunContext } from "./run-model";
+import { sameRunContext, type RunContext } from "./run-model";
 import { transferRun } from "./run-store";
 import { QaRunner } from "./runner";
 import "./panel.css";
@@ -35,7 +35,10 @@ function runContext(fixture: QaFixtureContext | undefined, user: User, workspace
     revision: fixture.revision, scenario: fixture.scenarioId, actor: user.id, persona: actor.id, aliases: actor.aliases,
     workspace: isSeeded ? workspace.id : null, workspaceName: workspace?.name ?? null,
     workspaceSelection: workspace?.id ?? null,
-    resourceAccess: workspace?.access.canAccessResources ?? false
+    resourceAccess: workspace?.access.canAccessResources ?? false,
+    workspaceRole: workspace?.access.membershipRole ?? null,
+    workspaceStatus: workspace?.status ?? null,
+    workspacePermissions: workspace?.access.permissions ?? []
   };
 }
 
@@ -98,8 +101,9 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   });
   const cache = useQueryClient();
   const workspacePending = useIsFetching({ queryKey: ["workspaces", user.id], exact: true }) > 0;
-  const latestWorkspace = useRef(workspace?.id);
-  useLayoutEffect(() => { latestWorkspace.current = workspace?.id; }, [workspace?.id]);
+  const selectedWorkspaceId = workspace?.id;
+  const latestSelection = useRef({ id: selectedWorkspaceId });
+  useLayoutEffect(() => { latestSelection.current = { id: selectedWorkspaceId }; }, [selectedWorkspaceId]);
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState(false);
   const openingRequest = useRef(0);
@@ -151,21 +155,21 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   const execution = runContext(context, user, workspaces && workspace);
   const admission = execution && workspaces && !sessionWritePending ? { organisation: user.organisationId, context: execution } : undefined;
 
-  async function verifyRun(expected: NonNullable<typeof admission>, signal: AbortSignal) {
-    if (!currentContext() || !workspaces || cache.isMutating({ mutationKey: sessionWriteKey })) return false;
-    const selectedId = workspace?.id;
+  async function verifyRun(expected: NonNullable<typeof admission>, signal: AbortSignal): Promise<RunContext | undefined> {
+    if (!currentContext() || !workspaces || cache.isMutating({ mutationKey: sessionWriteKey })) return;
+    const selection = latestSelection.current;
     const read = AbortSignal.any([signal, AbortSignal.timeout(qaObservationAgeMs)]);
-    const authorized = await client.listWorkspaces(read);
-    const selected = authorized.find(item => item.id === selectedId);
-    if (selectedId && !selected) return false;
-    const fresh = runContext(await loadQaContext(client, mode, read) ?? undefined, user, selected);
-    if (!fresh || !samePin(expected.context, fresh) || expected.context.workspaceName !== fresh.workspaceName ||
-        expected.context.resourceAccess !== fresh.resourceAccess) return false;
-    // A response can have been delivered before the operator receives it. Re-observe
-    // the revision before attributing evidence to that snapshot.
-    const confirmed = runContext(await loadQaContext(client, mode, read) ?? undefined, user, selected);
-    return !read.aborted && !cache.isMutating({ mutationKey: sessionWriteKey }) && selectedId === latestWorkspace.current &&
-      !!confirmed && samePin(fresh, confirmed);
+    const initialWorkspace = (await client.listWorkspaces(read)).find(item => item.id === selection.id);
+    const fresh = runContext(await loadQaContext(client, mode, read) ?? undefined, user, initialWorkspace);
+    if (!fresh || !sameRunContext(expected.context, fresh)) return;
+
+    // Re-observe the fixture and then the canonical workspace projection before
+    // attributing evidence. Membership and permissions can change independently.
+    const fixture = await loadQaContext(client, mode, read);
+    const finalWorkspace = (await client.listWorkspaces(read)).find(item => item.id === selection.id);
+    const confirmed = runContext(fixture ?? undefined, user, finalWorkspace);
+    if (!read.aborted && !cache.isMutating({ mutationKey: sessionWriteKey }) && selection === latestSelection.current &&
+        confirmed && sameRunContext(fresh, confirmed)) return confirmed;
   }
 
   function currentContext() {
