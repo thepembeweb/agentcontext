@@ -35,6 +35,8 @@ Advance operational time by 15 minutes from the scenario's initial UTC time.
 | 2 | As owner open **Demo environment** and select **Advance 15 minutes**. Return as Daniel to the same monitoring schedule. | A reading appears. **Open episode** shows the threshold match and associated investigation. |
 | 3 | Choose **Inspect execution** from monitoring evidence and inspect **Lambda measurement evidence**. Return to **Scouts** and open the available report. | The execution identifies the exact Lambda scope and the report derives from the same observation. |
 
+In isolated QA, the owner can prepare the named scenario with **DEVUI → Scenarios**, sign in normally, then use **DEVUI → Clock → Advance 15 minutes**. Use **Users → Switch to Daniel** before opening **Scouts** to check the actual observation.
+
 ## Negative verification
 
 For recovery use the scenario's `metrics-unavailable` fault before the first advance, verify the failed observation, then clear and advance again. Check only supported report/delivery destinations.

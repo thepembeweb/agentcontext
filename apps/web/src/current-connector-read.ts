@@ -4,10 +4,10 @@ import { useEffect, useId, useState } from "react";
 export const protectedReadAgeMs = 2000;
 export const protectedPollMs = 800;
 
-export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal: AbortSignal) => Promise<T>) {
+export function useCurrentRead<T>(key: string[], enabled: boolean, read: (signal: AbortSignal) => Promise<T>, { shared = false } = {}) {
   const instance = useId();
   const cache = useQueryClient();
-  const queryKey = [...key, instance];
+  const queryKey = shared ? key : [...key, instance];
   const query = useQuery({ queryKey, enabled, gcTime: 0, retry: false, refetchInterval: protectedPollMs, refetchIntervalInBackground: true,
     queryFn: async ({ signal }) => {
       const deadline = performance.now() + protectedReadAgeMs;

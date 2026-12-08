@@ -399,3 +399,57 @@ it.each(["mock", "simulated"] as const)("keeps the ordinary %s health and Lab re
     expect(apiContract.listDemoScenarios.responses[200].parse(reply.body).data).not.toHaveProperty("qa");
   } finally { await active.state.stopWorker(); }
 });
+
+it.each(["mock", "simulated"] as const)("denies every Scenario Lab write to actual non-owners in %s", async mode => {
+  const active = await runtime("full", mode);
+  const deps = demoTransportContext(active);
+  const json = { ...transportRequest, contentType: "application/json" };
+  const before = active.inspect();
+  const pin = { expectedGeneration: before.generation, expectedRevision: before.revision };
+  const changes = [
+    { operation: "advance", milliseconds: 1 },
+    { operation: "advance-next", workspaceId: platform, triggerId: "trigger-unavailable", expectedTriggerRevision: 1 },
+    { operation: "activate", rule: { id: "model-refusal", remaining: 1 } },
+    { operation: "clear", id: "model-refusal" },
+    { operation: "clear-all" },
+    { operation: "defaults" }
+  ];
+  try {
+    const login = (name: string) => active.state.authentication.login(name + "@example.test", demoPassword, name, "qa-lab");
+    for (const name of ["daniel", "alex", "taylor", "james", "emma"]) {
+      const { token, csrfToken } = await login(name);
+      const auth = { ...json, sessionToken: token, csrfToken };
+      expect((await executeOperation("listDemoScenarios", auth, deps)).status).toBe(403);
+      expect((await executeOperation("loadDemoScenario", {
+        ...auth, params: { id: "healthy" }, body: JSON.stringify(pin)
+      }, deps)).status).toBe(403);
+      expect((await executeOperation("resetDemo", { ...auth, body: JSON.stringify(pin) }, deps)).status).toBe(403);
+      for (const change of changes) {
+        expect((await executeOperation("changeScenarioLab", {
+          ...auth, body: JSON.stringify({ ...pin, ...change })
+        }, deps)).status).toBe(403);
+      }
+    }
+    const ownerSession = await login("qa-owner");
+    await active.state.users.update(actor("olivia"), "user-daniel", { organisationRole: "organisation-owner" });
+    await active.state.users.update(actor("daniel"), "user-olivia", { organisationRole: "organisation-member" });
+    expect((await executeOperation("listDemoScenarios", { ...json, sessionToken: ownerSession.token }, deps)).status).toBe(401);
+    const qa = await login("qa-owner");
+    expect(qa.user.organisationRole).toBe("organisation-member");
+    const auth = { ...json, sessionToken: qa.token, csrfToken: qa.csrfToken };
+    expect((await executeOperation("resetDemo", { ...auth, body: JSON.stringify(pin) }, deps)).status).toBe(403);
+    expect((await executeOperation("changeScenarioLab", { ...auth, body: JSON.stringify({
+      ...pin, operation: "advance", milliseconds: 1
+    }) }, deps)).status).toBe(403);
+
+    const replacementOwner = await login("daniel");
+    for (const change of [{ operation: "advance", milliseconds: 86400001 },
+      { operation: "activate", rule: { id: "model-refusal", remaining: 33 } }]) {
+      expect((await executeOperation("changeScenarioLab", {
+        ...json, sessionToken: replacementOwner.token, csrfToken: replacementOwner.csrfToken,
+        body: JSON.stringify({ ...pin, ...change })
+      }, deps)).status).toBe(400);
+    }
+    expect(active.inspect()).toEqual(before);
+  } finally { await active.state.stopWorker(); }
+});

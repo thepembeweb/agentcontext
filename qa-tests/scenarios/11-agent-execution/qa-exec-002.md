@@ -35,6 +35,8 @@ Use the exact checkout function and question from [QA-EXEC-001](qa-exec-001.md).
 | 2 | As owner open **Demo environment** and choose **Clear metrics-unavailable**. | The fault is removed in the same generation. |
 | 3 | Return as Daniel and start a fresh investigation with the same inputs. | The new run records successful metric evidence; the original failed observation remains in its own history. |
 
+In isolated QA, the owner can use **DEVUI → Faults → Clear metrics-unavailable** in step 2. Keep the same generation and use **Users → Switch to Daniel** for the fresh run.
+
 ## Negative verification
 
 A new attempt gets a distinct execution ID. For a running case where **Request cancellation** is visible, cancel and verify a cancelled terminal instead of waiting for success.

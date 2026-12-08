@@ -1,15 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
-import type { QaFixtureContext } from "@agentcontext/contracts";
+import type { LabSnapshot, QaFixtureContext } from "@agentcontext/contracts";
 import type { SessionTransition } from "../App";
 import { loadQaContext, switchQaSession } from "./session";
+import { controlPin, useScenarioControl } from "../scenario-control";
+import {
+  ControlActivity, ControlStatus, OperationalClock, ReplacementDialog, ScenarioLibrary, SyntheticFaults, type ReplacementReview
+} from "../scenario-control-fields";
 import "./panel.css";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
 type Persona = QaFixtureContext["personas"][number];
-const tabs = ["Users", "Workspaces", "Debug"] as const;
+const tabs = ["Users", "Workspaces", "Scenarios", "Clock", "Faults", "Debug"] as const;
 const labels = {
   active: "Active fixture",
   suspended: "Suspended fixture · use normal sign-in to test denial",
@@ -26,9 +30,16 @@ interface Props {
   sessionWritePending: boolean;
   selectWorkspace: (id: string) => void;
   beginTransition: (operation: SessionTransition) => void;
+  agentWorkspace: string | undefined;
+  replaceRealm(message?: string): void;
+  navigate(name: string): void;
+  canNavigate(name: string): boolean;
 }
 
-function makeDebugContext(context: QaFixtureContext, user: User, workspace: Workspace | undefined) {
+function makeDebugContext(context: QaFixtureContext, user: User, workspace: Workspace | undefined, controls: LabSnapshot | undefined) {
+  const activity = controls?.activity.map(({ operation, timestamp, revision }) => ({
+    operation, timestamp, revision, generation: controls.generation
+  }));
   return {
     runtimeMode: context.mode,
     qaActive: true,
@@ -46,11 +57,19 @@ function makeDebugContext(context: QaFixtureContext, user: User, workspace: Work
     workspaceRole: workspace?.access.membershipRole ?? null,
     workspaceResourceAccess: workspace?.access.canAccessResources ?? false,
     providerComposition: "synthetic",
+    ...(controls && {
+      controlRevision: controls.revision,
+      operationalTime: controls.now,
+      supportedFaultCount: controls.supportedFaults.length,
+      activeFaults: controls.activeFaults.map(({ id, remaining }) => ({ id, remaining })),
+      recentControlActivity: activity
+    }),
     state: context.mode === "mock" ? "Browser-local state is lost on reload" : "Operational state is shared for the current API generation"
   };
 }
 
-export default function QaDevui({ client, mode, user, workspace, workspaces, sessionWritePending, selectWorkspace, beginTransition }: Props) {
+export default function QaDevui({ client, mode, user, workspace, workspaces, sessionWritePending, selectWorkspace, beginTransition,
+  agentWorkspace, replaceRealm, navigate, canNavigate }: Props) {
   const fixtureQuery = useQuery({
     queryKey: ["qa-devui-context", user.id, mode],
     queryFn: ({ signal }) => loadQaContext(client, mode, signal),
@@ -59,15 +78,22 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   });
   const context = fixtureQuery.isError ? null : fixtureQuery.data;
   const [expanded, setExpanded] = useState(false);
+  const [openedWithContextAt, setOpenedWithContextAt] = useState(0);
   const [tab, setTab] = useState<(typeof tabs)[number]>("Users");
   const [search, setSearch] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const [review, setReview] = useState<ReplacementReview>();
+  const ready = !!context && (!fixtureQuery.isFetching || fixtureQuery.dataUpdatedAt !== openedWithContextAt);
+  const control = useScenarioControl({ client, user, enabled: expanded && ready, replaceRealm });
+  const data = control.denied ? undefined : control.data;
+  const current = data?.scenarios.find(scenario => scenario.id === data.current);
   const launcher = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const panelId = useId();
 
   function collapse() {
     setExpanded(false);
+    setReview(undefined);
     launcher.current?.focus();
   }
 
@@ -75,7 +101,8 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
     if (!expanded) return;
     close.current?.focus();
     function escape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented) collapse();
+      if (event.key === "Escape" && !event.defaultPrevented &&
+          !(event.target instanceof Element && event.target.closest("dialog[open]"))) collapse();
     }
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
@@ -87,7 +114,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   const personas = context?.personas.filter(persona =>
     [persona.displayName, persona.email, persona.purpose, ...persona.aliases].some(value => value.toLowerCase().includes(filter)));
   const titleId = panelId + "-title";
-  const debug = context && makeDebugContext(context, user, workspace);
+  const debug = context && (!data || data.generation === context.generation) && makeDebugContext(context, user, workspace, data);
 
   function switchTo(persona: Persona) {
     if (!context || sessionWritePending || persona.switchEligibility !== "normal-login" || persona.userId === user.id) return;
@@ -107,6 +134,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
       onClick={() => {
         if (expanded) collapse();
         else {
+          setOpenedWithContextAt(fixtureQuery.dataUpdatedAt);
           setExpanded(true);
           void fixtureQuery.refetch();
         }
@@ -123,6 +151,11 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
           {!workspace.access.canAccessResources && " · administrative visibility only"}
         </> : workspaces ? "No accessible workspaces." : "Workspace access unavailable."}</p>
       </div>
+      {context && <div className="qa-devui-runtime">
+        <p>Configured profile <strong>{context.profileId}</strong> · Active scenario <strong>{data?.current ?? context.scenarioId}</strong></p>
+        <p>Generation {data?.generation ?? context.generation}{data && <> · Revision {data.revision}<br />
+          Operational time (UTC) · <time dateTime={data.now}>{data.now}</time></>}</p>
+      </div>}
       <div className="qa-devui-tabs" role="tablist" aria-label="DEVUI sections">
         {tabs.map((item, index) => <button key={item} type="button" role="tab" id={panelId + item}
           aria-controls={panelId + "-content"} aria-selected={tab === item} tabIndex={tab === item ? 0 : -1}
@@ -167,13 +200,34 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
               {!item.access.canAccessResources && " · administrative visibility only"}</p>
           </li>)}
         </ul> : <p role="status">{workspaces ? "No accessible workspaces." : "Workspace access unavailable."}</p>)}
+        {(tab === "Scenarios" || tab === "Clock" || tab === "Faults") && <>
+          <ControlStatus control={control} />
+          {data && <fieldset className="stack lab-controls" disabled={control.busy} aria-label={tab + " controls"}>
+            {tab === "Scenarios" && <>
+              <ScenarioLibrary data={data} onLoad={scenario => setReview({
+                command: { ...controlPin(data), operation: "load", id: scenario.id }, name: scenario.name
+              })} />
+              <button type="button" className="secondary" onClick={() => setReview({
+                command: { ...controlPin(data), operation: "reset" }, name: current?.name ?? data.current
+              })}>Reset current scenario</button>
+            </>}
+            {tab === "Clock" && <OperationalClock data={data} send={control.send} client={client} userId={user.id}
+              workspace={agentWorkspace} navigate={navigate} canNavigate={canNavigate} />}
+            {tab === "Faults" && <SyntheticFaults data={data} send={control.send} />}
+            <button type="button" className="secondary" onClick={control.refresh}>Refresh control state</button>
+          </fieldset>}
+          {!context && !control.denied && <p>QA fixture context unavailable. Reopen DEVUI to retry.</p>}
+        </>}
         {tab === "Debug" && (debug ? <>
           <p>Preparation records what this generation seeded. Current access follows the application’s authorization checks.</p>
           <button type="button" onClick={() => void copyDebug()}>Copy debug context</button>
           {copyStatus && <p role="status">{copyStatus}</p>}
           <pre>{JSON.stringify(debug, null, 2)}</pre>
+          {data && <><h3>Recent control activity</h3><ControlActivity data={data} /></>}
         </> : <p role="status">Generation context unavailable. Refresh the panel to try again.</p>)}
       </div>
+      {review && !control.denied && <ReplacementDialog review={review} busy={control.busy}
+        send={control.send} onClose={() => setReview(undefined)} />}
     </section>}
   </aside>;
 }

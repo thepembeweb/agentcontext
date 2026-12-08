@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "rea
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { AgentArchetype } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
+import { sessionWriteKey } from "./realm-write";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
@@ -61,7 +62,6 @@ export type SessionTransition = (signal: AbortSignal) => Promise<{
   email?: string;
   recover?: SessionTransition;
 }>;
-const sessionWriteKey = ["session-write"];
 let nextRealmId = 0;
 function createRealm() {
   return {
@@ -105,9 +105,9 @@ export default function App({ runtimeMode }: AppProps) {
     setRealm(next);
   }
 
-  function replaceRealm(expected: NonNullable<typeof realm>) {
+  function replaceRealm(expected: NonNullable<typeof realm>, message?: string) {
     if (currentRealm.current !== expected) return;
-    setHandoff(undefined);
+    setHandoff(message ? { message } : undefined);
     installRealm(createRealm());
   }
 
@@ -129,7 +129,7 @@ export default function App({ runtimeMode }: AppProps) {
 
   function beginTransition(expected: NonNullable<typeof realm>, operation: SessionTransition) {
     if (currentRealm.current !== expected || transition.current ||
-        expected.queries.isMutating({ mutationKey: sessionWriteKey, exact: true })) return;
+        expected.queries.isMutating({ mutationKey: sessionWriteKey })) return;
     const controller = new AbortController();
     transition.current = controller;
     window.history.replaceState(null, "", window.location.pathname);
@@ -150,13 +150,18 @@ export default function App({ runtimeMode }: AppProps) {
   realm.client.onSessionInvalidated = () => replaceRealm(realm);
   return <QueryClientProvider key={realm.id} client={realm.queries}>
     <SessionApp runtimeMode={runtimeMode} client={realm.client} replaceRealm={() => replaceRealm(realm)}
-      handoff={handoff} beginTransition={QaDevui ? operation => beginTransition(realm, operation) : undefined} />
+      replaceScenarioRealm={message => {
+        if (currentRealm.current !== realm) return;
+        window.history.replaceState(null, "", window.location.pathname);
+        replaceRealm(realm, message);
+      }} handoff={handoff} beginTransition={QaDevui ? operation => beginTransition(realm, operation) : undefined} />
   </QueryClientProvider>;
 }
 
-function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransition }: AppProps & {
+function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, handoff, beginTransition }: AppProps & {
   client: AgentContextApiClient;
   replaceRealm: () => void;
+  replaceScenarioRealm: (message?: string) => void;
   handoff: { message?: string; email?: string } | undefined;
   beginTransition: ((operation: SessionTransition) => void) | undefined;
 }) {
@@ -191,7 +196,11 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const user = useQuery({ queryKey: ["user"], queryFn: () => client.currentUser(), retry: false });
-  const sessionWritePending = useIsMutating({ mutationKey: sessionWriteKey, exact: true }) > 0;
+  const cache = useQueryClient();
+  const sessionWritePending = useIsMutating({ mutationKey: sessionWriteKey }) > 0;
+  function writeSession(mutate: () => void) {
+    if (!cache.isMutating({ mutationKey: sessionWriteKey })) mutate();
+  }
   const login = useMutation({
     mutationKey: sessionWriteKey,
     mutationFn: () => client.login(email, password),
@@ -215,7 +224,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
   const selectedWorkspace = sourceLink ? workspaces.data?.find(w => w.id === sourceLink.id) : workspaces.data?.find((workspace) => workspace.id === (workspaceId || taskLink?.ws))
     ?? workspaces.data?.find((workspace) => workspace.type === "agent") ?? workspaces.data?.[0];
   const publication = useBuilderPublication(user.data?.organisationId, selectedWorkspace?.id);
-  const signOut = () => logout.mutate();
+  const signOut = () => writeSession(logout.mutate);
   function selectWorkspace(id: string) {
     if (workspaces.isError || !workspaces.data?.some(item => item.id === id)) return;
     setLaunch(null);setRunLink(null);setTemplate(undefined);setScout(undefined);
@@ -239,18 +248,18 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
         <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
         {handoff?.message && <p className="notice" role="status">{handoff.message}</p>}
         {runtimeMode === "mock" && <p className="notice">Browser mock mode uses synthetic data. Do not enter real credentials.</p>}
-        {!needsChange ? <form className="stack" onSubmit={(event) => { event.preventDefault(); login.mutate(); }}>
+        {!needsChange ? <form className="stack" onSubmit={(event) => { event.preventDefault(); writeSession(login.mutate); }}>
           <label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
           <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
-          <button type="submit" disabled={login.isPending}>Sign in</button>
+          <button type="submit" disabled={sessionWritePending}>Sign in</button>
           <ErrorMessage error={login.error} />
           {user.error && !(user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED") &&
             <ErrorMessage error={user.error} />}
-        </form> : <form className="stack" onSubmit={(event) => { event.preventDefault(); changePassword.mutate(); }}>
+        </form> : <form className="stack" onSubmit={(event) => { event.preventDefault(); writeSession(changePassword.mutate); }}>
           <label>Current password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
           <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required /></label>
-          <button type="submit" disabled={changePassword.isPending}>Change password</button>
-          <button type="button" className="secondary" onClick={signOut}>Sign out</button>
+          <button type="submit" disabled={sessionWritePending}>Change password</button>
+          <button type="button" className="secondary" disabled={sessionWritePending} onClick={signOut}>Sign out</button>
           <ErrorMessage error={changePassword.error || logout.error} />
         </form>}
       </section>
@@ -300,7 +309,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
           <details className="profile-menu"><summary>{currentUser.displayName}</summary>
             <div className="profile-popover"><p>Signed in as {currentUser.displayName}</p><p>{currentUser.email}</p>
               <button type="button" className="quiet" onClick={() => setActive("Profile")}>Profile</button>
-              <button type="button" className="quiet" onClick={signOut}>Sign out</button></div>
+              <button type="button" className="quiet" disabled={sessionWritePending} onClick={signOut}>Sign out</button></div>
           </details>
         </div>
       </header>
@@ -374,12 +383,13 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
         {active === "Roles and permissions" && <PermissionsPanel key={workspace?.id} {...panels} />}
         {active === "Resource access" && <ResourceAccessPanel key={workspace?.id} {...panels} />}
         {active === "Audit logs" && available(active) && <AuditPanel key={workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} user={currentUser} />}
-        {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm} />}
+        {active === "Profile" && <ProfilePanel client={client} user={currentUser} replaceRealm={replaceRealm}
+          sessionWritePending={sessionWritePending} writeSession={writeSession} />}
         {active === "Organisation" && <OrganisationPanel client={client} user={currentUser} />}
         {active === "Organisation" && orgOwner && <GitHubManagementPanel key={currentUser.id} client={client}
           workspaces={workspaces.data ?? []} live={runtimeMode === "live"} returned={gitHubReturn} />}
-        {active === "Demo environment" && ScenarioLab && <ScenarioLab client={client} workspace={workspace?.type === "agent" && workspace.access.canAccessResources ? workspace.id : undefined} userId={currentUser.id}
-          organisationId={currentUser.organisationId} replaceRealm={replaceRealm} signOut={signOut} navigate={setActive}/>}
+        {active === "Demo environment" && ScenarioLab && <ScenarioLab client={client} workspace={taskWorkspace} user={currentUser}
+          replaceRealm={replaceScenarioRealm} signOut={signOut} navigate={setActive} canNavigate={item => !!taskWorkspace && available(item)} />}
         {!implemented.has(active) && <section><h2>{active}</h2><p className="notice">Planned for a later milestone. This feature is not available yet.</p></section>}
         </Suspense>
       </main>
@@ -387,7 +397,8 @@ function SessionApp({ runtimeMode, client, replaceRealm, handoff, beginTransitio
     {QaDevui && beginTransition && runtimeMode !== "live" && <Suspense fallback={null}>
       <QaDevui key={currentUser.id} mode={runtimeMode} client={client} user={currentUser} workspace={workspace}
         workspaces={workspaces.isError ? undefined : workspaces.data} selectWorkspace={selectWorkspace}
-        sessionWritePending={sessionWritePending} beginTransition={beginTransition} />
+        sessionWritePending={sessionWritePending} beginTransition={beginTransition} replaceRealm={replaceScenarioRealm}
+        agentWorkspace={taskWorkspace} navigate={setActive} canNavigate={item => !!taskWorkspace && available(item)} />
     </Suspense>}
   </div>;
 }
@@ -432,7 +443,9 @@ function AgentsPanel({ client, workspace, catalog, builder, initial,execute,auth
   </section>;
 }
 
-function ProfilePanel({ user, client, replaceRealm }: { user: User; client: AgentContextApiClient; replaceRealm: () => void }) {
+function ProfilePanel({ user, client, replaceRealm, sessionWritePending, writeSession }: {
+  user: User; client: AgentContextApiClient; replaceRealm(): void; sessionWritePending: boolean; writeSession(mutate: () => void): void;
+}) {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -453,10 +466,10 @@ function ProfilePanel({ user, client, replaceRealm }: { user: User; client: Agen
         <button disabled={profile.isPending}>Save profile</button><ErrorMessage error={profile.error} />
         {profile.isSuccess && <p role="status">Profile updated.</p>}
       </form>
-      <form className="card stack" onSubmit={(event) => { event.preventDefault(); password.mutate(); }}>
+      <form className="card stack" onSubmit={(event) => { event.preventDefault(); writeSession(password.mutate); }}>
         <h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
         <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required /></label>
-        <button disabled={password.isPending}>Change password</button><ErrorMessage error={password.error} />
+        <button disabled={sessionWritePending}>Change password</button><ErrorMessage error={password.error} />
         {password.isSuccess && <p role="status">Password changed.</p>}
       </form>
     </div>
