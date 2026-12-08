@@ -4,6 +4,8 @@ Use the [QA seed operator guide](seed-operator-guide.md) for consistent profile 
 
 Start with [Mock](environments/mock.md) for a browser-only check or [Simulated](environments/simulated.md) for a shared local server and native synthetic execution. Use [Durable local](environments/durable-local.md) for the separate repository and integration compositions.
 
+In isolated Mock or Simulated QA, open **DEVUI → QA** for the searchable catalogues, guided cases and journeys, manual outcomes and a local Markdown report. [Interactive runner guide](runner-guide.md)
+
 1. Use disposable synthetic data. Pick a test in the [test matrix](TEST-MATRIX.md) or follow the [journey matrix](../user-journeys/JOURNEY-MATRIX.md).
 2. Open the environment guide and load the scenario in the case metadata before signing in as the named [persona](fixtures/personas.md). Use the top-bar **Workspace** selector when a case names a workspace. On supported isolated QA profiles, [DEVUI](seed-operator-guide.md#switch-qa-personas) can make actor handoffs on the same page. Use normal sign-out and sign-in when testing authentication or when a fixture’s credentials have changed. The bold navigation names in the cases refer to the main navigation unless a parent panel is specified. In isolated QA, an organisation owner can use [DEVUI Scenarios, Clock, and Faults](seed-operator-guide.md#use-scenario-lab-from-devui) for the equivalent Demo environment steps. Follow the case's named fixture and use normal sign-in after replacement.
 3. Work in order and record actual observations and safe evidence using the [execution report](templates/execution-report.md). Stop a stage when a prerequisite is unavailable and record **Blocked** with the missing prerequisite.

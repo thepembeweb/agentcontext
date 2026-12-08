@@ -286,6 +286,9 @@ it.each(["mock", "simulated"] as const)("serves only safe generation context to 
     const result = await invoke(active, "getQaFixtureContext", emma.token);
     expect(result.status).toBe(200);
     const { data } = apiContract.getQaFixtureContext.responses[200].parse(result.body);
+    expect(data).toMatchObject({ actorId: "user-emma", revision: active.inspect().revision });
+    expect(data).not.toHaveProperty("activity");
+    expect(data).not.toHaveProperty("activeFaults");
     expect(data.personas).toHaveLength(14);
     expect(data.personas.find(row => row.userId === "user-emma")).toMatchObject({ displayName: "Emma", memberships: [] });
     expect(data.personas.find(row => row.userId === "user-olivia")?.email).toBe("qa-owner@example.test");

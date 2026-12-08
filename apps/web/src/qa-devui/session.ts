@@ -84,7 +84,7 @@ async function clearSession(signal: AbortSignal, message: string, email?: string
   return recovery(email);
 }
 
-export function switchQaSession(sourceId: string, expected: QaFixtureContext, persona: Persona): SessionTransition {
+export function switchQaSession(sourceId: string, expected: QaFixtureContext, persona: Persona, onVerified?: () => void): SessionTransition {
   return async signal => {
     const fixturePassword = import.meta.env.VITE_QA_FIXTURE_PASSWORD;
     if (!fixturePassword || persona.switchEligibility !== "normal-login" || persona.userId === sourceId) return {};
@@ -93,7 +93,7 @@ export function switchQaSession(sourceId: string, expected: QaFixtureContext, pe
         const user = await observe(client, signal);
         if (!user || user.id !== sourceId) return user ? "changed" : "expired";
         const fresh = await loadQaContext(client, expected.mode, signal).catch(() => null);
-        if (!fresh || !sameGeneration(fresh, expected) ||
+        if (!fresh || fresh.actorId !== sourceId || !sameGeneration(fresh, expected) ||
             !fresh.personas.some(row => row.id === persona.id && row.userId === persona.userId &&
               row.email === persona.email && row.switchEligibility === "normal-login")) return "stale";
         try { await client.logout(); return "signed-out"; }
@@ -121,7 +121,11 @@ export function switchQaSession(sourceId: string, expected: QaFixtureContext, pe
       return await withClient(signal, async client => {
         const current = await observe(client, signal);
         if (!current) return { email: persona.email, message: "Fixture sign-in failed. Use the account’s current credentials to sign in." };
-        if (current.id === persona.userId && sameGeneration(await qaHealth(client, expected.mode, observationDeadline(signal)), expected)) return {};
+        if (current.id === persona.userId && sameGeneration(await qaHealth(client, expected.mode, observationDeadline(signal)), expected)) {
+          signal.throwIfAborted();
+          onVerified?.();
+          return {};
+        }
         return clearSession(signal, "The intended QA session could not be confirmed. Continue with normal sign-in.", persona.email);
       });
     } catch {

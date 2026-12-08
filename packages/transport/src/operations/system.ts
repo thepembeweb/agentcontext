@@ -35,10 +35,13 @@ export function systemOperations(deps: TransportDependencies) {
         ...(deps.qaEnvironment && { qa: deps.qaEnvironment }) }
     }),
     getQaFixtureContext: async request => {
-      const data = deps.qaFixtureContext?.();
-      if (!deps.qaEnvironment || !data) throw new PlatformNotFoundError("QA fixture context unavailable");
-      const { current } = await (await deps.authentication()).observationSession(request.sessionToken ?? "");
-      return { status: 200, body: { data }, sessionCurrent: current };
+      if (!deps.qaEnvironment || !deps.qaFixtureContext) throw new PlatformNotFoundError("QA fixture context unavailable");
+      const { user, current } = await (await deps.authentication()).observationSession(request.sessionToken ?? "");
+      const data = deps.qaFixtureContext();
+      if (!data) throw new PlatformNotFoundError("QA fixture context unavailable");
+      const lab = await deps.lab();
+      return { status: 200, body: { data: { ...data, actorId: user.id } }, sessionCurrent: current,
+        policyCurrent: () => lab.controlRevision() === data.revision };
     },
     resetDemo: request => replace(request, "reset"),
     loadDemoScenario: request => replace(request, "load"),

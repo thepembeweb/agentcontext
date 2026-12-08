@@ -1,0 +1,332 @@
+import { expect, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { apiContract } from "@agentcontext/contracts";
+import { arm, entered, installFetchBarrier, release, test } from "./qa-devui-fixture";
+import { logout, navigate } from "./management-journeys";
+import { request } from "./trigger-journeys";
+
+const owner = "qa-owner@example.test";
+const ownerPassword = "Synthetic-demo-password-2026!";
+const launcher = (page: Page) => page.getByRole("button", { name: "DEVUI", exact: true });
+const panel = (page: Page) => page.getByRole("complementary", { name: "Synthetic QA tools" });
+const manual = (page: Page) => panel(page).getByRole("region", { name: "Manual QA", exact: true });
+const fixturePath = apiContract.getQaFixtureContext.path;
+
+async function signIn(page: Page, password = ownerPassword) {
+  await page.getByLabel("Email", { exact: true }).fill(owner);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  if (password === ownerPassword) await expect(page.locator(".profile-menu summary")).toHaveText("QA Owner");
+}
+
+async function signOut(page: Page) {
+  const close = panel(page).getByRole("button", { name: "Close DEVUI", exact: true });
+  if (await close.count()) await close.click();
+  await logout(page);
+}
+
+async function tab(page: Page, name: string) {
+  await expect(launcher(page)).toBeVisible();
+  if (await launcher(page).getAttribute("aria-expanded") === "false") await launcher(page).click();
+  await panel(page).getByRole("tab", { name, exact: true }).click();
+  return panel(page).getByRole("tabpanel");
+}
+
+async function choose(page: Page, id: string) {
+  const qa = manual(page);
+  await qa.getByRole("button", { name: "Tests", exact: true }).click();
+  await qa.getByRole("searchbox", { name: "Search tests" }).fill(id);
+  await qa.getByRole("button", { name: new RegExp("^" + id + " ·") }).click();
+  await expect(qa.getByRole("heading", { name: new RegExp("^" + id + " ·") })).toBeVisible();
+  return qa;
+}
+
+async function chooseJourney(page: Page, id: string) {
+  const qa = manual(page);
+  await qa.getByRole("button", { name: "Journeys", exact: true }).click();
+  await qa.getByRole("searchbox", { name: "Search journeys" }).fill(id);
+  await qa.getByRole("button", { name: new RegExp("^" + id + " ·") }).click();
+  return qa;
+}
+
+async function start(page: Page) {
+  await tab(page, "QA");
+  const qa = manual(page);
+  await qa.getByRole("button", { name: "Start QA session" }).click();
+  await expect(qa.getByText("Local QA session", { exact: true })).toBeVisible();
+}
+
+async function add(page: Page, kind = "case") {
+  const button = manual(page).getByRole("button", { name: "Add " + kind + " to session" });
+  await button.click();
+  await expect(button).toHaveCount(0);
+}
+
+async function save(page: Page, outcome: "pass" | "fail" | "blocked", notes: string, defect?: string) {
+  const qa = manual(page);
+  await qa.getByRole("button", { name: "Record outcome" }).click();
+  await qa.getByRole("combobox", { name: "Manual outcome" }).selectOption(outcome);
+  await qa.getByRole("textbox", { name: /Observation|Failure reason|Blocking reason/ }).fill(notes);
+  if (defect) await qa.getByRole("textbox", { name: "Defect reference" }).fill(defect);
+  if (outcome !== "blocked") await qa.getByRole("checkbox", { name: /I verified/ }).check();
+  await qa.getByRole("button", { name: "Save outcome" }).click();
+  await expect(qa.getByText("Latest outcome · " + outcome[0]!.toUpperCase() + outcome.slice(1), { exact: true })).toBeVisible();
+}
+
+async function replaceScenario(page: Page, id: string) {
+  const qa = await tab(page, "Scenarios");
+  await qa.getByRole("combobox", { name: "Scenario", exact: true }).selectOption(id);
+  await qa.getByRole("button", { name: "Load scenario", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm load", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(launcher(page)).toHaveCount(0);
+  await signIn(page);
+}
+
+async function switchTo(page: Page, label: string, id: string) {
+  const users = await tab(page, "Users");
+  await users.getByRole("button", { name: "Switch to " + label, exact: true }).click();
+  await expect(page.locator(".profile-menu summary")).toHaveText(label);
+  const actor = await request(page, apiContract.currentUser.path);
+  expect(apiContract.currentUser.responses[200].parse(actor.body).data.id).toBe(id);
+}
+
+test("discovers catalogue entries, records all case outcomes and downloads a safe report", async ({ page, qaOrigin }, info) => {
+  await page.goto(qaOrigin);
+  await signIn(page);
+  await replaceScenario(page, "healthy");
+  await start(page);
+  const qa = manual(page);
+  await qa.getByRole("combobox", { name: "Runtime" }).selectOption("outside");
+  await qa.getByRole("combobox", { name: "Priority" }).selectOption("P1");
+  await qa.getByRole("searchbox", { name: "Search tests" }).fill("QA-EXEC-004");
+  await expect(qa.getByText("1 matching cases", { exact: true })).toBeVisible();
+  await qa.getByRole("button", { name: /^QA-EXEC-004 ·/ }).click();
+  await expect(qa.getByText(/Unsupported in DEVUI. Durable local, API-only/)).toBeVisible();
+  await add(page);
+  await qa.getByRole("button", { name: "Record outcome" }).click();
+  await expect(qa.getByRole("combobox", { name: "Manual outcome" }).locator('option[value="pass"]')).toHaveAttribute("disabled", "");
+  await qa.getByRole("button", { name: "Cancel", exact: true }).click();
+  await save(page, "blocked", "Requires the durable integration fixture.");
+  await qa.getByRole("button", { name: "Tests", exact: true }).click();
+  await qa.getByRole("combobox", { name: "Runtime" }).selectOption(info.project.name);
+  await qa.getByRole("combobox", { name: "Priority" }).selectOption("P0");
+  await qa.getByRole("combobox", { name: "Feature" }).selectOption("Authentication");
+  await qa.getByRole("combobox", { name: "Persona" }).selectOption("P-ORG-OWNER");
+  await choose(page, "QA-AUTH-001");
+  await expect(qa.getByText("Step 1 of 3", { exact: true })).toBeVisible();
+  await expect(qa.getByText("Authentication fails and no workspace or account content is shown.")).toBeVisible();
+  await qa.getByRole("button", { name: "Next step" }).click();
+  await expect(qa.getByText("Step 2 of 3", { exact: true })).toBeVisible();
+  await add(page);
+
+  await signOut(page);
+  const rejection = page.waitForResponse(response => new URL(response.url()).pathname === apiContract.login.path);
+  await signIn(page, "qa-intentionally-wrong");
+  expect((await rejection).status()).toBe(401);
+  await expect(launcher(page)).toHaveCount(0);
+  await signIn(page);
+  await signOut(page);
+  await expect(launcher(page)).toHaveCount(0);
+  await signIn(page);
+  await tab(page, "QA");
+  await choose(page, "QA-AUTH-001");
+  const recorded = apiContract.getQaFixtureContext.responses[200].parse((await request(page, fixturePath)).body).data;
+  await save(page, "pass", "Expected rejection and subsequent sign-out observed.");
+
+  await choose(page, "QA-AUTH-001");
+  await qa.getByRole("button", { name: "Correct latest outcome" }).click();
+  await qa.getByRole("textbox", { name: "Observation" }).fill("Expected wrong-password denial and session retirement observed.");
+  await qa.getByRole("checkbox", { name: /I verified/ }).check();
+  await qa.getByRole("button", { name: "Save outcome" }).click();
+  await expect(qa.getByText("Attempt history (2)")).toBeVisible();
+
+  await qa.getByRole("button", { name: "Tests", exact: true }).click();
+  await qa.getByRole("combobox", { name: "Feature" }).selectOption("");
+  await qa.getByRole("combobox", { name: "Priority" }).selectOption("");
+  await qa.getByRole("combobox", { name: "Persona" }).selectOption("");
+  await switchTo(page, "Daniel", "user-daniel");
+  await tab(page, "QA");
+  await choose(page, "QA-USR-001");
+  await add(page);
+  await save(page, "fail", "Synthetic mismatch\nAuthorization: Bearer fake-credential-value\n[bad](javascript:alert(1))\n<script>bad</script>", "QA-123");
+  await choose(page, "QA-USR-002");
+  await add(page);
+  await qa.getByRole("button", { name: "Results", exact: true }).click();
+  await expect(qa.getByText("Selected cases · 4 · Pass 1 · Fail 1 · Blocked 1 · Not run 1")).toBeVisible();
+  await expect(qa.getByText("Recorded progress · 3/4")).toBeVisible();
+  await qa.getByRole("combobox", { name: "Result outcome" }).selectOption("fail");
+  await expect(qa.getByRole("button", { name: /^QA-USR-001 ·/ })).toBeVisible();
+  await expect(qa.getByRole("button", { name: /^QA-AUTH-001 ·/ })).toHaveCount(0);
+
+  const downloading = page.waitForEvent("download");
+  await qa.getByRole("button", { name: "Download Markdown report" }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toMatch(/^qa-run-[a-f0-9-]+\.md$/u);
+  const report = await readFile((await download.path())!, "utf8");
+  expect(report).toContain("Recorded progress · 3/4");
+  expect(report).toContain("## Test cases");
+  expect(report).toContain("QA-AUTH-001");
+  expect(report).toContain("QA-EXEC-004");
+  expect(report).toContain("Synthetic mismatch");
+  expect(report).toContain("generation " + recorded.generation);
+  expect(report).toContain("revision " + recorded.revision);
+  expect(report).toMatch(/redacted/u);
+  expect(report).not.toMatch(/fake-credential-value|javascript:|<script>|sessionToken|providerResponse/u);
+});
+
+test("tracks documented cross-role progress across real workspace and session transitions", async ({ page, qaOrigin }) => {
+  await page.goto(qaOrigin);
+  await signIn(page);
+  await replaceScenario(page, "explicit-resource-denial");
+  await switchTo(page, "Daniel", "user-daniel");
+  await start(page);
+  const qa = await chooseJourney(page, "UJ-025");
+  await add(page, "journey");
+  await expect(qa.getByRole("heading", { name: /Stage 1/ })).toBeVisible();
+  await panel(page).getByRole("button", { name: "Close DEVUI" }).click();
+  await navigate(page, "Agents");
+  await expect(page.getByRole("row").filter({ hasText: "Lambda Investigator" })).toBeVisible();
+  await navigate(page, "Resource access");
+  await page.getByRole("combobox", { name: "Agent", exact: true }).selectOption({ label: "Lambda Investigator" });
+  await page.getByRole("combobox", { name: "Subject", exact: true }).selectOption({ label: "Taylor" });
+  await page.getByRole("combobox", { name: "Action", exact: true }).selectOption("agent:read");
+  await page.getByRole("combobox", { name: "Effect", exact: true }).selectOption("allow");
+  await page.getByRole("button", { name: "Add grant", exact: true }).click();
+  await expect(page.getByRole("row", { name: /user-taylor agent:read allow/u })).toBeVisible();
+  await page.getByRole("button", { name: "Evaluate access", exact: true }).click();
+  await expect(page.getByText(/^Denied:/u)).toBeVisible();
+  await tab(page, "QA");
+  await chooseJourney(page, "UJ-025");
+  await save(page, "pass", "Synthetic Daniel-only observation");
+  await switchTo(page, "Taylor", "user-taylor");
+  await navigate(page, "Agents");
+  const agents = await request(page, apiContract.listAgents.path.replace(":id", "workspace-platform"));
+  expect(agents.status).toBe(200);
+  expect(JSON.stringify(agents.body)).not.toContain("agent-lambda-investigator");
+  await expect(page.getByRole("row").filter({ hasText: "Lambda Investigator" })).toHaveCount(0);
+  await switchTo(page, "Jordan", "user-jordan");
+  const workspaces = await request(page, apiContract.listWorkspaces.path);
+  expect(workspaces.status).toBe(200);
+  expect(JSON.stringify(workspaces.body)).not.toContain("workspace-restricted");
+  await tab(page, "QA");
+  await chooseJourney(page, "UJ-025");
+  await qa.getByText("Attempt history (1)", { exact: true }).click();
+  await expect(qa.getByText(/P-AGENT-OWNER \(user-daniel\)/u)).toBeVisible();
+  await expect(qa.getByText("Private notes belong to the recording actor.")).toBeVisible();
+  await expect(qa.getByText("Synthetic Daniel-only observation")).toHaveCount(0);
+  await qa.getByRole("button", { name: "Next stage" }).click();
+  await expect(qa.getByRole("heading", { name: /Stage 2/ })).toBeVisible();
+  await save(page, "pass", "Expected access boundaries were observed through both sign-ins.");
+  await qa.getByText("Attempt history (1)", { exact: true }).click();
+  await expect(qa.getByRole("listitem").filter({ hasText: /P-VIEWER \(user-jordan\)/u })).toBeVisible();
+  await qa.getByRole("button", { name: "Results", exact: true }).click();
+  await expect(qa.getByText("2/2 stages recorded · All required stages manually passed")).toBeVisible();
+
+  await signOut(page);
+  await signIn(page);
+  await tab(page, "QA");
+  await expect(qa.getByRole("button", { name: "Start QA session" })).toBeVisible();
+  await expect(qa.getByText("Local QA session", { exact: true })).toHaveCount(0);
+});
+
+test("keeps old result provenance across fixture revision and ambiguous replacement", async ({ page, qaOrigin }, info) => {
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await signIn(page);
+  await start(page);
+  const qa = await choose(page, "QA-AUTH-001");
+  await add(page);
+  await save(page, "blocked", "Waiting for the documented scenario.");
+  const initial = apiContract.getQaFixtureContext.responses[200].parse((await request(page, fixturePath)).body).data;
+  const clock = await tab(page, "Clock");
+  await clock.getByRole("button", { name: "Advance 5 minutes", exact: true }).click();
+  await expect.poll(async () => apiContract.getQaFixtureContext.responses[200].parse((await request(page, fixturePath)).body).data.revision)
+    .toBeGreaterThan(initial.revision);
+  await tab(page, "QA");
+  await choose(page, "QA-AUTH-001");
+  await expect(qa.getByText(/Fixture context changed since this session began/)).toBeVisible();
+  await expect(qa.getByRole("button", { name: "Correct latest outcome" })).toHaveCount(0);
+  await expect(qa.getByRole("button", { name: "Record rerun" })).toBeVisible();
+
+  const scenarios = await tab(page, "Scenarios");
+  await scenarios.getByRole("combobox", { name: "Scenario", exact: true }).selectOption("healthy");
+  await scenarios.getByRole("button", { name: "Load scenario", exact: true }).click();
+  const path = apiContract.loadDemoScenario.path.replace(":id", "healthy");
+  const count = () => page.evaluate(path => window.qaBarrier.count("POST", path), path);
+  const before = await count();
+  await arm(page, "lost-qa-report-context", path, "POST", "after");
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm load", exact: true }).click();
+  await entered(page, "lost-qa-report-context");
+  if (info.project.name === "simulated") {
+    const me = apiContract.currentUser.path;
+    await page.route("**" + me, route => route.abort("failed"));
+    expect((await page.request.get(qaOrigin + me)).status()).toBe(401);
+  }
+  await release(page, "lost-qa-report-context", "fail");
+
+  if (info.project.name === "simulated") {
+    const retry = page.getByRole("button", { name: "Check current session", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(launcher(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Download Markdown report" })).toHaveCount(0);
+    await retry.click();
+    await expect(retry).toBeEnabled();
+    expect(await count()).toBe(before + 1);
+    await page.unroute("**" + apiContract.currentUser.path);
+    await retry.click();
+  }
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(launcher(page)).toHaveCount(0);
+  expect(await count()).toBe(before + 1);
+  await signIn(page);
+  await tab(page, "QA");
+  await choose(page, "QA-AUTH-001");
+  await expect(qa.getByText(/Runtime and recognized context match/)).toBeVisible();
+  await qa.getByText("Attempt history (1)", { exact: true }).click();
+  await expect(qa.getByText(new RegExp("Generation " + initial.generation + " · Revision " + initial.revision + " · P-ORG-OWNER"))).toBeVisible();
+  await expect(qa.getByText("Waiting for the documented scenario.")).toBeVisible();
+  await expect(qa.getByRole("button", { name: "Record rerun" })).toBeVisible();
+});
+
+test("rejects a result whose fixture revision changed behind its delivered read", async ({ page, browser, qaOrigin }, info) => {
+  test.skip(info.project.name !== "simulated", "A second browser needs the shared Simulated QA runtime to change the revision.");
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await signIn(page);
+  await start(page);
+  const qa = await choose(page, "QA-AUTH-001");
+  await add(page);
+  await qa.getByRole("button", { name: "Record outcome" }).click();
+  await qa.getByRole("combobox", { name: "Manual outcome" }).selectOption("blocked");
+  await qa.getByRole("textbox", { name: "Blocking reason", exact: true }).fill("Synthetic draft before a revision change.");
+
+  const independent = await browser.newContext();
+  try {
+    const other = await independent.newPage();
+    await other.goto(qaOrigin);
+    await signIn(other);
+    const clock = await tab(other, "Clock");
+    const advance = clock.getByRole("button", { name: "Advance 5 minutes", exact: true });
+    await expect(advance).toBeEnabled();
+    const previous = apiContract.getQaFixtureContext.responses[200].parse((await request(other, fixturePath)).body).data;
+    const holds = ["outcome-observation", "outcome-poll"];
+    await page.evaluate(({ ids, path }) => {
+      const form = document.querySelector(".qa-run-form");
+      form?.addEventListener("submit", () => {
+        for (const id of ids) window.qaBarrier.arm(id, path, "GET", "after");
+      }, { once: true });
+    }, { ids: holds, path: fixturePath });
+    await qa.getByRole("button", { name: "Save outcome" }).click();
+    await entered(page, holds[0]!);
+    await advance.click();
+    await expect.poll(async () => apiContract.getQaFixtureContext.responses[200].parse((await request(other, fixturePath)).body).data.revision)
+      .toBeGreaterThan(previous.revision);
+    for (const id of holds) await release(page, id);
+    await expect(qa.getByText(/result was not saved|context could not be verified/i)).toBeVisible();
+    await expect(qa.getByText("Latest outcome · Not run", { exact: true })).toBeVisible();
+    await expect(qa.getByRole("button", { name: "Restart outcome form" })).toBeVisible();
+  } finally {
+    await independent.close();
+  }
+});

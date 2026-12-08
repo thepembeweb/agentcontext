@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import type { LabSnapshot, QaFixtureContext } from "@agentcontext/contracts";
 import type { SessionTransition } from "../App";
@@ -8,18 +8,36 @@ import { controlPin, useScenarioControl, type ScenarioCommand } from "../scenari
 import {
   ControlActivity, ControlStatus, OperationalClock, ReplacementDialog, ScenarioLibrary, SyntheticFaults, type ReplacementReview
 } from "../scenario-control-fields";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { sessionWriteKey } from "../realm-write";
+import { samePin, type RunContext } from "./run-model";
+import { transferRun } from "./run-store";
+import { QaRunner } from "./runner";
 import "./panel.css";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
 type Persona = QaFixtureContext["personas"][number];
-const tabs = ["Users", "Workspaces", "Scenarios", "Clock", "Faults", "Debug"] as const;
+const allTabs = ["Users", "Workspaces", "Scenarios", "Clock", "Faults", "QA", "Debug"] as const;
 const labels = {
   active: "Active fixture",
   suspended: "Suspended fixture · use normal sign-in to test denial",
   "password-change-required": "Temporary password fixture · use normal sign-in"
 };
 const roleLabel = (role: string) => role.replaceAll("-", " ");
+
+function runContext(fixture: QaFixtureContext | undefined, user: User, workspace: Workspace | undefined): RunContext | undefined {
+  const actor = fixture?.personas.find(row => row.userId === user.id && row.email === user.email && row.accountState === "active");
+  if (!fixture || fixture.actorId !== user.id || !actor) return;
+  const isSeeded = workspace && fixture.personas.some(row => row.memberships.some(member => member.workspaceId === workspace.id));
+  return {
+    mode: fixture.mode, profile: fixture.profileId, version: fixture.fixtureVersion, generation: fixture.generation,
+    revision: fixture.revision, scenario: fixture.scenarioId, actor: user.id, persona: actor.id, aliases: actor.aliases,
+    workspace: isSeeded ? workspace.id : null, workspaceName: workspace?.name ?? null,
+    workspaceSelection: workspace?.id ?? null,
+    resourceAccess: workspace?.access.canAccessResources ?? false
+  };
+}
 
 interface Props {
   client: AgentContextApiClient;
@@ -78,14 +96,18 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   const fixtureQuery = useCurrentRead(["qa-devui-context", user.id, mode], true, signal => loadQaContext(client, mode, signal), {
     maxAgeMs: qaObservationAgeMs, pollMs: 3000, pollInBackground: false, refreshOnFocus: true
   });
+  const cache = useQueryClient();
+  const workspacePending = useIsFetching({ queryKey: ["workspaces", user.id], exact: true }) > 0;
+  const latestWorkspace = useRef(workspace?.id);
+  useLayoutEffect(() => { latestWorkspace.current = workspace?.id; }, [workspace?.id]);
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState(false);
   const openingRequest = useRef(0);
-  const [tab, setTab] = useState<(typeof tabs)[number]>("Users");
+  const [tab, setTab] = useState<(typeof allTabs)[number]>("Users");
   const [search, setSearch] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const [review, setReview] = useState<ReplacementReview>();
-  const verified = opening ? undefined : fixtureQuery.data ?? undefined;
+  const verified = !opening && fixtureQuery.data?.actorId === user.id ? fixtureQuery.data : undefined;
   const control = useScenarioControl({ client, user, enabled: expanded && !!verified, replaceRealm });
   const context = control.replacing ? undefined : verified;
   const data = control.denied ? undefined : matchingControls(context, control.data);
@@ -118,12 +140,33 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   }, [context, control.denied]);
 
   if (!fixtureQuery.lastValue) return null;
+  const allowedRunner = !!runContext(fixtureQuery.lastValue, user, undefined);
+  const tabs = allTabs.filter(name => name !== "QA" || allowedRunner);
   const owner = context?.personas.find(row => row.userId === context.defaultOwnerId);
   const filter = search.trim().toLowerCase();
   const personas = context?.personas.filter(persona =>
     [persona.displayName, persona.email, persona.purpose, ...persona.aliases].some(value => value.toLowerCase().includes(filter)));
   const titleId = panelId + "-title";
   const debug = context && makeDebugContext(context, user, workspace, data);
+  const execution = runContext(context, user, workspaces && workspace);
+  const admission = execution && workspaces && !sessionWritePending ? { organisation: user.organisationId, context: execution } : undefined;
+
+  async function verifyRun(expected: NonNullable<typeof admission>, signal: AbortSignal) {
+    if (!currentContext() || !workspaces || cache.isMutating({ mutationKey: sessionWriteKey })) return false;
+    const selectedId = workspace?.id;
+    const read = AbortSignal.any([signal, AbortSignal.timeout(qaObservationAgeMs)]);
+    const authorized = await client.listWorkspaces(read);
+    const selected = authorized.find(item => item.id === selectedId);
+    if (selectedId && !selected) return false;
+    const fresh = runContext(await loadQaContext(client, mode, read) ?? undefined, user, selected);
+    if (!fresh || !samePin(expected.context, fresh) || expected.context.workspaceName !== fresh.workspaceName ||
+        expected.context.resourceAccess !== fresh.resourceAccess) return false;
+    // A response can have been delivered before the operator receives it. Re-observe
+    // the revision before attributing evidence to that snapshot.
+    const confirmed = runContext(await loadQaContext(client, mode, read) ?? undefined, user, selected);
+    return !read.aborted && !cache.isMutating({ mutationKey: sessionWriteKey }) && selectedId === latestWorkspace.current &&
+      !!confirmed && samePin(fresh, confirmed);
+  }
 
   function currentContext() {
     return context && fixtureQuery.readLatest() === context ? context : undefined;
@@ -140,7 +183,10 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
   function switchTo(persona: Persona) {
     const current = currentContext();
     if (!current || sessionWritePending || persona.switchEligibility !== "normal-login" || persona.userId === user.id) return;
-    beginTransition(switchQaSession(user.id, current, persona));
+    const source = runContext(current, user, workspaces && workspace);
+    beginTransition(switchQaSession(user.id, current, persona, () => {
+      if (source) transferRun({ organisation: user.organisationId, context: source }, persona.userId);
+    }));
   }
 
   async function copyDebug() {
@@ -198,7 +244,7 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
           }}>{item}</button>)}
       </div>
       <div className="qa-devui-content" id={panelId + "-content"} role="tabpanel" aria-labelledby={panelId + tab}>
-        {!context && tab !== "Workspaces" && <p role="status">{control.replacing ? "Checking scenario replacement…" :
+        {!context && tab !== "Workspaces" && tab !== "QA" && <p role="status">{control.replacing ? "Checking scenario replacement…" :
           opening || (!fixtureQuery.error && fixtureQuery.isFetching) ? "Checking QA fixture context…" :
           "QA fixture context unavailable. Reopen DEVUI to retry."}</p>}
         {tab === "Users" && context && <>
@@ -249,6 +295,8 @@ export default function QaDevui({ client, mode, user, workspace, workspaces, ses
             <button type="button" className="secondary" onClick={control.refresh}>Refresh control state</button>
           </fieldset>}
         </>}
+        {tab === "QA" && allowedRunner && <QaRunner admission={admission} checking={opening || fixtureQuery.isFetching || workspacePending || control.replacing || sessionWritePending}
+          verify={verifyRun} openSetup={setTab} />}
         {tab === "Debug" && debug && <>
           <p>Preparation records what this generation seeded. Current access follows the application’s authorization checks.</p>
           <button type="button" onClick={() => void copyDebug()}>Copy debug context</button>

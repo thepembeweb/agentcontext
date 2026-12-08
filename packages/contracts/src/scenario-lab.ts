@@ -59,15 +59,16 @@ export type QaGenerationPreparation = z.infer<typeof QaGenerationPreparation>;
 export const QaActiveFixtureStatus = QaFixtureStatus.extend({ preparation: QaGenerationPreparation }).strict();
 
 const Generation = z.number().int().positive().safe();
+const Revision = z.number().int().nonnegative().safe();
 export const QaRuntimeHealth = QaFixtureIdentity.extend({ generation: Generation }).strict();
 export const QaFixtureContextResponse = /* @__PURE__ */ (() => z.object({ data: QaActiveFixtureStatus
   .pick({ fixtureVersion: true, profileId: true, mode: true, scenarioId: true, defaultOwnerId: true, preparation: true })
-  .extend({ generation: Generation, personas: z.array(QaPersona.strict()) }).strict()
+  .extend({ generation: Generation, revision: Revision, actorId: UserDto.shape.id, personas: z.array(QaPersona.strict()) }).strict()
 }).strict())();
 export type QaFixtureContext = z.infer<typeof QaFixtureContextResponse>["data"];
 
 export const ControlPin = z.object({
-  expectedGeneration: Generation, expectedRevision: z.number().int().nonnegative().safe()
+  expectedGeneration: Generation, expectedRevision: Revision
 }).strict();
 export type ControlVersion = z.infer<typeof ControlPin>;
 export const maximumAdvanceMs = 86400000;
@@ -81,7 +82,7 @@ export const LabCommand = z.discriminatedUnion("operation", [
 export type LabChange = z.infer<typeof LabCommand>;
 export const DemoScenariosResponse = z.object({ data: z.object({
   current: DemoScenarioId, qa: QaActiveFixtureStatus.optional(), scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
-  generation: z.number().int().positive().safe(), revision: z.number().int().nonnegative().safe(),
+  generation: z.number().int().positive().safe(), revision: Revision,
   now: z.string().datetime(), supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
   activity: z.array(z.object({ operation: label, timestamp: z.string().datetime(), revision: z.number().int().nonnegative() }).strict()).max(24)
 }).strict() }).strict();

@@ -16,7 +16,7 @@ export function demoTransportContext(runtime: Awaited<ReturnType<typeof createDe
       const { fixtureVersion, profileId, scenarioId, mode, defaultOwnerId, preparation, personas } = state.qaStatus;
       return {
         fixtureVersion, profileId, scenarioId, mode, defaultOwnerId, preparation,
-        generation: state.simulationGeneration,
+        generation: state.simulationGeneration, revision: state.controls.controlRevision,
         personas: personas.map(({ id, userId, displayName, email, purpose, organisationRole, accountState, switchEligibility, memberships, aliases }) =>
           ({ id, userId, displayName, email, purpose, organisationRole, accountState, switchEligibility, memberships, aliases }))
       };
