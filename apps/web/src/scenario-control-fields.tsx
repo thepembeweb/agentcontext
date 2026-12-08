@@ -18,7 +18,7 @@ export function ScenarioLibrary({ data, onLoad }: { data: LabSnapshot; onLoad(sc
   const variant = data.qa?.variants.find(item => item.scenarioId === choice?.id);
 
   return <>
-    <p>Current scenario <strong>{current?.name ?? data.current}</strong></p>
+    <p>Current scenario: <strong>{current?.name ?? data.current}</strong></p>
     <label>Category<select value={category} onChange={event => setCategory(event.target.value)}>
       <option value="">All categories</option>
       {[...new Set(data.scenarios.map(scenario => scenario.category))].map(name => <option key={name}>{name}</option>)}
