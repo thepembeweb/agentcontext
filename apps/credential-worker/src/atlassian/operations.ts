@@ -4,16 +4,20 @@ import { MongoAtlassianRefresh } from "@agentcontext/adapters-mongodb/atlassian-
 import type { AtlassianRefreshAttempt, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import {
   atlassianOperationalBinding, atlassianSetupCommand, atlassianSetupKey, atlassianVerificationAction,
+  type AtlassianOperationalBinding,
   atlassianVerificationActionResult, type AtlassianVerificationAction
 } from "@agentcontext/contracts/atlassian-onboarding";
-import type { AtlassianSelection, AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
+import { atlassianProject, type AtlassianSelection, type AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
+import { atlassianJiraRead, atlassianJiraReadResult, type AtlassianJiraRead } from "@agentcontext/contracts/jira-reads";
 import { atlassianRefreshMaterial, interruptible, matchesResubmissionProof, resubmissionProof, versionReference,
   type SecretReference, type StorageCommand } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
 import type { composeStorage } from "../provider";
 import { refreshAtlassianGrant, type AtlassianOAuthApplication } from "./oauth";
-import { AtlassianFailure, type AtlassianSender, type VerificationAuthority } from "./transport";
+import { AtlassianFailure, AtlassianTransport, type AtlassianSender, type VerificationAuthority } from "./transport";
+import { observeJiraRead } from "./jira-reads";
+import { jiraExecutionRead, type JiraExecutionAuthority } from "./jira-execution";
 import { AtlassianVerification, atlassianEnrollmentFingerprint, type AtlassianVerificationEnrollment } from "./verification";
 
 import { AtlassianTokenCache, type AtlassianAccess } from "./token-cache";
@@ -49,11 +53,12 @@ function permitsObservation(operation: Parameters<VerificationAuthority["assertC
   binding: Current["pin"]) {
   if (operation === "disclosure" || operation.operation === "sites") return true;
   if (operation.cloudId !== binding.cloudId || !operation.operation.startsWith(binding.product + "-")) return false;
-  if (!("id" in operation)) return true; // Bounded identities and selected-target discovery use the existing verifier.
   switch (operation.operation) {
+    case "jira-identity": case "jira-projects": case "confluence-identity": case "confluence-spaces": return true;
     case "jira-permission": return target.kind === "jira-project" && operation.id === target.projectId;
     case "confluence-space": return "spaceId" in target && operation.id === target.spaceId;
     case "confluence-page": return "pageId" in target && operation.id === target.pageId;
+    default: return false;
   }
 }
 
@@ -73,6 +78,7 @@ interface Configuration {
   ids: IdGenerator;
   track(work: Promise<unknown>): void;
   reserve?(): void;
+  jiraExecutionAuthority?: JiraExecutionAuthority;
 }
 
 export async function composeAtlassianOperations(settings: Configuration) {
@@ -147,22 +153,30 @@ export async function composeAtlassianOperations(settings: Configuration) {
         return (await load(command.id)).pin;
       }
 
-      async function verify(raw: unknown, cancellation?: AbortSignal) {
-        const request = input(atlassianVerificationAction, raw);
+      async function withForeground<T>(connectorId: string, credentialVersion: string, cancellation: AbortSignal | undefined,
+        work: (signal: AbortSignal) => Promise<T>) {
         if (foreground.size >= 16 || physical.size >= 8 || cancellation?.aborted) deny();
         const controller = new AbortController();
-        foreground.set(controller, request.id);
+        foreground.set(controller, connectorId);
         try {
-          return await verifyCurrent(request, AbortSignal.any([controller.signal, ...(cancellation ? [cancellation] : [])]));
+          return await work(AbortSignal.any([controller.signal, ...(cancellation ? [cancellation] : [])]));
         } catch (error) {
-          cache.invalidate(request.id, request.credentialVersion);
+          cache.invalidate(connectorId, credentialVersion);
           if (error instanceof AtlassianFailure) throw error;
           deny();
         } finally { foreground.delete(controller); }
       }
 
-      async function verifyCurrent(request: AtlassianVerificationAction, cancellation: AbortSignal) {
-        const { operation: _operation, target, deadline, requestBudget, ...requestPin } = request;
+      type Observation = {
+        binding: AtlassianOperationalBinding;
+        evidence: AtlassianVerificationResult;
+        transport: AtlassianTransport;
+      };
+
+      async function withAccess<T>(requestPin: AtlassianOperationalBinding, deadline: number, requestBudget: number,
+        cancellation: AbortSignal, select: (selected: AtlassianSelection) => AtlassianSelection,
+        permits: (operation: Parameters<VerificationAuthority["assertCurrent"]>[0], current: Current["pin"]) => boolean,
+        observe: (observation: Observation) => Promise<T>, executionCheck?: () => Promise<void>) {
         const end = Math.min(deadline, now() + 30_000);
         const signal = AbortSignal.any([settings.signal, cancellation, AbortSignal.timeout(Math.max(0, end - now()))]);
         const check = () => {
@@ -178,9 +192,10 @@ export async function composeAtlassianOperations(settings: Configuration) {
           check();
         };
         check();
+        await executionCheck?.();
         let active = await load(requestPin.id);
         if (fingerprint(active.pin) !== fingerprint(requestPin)) deny();
-        const selection = selectionFor(active.selection, target);
+        const selection = select(active.selection);
         const cacheKey = (value: Current) => fingerprint([actor, value.authority, value.pin, value.version.ref, application.id]);
         const inTransaction = async (tx: TransactionContext) => {
           check();
@@ -190,9 +205,11 @@ export async function composeAtlassianOperations(settings: Configuration) {
           check();
           return observed;
         };
-        const transact = <T>(action: string, work: (tx: TransactionContext, row: Current) => Promise<T>, until = end) =>
-          runtime.transaction("atlassian-" + action, async tx => work(tx, await inTransaction(tx)), "snapshot",
+        const transact = async <R>(action: string, work: (tx: TransactionContext, row: Current) => Promise<R>, until = end) => {
+          if (executionCheck) await interruptible(executionCheck(), signal);
+          return runtime.transaction("atlassian-" + action, async tx => work(tx, await inTransaction(tx)), "snapshot",
             { signal, remainingMS: () => Math.min(end, active.deadline, until) - now() });
+        };
 
         const usable = async () => {
           const observed = await transact("action-check", async (tx, row) => {
@@ -315,24 +332,85 @@ export async function composeAtlassianOperations(settings: Configuration) {
             ownerId: actor.principalId, connectorId: active.pin.id, configurationRevision: active.pin.configurationRevision },
           credential: active.version.ref, originId: active.attempt.id, selection
         };
-        const observation: AtlassianVerificationResult = await verifier.verify(enrollment,
-          { accessToken: token.accessToken, expiresAt: token.expiresAt, bindingFingerprint: atlassianEnrollmentFingerprint(enrollment) }, {
-            enrollment, signal, beforeDispatch: reserve, trackTransport: track,
-            async assertCurrent(operation) {
-              if (!permitsObservation(operation, target, active.pin)) deny();
-              await usable();
-              return signal;
-            }
-          });
-        if (observation.coverage !== "complete") throw new AtlassianFailure("pagination-limit");
+        const authority = {
+          enrollment, signal, beforeDispatch: reserve, trackTransport: track,
+          async assertCurrent(operation: Parameters<VerificationAuthority["assertCurrent"]>[0]) {
+            if (!permits(operation, active.pin)) deny();
+            await usable();
+            return signal;
+          }
+        };
+        const evidence = await verifier.verify(enrollment,
+          { accessToken: token.accessToken, expiresAt: token.expiresAt, bindingFingerprint: atlassianEnrollmentFingerprint(enrollment) }, authority);
+        if (evidence.coverage !== "complete") throw new AtlassianFailure("pagination-limit");
+        const binding = atlassianOperationalBinding.parse(active.pin);
+        const transport = new AtlassianTransport(settings.send, clock, authority, token.accessToken, token.expiresAt);
+        const result = await observe({ binding, evidence, transport });
         await material(active.version.ref, active.operation.proof, signal, usable);
         await usable();
-        const binding = atlassianOperationalBinding.parse(active.pin);
         cache.remember(cacheKey(active), token, active.pin.id, active.pin.credentialVersion);
-        return atlassianVerificationActionResult.parse({ binding, target, observedAt: observation.observedAt });
+        return result;
       }
 
-      return { activate, async binding(raw: unknown) { return (await load(input(atlassianSetupKey, raw).id)).pin; }, verify };
+      async function verify(raw: unknown, cancellation?: AbortSignal) {
+        const { operation: _operation, target, deadline, requestBudget, ...pin } = input(atlassianVerificationAction, raw);
+        return withForeground(pin.id, pin.credentialVersion, cancellation, signal =>
+          withAccess(pin, deadline, requestBudget, signal, selected => selectionFor(selected, target),
+            (operation, currentPin) => permitsObservation(operation, target, currentPin),
+            async ({ binding, evidence }) => atlassianVerificationActionResult.parse({ binding, target, observedAt: evidence.observedAt })));
+      }
+
+      function selectJira(request: AtlassianJiraRead, selected: AtlassianSelection): AtlassianSelection {
+        if (selected.product !== "jira" || request.projects.some(id => !selected.projectIds.includes(id))) deny();
+        if ("projectId" in request.args && (request.projects.length !== 1 || request.projects[0] !== request.args.projectId)) deny();
+        return { product: "jira", projectIds: request.projects };
+      }
+
+      async function runJira(raw: unknown, historical: boolean, cancellation?: AbortSignal) {
+        const request = input(atlassianJiraRead, raw);
+        const executionAuthority = settings.jiraExecutionAuthority;
+        if (!executionAuthority) deny();
+        return withForeground(request.id, request.credentialVersion, cancellation, async signal => {
+          if (request.deadline <= now()) throw new AtlassianFailure("timeout");
+          const bounded = AbortSignal.any([signal, settings.signal, AbortSignal.timeout(Math.min(30_000, request.deadline - now()))]);
+          const pin = atlassianOperationalBinding.strip().parse(request);
+          const active = await interruptible(load(pin.id), bounded);
+          if (fingerprint(active.pin) !== fingerprint(pin)) deny();
+          selectJira(request, active.selection);
+          const execution = jiraExecutionRead(runtime, actor, clock, ids, executionAuthority, request, bounded,
+            async (tx, resultPin) => {
+              const fresh = await current(tx, actor, pin.id);
+              if (fingerprint(fresh.pin) !== fingerprint(resultPin)) deny();
+              selectJira(request, fresh.selection);
+            });
+          const prior = historical ? await execution.existing(pin) : null;
+          if (!historical) await execution.admit();
+          const result = await withAccess(pin, request.deadline, request.requestBudget, bounded, selected => selectJira(request, selected),
+            (operation, currentPin) => {
+              if (operation === "disclosure" || operation.operation === "sites") return true;
+              if (operation.cloudId !== currentPin.cloudId || !operation.operation.startsWith("jira-")) return false;
+              if ("projectId" in operation && !request.projects.includes(operation.projectId)) return false;
+              if (operation.operation === "jira-permission" && !request.projects.includes(operation.id)) return false;
+              return operation.operation !== "jira-search" || fingerprint(operation.projects) === fingerprint(request.projects);
+            }, async ({ binding, evidence, transport }) => {
+              if (evidence.product !== "jira") return deny();
+              const result = await observeJiraRead(transport, request, receiptKey,
+                [actor, binding.id, binding.enrollmentId, binding.configurationRevision, binding.grantGeneration, binding.cloudId],
+                evidence.projects.map(row => atlassianProject.strip().parse(row)));
+              return atlassianJiraReadResult.parse({ binding, observedAt: now(), result });
+            }, () => execution.assertCurrent(historical));
+          if (prior) {
+            if (fingerprint(prior.binding) !== fingerprint(result.binding) || fingerprint(prior.result) !== fingerprint(result.result)) deny();
+          } else await execution.publish(result);
+          return result;
+        });
+      }
+
+      return {
+        activate, async binding(raw: unknown) { return (await load(input(atlassianSetupKey, raw).id)).pin; }, verify,
+        readJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, false, cancellation),
+        retrieveJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, true, cancellation)
+      };
     }
   };
 }

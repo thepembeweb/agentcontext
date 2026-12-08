@@ -230,7 +230,7 @@ const unsupported = (): never => { throw new GraphExecutionError("UNSUPPORTED_GR
 const noTools: ToolGateway = { selectResource: unsupported,supports: () => false,eligible: async () => false,dispatch: unsupported,retrieve: unsupported };
 const noLedger: ExecutionToolLedger = { invocationBudget: unsupported,recordedIntent: unsupported,ensureIntent: unsupported,admitAttempt: unsupported,
   recordOutcome: unsupported,recover: unsupported,retainLateEvidence: unsupported };
-async function scopedAccess(store: MongoExecutionStore, fence: ExecutionFence, signal: AbortSignal): Promise<ExecutionGraphAccess> {
+export async function scopedAccess(store: MongoExecutionStore, fence: ExecutionFence, signal: AbortSignal): Promise<ExecutionGraphAccess> {
   const view = await store.workerView(fence);
   const { deadlineMs, expiresAt: expires } = view;
   const check = () => {

@@ -1,4 +1,5 @@
 import { atlassianOpaqueId, atlassianPathId } from "@agentcontext/contracts/atlassian-verification";
+import { jiraIssueReference, jiraNumericId, jiraPageSize, jiraProjectId, jiraReadLimits, jiraSearchFilters } from "@agentcontext/contracts/jira-reads";
 import { interruptible } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,7 +19,7 @@ export type AtlassianFailureCode =
   "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
   "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
   "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
-  "authority-denied" | "grant-conflict" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
+  "invalid-query" | "issue-inaccessible" | "authority-denied" | "grant-conflict" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
 
 export class AtlassianFailure extends Error {
   constructor(readonly code: AtlassianFailureCode, readonly retryAt: number | null = null) {
@@ -43,12 +44,31 @@ export interface VerificationAuthority {
 
 const cloud = { cloudId: atlassianPathId };
 const cursor = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_+/=.~-]+$/u);
+const jiraFieldProjection = {
+  identity: "project,updated",
+  summary: "project,summary,updated,created,issuetype,status,priority,assignee,labels",
+  detail: "project,summary,updated,created,issuetype,status,priority,assignee,labels,description"
+} as const;
+const offset = z.number().int().nonnegative().max(jiraReadLimits.pageSize * jiraReadLimits.pages - 1);
+export const jiraSearchPageToken = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_+/=.~-]+$/u);
 const request = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("sites") }).strict(),
   z.object({ operation: z.enum(["jira-identity", "confluence-identity"]), ...cloud }).strict(),
   z.object({ operation: z.literal("jira-projects"), ...cloud,
     startAt: z.number().int().min(0).max(pageSize * maxPages - 1) }).strict(),
   z.object({ operation: z.literal("jira-permission"), ...cloud, id: atlassianOpaqueId }).strict(),
+  z.object({ operation: z.literal("jira-project"), ...cloud, projectId: jiraProjectId }).strict(),
+  z.object({ operation: z.literal("jira-search"), ...cloud,
+    projects: z.array(jiraNumericId).min(1).max(jiraReadLimits.projects), limit: jiraPageSize,
+    text: jiraSearchFilters.shape.text, next: jiraSearchPageToken.optional() }).strict(),
+  z.object({ operation: z.literal("jira-issue"), ...cloud, issue: jiraIssueReference,
+    projection: z.enum(["identity", "summary", "detail"]) }).strict(),
+  z.object({ operation: z.literal("jira-comments"), ...cloud, issueId: jiraNumericId,
+    startAt: offset, limit: jiraPageSize }).strict(),
+  z.object({ operation: z.literal("jira-transitions"), ...cloud, issueId: jiraNumericId }).strict(),
+  z.object({ operation: z.literal("jira-create-metadata"), ...cloud, projectId: jiraProjectId,
+    issueTypeId: jiraNumericId.optional(), startAt: offset, limit: jiraPageSize }).strict(),
+  z.object({ operation: z.literal("jira-edit-metadata"), ...cloud, issueId: jiraNumericId }).strict(),
   z.object({ operation: z.literal("confluence-spaces"), ...cloud, cursor: cursor.optional() }).strict(),
   z.object({ operation: z.enum(["confluence-space", "confluence-page"]), ...cloud, id: atlassianPathId }).strict()
 ]);
@@ -71,6 +91,44 @@ function endpoint(operation: z.output<typeof request>) {
       url.search = new URLSearchParams({ projectId: operation.id, permissions: "BROWSE_PROJECTS" }).toString();
       return url;
     }
+    case "jira-project":
+      return new URL(jira + "/project/" + operation.projectId, origin);
+    case "jira-search": {
+      const url = new URL(jira + "/search/jql", origin);
+      const projectFilter = "project in (" + operation.projects.join(",") + ")";
+      const textFilter = operation.text === undefined ? "" : ' AND text ~ "' + operation.text + '"';
+      url.searchParams.set("jql", projectFilter + textFilter + " ORDER BY key ASC");
+      url.searchParams.set("fields", jiraFieldProjection.identity);
+      url.searchParams.set("maxResults", String(operation.limit));
+      if (operation.next !== undefined) url.searchParams.set("nextPageToken", operation.next);
+      return url;
+    }
+    case "jira-issue": {
+      const url = new URL(jira + "/issue/" + operation.issue, origin);
+      url.searchParams.set("fields", jiraFieldProjection[operation.projection]);
+      return url;
+    }
+    case "jira-comments": {
+      const url = new URL(jira + "/issue/" + operation.issueId + "/comment", origin);
+      url.searchParams.set("startAt", String(operation.startAt));
+      url.searchParams.set("maxResults", String(operation.limit));
+      url.searchParams.set("orderBy", "created");
+      return url;
+    }
+    case "jira-transitions": {
+      const url = new URL(jira + "/issue/" + operation.issueId + "/transitions", origin);
+      url.searchParams.set("expand", "transitions.fields");
+      return url;
+    }
+    case "jira-create-metadata": {
+      const suffix = operation.issueTypeId ? "/" + operation.issueTypeId : "";
+      const url = new URL(jira + "/issue/createmeta/" + operation.projectId + "/issuetypes" + suffix, origin);
+      url.searchParams.set("startAt", String(operation.startAt));
+      url.searchParams.set("maxResults", String(operation.limit));
+      return url;
+    }
+    case "jira-edit-metadata":
+      return new URL(jira + "/issue/" + operation.issueId + "/editmeta", origin);
     case "confluence-identity": return new URL(confluence + "/rest/api/user/current", origin);
     case "confluence-spaces": {
       const url = new URL(confluence + "/api/v2/spaces", origin);
@@ -286,6 +344,7 @@ export class AtlassianTransport {
       }
       if (response.status === 401) throw new AtlassianFailure("invalid-credential");
       if ([403, 404].includes(response.status)) throw new AtlassianFailure(inaccessible);
+      if (response.status === 400 && exactOperation.operation === "jira-search") throw new AtlassianFailure("invalid-query");
       if (response.status === 429) throw new AtlassianFailure("rate-limited", response.retryAt);
       if (response.status >= 500) throw new AtlassianFailure("provider-unavailable", response.retryAt);
       throw new AtlassianFailure("malformed-response");

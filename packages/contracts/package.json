@@ -17,6 +17,7 @@
     "./graph-runtime": "./src/graph-runtime.ts",
     "./execution": "./src/execution.ts",
     "./jira-write": "./src/jira-write.ts",
+    "./jira-reads": "./src/jira-reads.ts",
     "./lambda-scout": "./src/lambda-scout.ts",
     "./lambda-tools": "./src/lambda-tools.ts",
     "./knowledge-assistant": "./src/knowledge-assistant.ts",

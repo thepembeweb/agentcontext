@@ -7,6 +7,8 @@ The integrated development QA baseline is `752485fdc6192bd87962d9f4557ee7666f0f6
 | M6.9e-P02-001 | Open. Ordinary database authority over authorization dependencies remains a concern. A passing browser denial exercises the local policy path and does not establish deployment-level authority isolation. |
 | M6.9e-P02-002 | Open. Retained source provenance downgrade remains a concern. The synthetic source withdrawal test checks supported current-authority behavior. |
 | M6.9e-P02-003 | Open. Exact-candidate protected deployment evidence is incomplete. An isolated developer runtime cannot close this evidence requirement. |
+| M6.10c-001 | Open. An interrupted refresh-material admission may strand the enrollment. Protected Jira reads use the existing exact custody checks and fail closed. |
+| M6.10c-002 | Open. Retirement can stall on unobservable custody. Local withdrawal still removes dispatch eligibility. |
 
 | Gate | Accepted evidence and remaining dependency |
 |---|---|
@@ -15,7 +17,7 @@ The integrated development QA baseline is `752485fdc6192bd87962d9f4557ee7666f0f6
 | Actual GitHub controlled live acceptance | M6.9e adds management and protected deployment paths. Controlled live approval, actual selected-provider compatibility, upstream observations and recovery remain open. [M6.9e](../docs/milestone-6/m6.09e-github-management-live-acceptance.md) |
 | Actual protected deployment isolation | Exact-candidate Linux deployment isolation is unverified in the accepted QA baseline. Local probes and separate process/container tests are implementation evidence. [QA-001](../specs/engineering/qa-001-developer-testing-experience.md) |
 | Atlassian external OAuth | Independent site-restricted Offline OAuth design/verification was approved for conformance. External registration requires a separate decision. Managed installation remains blocked. [M6.10](../docs/milestone-6/m6.10-live-atlassian-connectors.md) |
-| Atlassian operational activation and refresh | Protected enrolment/activation and refresh/recovery boundaries are tracked as M6.10c–f follow-up. Synthetic Jira and Confluence workflows are executable on their fixture paths. [M6.10 gates](../docs/milestone-6/m6.10-live-atlassian-connectors.md#acceptance-gates) |
+| Atlassian operational activation and refresh | M6.10c supplies deterministic activation and protected refresh. M6.10d covers deterministic Jira reads in the protected worker. Governed Jira writes remain available on the existing synthetic fixture, and operational writes remain gated. [M6.10d](../docs/milestone-6/m6.10d-authorized-jira-tools.md) |
 | Durable background execution authority | Local scheduling, task/trigger/delivery persistence and simulated background observations exist. Live dispatch authority, scheduling integration and recovery gates remain separate. [Task foundation](../docs/milestone-6/m6.11b-triggers-durable-tasks-artifacts.md) · [Tasks spec](../specs/15-agent-tasks-notifications.md) |
 | M6.12 integrated acceptance | Open. End-to-end conformance, selected provider, recovery and model/retrieval quality prerequisites remain the roadmap gates. [Roadmap](../specs/14-implementation-package-roadmap.md) |
 | M7 production readiness | Open. M7 follows M6 acceptance and requires approved deployment, physical isolation, operational recovery, security and production acceptance evidence. [Roadmap](../specs/14-implementation-package-roadmap.md) |
