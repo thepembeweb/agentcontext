@@ -431,3 +431,210 @@ test("retires a pending control on owner demotion and denies the default owner a
     expect((await role("daniel", "organisation-member", page)).status).toBe(200);
   } finally { await context.close(); }
 });
+
+const fixturePath = apiContract.getQaFixtureContext.path;
+const healthPath = apiContract.health.path;
+const currentUserPath = apiContract.currentUser.path;
+
+test("R01 gates all fixture-derived actions during a held reopening and after a failed refresh", async ({ page, qaOrigin }) => {
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await loginOwner(page);
+  const initial = await state(page);
+  const debug = await tab(page, "Debug");
+  await expect(debug.locator("pre")).toContainText('"controlRevision"');
+  await expect(debug.locator("pre")).toContainText('"generation": ' + initial.generation);
+  await panel(page).getByRole("button", { name: "Close DEVUI" }).click();
+  await arm(page, "reopen", fixturePath, "GET", "after");
+  await launcher(page).click();
+  await entered(page, "reopen");
+
+  const users = await tab(page, "Users");
+  await expect(users.getByRole("button", { name: "Switch to Daniel" })).toHaveCount(0);
+  await expect(users.getByRole("button", { name: "Return to QA Owner" })).toHaveCount(0);
+  await expect(panel(page).getByText(/Configured profile full/)).toHaveCount(0);
+  for (const name of ["Scenarios", "Clock", "Faults", "Debug"]) {
+    const view = await tab(page, name);
+    await expect(view.locator("fieldset, pre")).toHaveCount(0);
+    await expect(view.getByRole("button", { name: "Copy debug context" })).toHaveCount(0);
+  }
+  const workspaces = await tab(page, "Workspaces");
+  await expect(workspaces.getByRole("button", { name: "Checkout Knowledge", exact: true })).toBeEnabled();
+  await workspaces.getByRole("button", { name: "Checkout Knowledge", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Workspace", exact: true })).toHaveValue("workspace-checkout");
+
+  await arm(page, "waitAfterFailure", fixturePath, "GET", "before");
+  await release(page, "reopen", "fail");
+  await tab(page, "Debug");
+  await expect(panel(page).getByText("QA fixture context unavailable. Reopen DEVUI to retry.")).toBeVisible();
+  await expect(debug.locator("pre")).toHaveCount(0);
+  await expect(debug.getByRole("button", { name: "Copy debug context" })).toHaveCount(0);
+  await entered(page, "waitAfterFailure");
+  await release(page, "waitAfterFailure");
+  await expect(debug.locator("pre")).toContainText('"generation": ' + initial.generation);
+  await expect(debug.locator("pre")).toContainText('"controlRevision"');
+
+  await persona(page, "Daniel");
+  const restricted = await tab(page, "Scenarios");
+  await expect(restricted.getByText(/Only organisation owners/)).toBeVisible();
+  await tab(page, "Debug");
+  await expect(debug.locator("pre")).toContainText('"accountId": "user-daniel"');
+  await expect(debug.locator("pre")).not.toContainText("controlRevision");
+  await expect((await tab(page, "Users")).getByRole("button", { name: "Return to QA Owner" })).toBeEnabled();
+  await persona(page, "QA Owner");
+});
+
+test("R01 retains bounded verified metadata through background refresh and clears a failed owner read", async ({ page, qaOrigin }) => {
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await loginOwner(page);
+  const debug = await tab(page, "Debug");
+  await expect(debug.locator("pre")).toContainText('"controlRevision"');
+  await arm(page, "background", fixturePath, "GET", "after");
+  await entered(page, "background");
+  await expect(debug.getByRole("button", { name: "Copy debug context" })).toBeEnabled();
+  await expect(debug.locator("pre")).toContainText('"configuredProfile": "full"');
+  await expect((await tab(page, "Users")).getByRole("button", { name: "Switch to Daniel" })).toBeEnabled();
+  await release(page, "background");
+
+  const view = await tab(page, "Faults");
+  await arm(page, "ownerRead", listPath, "GET", "before");
+  await view.getByRole("button", { name: "Refresh control state" }).click();
+  await entered(page, "ownerRead");
+  await arm(page, "nextOwnerRead", listPath, "GET", "before");
+  await release(page, "ownerRead", "fail");
+  await expect(view.getByRole("alert")).toContainText("QA test request was interrupted");
+  await expect(view.getByRole("button", { name: "Activate fault" })).toHaveCount(0);
+  await tab(page, "Debug");
+  await expect(debug.getByRole("button", { name: "Copy debug context" })).toBeEnabled();
+  await expect(debug.locator("pre")).toContainText('"configuredProfile": "full"');
+  await expect(debug.locator("pre")).not.toContainText("controlRevision");
+  await entered(page, "nextOwnerRead");
+  await release(page, "nextOwnerRead");
+  await expect(debug.locator("pre")).toContainText('"controlRevision"');
+});
+
+for (const operation of ["load", "reset"] as const) {
+  test(`R01 reconciles a committed ${operation} with lost acknowledgement, health, and session observations`, async ({ page, browser, qaOrigin }, info) => {
+    test.skip(info.project.name !== "simulated", "Independent observation requires the shared Simulated API.");
+    await installFetchBarrier(page);
+    await page.goto(qaOrigin);
+    await loginOwner(page);
+    const before = await state(page);
+    await navigate(page, "Demo environment");
+    await expect(lab(page).getByRole("heading", { name: "Scenario library" })).toBeVisible();
+    const path = operation === "load" ? loadPath("retrieval-regression") : resetPath;
+    if (operation === "load") await reviewLoad(page, "retrieval-regression");
+    else await (await tab(page, "Scenarios")).getByRole("button", { name: "Reset current scenario" }).click();
+
+    let outage = false;
+    let failedHealth = 0;
+    let failedSessions = 0;
+    await page.route("**/api/**", route => {
+      const request = route.request();
+      const routePath = new URL(request.url()).pathname;
+      if (request.method() === "POST" && routePath === path) outage = true;
+      if (outage && request.method() === "GET") {
+        if (routePath === healthPath) failedHealth++;
+        if (routePath === currentUserPath) failedSessions++;
+        return route.abort("failed");
+      }
+      return route.continue();
+    });
+    const attempts = () => page.evaluate(paths => paths.map(path => window.qaBarrier.count("POST", path)),
+      [path, changePath, apiContract.login.path, apiContract.logout.path]);
+    const startingAttempts = await attempts();
+    await arm(page, "lostReceipt", path, "POST", "after");
+    await page.getByRole("dialog").getByRole("button", { name: operation === "load" ? "Confirm load" : "Confirm reset" }).click();
+    await entered(page, "lostReceipt");
+
+    const independentHealth = async () => apiContract.health.responses[200].parse(await (await page.request.get(qaOrigin + healthPath)).json());
+    expect((await independentHealth()).qa?.generation).toBe(before.generation + 1);
+    expect((await page.request.get(qaOrigin + currentUserPath)).status()).toBe(401);
+    await expect(lab(page).getByRole("button", { name: "Sign out to switch user" })).toBeDisabled();
+    await release(page, "lostReceipt", "fail");
+
+    const retry = page.getByRole("button", { name: "Check current session", exact: true });
+    await expect.poll(() => failedHealth).toBeGreaterThan(0);
+    await expect(retry).toBeVisible();
+    await expect(page.getByText(/replacement outcome could not be confirmed/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(Load scenario|Reset current scenario|Advance 5 minutes|Activate fault|Switch to Daniel|Return to QA Owner|Sign out|Sign in)$/ })).toHaveCount(0);
+    await expect(launcher(page)).toHaveCount(0);
+    await expect(lab(page)).toHaveCount(0);
+    const initialFailures = failedSessions;
+    await retry.click();
+    await expect.poll(() => failedSessions).toBeGreaterThan(initialFailures);
+    await expect(retry).toBeEnabled();
+    expect(await attempts()).toEqual([startingAttempts[0]! + 1, ...startingAttempts.slice(1)]);
+
+    const context = await browser.newContext();
+    try {
+      const other = await context.newPage();
+      await other.goto(qaOrigin);
+      await loginOwner(other);
+      const committed = await state(other);
+      expect(committed).toMatchObject({ generation: before.generation + 1, current: operation === "load" ? "retrieval-regression" : before.current,
+        qa: { profileId: "full" } });
+      await load(other, "knowledge-assistant");
+      expect((await state(other)).generation).toBe(before.generation + 2);
+    } finally { await context.close(); }
+
+    outage = false;
+    await retry.click();
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    expect((await page.request.get(qaOrigin + currentUserPath)).status()).toBe(401);
+    expect(await attempts()).toEqual([startingAttempts[0]! + 1, ...startingAttempts.slice(1)]);
+    await loginOwner(page);
+    const recovered = await state(page);
+    expect(recovered).toMatchObject({ generation: before.generation + 2, current: "knowledge-assistant",
+      qa: { profileId: "full", preparation: { applied: expect.arrayContaining(["knowledge-review"]) } } });
+    expect((await page.request.get(qaOrigin + currentUserPath)).status()).toBe(200);
+    await expect((await tab(page, "Debug")).locator("pre")).toContainText('"generation": ' + recovered.generation);
+    expect((await attempts())[0]).toBe(startingAttempts[0]! + 1);
+  });
+}
+
+test("R01 verifies the existing cookie and preserves the preparation when a replacement never commits", async ({ page, qaOrigin }) => {
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await loginOwner(page);
+  const before = await state(page);
+  const id = "retrieval-regression";
+  const path = loadPath(id);
+  const dialog = await reviewLoad(page, id);
+  await arm(page, "unsentReplacement", path, "POST", "before");
+  await dialog.getByRole("button", { name: "Confirm load" }).click();
+  await entered(page, "unsentReplacement");
+  await release(page, "unsentReplacement", "fail");
+  await expect(page.getByText(/replacement outcome could not be confirmed/i)).toBeVisible();
+  expect((await request(page, currentUserPath)).status).toBe(200);
+  expect(await state(page)).toEqual(before);
+  await expect((await tab(page, "Scenarios")).getByRole("button", { name: "Load scenario" })).toBeEnabled();
+  expect(await page.evaluate(url => window.qaBarrier.count("POST", url), path)).toBe(1);
+});
+
+test("R01 drops copyable context when a session ends behind a delivered fixture response", async ({ page, qaOrigin }) => {
+  await installFetchBarrier(page);
+  await page.goto(qaOrigin);
+  await loginOwner(page);
+  const debug = await tab(page, "Debug");
+  await expect(debug.getByRole("button", { name: "Copy debug context" })).toBeEnabled();
+  await arm(page, "endingSession", fixturePath, "GET", "after");
+  await entered(page, "endingSession");
+
+  // Use the actual cookie and CSRF from the browser against normal logout in both modes.
+  const signedOut = await page.evaluate(async path => {
+    const token = document.cookie.split("; ").find(cookie => cookie.startsWith("agentcontext_csrf="))?.split("=")[1];
+    const response = await fetch(path, { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", ...(token && { "x-csrf-token": token }) }, body: "{}" });
+    return response.status;
+  }, apiContract.logout.path);
+  expect(signedOut).toBe(204);
+  expect((await request(page, currentUserPath)).status).toBe(401);
+  await release(page, "endingSession");
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(launcher(page)).toHaveCount(0);
+  await expect(debug.getByRole("button", { name: "Copy debug context" })).toHaveCount(0);
+  await loginOwner(page);
+  await expect((await tab(page, "Debug")).locator("pre")).toContainText('"accountId": "user-olivia"');
+});

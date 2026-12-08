@@ -37,6 +37,8 @@ export function useScenarioControl({ client, user, enabled, replaceRealm }: {
   const busy = useIsMutating({ mutationKey: sessionWriteKey }) > 0;
   const latest = useMutationState({ filters: { mutationKey, exact: true }, select: entry => entry.state }).at(-1);
   const pending = latest?.status === "pending";
+  const pendingCommand = latest?.variables as ScenarioCommand | undefined;
+  const replacing = pending && (pendingCommand?.operation === "load" || pendingCommand?.operation === "reset");
 
   async function read(signal: AbortSignal) {
     try {
@@ -60,7 +62,7 @@ export function useScenarioControl({ client, user, enabled, replaceRealm }: {
 
   const authPending = useIsMutating({ mutationKey: sessionWriteKey, exact: true }) > 0;
   const query = useCurrentRead(key, owner && enabled && !authPending, read, { shared: true });
-  const data = query.data;
+  const data = replacing ? undefined : query.data;
   const mutation = useMutation<Receipt | undefined, Error, ScenarioCommand>({
     mutationKey,
     mutationFn: async (command: ScenarioCommand) => {
@@ -88,9 +90,14 @@ export function useScenarioControl({ client, user, enabled, replaceRealm }: {
         }
         if (replacement && fresh.qa) {
           const health = await client.health(AbortSignal.timeout(protectedReadAgeMs)).catch(() => undefined);
-          if (health?.qa && health.qa.generation !== pin.expectedGeneration) {
-            replaceRealm("The QA generation changed before the replacement response could be verified. Sign in to continue.");
-          }
+          const generationChanged = health?.mode === fresh.mode && health.qa?.profileId === fresh.qa.profileId &&
+            health.qa.fixtureVersion === fresh.qa.fixtureVersion && health.qa.generation !== pin.expectedGeneration;
+          const message = generationChanged
+            ? "The QA generation changed before the replacement response could be verified. Review the current session."
+            : "The replacement outcome could not be confirmed. Review the current scenario before retrying.";
+          // The response never changes cookies. Retire the old realm and observe the actual cookie session afresh.
+          replaceRealm(message);
+          throw new Error(message, { cause: error });
         }
         throw new Error("The control outcome could not be confirmed. Check the current state before retrying.", { cause: error });
       }
@@ -113,7 +120,8 @@ export function useScenarioControl({ client, user, enabled, replaceRealm }: {
   const receipt = latest?.data as Receipt | undefined;
 
   return {
-    data, send, busy, pending, error,
+    data, send, busy, pending, replacing, error,
+    readLatest: () => replacing ? undefined : query.readLatest(),
     denied: !owner || isForbidden(query.error),
     loading: owner && enabled && !data && !query.error,
     acknowledged: !pending && receipt && data && receipt.revision === data.revision &&

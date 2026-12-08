@@ -396,6 +396,9 @@ test("discards a delivered fixture response when a newer generation is active", 
     await arm(page, "delivered context", fixtureContext, "GET", "after");
     await openPanel(page);
     await entered(page, "delivered context");
+    // Keep a competing workspace poll from retiring the realm before the held fixture response is checked.
+    const workspaces = "**" + apiContract.listWorkspaces.path;
+    await page.route(workspaces, route => route.abort("failed"));
     const before = apiContract.health.responses[200].parse((await request(other, apiContract.health.path)).body);
     const generation = before.qa?.generation;
     expect(generation).toBeDefined();
@@ -409,6 +412,7 @@ test("discards a delivered fixture response when a newer generation is active", 
     await release(page, "delivered context");
     await expect.poll(healthReads).toBeGreaterThan(beforeDelivery);
     await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await page.unroute(workspaces);
     await expect(launcher(page)).toHaveCount(0);
     expect((await request(page, me)).status).toBe(401);
 

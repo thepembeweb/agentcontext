@@ -35,3 +35,25 @@ The [browser cases](../../apps/web/tests/qa-scenario-control.spec.ts) exercise c
 The focused local API run passed 37 QA runtime, 21 namespace, 12 Scenario Lab and 11 execution mutation session tests. The demo runtime passed 401 tests and the application authentication suite passed seven. Both QA startup commands passed with separate disposable homes. The live production build passed its bundle checks, and an emitted-file scan found no DEVUI, Scenario Lab or synthetic login markers.
 
 See the draft PR for the final candidate SHA, browser counts and applicable hosted validation. The [operator guide](../../qa-tests/seed-operator-guide.md#use-scenario-lab-from-devui) lists exact UI labels and the separate CLI profile reset procedure. QA-001E owns the interactive case catalogue, result tracking and sanitized test-run export.
+
+## QA-001D-R01 fixture readiness and replacement recovery
+
+Both findings were reproduced against `c10392d65ba721803e3b8c14420062752de9ce8a`. When a delivered fixture refresh was held across reopening, the owner controls waited while the Users tab still offered a handoff using cached fixture metadata. The prior runtime summary and Debug could draw on that same cached receipt. The persona handoff independently checked the current session and generation before its first cookie write.
+
+After a real Simulated load committed, a separate HTTP client observed generation G+1 and received HTTP 401 with the previous browser cookie. With the acknowledgement lost and browser observations unavailable, the old UI showed an uncertain control message, kept its signed-in shell, and enabled its ordinary sign-out action again. Existing server checks rejected the invalid session. The reproduction established a stale UI and recovery gap.
+
+### Actionable fixture context
+
+DEVUI activates after a verified fixture observation. Each opening waits for the existing health, authenticated fixture response, and post-fetch generation verification. Users, Return to QA Owner, the runtime summary, Debug, and the scenario tabs use that same observation. During an ordinary three-second background refresh, the last verified observation remains usable for up to twelve seconds from its read start. Failure, expiry, and generation or session invalidation remove the fixture projection and its actions. The launcher remains available after a transient read failure so the operator can reopen it. Authorized workspace selection uses its independent workspace state.
+
+Owner controls also need an independently authorized, bounded Scenario Lab read for the matching fixture version, profile, runtime and generation. A failed control read removes the owner fields and actions and leaves verified fixture metadata available. Handoff, confirmation, mutation and copy handlers check their current observations at the point of use. Receipt data describes setup at generation creation. Server permission checks decide current resource access and command admission.
+
+### Ambiguous replacement
+
+The shared mutation retains admission ownership during its bounded health observation. The QA surfaces withhold the previous fixture and control projections while replacement is pending. A confirmed load or reset keeps the established realm retirement path. When a replacement acknowledgement is ambiguous, the controller uses health if available and retires the previous protected realm even when health is unavailable or still shows the old generation. The recovery notice describes the observed evidence.
+
+The fresh realm checks the real cookie with the normal current-user API. An expired or revoked session leads to normal sign-in. A valid session restores the account and its newly observed controls, including the previous generation and preparation when the command never committed. If that first read is unavailable, the recovery screen offers **Check current session**. Each retry observes the session with a bounded deadline. It leaves cookies and scenario state alone. The QA-001C transition still waits for admitted cookie-writing requests to settle.
+
+The deterministic browser cases hold reopening and background refreshes, fail fixture and owner reads, revoke a cookie behind a delivered fixture response, and drop actual load and reset acknowledgements while health and current-user reads fail. They verify real generation and session responses, keep protected actions unavailable until recovery, and prove repeated recovery sends no further replacement or authentication writes. Existing delayed-read, cross-session replacement, demotion, shared-admission, and native journey cases cover the adjacent paths.
+
+Freshness is bounded to the last verified observation. A generation, permission or session can change between observations. The canonical server checks apply at command admission and at protected-response disclosure.

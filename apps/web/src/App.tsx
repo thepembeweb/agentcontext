@@ -5,6 +5,7 @@ import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-c
 import { AgentArchetype } from "@agentcontext/contracts";
 import { ErrorMessage } from "./ui";
 import { sessionWriteKey } from "./realm-write";
+import { protectedReadAgeMs } from "./current-connector-read";
 import { governancePages } from "./governance-access";
 import "./styles.css";
 import type { Selection, ScoutHandoff } from "./builder-fields";
@@ -62,6 +63,7 @@ export type SessionTransition = (signal: AbortSignal) => Promise<{
   email?: string;
   recover?: SessionTransition;
 }>;
+type SessionHandoff = { message?: string; email?: string; verifySession?: true };
 let nextRealmId = 0;
 function createRealm() {
   return {
@@ -90,7 +92,7 @@ export default function App({ runtimeMode }: AppProps) {
   const transition = useRef<AbortController>(null);
   const retrying = useRef(false);
   const [recovery, setRecovery] = useState<Awaited<ReturnType<SessionTransition>>>();
-  const [handoff, setHandoff] = useState<{ message?: string; email?: string }>();
+  const [handoff, setHandoff] = useState<SessionHandoff>();
 
   useEffect(() => () => transition.current?.abort(), []);
 
@@ -105,9 +107,9 @@ export default function App({ runtimeMode }: AppProps) {
     setRealm(next);
   }
 
-  function replaceRealm(expected: NonNullable<typeof realm>, message?: string) {
+  function replaceRealm(expected: NonNullable<typeof realm>, nextHandoff?: SessionHandoff) {
     if (currentRealm.current !== expected) return;
-    setHandoff(message ? { message } : undefined);
+    setHandoff(nextHandoff);
     installRealm(createRealm());
   }
 
@@ -153,7 +155,7 @@ export default function App({ runtimeMode }: AppProps) {
       replaceScenarioRealm={message => {
         if (currentRealm.current !== realm) return;
         window.history.replaceState(null, "", window.location.pathname);
-        replaceRealm(realm, message);
+        replaceRealm(realm, message ? { message, verifySession: true } : undefined);
       }} handoff={handoff} beginTransition={QaDevui ? operation => beginTransition(realm, operation) : undefined} />
   </QueryClientProvider>;
 }
@@ -162,7 +164,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   client: AgentContextApiClient;
   replaceRealm: () => void;
   replaceScenarioRealm: (message?: string) => void;
-  handoff: { message?: string; email?: string } | undefined;
+  handoff: SessionHandoff | undefined;
   beginTransition: ((operation: SessionTransition) => void) | undefined;
 }) {
   const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
@@ -195,7 +197,13 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const [email, setEmail] = useState(handoff?.email ?? "");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const user = useQuery({ queryKey: ["user"], queryFn: () => client.currentUser(), retry: false });
+  const verifySession = import.meta.env.VITE_RUNTIME_MODE !== "live" && handoff?.verifySession;
+  const user = useQuery({
+    queryKey: ["user"], retry: false,
+    queryFn: query => verifySession
+      ? client.currentUser(AbortSignal.any([query.signal, AbortSignal.timeout(protectedReadAgeMs)]))
+      : client.currentUser()
+  });
   const cache = useQueryClient();
   const sessionWritePending = useIsMutating({ mutationKey: sessionWriteKey }) > 0;
   function writeSession(mutate: () => void) {
@@ -233,10 +241,18 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
     setWorkspaceId(id);
   }
 
+  const sessionExpired = user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED";
+  if (verifySession && !user.data && !sessionExpired) return <main className="auth-page">
+    <section className="auth-card" aria-label="Session recovery">
+      <h1>Verify the current session</h1>
+      <p>{handoff?.message}</p>
+      <p role="status">{user.isFetching ? "Checking the current session…" : "The current session is unavailable. Check again when connectivity returns."}</p>
+      <button type="button" disabled={user.isFetching} onClick={() => void user.refetch()}>Check current session</button>
+    </section>
+  </main>;
   if (user.isLoading) return <main className="auth-page">
     <p>Loading session...</p><span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
   </main>;
-  const sessionExpired = user.error instanceof AgentContextApiError && user.error.details.code === "UNAUTHORIZED";
   if (!user.data || sessionExpired || user.data.mustChangePassword) {
     const needsChange = !!user.data && !sessionExpired;
     return <main className="auth-page">
