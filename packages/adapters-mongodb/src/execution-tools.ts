@@ -6,12 +6,15 @@ import { IamState } from "./iam-state";
 import { CheckpointJsonDto, ToolAttemptOutcomeDto, ToolAttemptReceiptDto, ToolInvocationIntentDto, ToolOutcomeEvidenceDto } from "@agentcontext/contracts/execution";
 import { NativeGraphEnvelopeDto, RuntimeGraphStateDto } from "@agentcontext/contracts/graph-runtime";
 import { InvestigationReportDto } from "@agentcontext/contracts/investigation";
-import { JiraEffectDto } from "@agentcontext/contracts/jira-write";
+import {
+  IndependentJiraTaskIssueDto, IndependentJiraTaskMutationDto, IndependentJiraTaskProviderOutcomeDto, JiraEffectDto,
+  type IndependentJiraTaskMutation, type IndependentJiraTaskOutcome, type IndependentJiraTaskProviderOutcome
+} from "@agentcontext/contracts/jira-write";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckTool } from "@agentcontext/contracts/github-setup";
 import { githubReadCatalogue,githubReadCapability,githubReadId,githubReadVersion,type GitHubReadId } from "@agentcontext/contracts/github-reads";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
-import { canonicalJson, isJiraCreate, lambdaSdkDataset, sameWriteOperation, sha256, type ConsumedWriteOperation, type HumanApproval, type ModelJson, type ModelJsonObject, type WorkspaceRole } from "@agentcontext/domain";
+import { canonicalJson, isIndependentJiraTaskCreation, isJiraCreate, lambdaSdkDataset, sameWriteOperation, sha256, type ConsumedWriteOperation, type HumanApproval, type ModelJson, type ModelJsonObject, type WorkspaceRole } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, toolOperationKey, toolRecoveryDecision, type ExecutionFence, type ExecutionRecord, type ToolAttemptOutcome,
   type ToolAttemptReceipt, type ToolInvocationBudget, type ToolInvocationIntent, type ToolInvocationRecord, type ToolInvocationResource } from "@agentcontext/domain/execution";
 import { fail } from "./errors";
@@ -627,7 +630,7 @@ export class MongoExecutionTools implements DurableToolEffects {
     const issued = await this.work(async u => {
       const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record, a = r?.attempts.at(-1);
       if (!admitted || !r || !a || !sameToolAttemptReceipt(a,receipt) || fingerprint(receipt.fence) !== fingerprint(this.fence) ||
-          protectedAwsOperation(u,admitted) || protectedGitHubRead(r.tool) || r.status !== "running" ||
+          protectedAwsOperation(u,admitted) || protectedGitHubRead(r.tool) || isIndependentJiraTaskCreation(r.tool) || r.status !== "running" ||
           operationKey !== r.idempotencyKey || await argumentsHash !== r.argumentsHash) fail("conflict");
       return this.guarded(u,r,"issue",async required => {
         const approval = required || r.effect !== "read-only" ? await this.approved(u,r,receipt,true) : null;
@@ -638,6 +641,102 @@ export class MongoExecutionTools implements DurableToolEffects {
     },budget);
     if (issued) this.#issued.set(receipt.attemptId,proof);
     return issued;
+  }
+  private async withUnissuedJiraTask<T>(input: IndependentJiraTaskMutation, budget: TransactionBudget,
+    work: (u: ExecutionUnit, admitted: AdmittedInvocation, validUntil: number) => Promise<T>) {
+    const { receipt, approvalId, args, target } = input;
+    const argumentsHash = await sha256(canonicalJson(args));
+    return this.work(async u => {
+      const admitted = await readInvocation(u, receipt.invocationId), r = admitted?.record, last = r?.attempts.at(-1);
+      if (!admitted || !r || !last || !isIndependentJiraTaskCreation(r.tool) || r.effect !== "non-idempotent" ||
+          r.maxAttempts !== 1 || receipt.ordinal !== 1 || r.status !== "running" || !sameToolAttemptReceipt(last, receipt) ||
+          fingerprint(receipt.fence) !== fingerprint(this.fence) || r.connectorId !== target.binding.id || r.argumentsHash !== argumentsHash) fail("conflict");
+      return this.guarded(u, r, "issue", async (required, until) => {
+        const approval = await this.approved(u, r, receipt, true);
+        const preview = approval.binding.preview;
+        if (!required || approval.id !== approvalId || preview.operation !== "jira-create-issue@2" ||
+            preview.authorityHash !== fingerprint(target) || fingerprint(preview.creation) !== fingerprint(target.creation)) fail("not_found");
+        u.fenceProtectedTool();
+        return work(u, admitted, Math.min(until, Date.parse(approval.expiresAt)));
+      });
+    }, budget);
+  }
+  async issueIndependentJiraTask(raw: IndependentJiraTaskMutation, budget: TransactionBudget) {
+    const input = parse(IndependentJiraTaskMutationDto, raw), { receipt, approvalId } = input, proof = issueSecret();
+    const validUntil = await this.withUnissuedJiraTask(input, budget, async (u, admitted, validUntil) => {
+      if (!await this.recordIssue(u, admitted.record, receipt, approvalId, proof)) fail("conflict");
+      return validUntil;
+    });
+    this.#issued.set(receipt.attemptId, proof);
+    return validUntil;
+  }
+  async invalidateUnissuedJiraTask(raw: IndependentJiraTaskMutation, budget: TransactionBudget) {
+    const input = parse(IndependentJiraTaskMutationDto, raw);
+    await this.withUnissuedJiraTask(input, budget, async (u, admitted) => {
+      await this.#record(u, admitted, input.receipt, admitted.record.revision, { effect: "not-executed", code: "rejected" });
+    });
+  }
+  async settleIndependentJiraTask(input: IndependentJiraTaskMutation, raw: IndependentJiraTaskProviderOutcome) {
+    const { receipt, approvalId, target, args } = parse(IndependentJiraTaskMutationDto, input);
+    const observed = parse(IndependentJiraTaskProviderOutcomeDto, raw);
+    const proof = this.#issued.get(receipt.attemptId);
+    if (!proof || fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("conflict");
+    const ref = "tool:" + receipt.attemptId;
+    const issue = observed.status === "confirmed" ? observed.issue : undefined;
+    if (issue && (issue.projectId !== target.projectId || issue.issueTypeId !== target.creation.issueTypeId ||
+        !issue.issueKey.startsWith(args.projectKey + "-"))) fail("invalid_input");
+    const outcome: ToolAttemptOutcome = observed.status === "confirmed" ? { effect: "completed", resultRef: ref } :
+      observed.status === "rejected" ? { effect: "completed-failure", code: "rejected" } : { effect: "unknown", code: observed.code };
+    // Exact issue-proof custody survives a local cancellation or a superseded execution lease.
+    await this.store.runtime.transaction("execution-jira-task-custody", async tx => {
+      const u = await originalExecution(tx, this.store, this.fence);
+      const admitted = await readInvocation(u, receipt.invocationId), r = admitted?.record;
+      const a = await new IamState(tx, u.scope.organisationId).one("exec_attempts", {
+        ...u.scope, "value.attemptId": receipt.attemptId
+      });
+      if (!admitted || !r || !isIndependentJiraTaskCreation(r.tool) || !a?.issuedAt ||
+          !sameToolAttemptReceipt(a.value, receipt) || a.issueDigest !== fingerprint(proof) ||
+          a.issueBinding !== issueBinding(r, receipt, approvalId)) fail("conflict");
+      if ((a.reconciliation ?? a.outcome) && outcome.effect === "unknown") return;
+      const { epoch, eventHead, traceHead } = u.row;
+      if (await this.#record(u, admitted, receipt, r.revision, outcome, issue, undefined, undefined, true) === "recorded") {
+        const updated = await tx.collection("exec_records").replaceOne({ ...u.scope, epoch, eventHead, traceHead }, decode("exec_records", u.row));
+        if (updated.matchedCount !== 1) fail("conflict");
+      }
+    });
+  }
+  async independentJiraTaskOutcome(u: ExecutionUnit, input: IndependentJiraTaskMutation): Promise<IndependentJiraTaskOutcome> {
+    const { receipt, approvalId, target, args } = input;
+    const admitted = await readInvocation(u, receipt.invocationId), r = admitted?.record;
+    const a = await new IamState(u.tx, u.scope.organisationId).one("exec_attempts", { ...u.scope, "value.attemptId": receipt.attemptId });
+    if (!admitted || !r || !isIndependentJiraTaskCreation(r.tool) || !a || !sameToolAttemptReceipt(a.value, receipt) ||
+        a.issuedAt && a.issueBinding !== issueBinding(r, receipt, approvalId)) fail("conflict");
+    const identity = { executionId: u.scope.executionId, invocationId: receipt.invocationId };
+    let result = a.reconciliation ?? a.outcome;
+    if (!result) {
+      const lease = u.row.lease;
+      const expired = !lease || fingerprint(captureFence(lease)) !== fingerprint(receipt.fence) ||
+        Date.parse(lease.expiresAt) <= u.now || u.row.deadlineMs === null || u.row.deadlineMs <= u.now ||
+        u.row.value.cancellationRequestedAt !== null || u.row.value.completedAt !== null;
+      if (!expired) return { ...identity, status: a.issuedAt ? "in-flight" : "not-issued" };
+      result = a.issuedAt ? { effect: "unknown", code: "unobserved" } : { effect: "not-executed", code: "not-dispatched" };
+      await this.#record(u, admitted, receipt, r.revision, result);
+    }
+    if (result.effect !== "completed") {
+      if (result.effect === "unknown" || (a.issuedAt && result.effect === "not-executed")) {
+        return { ...identity, status: "operator-review-required" };
+      }
+      if (result.effect === "completed-failure") return { ...identity, status: "rejected" };
+      return { ...identity, status: result.code === "rejected" ? "fresh-approval-required" : "not-issued" };
+    }
+    const stored = await new IamState(u.tx, u.scope.organisationId).one("exec_evidence", {
+      ...u.scope, invocationId: receipt.invocationId, ref: "tool:" + receipt.attemptId,
+      attemptId: receipt.attemptId, argumentHash: r.argumentsHash
+    });
+    const issue = parse(IndependentJiraTaskIssueDto, stored?.value);
+    if (issue.projectId !== target.projectId || issue.issueTypeId !== target.creation.issueTypeId ||
+        !issue.issueKey.startsWith(args.projectKey + "-")) fail("conflict");
+    return { ...identity, status: "confirmed", issue };
   }
   private async approved(u: ExecutionUnit,r: ToolInvocationRecord,receipt: ToolAttemptReceipt,issuing: boolean) {
     const approval = await consumedApproval(u.tx,u.scope,r,receipt,await policyEpoch(u.tx,u.scope));
@@ -696,7 +795,8 @@ export class MongoExecutionTools implements DurableToolEffects {
     if (observed.effect !== "completed") fail("invalid_input");
     await this.work(async u => {
       const admitted = await readInvocation(u,accepted.invocationId), r = admitted?.record;
-      if (!admitted || !r || protectedGitHubRead(r.tool) || fingerprint(accepted.fence) !== fingerprint(this.fence) || data.argumentHash !== r.argumentsHash ||
+      if (!admitted || !r || protectedGitHubRead(r.tool) || isIndependentJiraTaskCreation(r.tool) ||
+          fingerprint(accepted.fence) !== fingerprint(this.fence) || data.argumentHash !== r.argumentsHash ||
           fingerprint(data.tool) !== fingerprint(r.tool) || data.connectorId !== r.connectorId || data.attemptId !== accepted.attemptId ||
           fingerprint(data.resource ?? null) !== fingerprint(r.resource ?? null)) fail("conflict");
       const aws = protectedAwsOperation(u,admitted);
@@ -712,7 +812,7 @@ export class MongoExecutionTools implements DurableToolEffects {
   retrieve(invocationId: string,ref: string,budget?: TransactionBudget): Promise<ProtectedToolResult | null> {
     return this.work(async u => {
       const admitted = await readInvocation(u,invocationId), r = admitted?.record, attempt = r?.attempts.at(-1);
-      if (!admitted || !r || !attempt || protectedGitHubRead(r.tool) || r.status !== "succeeded" ||
+      if (!admitted || !r || !attempt || protectedGitHubRead(r.tool) || isIndependentJiraTaskCreation(r.tool) || r.status !== "succeeded" ||
           attempt.evidence?.effect !== "completed" || ref !== "tool:"+attempt.attemptId) return null;
       return this.guarded(u,r,"result",async required => {
         const approvalId = required || r.effect !== "read-only" ? (await this.approved(u,r,attempt,false)).id : undefined;
@@ -734,6 +834,7 @@ export class MongoExecutionTools implements DurableToolEffects {
       const admitted = await readInvocation(u,receipt.invocationId);
       if (!admitted || fingerprint(receipt.fence) !== fingerprint(this.fence)) fail("conflict");
       const { record: r } = admitted, aws = outcome.effect === "completed" && protectedAwsOperation(u,admitted);
+      if (isIndependentJiraTaskCreation(r.tool)) fail("conflict");
       if ((aws || outcome.effect === "completed" && protectedGitHubRead(r.tool)) &&
         (data !== undefined || r.status !== "succeeded")) fail("conflict");
       return this.guarded(u,r,"result",async required => {
@@ -745,7 +846,8 @@ export class MongoExecutionTools implements DurableToolEffects {
   }
   async #record(u: ExecutionUnit,admitted: AdmittedInvocation,receipt: ToolAttemptReceipt,revision: number,outcome: ToolAttemptOutcome,
     data?: ModelJson,publicationApproval?: Pick<HumanApproval,"id" | "expiresAt"> | null,
-    githubPublication?: { authorityPin: string; credentialRevision: number; issueProof: string; approvalId: string | null; validUntil: number }) {
+    githubPublication?: { authorityPin: string; credentialRevision: number; issueProof: string; approvalId: string | null; validUntil: number },
+    jiraCustody = false) {
     const { record: r } = admitted;
     const filter = { ...u.scope,"value.invocationId": receipt.invocationId,"value.ordinal": receipt.ordinal };
     const doc = await u.tx.collection("exec_attempts").findOne(filter);
@@ -757,8 +859,10 @@ export class MongoExecutionTools implements DurableToolEffects {
     const github = completed && protectedGitHubRead(r.tool);
     if (completed && (!attempt.issuedAt || outcome.resultRef !== "tool:"+receipt.attemptId ||
       aws && (publicationApproval === undefined || attempt.issueBinding !== issueBinding(r,receipt,approvalId)))) fail("conflict");
-    if (attempt.outcome) {
-      if (fingerprint(attempt.outcome) !== fingerprint(outcome)) fail("conflict");
+    const prior = jiraCustody ? attempt.reconciliation ?? attempt.outcome : attempt.outcome;
+    const reconciling = jiraCustody && prior?.effect === "unknown" && outcome.effect !== "unknown";
+    if (prior && !reconciling) {
+      if (fingerprint(prior) !== fingerprint(outcome)) fail("conflict");
       if (github && !attempt.githubReadPin) fail("conflict");
       if (completed) {
         const stored = await u.tx.collection("exec_evidence").findOne({ ...u.scope,invocationId: r.invocationId,
@@ -777,7 +881,8 @@ export class MongoExecutionTools implements DurableToolEffects {
         attempt.issueBinding !== issueBinding(r,receipt,githubPublication.approvalId))) fail("conflict");
     if (githubPublication && !(this.store.clock.now().getTime() < githubPublication.validUntil)) fail("timeout");
     if (completed && data === undefined || attempt.issuedAt && outcome.effect === "not-executed") fail("conflict");
-    if (revision !== r.revision || r.status !== "running" || r.attempts.at(-1)?.ordinal !== receipt.ordinal) fail("conflict");
+    if (revision !== r.revision || r.status !== (reconciling ? "outcome-unknown" : "running") ||
+        r.attempts.at(-1)?.ordinal !== receipt.ordinal) fail("conflict");
     let expiresAt = Infinity, seal: AwsProjectionSeal | undefined;
     if (aws) {
       const proof = this.#issued.get(receipt.attemptId), projection = this.#protectedResults.get(receipt.attemptId);
@@ -805,7 +910,8 @@ export class MongoExecutionTools implements DurableToolEffects {
       attemptId: receipt.attemptId,ref: outcome.resultRef,argumentHash: r.argumentsHash,value: data,
       ...(seal && { awsProjection: seal }),...(githubSeal && { githubSeal }) }));
     const operational = completed ? { effect: outcome.effect,...(outcome.externalRef && { externalRef: outcome.externalRef }) } : outcome;
-    await u.tx.collection("exec_attempts").replaceOne({ ...filter,outcome: null },decode("exec_attempts",{ ...attempt,outcome,
+    await u.tx.collection("exec_attempts").replaceOne({ ...filter,outcome: attempt.outcome },decode("exec_attempts",{ ...attempt,
+      ...(reconciling ? { reconciliation: outcome } : { outcome }),
       ...(pin && { githubReadPin: pin }),
       value: { ...attempt.value,completedAt: outcome.effect === "unknown" ? null : new Date(u.now).toISOString(),evidence: operational } }));
     if (completed) {
@@ -832,7 +938,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         r = (await invocation(u,id))!;
       }
       if (r.status === "succeeded" && last) {
-        if (protectedGitHubRead(r.tool)) {
+        if (protectedGitHubRead(r.tool) || isIndependentJiraTaskCreation(r.tool)) {
           // The graph retrieves protected content through the authenticated workload.
           return this.guarded(u,r,"result",async () => ({ status: "replay" as const,record: r,resultRef: "tool:"+last.attemptId }));
         }

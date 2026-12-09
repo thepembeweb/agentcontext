@@ -5,7 +5,8 @@ import { applyMigrations, fingerprint, IamPlatform, IamState, migrationStatus, M
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import { atlassianProductForProfile, jiraTaskCreationOAuthProfile, type AtlassianOAuthProfile, type AtlassianOperationalBinding,
   type AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
-import { IndependentJiraTaskEligibilityResultDto, IndependentJiraTaskPreparationDto, IndependentJiraTaskProposalDto } from "@agentcontext/contracts/jira-write";
+import { IndependentJiraTaskCreationPreparationDto, IndependentJiraTaskEligibilityResultDto, IndependentJiraTaskMutationDto, IndependentJiraTaskPreparationDto,
+  IndependentJiraTaskProposalDto } from "@agentcontext/contracts/jira-write";
 import { CheckpointJsonDto, ExecutionCheckpointInputDto, ToolArgumentsDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { AuditService, ConnectorGovernance } from "@agentcontext/application";
@@ -1932,8 +1933,16 @@ async function jiraTaskOptIn(t: TestFixture, allowed: boolean, expectedRevision 
   });
 }
 
+const taskType = { id: "10001", name: "Task", subtask: false, hierarchyLevel: 0 };
+const taskFields = Object.entries({ project: "project", issuetype: "issuetype", summary: "string", description: "string" })
+  .map(([fieldId, type]) => ({ fieldId, schema: { type, system: fieldId }, required: fieldId !== "description",
+    hasDefaultValue: false, operations: ["set"] }));
+const taskCreated = () => Response.json({ id: "90001", key: project.key + "-123",
+  self: "https://test.atlassian.net/rest/api/3/issue/90001", unapprovedEcho: access }, { status: 201 });
+
 function jiraTaskSender(t: TestFixture, opts: { scope?: string; siteScopes?: string[]; create?: boolean;
-    refreshSeconds?: number; beforeRefresh?: () => Promise<void>; beforePermissions?: () => Promise<void> } = {}) {
+    refreshSeconds?: number; beforeRefresh?: () => Promise<void>; beforePermissions?: () => Promise<void>;
+    types?: readonly unknown[]; fields?: readonly unknown[]; incomplete?: boolean; createTask?: AtlassianSender } = {}) {
   t.send.mockImplementation(async (url, req) => {
     if (url.origin === "https://auth.atlassian.com") {
       expect(url.pathname).toBe("/oauth/token");
@@ -1953,6 +1962,19 @@ function jiraTaskSender(t: TestFixture, opts: { scope?: string; siteScopes?: str
       return Response.json({ permissions: { BROWSE_PROJECTS: { key: "BROWSE_PROJECTS", havePermission: true },
         CREATE_ISSUES: { key: "CREATE_ISSUES", havePermission: opts.create ?? true } } });
     }
+    const prefix = "/ex/jira/" + cloudId + "/rest/api/3/issue";
+    const metadata = prefix + "/createmeta/" + project.id + "/issuetypes";
+    if (url.pathname === metadata || url.pathname.startsWith(metadata + "/")) {
+      expect(req.method).toBe("GET");
+      expect(new Headers(req.headers).get("authorization")).toBe("Bearer " + access);
+      const issueTypes = opts.types ?? [taskType], fields = opts.fields ?? taskFields;
+      const startAt = Number(url.searchParams.get("startAt"));
+      return url.pathname === metadata
+        ? Response.json({ issueTypes: startAt === 0 ? issueTypes : [], startAt, total: issueTypes.length, maxResults: 50 })
+        : Response.json({ fields: startAt === 0 ? fields : [], startAt,
+          total: opts.incomplete ? fields.length + 1 : fields.length, maxResults: 50 });
+    }
+    if (url.pathname === prefix && req.method === "POST" && opts.createTask) return opts.createTask(url, req);
     return response(url, req);
   });
 }
@@ -1995,7 +2017,7 @@ it.each([
   } finally { await t.f.close(); }
 }, 30_000);
 
-async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds?: number; family?: boolean; leaseMs?: number } = {}) {
+async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds?: number; family?: boolean; leaseMs?: number; creation?: true } = {}) {
   await jiraTaskOptIn(t, true);
   jiraTaskSender(t, options);
   const enrollment = await operationalEnrollment(t, jiraTaskCreationOAuthProfile, {
@@ -2006,9 +2028,9 @@ async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds
   const draftTarget = { binding: initial, configurationId: application.id, profile: jiraTaskCreationOAuthProfile,
     organisationPolicyRevision: 1, projectId: project.id };
   const args = { projectKey: project.key, summary: "Review the issue", description: "Verify the selected project and proposed Task." };
-  const { tool, inputSchema, effect, capability } = independentJiraTaskCreation;
+  const { tool, inputSchema, outputSchema, effect, capability } = independentJiraTaskCreation;
   const definition: ToolDefinition = { ...tool, name: "Create Jira Task", description: "Review one proposed Jira Task.",
-    inputSchema, outputSchema: { id: "jira-task-creation-fixture-output", version: 1 },
+    inputSchema, outputSchema: options.creation ? outputSchema : { id: "jira-task-creation-fixture-output", version: 1 },
     createdAt: t.testClock.now().toISOString(), createdBy: t.f.actor.principalId, status: "active", capabilities: ["external-write"],
     connectorRequirement: { providerId: "jira", capabilities: [capability] }, sideEffect: effect, maxAttempts: 1, timeoutMs: 30_000 };
   let sequence = 80;
@@ -2034,7 +2056,9 @@ async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds
     outcome: "success" as const, metadata: {}, requestId: "jira-fixture" };
   const policies = new MongoExecutionPolicies(store);
   expect(await policies.commit(execution.id, policy, 0, 0, audit)).toBe(true);
-  const { target } = IndependentJiraTaskPreparationDto.parse(await operations.prepareIndependentJiraTask(draft));
+  const { target } = options.creation
+    ? IndependentJiraTaskCreationPreparationDto.parse(await operations.prepareIndependentJiraTaskCreation(draft))
+    : IndependentJiraTaskPreparationDto.parse(await operations.prepareIndependentJiraTask(draft));
   const proposal = { ...draft, target }, { binding } = target;
   expect(binding.credentialVersion).not.toEqual(initial.credentialVersion);
   expect(await t.f.db.collection("exec_invocations").countDocuments({ executionId: execution.id })).toBe(0);
@@ -2045,14 +2069,231 @@ async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds
     $set: { secretHash: digest(reviewerProof.sessionToken), csrfSecretHash: digest(reviewerProof.csrfToken) }
   });
   const reviewer = (await service.authenticate(organisationId, workspaceId, reviewerProof)).operational!;
-  const review = (pending: { id: string }, current = proposal) => ({ target: current.target, executionId: current.fence.executionId,
+  const review = (pending: { id: string }, current: JiraProposal = proposal) => ({ target: current.target, executionId: current.fence.executionId,
     simulationGeneration: current.fence.simulationGeneration, approvalId: pending.id, deadline: current.deadline });
   const resolution = (pending: { revision: number }, decision: "approved" | "denied") =>
     ({ expectedRevision: pending.revision, decision, reason: "reviewed" });
   return { proposal, start, store, target, args, binding, operations, execution, intent, tool, policy, policies, audit, review, resolution,
-    approve: (pending: { id: string; revision: number }, decision: "approved" | "denied", current = proposal) =>
+    approve: (pending: { id: string; revision: number }, decision: "approved" | "denied", current: JiraProposal = proposal) =>
       reviewer.resolveIndependentJiraTaskApproval(review(pending, current), resolution(pending, decision)) };
 }
+
+async function admittedTask(t: TestFixture) {
+  const setup = await jiraTaskProposalFixture(t, { creation: true });
+  const { proposal, approve, operations } = setup;
+  const target = IndependentJiraTaskCreationPreparationDto.shape.target.parse(proposal.target);
+  const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+  expect(pending.binding.preview).toMatchObject({ creation: target.creation });
+  await approve(pending, "approved");
+  const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+  const request = IndependentJiraTaskMutationDto.parse({ target, args: proposal.args,
+    receipt, approvalId: pending.id, deadline: proposal.deadline });
+  return { ...setup, request };
+}
+
+it("issues one exact deterministic Jira Task and durably settles it before returning", async () => {
+  const t = await fixture();
+  const entered = deferred<void>(), release = deferred<void>();
+  try {
+    const { request, operations, store, intent } = await admittedTask(t);
+    const { receipt } = request;
+    const filter = { executionId: receipt.fence.executionId };
+    const generic = new MongoExecutionTools(store, receipt.fence, async () => ({ validUntil: request.deadline, approvalRequired: true }));
+    await expect(generic.markIssue(receipt, intent.idempotencyKey, request.args)).rejects.toThrow();
+    const send = vi.fn<AtlassianSender>(async (url, req) => {
+      expect(url.href).toBe("https://api.atlassian.com/ex/jira/" + cloudId + "/rest/api/3/issue");
+      expect(req).toMatchObject({ method: "POST", redirect: "error" });
+      expect(new Headers(req.headers).get("authorization")).toBe("Bearer " + access);
+      expect(new Headers(req.headers).get("idempotency-key")).toBeNull();
+      expect(JSON.parse(String(req.body))).toEqual({ fields: {
+        project: { id: project.id }, issuetype: { id: taskType.id }, summary: request.args.summary,
+        description: { version: 1, type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: request.args.description }] }] }
+      } });
+      expect(await t.f.db.collection("exec_attempts").findOne(filter)).toMatchObject({
+        issuedAt: expect.any(String), issueDigest: expect.any(String), outcome: null
+      });
+      entered.resolve();
+      await release.promise;
+      return taskCreated();
+    });
+    jiraTaskSender(t, { createTask: send });
+    const first = operations.createIndependentJiraTask(request);
+    void first.catch(() => {});
+    await Promise.race([entered.promise, first]);
+    await expect(operations.createIndependentJiraTask(request)).resolves.toMatchObject({ status: "in-flight" });
+    release.resolve();
+    const result = await first;
+    expect(result).toEqual({ status: "confirmed", executionId: receipt.fence.executionId, invocationId: receipt.invocationId,
+      issue: { provider: "atlassian-jira", projectId: project.id, issueTypeId: taskType.id, issueId: "90001", issueKey: project.key + "-123" } });
+    expect(await t.f.db.collection("exec_attempts").findOne(filter)).toMatchObject({ outcome: { effect: "completed" } });
+    expect(await t.f.db.collection("exec_evidence").countDocuments(filter)).toBe(1);
+    const restarted = (await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority })).api.operational!;
+    await expect(restarted.recoverIndependentJiraTask(request)).resolves.toEqual(result);
+    await expect(restarted.createIndependentJiraTask(request)).resolves.toEqual(result);
+    await expect(generic.retrieve(receipt.invocationId, "tool:" + receipt.attemptId)).resolves.toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { release.resolve(); await t.f.close(); }
+}, 45_000);
+
+it.each([
+  ["rejected fields", () => Response.json({ errors: { summary: "Rejected by Jira" } }, { status: 400 }), "rejected"],
+  ["invalid creation response", () => Response.json({ id: "90001", key: "OTHER-123" }, { status: 201 }), "operator-review-required"],
+  ["unclassified server response", () => Response.json({}, { status: 502, headers: { "retry-after": "0" } }), "operator-review-required"],
+  ["rate limit", () => Response.json({}, { status: 429, headers: { "retry-after": "0" } }), "operator-review-required"],
+  ["lost provider acknowledgement", () => { throw new Error("fixture connection lost"); }, "operator-review-required"]
+] as const)("settles %s without replaying Independent Jira creation", async (_name, reply, status) => {
+  const t = await fixture();
+  try {
+    const { request, operations } = await admittedTask(t);
+    const send = vi.fn<AtlassianSender>(async () => reply());
+    jiraTaskSender(t, { createTask: send });
+    await expect(operations.createIndependentJiraTask(request)).resolves.toMatchObject({ status });
+    const restarted = (await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority })).api.operational!;
+    await expect(restarted.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status });
+    await expect(restarted.createIndependentJiraTask(request)).resolves.toMatchObject({ status });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("exec_evidence").countDocuments()).toBe(0);
+  } finally { await t.f.close(); }
+}, 40_000);
+
+it.each([
+  ["changed Task identity", { types: [{ ...taskType, id: "10002" }] }, "fresh-approval-required", true],
+  ["changed field requirements", { fields: taskFields.map(field => ({ ...field, required: true })) }, "fresh-approval-required", true],
+  ["required custom field", { fields: [...taskFields, { fieldId: "customfield_10000", required: true }] }, "permission-unconfirmed", true],
+  ["incomplete metadata", { incomplete: true }, "malformed-response", false],
+  ["subtask", { types: [{ ...taskType, subtask: true }] }, "permission-unconfirmed", true],
+  ["missing Create Issues permission", { create: false }, "permission-unconfirmed", false]
+] as const)("denies dispatch for %s", async (_name, options, failure, invalidated) => {
+  const t = await fixture();
+  try {
+    const { request, operations } = await admittedTask(t);
+    jiraTaskSender(t, { ...options });
+    await expect(operations.createIndependentJiraTask(request)).rejects.toMatchObject({ code: failure });
+    await expect(operations.recoverIndependentJiraTask(request)).resolves.toMatchObject({
+      status: invalidated ? "fresh-approval-required" : "not-issued"
+    });
+    expect(await t.f.db.collection("exec_attempts").findOne({})).toMatchObject({
+      issuedAt: null, outcome: invalidated ? { effect: "not-executed", code: "rejected" } : null
+    });
+    if (invalidated) {
+      jiraTaskSender(t);
+      await expect(operations.createIndependentJiraTask(request)).resolves.toMatchObject({ status: "fresh-approval-required" });
+    }
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 40_000);
+
+it("keeps an Independent Jira attempt unissued when its exact inputs or authority change", async () => {
+  const t = await fixture();
+  try {
+    const { request, operations, policy, policies, execution, audit } = await admittedTask(t);
+    for (const invalid of [
+      { ...request, approvalId: "unrelated-approval" },
+      { ...request, args: { ...request.args, description: "Changed description" } },
+      { ...request, target: { ...request.target, projectId: "90000" } },
+      { ...request, target: { ...request.target, binding: { ...request.target.binding, id: "unrelated-connector" } } },
+      { ...request, target: { ...request.target, binding: { ...request.target.binding, cloudId: secondCloud } } },
+      { ...request, target: { ...request.target, binding: { ...request.target.binding, credentialVersion: "8".repeat(64) } } },
+      { ...request, target: { ...request.target, binding: { ...request.target.binding, grantGeneration: "7".repeat(64) } } }
+    ]) await expect(operations.createIndependentJiraTask(invalid)).rejects.toThrow();
+    const restartedHost = await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority });
+    const wrongWorkspace = await restartedHost.service.authenticate(t.f.actor.organisationId, "unrelated-workspace", t.proof);
+    await expect(wrongWorkspace.operational!.createIndependentJiraTask(request)).rejects.toThrow();
+    const restarted = restartedHost.api.operational!;
+    await expect(restarted.createIndependentJiraTask(request)).rejects.toMatchObject({ code: "expired-credential" });
+    await expect(restarted.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status: "not-issued" });
+    const records = t.f.db.collection("exec_records"), executionFilter = { executionId: execution.id };
+    await records.updateOne(executionFilter, { $set: { "value.trigger": { triggerId: "scheduled", version: 1, occurrenceId: "background" } } });
+    await expect(operations.createIndependentJiraTask(request)).rejects.toThrow();
+    await records.updateOne(executionFilter, { $unset: { "value.trigger": "" } });
+    const denied = { ...policy, effect: "deny" as const, id: "migration-dispatch-deny", name: "Deny Jira creation" };
+    const withdraw = vi.fn(async () => {
+      expect(await policies.commit(execution.id, denied, 1, 0, { ...audit, id: "deny-during-task", resourceId: denied.id })).toBe(true);
+    });
+    jiraTaskSender(t, { beforePermissions: withdraw });
+    await expect(operations.createIndependentJiraTask(request)).rejects.toThrow();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("exec_attempts").findOne({})).toMatchObject({ issuedAt: null, outcome: null });
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 40_000);
+
+it("recovers a stale unissued Independent Jira receipt without dispatch", async () => {
+  const t = await fixture();
+  try {
+    const { request } = await admittedTask(t);
+    t.advance(30_001);
+    const restarted = (await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority })).api.operational!;
+    await expect(restarted.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status: "not-issued" });
+    await expect(restarted.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status: "not-issued" });
+    expect(await t.f.db.collection("exec_attempts").findOne({})).toMatchObject({
+      issuedAt: null, outcome: { effect: "not-executed", code: "not-dispatched" }
+    });
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 40_000);
+
+it("takes late evidence only from the original Jira dispatch after caller cancellation", async () => {
+  const t = await fixture();
+  const entered = deferred<void>(), release = deferred<void>();
+  try {
+    const { request, operations } = await admittedTask(t);
+    const send = vi.fn<AtlassianSender>(async () => {
+      entered.resolve();
+      await release.promise;
+      return taskCreated();
+    });
+    jiraTaskSender(t, { createTask: send });
+    const cancel = new AbortController();
+    const first = operations.createIndependentJiraTask(request, cancel.signal);
+    void first.catch(() => {});
+    await Promise.race([entered.promise, first]);
+    cancel.abort();
+    await expect(first).resolves.toMatchObject({ status: "operator-review-required" });
+    const restarted = await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority });
+    await expect(restarted.api.operational!.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status: "operator-review-required" });
+    await expect(restarted.api.operational!.recoverIndependentJiraTask({ ...request, args: {
+      ...request.args, summary: "Similar but unrelated issue"
+    } })).rejects.toThrow();
+    release.resolve();
+    await vi.waitFor(async () => {
+      await expect(restarted.api.operational!.recoverIndependentJiraTask(request)).resolves.toMatchObject({ status: "confirmed" });
+    }, { timeout: 5000, interval: 50 });
+    expect(await t.f.db.collection("exec_attempts").findOne({})).toMatchObject({
+      outcome: { effect: "unknown", code: "cancelled" }, reconciliation: { effect: "completed" }
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { release.resolve(); await t.f.close(); }
+}, 45_000);
+
+it("retains an issued Jira result under custody when organisation authority is withdrawn", async () => {
+  const t = await fixture();
+  const entered = deferred<void>(), release = deferred<void>();
+  try {
+    const { request, operations } = await admittedTask(t);
+    const send = vi.fn<AtlassianSender>(async () => {
+      entered.resolve();
+      await release.promise;
+      return taskCreated();
+    });
+    jiraTaskSender(t, { createTask: send });
+    const execution = operations.createIndependentJiraTask(request);
+    void execution.catch(() => {});
+    await Promise.race([entered.promise, execution]);
+    await jiraTaskOptIn(t, false, 1);
+    release.resolve();
+    await expect(execution).rejects.toThrow();
+    await expect(operations.recoverIndependentJiraTask(request)).rejects.toThrow();
+    expect(await t.f.db.collection("exec_attempts").findOne({})).toMatchObject({ outcome: { effect: "completed" } });
+    expect(await t.f.db.collection("exec_evidence").countDocuments()).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { release.resolve(); await t.f.close(); }
+}, 45_000);
 
 it("requires current exact human approval and an unissued foreground attempt for Jira eligibility", async () => {
   const t = await fixture();

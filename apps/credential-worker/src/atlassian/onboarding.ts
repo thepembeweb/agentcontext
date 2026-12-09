@@ -155,7 +155,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     }),
     currentConfig, readClientSecret: reference => settings.readClientSecret(reference),
     send: settings.send, signal: stopping, ...(settings.reserveTransport && { reserve: settings.reserveTransport }),
-    ...(settings.jiraExecutionAuthority && { jiraExecutionAuthority: settings.jiraExecutionAuthority })
+    ...(settings.jiraExecutionAuthority && { jiraExecutionAuthority: settings.jiraExecutionAuthority, jiraTaskFixture: settings.send })
   }) : undefined;
 
   function invalidate(id: string, attemptId?: string) {

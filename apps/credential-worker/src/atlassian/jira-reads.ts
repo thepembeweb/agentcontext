@@ -52,10 +52,11 @@ function issueSummary(raw: z.output<typeof issue>) {
     assignee: fields.assignee?.displayName ?? null, labels: fields.labels, createdAt: fields.created, updatedAt: fields.updated };
 }
 
-const page = z.object({
+export const jiraOffsetPage = z.object({
   startAt: jiraReadOffset, maxResults: z.number().int().positive().safe(),
   total: z.number().int().nonnegative().safe().optional(), isLast: z.boolean().optional()
 });
+const page = jiraOffsetPage;
 const search = z.object({
   issues: z.array(issueIdentity).max(jiraReadLimits.pageSize), isLast: z.boolean(), nextPageToken: jiraSearchPageToken.optional()
 });
@@ -98,7 +99,7 @@ const transitions = z.object({ transitions: z.array(z.object({
   id: jiraNumericId, name, to: subtype, fields: z.record(z.object({ required: z.boolean() })).optional()
 })).max(64) });
 
-function nextOffset(rowCount: number, returned: z.infer<typeof page>, startAt: number, limit: number) {
+export function nextOffset(rowCount: number, returned: z.infer<typeof page>, startAt: number, limit: number) {
   const next = startAt + rowCount;
   const { total, isLast } = returned;
   const moreByTotal = total === undefined ? undefined : next < total;

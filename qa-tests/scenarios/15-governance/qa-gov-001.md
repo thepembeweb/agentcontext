@@ -49,7 +49,7 @@ If a linked case depends on this data, complete it in the current generation fir
 
 ## Known limitations
 
-Demo audit history has phase-specific persistence. This case establishes synthetic enforcement.
+Demo audit history has phase-specific persistence. This case establishes synthetic enforcement. The protected worker integration exercises withdrawal of an Independent Jira Task policy during provider verification, before the durable issue decision. [M6.10d.3](../../../docs/milestone-6/m6.10d.3-protected-jira-task-creation.md)
 
 ## Execution status
 

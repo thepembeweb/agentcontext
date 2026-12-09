@@ -17,13 +17,14 @@ import type { composeStorage } from "../provider";
 import { refreshAtlassianGrant, type AtlassianOAuthApplication } from "./oauth";
 import { independentJiraTaskAuthority, type JiraTaskCredentialCheck } from "./jira-task-authority";
 import {
-  IndependentJiraTaskEligibilityDto, IndependentJiraTaskEligibilityResultDto, IndependentJiraTaskPreparationDto,
-  IndependentJiraTaskProposalDto, IndependentJiraTaskReviewDto,
-  type IndependentJiraTaskTarget
+  IndependentJiraTaskCreationPreparationDto, IndependentJiraTaskEligibilityDto, IndependentJiraTaskEligibilityResultDto, IndependentJiraTaskPreparationDto,
+  IndependentJiraTaskMutationDto, IndependentJiraTaskProposalDto, IndependentJiraTaskReviewDto,
+  type IndependentJiraTaskTarget, type JiraTaskCreationOperation
 } from "@agentcontext/contracts/jira-write";
 import { jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { AtlassianFailure, AtlassianTransport, type AtlassianSender, type VerificationAuthority } from "./transport";
 import { observeJiraRead } from "./jira-reads";
+import { buildJiraTaskOperation, verifyJiraTaskMetadata } from "./jira-task";
 import { jiraExecutionRead, type JiraExecutionAuthority } from "./jira-execution";
 import { AtlassianVerification, atlassianEnrollmentFingerprint, type AtlassianVerificationEnrollment } from "./verification";
 
@@ -91,6 +92,7 @@ interface Configuration {
   track(work: Promise<unknown>): void;
   reserve?(): void;
   jiraExecutionAuthority?: JiraExecutionAuthority;
+  jiraTaskFixture?: AtlassianSender;
 }
 
 export async function composeAtlassianOperations(settings: Configuration) {
@@ -471,6 +473,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
           const result = await withAccess(pin, request.deadline, request.requestBudget, bounded, selected => selectJira(request, selected),
             (operation, currentPin) => {
               if (operation === "disclosure" || operation.operation === "sites") return true;
+              if (operation.operation === "jira-task-create") return false;
               if (operation.cloudId !== currentPin.cloudId || !operation.operation.startsWith("jira-")) return false;
               if ("projectId" in operation && !request.projects.includes(operation.projectId)) return false;
               if (operation.operation === "jira-permission" && !request.projects.includes(operation.id)) return false;
@@ -518,11 +521,17 @@ export async function composeAtlassianOperations(settings: Configuration) {
         return independentJiraTaskAuthority(runtime, actor, clock, ids, settings.jiraExecutionAuthority, taskConnector, signal);
       }
 
-      async function withTaskVerification<T>(request: { target: IndependentJiraTaskTarget; deadline: number; args: { projectKey: string } },
-        cancellation: AbortSignal | undefined, mode: "prepare" | "eligibility",
+      async function withTaskVerification<T, R>(request: { target: IndependentJiraTaskTarget; deadline: number; args: { projectKey: string } },
+        cancellation: AbortSignal | undefined, mode: "prepare" | "prepare-creation" | "eligibility" | "mutation",
         assess: (authority: ReturnType<typeof taskAuthority>, tx: TransactionContext, target: IndependentJiraTaskTarget) =>
-          Promise<T & { validUntil: number }>) {
+          Promise<T & { validUntil: number }>,
+        use: (access: { authority: ReturnType<typeof taskAuthority>; observation: Observation;
+          budget: { signal: AbortSignal; remainingMS(): number };
+          finish(): Promise<{ observed: T & { validUntil: number }; target: IndependentJiraTaskTarget; validUntil: number }> }) => Promise<R>,
+        mutation?: JiraTaskCreationOperation) {
         const { target } = request, pin = target.binding;
+        const prepares = mode === "prepare" || mode === "prepare-creation";
+        const checksMetadata = mode === "prepare-creation" || mode === "mutation";
         return withForeground(pin.id, pin.credentialVersion, cancellation, async local => {
           let deadline = Math.min(request.deadline, now() + 30_000);
           const signal = AbortSignal.any([local, settings.signal, AbortSignal.timeout(Math.max(0, deadline - now()))]);
@@ -533,48 +542,99 @@ export async function composeAtlassianOperations(settings: Configuration) {
           };
           const fence = async (tx: TransactionContext, binding: AtlassianOperationalBinding) => {
             checkLocal();
-            const currentTarget = IndependentJiraTaskPreparationDto.shape.target.parse({ ...target, binding });
+            const currentTarget = IndependentJiraTaskProposalDto.shape.target.parse({ ...target, binding });
             const observed = await assess(authority, tx, currentTarget);
             deadline = Math.min(deadline, observed.validUntil);
             checkLocal();
             return { observed, target: currentTarget };
           };
-          const preparedPin = await withAccess(pin, deadline, 68, signal, () => ({ product: "jira", projectIds: [target.projectId] }),
+          const observation = await withAccess(pin, deadline, checksMetadata ? 86 : 68, signal,
+            () => ({ product: "jira", projectIds: [target.projectId] }),
             (operation, current) => operation === "disclosure" || operation.operation === "sites" ||
               (operation.cloudId === current.cloudId && (operation.operation === "jira-identity" ||
                 operation.operation === "jira-projects" || (operation.operation === "jira-permission" &&
-                  operation.id === target.projectId && operation.taskCreation === true))),
-            async ({ binding, evidence }) => {
+                  operation.id === target.projectId && operation.taskCreation === true) ||
+                (operation.operation === "jira-create-metadata" && operation.projectId === target.projectId && checksMetadata) ||
+                (operation.operation === "jira-task-create" && mutation !== undefined && fingerprint(operation) === fingerprint(mutation)))),
+            async observation => {
+              const { evidence } = observation;
               const project = evidence.product === "jira" && evidence.projects[0];
               if (!project || project.id !== target.projectId || project.key !== request.args.projectKey ||
                   project.canCreateTask !== true) deny();
               deadline = Math.min(deadline, evidence.expiresAt);
-              return binding;
-            }, { fence: async (tx, binding) => { await fence(tx, binding); }, checkLocal, remainingMS: () => deadline - now() }, mode);
-          const result = await runtime.transaction("atlassian-jira-task-" + mode, tx => fence(tx, preparedPin), "snapshot", {
-            signal, remainingMS: () => deadline - now()
-          });
+              return observation;
+            }, { fence: async (tx, binding) => { await fence(tx, binding); }, checkLocal, remainingMS: () => deadline - now() },
+            prepares ? "prepare" : "eligibility");
           checkLocal();
-          return { ...result, validUntil: deadline };
+          return use({ authority, observation, budget: { signal, remainingMS: () => deadline - now() }, async finish() {
+            const result = await runtime.transaction("atlassian-jira-task-" + mode, tx => fence(tx, observation.binding), "snapshot", {
+              signal, remainingMS: () => deadline - now()
+            });
+            checkLocal();
+            return { ...result, validUntil: deadline };
+          } });
         });
       }
 
-      async function prepareIndependentJiraTask(raw: unknown, cancellation?: AbortSignal) {
+      async function prepareTask(raw: unknown, cancellation: AbortSignal | undefined, mode: "prepare" | "prepare-creation") {
         const draft = input(IndependentJiraTaskProposalDto, raw);
         let epoch: number | undefined;
-        const prepared = await withTaskVerification(draft, cancellation, "prepare", async (authority, tx, target) => {
+        return withTaskVerification(draft, cancellation, mode, async (authority, tx, target) => {
           const current = await authority.prepare(tx, { ...draft, target });
           if (epoch !== undefined && current.epoch !== epoch) deny();
           epoch = current.epoch;
           return current;
+        }, async ({ observation, finish }) => {
+          if (mode === "prepare") {
+            const { target, validUntil } = await finish();
+            return IndependentJiraTaskPreparationDto.parse({
+              target: IndependentJiraTaskPreparationDto.shape.target.strip().parse(target), validUntil
+            });
+          }
+          const creation = await verifyJiraTaskMetadata(observation.transport, observation.binding.cloudId, draft.target.projectId);
+          const { target, validUntil } = await finish();
+          return IndependentJiraTaskCreationPreparationDto.parse({ target: { ...target, creation }, validUntil });
         });
-        return IndependentJiraTaskPreparationDto.parse({ target: prepared.target, validUntil: prepared.validUntil });
       }
 
       async function checkIndependentJiraTask(raw: unknown, cancellation?: AbortSignal) {
         const request = input(IndependentJiraTaskEligibilityDto, raw);
-        const result = await withTaskVerification(request, cancellation, "eligibility", (authority, tx) => authority.fence(tx, request));
-        return IndependentJiraTaskEligibilityResultDto.parse({ ...result.observed, validUntil: result.validUntil });
+        return withTaskVerification(request, cancellation, "eligibility", (authority, tx) => authority.fence(tx, request),
+          async ({ finish }) => {
+            const { observed, validUntil } = await finish();
+            return IndependentJiraTaskEligibilityResultDto.parse({ ...observed, validUntil });
+          });
+      }
+
+      async function createIndependentJiraTask(raw: unknown, cancellation?: AbortSignal) {
+        const request = input(IndependentJiraTaskMutationDto, raw);
+        const fixture = settings.jiraTaskFixture;
+        if (!fixture) return deny();
+        const outcome = () => taskAuthority(settings.signal).outcome(request);
+        const existing = await outcome();
+        if (existing.status !== "not-issued") return existing;
+        const operation = buildJiraTaskOperation(request);
+        try {
+          await withTaskVerification(request, cancellation, "mutation", (authority, tx) => authority.fence(tx, request),
+            async ({ authority, observation, budget }) => {
+              const mutation = authority.mutation(request);
+              const metadata = await verifyJiraTaskMetadata(observation.transport, observation.binding.cloudId, request.target.projectId)
+                .catch(async (error: unknown) => {
+                  if (error instanceof AtlassianFailure && error.code === "permission-unconfirmed") await mutation.invalidate(budget);
+                  throw error;
+                });
+              if (fingerprint(metadata) !== fingerprint(request.target.creation)) {
+                await mutation.invalidate(budget);
+                throw new AtlassianFailure("fresh-approval-required");
+              }
+              await observation.transport.createJiraTask(operation, fixture, mutation.issue, mutation.settle);
+            }, operation);
+        } catch (error) {
+          const recovered = await outcome().catch(() => undefined);
+          if (recovered && recovered.status !== "not-issued" && recovered.status !== "fresh-approval-required") return recovered;
+          throw error;
+        }
+        return outcome();
       }
 
       return {
@@ -591,7 +651,10 @@ export async function composeAtlassianOperations(settings: Configuration) {
             throw error;
           });
         },
-        prepareIndependentJiraTask, checkIndependentJiraTask,
+        prepareIndependentJiraTask: (raw: unknown, cancellation?: AbortSignal) => prepareTask(raw, cancellation, "prepare"),
+        prepareIndependentJiraTaskCreation: (raw: unknown, cancellation?: AbortSignal) => prepareTask(raw, cancellation, "prepare-creation"),
+        checkIndependentJiraTask, createIndependentJiraTask,
+        recoverIndependentJiraTask: (raw: unknown) => taskAuthority(settings.signal).outcome(input(IndependentJiraTaskMutationDto, raw)),
         activate, async binding(raw: unknown) { return (await load(input(atlassianSetupKey, raw).id)).pin; }, verify,
         readJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, false, cancellation),
         retrieveJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, true, cancellation)
