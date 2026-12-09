@@ -8,6 +8,8 @@ import type { EmbeddingProvider,RerankingProvider,RetrievalDistribution } from "
 import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
   MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
+import { confluenceSourceBatch, type ConfluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
+import type { ConfluenceSourceFence } from "@agentcontext/adapters-mongodb";
 import { githubSourceBatch } from "@agentcontext/contracts/github-reads";
 import { evaluatePermissionOperation,evaluationOperations, ingestionOperations, knowledgeOperations, publicationOperations, refineryOperations, retrievalOperations,
   sourceOperations, RequestError, type ActorAuthentication, type Handler, type Operation, type TransportRequest } from "@agentcontext/transport";
@@ -22,7 +24,15 @@ type GitHubSourceChannel = {
   snapshot(proof: { sessionToken: string; csrfToken: string },input: { workspaceId: string; connectorId: string; sourceId: string; sourceRevision: number },
     control: { deadline: number }): Promise<unknown>;
 };
+type ConfluenceSourceChannel = {
+  verificationKey: string;
+  fence: ConfluenceSourceFence;
+  inventory(organisationId: string, workspaceId: string, proof: { sessionToken: string }, connectorId: string): Promise<unknown>;
+  snapshot(organisationId: string, workspaceId: string, proof: { sessionToken: string; csrfToken: string },
+    input: { sourceId: string; sourceRevision: number; connectorId: string; deadline: number }): Promise<unknown>;
+};
 export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
+  confluenceSources?: ConfluenceSourceChannel;
   githubSources?: readonly (GitHubSourceChannel & { connectorId: string })[];
   canonicalGitHubSources?: GitHubSourceChannel & { workspaceId: string };
   productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
@@ -57,6 +67,7 @@ type Admission = Awaited<ReturnType<typeof admit>>;
 
 function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptions,proof: { sessionToken: string; csrfToken: string }) {
   const { request,workspace,organisation } = a, { clock,actor,runtime } = request;
+  const confluence = options.confluenceSources;
   const github = new Map(options.githubSources?.map(channel => [channel.connectorId,channel]));
   const canonical = options.canonicalGitHubSources?.workspaceId === workspace.id ? options.canonicalGitHubSources : undefined;
   const control = () => ({ deadline: Math.min(request.deadline,clock.now().getTime()+30_000) });
@@ -65,7 +76,10 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
   const documents = new MongoKnowledgeDocuments(request), sourceRepo = new MongoKnowledgeSources(request,options.managedSources ?? [],
     new Map([...github].map(([connectorId,channel]) => [connectorId,() => inventory(channel,connectorId)])),
     new Map([...github].map(([connectorId,channel]) => [connectorId,channel.verificationKey])),
-    canonical && { inventory: connectorId => inventory(canonical,connectorId),verificationKey: canonical.verificationKey });
+    canonical && { inventory: connectorId => inventory(canonical,connectorId),verificationKey: canonical.verificationKey },
+    confluence && { key: confluence.verificationKey, fence: confluence.fence,
+      inventory: connectorId => confluence.inventory(organisation.id,workspace.id,{ sessionToken: proof.sessionToken },connectorId)
+        .catch(() => missing()) });
   const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
@@ -86,8 +100,27 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     findByWorkspaceAndUser: async (ws: string,id: string) => ws === workspace.id ? a.memberships.find(m => m.userId === id) ?? null : null };
   const organisations = { findById: async (id: string) => id === organisation.id ? organisation : null };
   const audit = new AuditService(new MongoAuditEvents(runtime),clock,ids);
+  const confluenceAuthority = (projection: ConfluenceSourceProjection, id: string, who: RequestActor, ws: string) => {
+    if (who.organisationId !== organisation.id || who.principalId !== projection.ownerId) return null;
+    const { selection } = projection;
+    const targets = (selection.kind === "spaces" ? selection.spaceIds :
+      [selection.kind === "page-tree" ? "tree:" + selection.pageId : selection.pageId]).map(providerResourceId =>
+      ({ providerResourceId,capability: "read",region: null }));
+    const credential: CredentialAuthority = {
+      connectorId: id,ownership: { type: "workspace",organisationId: organisation.id,workspaceId: ws },ownerId: projection.ownerId,
+      provider: "confluence",authentication: sourceAuthentication("confluence",true),version: projection.binding.accessRevision,
+      active: true,issuedAt: Date.parse(projection.issuedAt),expiresAt: projection.validUntil,targets
+    };
+    return { credential,policy: organisation.connectorPolicy,current: () => clock.now().getTime() < request.deadline,
+      validity: (use: ConnectorUse) => use.purpose === "background" ? null :
+        connectorValidity(credential,organisation.connectorPolicy,ws,who.principalId,use,[],clock.now().getTime()) };
+  };
   const governance = {
     async prepare(who: RequestActor,ws: string,id: string) {
+      if (await sourceRepo.managesConfluence(ws,id)) {
+        const projection = await sourceRepo.confluenceProjection(ws,id);
+        return projection ? confluenceAuthority(projection,id,who,ws) : null;
+      }
       const projected = await sourceRepo.githubProjection(ws,id);
       const samePrincipal = who.principalId === actor.principalId;
       if (projected && who.organisationId === organisation.id && (samePrincipal || projected.mode === "managed")) {
@@ -129,6 +162,18 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
         .catch(() => missing()));
       if (!result.success || result.data.credentialRevision !== projection.credentialRevision) return missing();
       request.narrow(result.data.validUntil);
+      await request.disclose();
+      const { acquisitionId,items,failures } = result.data;
+      return { acquisitionId,items,failures };
+    } },
+    confluenceSource: { manages: id => sourceRepo.managesConfluence(workspace.id,id),async snapshot(source) {
+      if (!proof.csrfToken || !confluence) return missing();
+      const saved = await request.retrievalTransaction("confluence-source-revision", rows => rows.one("source_bindings",{ id: source.id }));
+      if (!saved || fingerprint(saved.value) !== fingerprint(source)) return missing();
+      const result = confluenceSourceBatch.safeParse(await confluence.snapshot(organisation.id,workspace.id,proof,
+        { connectorId: source.connectorId,sourceId: source.id,sourceRevision: saved.revision,...control() }).catch(() => missing()));
+      if (!result.success || result.data.projection.binding.id !== source.connectorId) return missing();
+      request.narrow(result.data.projection.validUntil);
       await request.disclose();
       const { acquisitionId,items,failures } = result.data;
       return { acquisitionId,items,failures };

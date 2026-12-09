@@ -76,7 +76,9 @@ const request = z.discriminatedUnion("operation", [
     issueTypeId: jiraNumericId.optional(), startAt: offset, limit: jiraPageSize }).strict(),
   z.object({ operation: z.literal("jira-edit-metadata"), ...cloud, issueId: jiraNumericId }).strict(),
   z.object({ operation: z.literal("confluence-spaces"), ...cloud, cursor: cursor.optional() }).strict(),
-  z.object({ operation: z.enum(["confluence-space", "confluence-page"]), ...cloud, id: atlassianPathId }).strict()
+  z.object({ operation: z.enum(["confluence-space", "confluence-page", "confluence-page-body"]), ...cloud, id: atlassianPathId }).strict(),
+  z.object({ operation: z.enum(["confluence-space-pages", "confluence-descendants"]), ...cloud,
+    id: atlassianPathId, cursor: cursor.optional() }).strict()
 ]);
 
 type Request = z.input<typeof request>;
@@ -154,6 +156,19 @@ function endpoint(operation: z.output<typeof request>) {
     }
     case "confluence-space": return new URL(confluence + "/api/v2/spaces/" + operation.id, origin);
     case "confluence-page": return new URL(confluence + "/api/v2/pages/" + operation.id, origin);
+    case "confluence-page-body": {
+      const url = new URL(confluence + "/api/v2/pages/" + operation.id, origin);
+      url.searchParams.set("body-format", "atlas_doc_format");
+      return url;
+    }
+    case "confluence-space-pages": case "confluence-descendants": {
+      const route = operation.operation === "confluence-space-pages" ? "/spaces/" + operation.id + "/pages" :
+        "/pages/" + operation.id + "/descendants";
+      const url = new URL(confluence + "/api/v2" + route, origin);
+      url.searchParams.set("limit", String(pageSize));
+      if (operation.cursor !== undefined) url.searchParams.set("cursor", operation.cursor);
+      return url;
+    }
   }
 }
 
@@ -166,17 +181,20 @@ function nextFromLinkHeader(header: string | null) {
   return links[0]?.[1];
 }
 
-export function confluenceCursor(cloudId: string, header: string | null, next?: string) {
+export function confluenceCursor(cloudId: string, header: string | null, next?: string,
+  route: { kind: "space-pages" | "descendants"; id: string } | undefined = undefined) {
+  const relativePath = "/wiki/api/v2" + (!route ? "/spaces" : route.kind === "space-pages" ?
+    "/spaces/" + atlassianPathId.parse(route.id) + "/pages" : "/pages/" + atlassianPathId.parse(route.id) + "/descendants");
   const parse = (link: string | undefined) => {
     if (link === undefined) return undefined;
-    const exactPath = "/ex/confluence/" + cloudId + "/wiki/api/v2/spaces";
+    const exactPath = "/ex/confluence/" + cloudId + relativePath;
     if (link.length > 2048 || /[\\#]/u.test(link) || [...link].some(char => char.charCodeAt(0) <= 32)) {
       throw new AtlassianFailure("malformed-response");
     }
     const question = link.indexOf("?");
     const target = link.slice(0, question);
     // Compare the raw path before URL could normalize encoded slashes, dot segments or a different origin.
-    if (question < 0 || ![exactPath, "/wiki/api/v2/spaces", origin + exactPath].includes(target)) {
+    if (question < 0 || ![exactPath, relativePath, origin + exactPath].includes(target)) {
       throw new AtlassianFailure("malformed-response");
     }
     const query = new URLSearchParams(link.slice(question + 1));

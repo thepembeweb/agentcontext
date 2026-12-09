@@ -19,6 +19,10 @@ import { canonicalJson, evaluateToolPolicies, independentJiraTaskCreation, jiraP
 import { executionBudgetSnapshot, toolOperationKey } from "@agentcontext/domain/execution";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
+import { confluenceReadEffects, confluenceReadRegistrations } from "../../api/src/confluence-read-tools";
+import { atlassianConfluenceEvidence, type ConfluenceReadId } from "@agentcontext/contracts/confluence-reads";
+import { apiContract } from "@agentcontext/contracts";
+import { durableKnowledge } from "../../api/src/durable-knowledge";
 import { credentialBinding, reference, versionReference } from "@agentcontext/credential-management";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
 import type { AtlassianOnboardingConfiguration } from "../src/atlassian/onboarding";
@@ -37,12 +41,12 @@ const secret = "synthetic-central-client-secret", access = "synthetic-access-tok
 const code = "synthetic-provider-code";
 const cloudId = "cloud-one", secondCloud = "cloud-two", accountId = "atlassian-consenting-user";
 const jira = ["read:jira-user", "read:jira-work"];
-const confluence = ["read:confluence-user", "read:space:confluence", "read:page:confluence"];
+const confluence = ["read:confluence-user", "read:space:confluence", "read:page:confluence", "read:hierarchical-content:confluence"];
 const site = (id: string, scopes: string[]) => ({ id, name: "Same display name", url: "https://test.atlassian.net", scopes });
 const token = () => Response.json({ access_token: access, token_type: "Bearer", refresh_token: refresh, expires_in: 3600 });
 const project = { id: "12345678901234567890", key: "RENAMED", name: "Fixture project" };
 const space = { id: "space-7", key: "RENAMED", name: "Fixture space", status: "current" };
-const page = { id: "page-9", spaceId: space.id, parentId: null, version: { number: 4 }, status: "current" };
+const page = { id: "page-9", spaceId: space.id, parentId: null, version: { number: 4 }, status: "current", title: "Fixture root" };
 const command = ({ id, setupRevision, accessRevision }: AtlassianSetupStatus, operationId: string) =>
   ({ id, setupRevision, accessRevision, operationId });
 const version = ({ id, setupRevision, accessRevision }: AtlassianSetupStatus) => ({ id, setupRevision, accessRevision });
@@ -1546,8 +1550,10 @@ async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, o
     deadline: clock.now().getTime() + 30_000, requestBudget: 60 } };
 }
 
-async function jiraFixtureGateway(t: TestFixture, attempt: Awaited<ReturnType<typeof admitJiraRead>>,
-  workload: NonNullable<Api["operational"]>) {
+type FixtureRead = Awaited<ReturnType<typeof admitJiraRead>>;
+async function fixtureReadGateway(t: TestFixture, attempt: Omit<FixtureRead,"request"> & {
+  request: Pick<FixtureRead["request"],"id" | "deadline" | "receipt"> & { resources?: string[]; projects?: string[] };
+}, workload: NonNullable<Api["operational"]>, provider: "jira" | "confluence" = "jira") {
   const { organisationId, workspaceId, principalId } = t.f.actor;
   const { binding } = workload;
   const pin = await binding({ id: attempt.request.id });
@@ -1570,17 +1576,19 @@ async function jiraFixtureGateway(t: TestFixture, attempt: Awaited<ReturnType<ty
   const ownership = { type: "workspace" as const, organisationId, workspaceId };
   const organisations = { findById: async () => organisation };
   const workspaces = { findById: async () => workspace, listByOrganisation: async () => [workspace] };
-  const resources = attempt.request.projects.map(providerResourceId => ({ connectorId: pin.id, providerResourceId, capabilities: ["read"] }));
+  const resources = (attempt.request.resources ?? attempt.request.projects ?? []).map(providerResourceId =>
+    ({ connectorId: pin.id, providerResourceId, capabilities: ["read"] }));
   const governance = new ConnectorGovernance({
     directory: { async credential() {
-      return { active: true, connectorId: pin.id, ownership, ownerId: principalId, provider: "jira",
+      return { active: true, connectorId: pin.id, ownership, ownerId: principalId, provider,
         authentication: "atlassian-delegated-oauth", version: 1, issuedAt: clock.now().getTime(), expiresAt: proof.validUntil,
         targets: resources.map(row => ({ providerResourceId: row.providerResourceId, capability: "read", region: null })) };
     }, grants: () => [], revision: () => 1, stamp: () => 1, revoked: () => false, commit: refuse },
     iam, organisations, workspaces, clock, current: () => true, generationCurrent: () => true, ids: attempt.ids, audit,
     profiles: { findProfile: refuse, findProfileVersion: refuse, profileRevision: refuse, selection: refuse }
   });
-  const registrations = jiraReadRegistrations({ createdBy: principalId, createdAt: clock.now().toISOString() }, workload, clock);
+  const register = provider === "jira" ? jiraReadRegistrations : confluenceReadRegistrations;
+  const registrations = register({ createdBy: principalId, createdAt: clock.now().toISOString() }, workload, clock);
   const gateway = new ProtectedToolGateway({
     governance, audit, organisations, workspaces, iam, clock, scheduler: { schedule: () => () => {} },
     catalog: { readTool: tool => registrations.find(registered => registered.definition.id === tool.id &&
@@ -1588,7 +1596,7 @@ async function jiraFixtureGateway(t: TestFixture, attempt: Awaited<ReturnType<ty
     policies: { prepare: context => time => evaluateToolPolicies(context, [], 0, time) },
     permitsWriteObservation: () => false, approvals: refuse, approvalPreview: refuse, execution: refuse,
     memberships: { findByWorkspaceAndUser: async () => member, listByWorkspace: async () => [member] },
-    connectors: { findConnector: async () => ({ id: pin.id, provider: "jira", status: "active", ownership }),
+    connectors: { findConnector: async () => ({ id: pin.id, provider, status: "active", ownership }),
       listConnectorResources: async () => resources, listSharedResources: async () => [], syntheticConnection: () => false, revision: () => 1 },
     results: { claim: refuse, put: refuse, get: refuse, depend: refuse, current: refuse },
     proofCurrent: (value, time) => value.validUntil !== null && time < value.validUntil,
@@ -1599,7 +1607,8 @@ async function jiraFixtureGateway(t: TestFixture, attempt: Awaited<ReturnType<ty
     codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto }
   }).forDurableReadExecution(attempt.execution);
   const context = { access: await scopedAccess(attempt.store, attempt.request.receipt.fence, signal),
-    effects: jiraReadEffects(attempt.ledger, workload, clock, signal), retainLate: async () => {}, signal };
+    effects: (provider === "jira" ? jiraReadEffects : confluenceReadEffects)(attempt.ledger, workload, clock, signal),
+    retainLate: async () => {}, signal };
   return { gateway, context };
 }
 
@@ -1621,7 +1630,7 @@ it("publishes a projected Jira issue through the Tool Gateway on both custody co
       expect(url.searchParams.has("expand")).toBe(false);
       return Response.json(jiraReadIssue);
     });
-    const { gateway, context } = await jiraFixtureGateway(t, admitted, operations);
+    const { gateway, context } = await fixtureReadGateway(t, admitted, operations);
     const invocation = (await ledger.find(request.receipt.invocationId))!;
     const resource = await gateway.selectResource(context, invocation.tool, request.args);
     const result = await gateway.dispatch(context, { tool: invocation.tool, resource,
@@ -2682,3 +2691,143 @@ it("denies Jira eligibility while exact refresh custody is uncertain or requires
     expect(t.send).toHaveBeenCalledTimes(calls);
   } finally { await t.f.close(); }
 }, 40_000);
+
+function confluenceFixture(t: TestFixture, childState: () => "current" | "moved" | "restricted" = () => "current") {
+  const child = { ...page,id: "page-child",parentId: page.id,parentType: "page",title: "Fixture child" };
+  let generation = 0;
+  const exchange = setRefresh(t,() => refreshResponse(rotated + "-confluence-" + ++generation));
+  const fallback = t.send.getMockImplementation()!;
+  t.send.mockImplementation(async (url,init) => {
+    if (url.pathname.endsWith("/api/v2/pages/" + page.id + "/descendants")) return Response.json({ results: [{ id: child.id,type: "page" }] });
+    const target = url.pathname.endsWith("/api/v2/pages/" + child.id) ? child :
+      url.pathname.endsWith("/api/v2/pages/" + page.id) ? page : undefined;
+    if (!target) return fallback(url,init);
+    if (target.id === child.id && childState() === "restricted") return new Response(null,{ status: 404 });
+    const observed = target.id === child.id && childState() === "moved" ? { ...target,parentId: "outside-tree" } : target;
+    return Response.json({ ...observed,...(url.searchParams.has("body-format") && { body: {
+      atlas_doc_format: { representation: "atlas_doc_format",value: JSON.stringify({ type: "doc",version: 1,content: [
+        { type: "paragraph",content: [{ type: "text",text: "Confluence fixture evidence" }] }
+      ] }) }
+    } }) });
+  });
+  return { child,exchange };
+}
+
+function confluenceApplication(registry: string) {
+  return () => ({ ...application,profiles: [...application.profiles,"confluence-trees-v1"],grantRegistryDatabase: registry });
+}
+
+async function admitConfluenceRead(t: TestFixture, workload: NonNullable<Api["operational"]>, pin: AtlassianOperationalBinding,
+  operation: ConfluenceReadId, args: ModelJsonObject, id: string, sequence = 1) {
+  const clock = t.testClock;
+  const { definition } = confluenceReadRegistrations({ createdBy: t.f.actor.principalId,createdAt: clock.now().toISOString() },workload,clock)
+    .find(row => row.definition.id === operation)!;
+  const { store,lease,intent,ids,execution } = await jiraExecutionProposal(t,pin,definition,args,{ id },[id],sequence,30_000);
+  const ledger = new MongoExecutionTools(store,lease,async () => ({ approvalRequired: false,validUntil: clock.now().getTime() + 30_000 }));
+  const record = await ledger.ensureIntent(intent);
+  if (record.status !== "created") throw Error("Fixture invocation missing");
+  const attempt = await ledger.claim(intent.invocationId,record.record.revision);
+  if (attempt.status !== "admitted") throw Error("Fixture attempt missing");
+  return { ledger,ids,store,execution,request: { ...pin,operation,args,resources: [id],receipt: attempt.receipt,
+    deadline: clock.now().getTime() + 30_000,requestBudget: 174 } };
+}
+
+it("M6.10e publishes and reauthorizes exact tree content from a canonical foreground invocation", async () => {
+  const t = await fixture();
+  try {
+    const { operations,verified } = await operationalEnrollment(t,"confluence-trees-v1",{
+      confluenceExecutionAuthority: jiraExecutionAuthority,currentApplication: confluenceApplication(t.f.database)
+    });
+    const pin = await operations.activate(command(verified,"activate"));
+    let state: "current" | "moved" | "restricted" = "current";
+    const { child,exchange } = confluenceFixture(t,() => state);
+    const admitted = await admitConfluenceRead(t,operations,pin,"confluence.page.get",
+      { pageId: child.id,scope: { kind: "tree",spaceId: space.id,rootId: page.id } },"tree:" + page.id);
+    const { gateway,context } = await fixtureReadGateway(t,admitted,operations,"confluence");
+    const { receipt,args } = admitted.request;
+    const invocation = (await admitted.ledger.find(receipt.invocationId))!;
+    const resource = await gateway.selectResource(context,invocation.tool,args);
+    const resultRef = "tool:" + receipt.attemptId;
+    await expect(gateway.dispatch(context,{ tool: invocation.tool, resource, arguments: args, receipt,
+      idempotencyKey: invocation.idempotencyKey })).resolves.toEqual({ effect: "completed",resultRef });
+    expect(exchange).toHaveBeenCalledTimes(1);
+    const stored = await admitted.ledger.retrieve(receipt.invocationId,resultRef);
+    const result = atlassianConfluenceEvidence.parse(stored?.value);
+    expect(result.result).toMatchObject({ page: { id: child.id,version: 4,parentId: page.id },content: "Confluence fixture evidence" });
+    const replay = { ...admitted.request,...result.binding };
+    await expect(gateway.retrieve(context,receipt.invocationId,resultRef)).resolves.toEqual(result.result);
+    state = "moved";
+    await expect(operations.retrieveConfluence(replay)).rejects.toMatchObject({ code: "page-inaccessible" });
+    t.send.mockClear();
+    await expect(operations.readConfluence({ ...admitted.request,...result.binding,cloudId: secondCloud }))
+      .rejects.toMatchObject({ code: "authority-denied" });
+    expect(t.send).not.toHaveBeenCalled();
+  } finally { await t.f.close(); }
+},45_000);
+
+it("M6.10e denies tree discovery from a legacy page enrollment despite the site's wider returned scope", async () => {
+  const t = await fixture();
+  try {
+    const { operations,verified } = await operationalEnrollment(t,"confluence-pages",{ confluenceExecutionAuthority: jiraExecutionAuthority });
+    const pin = await operations.activate(command(verified,"activate"));
+    const admitted = await admitConfluenceRead(t,operations,pin,"confluence.page.descendants.list",
+      { spaceId: space.id,rootId: page.id },"tree:" + page.id);
+    t.send.mockClear();
+    await expect(operations.readConfluence(admitted.request)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(t.send).not.toHaveBeenCalled();
+  } finally { await t.f.close(); }
+},30_000);
+
+it("M6.10e commits signed Confluence snapshots through ordinary Knowledge sync and retains membership after a concealed page denial", async () => {
+  const t = await fixture();
+  try {
+    await t.f.db.collection("iam_workspaces").updateOne({ id: t.f.actor.workspaceId },{ $set: { type: "knowledge" } });
+    const { operations,service,verified } = await operationalEnrollment(t,"confluence-trees-v1",{
+      currentApplication: confluenceApplication(t.f.database)
+    });
+    const pin = await operations.activate(command(verified,"activate"));
+    let state: "current" | "restricted" = "current";
+    const { child } = confluenceFixture(t,() => state);
+    const { organisationId,workspaceId,principalId,sessionId } = t.f.actor;
+    let next = 0;
+    const host = durableKnowledge(t.f.runtime,organisationId,t.testClock,{ next: prefix => prefix + "-" + ++next },workspaceId,
+      async (iam, token, csrf) => {
+        if (token !== t.proof.sessionToken || csrf && csrf !== t.proof.csrfToken) throw Error("Fixture session rejected");
+        const session = await iam.session({ id: sessionId,userId: principalId },t.testClock.now());
+        const account = await iam.account({ id: principalId });
+        if (!session || !account) throw Error("Fixture session unavailable");
+        return { user: account.user,sessionId,deadline: Date.parse(session.expiresAt) };
+      },{ confluenceSources: service.knowledge! });
+    const call = (operation: "createSource" | "syncSource" | "listSourceSnapshots" | "runIngestionJob" | "searchKnowledge", params: unknown, body?: unknown) =>
+      host.handlers[operation]!({ params,query: {},contentType: "application/json",clientKey: "confluence-fixture",body: body === undefined ? undefined : JSON.stringify(body),
+        sessionToken: t.proof.sessionToken,csrfToken: t.proof.csrfToken,trustedOrigin: true,requestId: "confluence-" + ++next });
+    const created = await call("createSource",{ id: workspaceId },{
+      type: "confluence",name: "Fixture source",connectorId: pin.id,
+      configuration: { pageUrl: null,space: null,pageId: page.id,includeChildren: true }
+    });
+    const source = apiContract.createSource.responses[201].parse(created.body).data;
+    const params = { id: workspaceId,sourceId: source.id };
+    const first = apiContract.syncSource.responses[200].parse((await call("syncSource",params,{})).body).data;
+    expect(first.snapshots).toHaveLength(2);
+    expect(first.snapshots.find(item => item.metadata.pageId === child.id)).toMatchObject({
+      externalRevision: "4",contentHash: await sha256("Confluence fixture evidence"),
+      metadata: { cloudId,spaceId: space.id,rootId: page.id,provider: "atlassian-confluence",normalizationVersion: "1" }
+    });
+    expect(first.job).toMatchObject({ status: "queued" });
+    const ingest = await call("runIngestionJob",{ id: workspaceId,jobId: first.job!.id },{});
+    expect(ingest.status).toBe(200);
+    expect(await t.f.db.collection("knowledge_jobs").findOne({ id: first.job!.id })).toMatchObject({ value: { status: "completed" } });
+    expect(await t.f.db.collection("knowledge_publications").countDocuments()).toBe(0);
+    const search = await call("searchKnowledge",{ id: workspaceId },{ query: "Confluence fixture evidence" });
+    expect(apiContract.searchKnowledge.responses[200].parse(search.body).data).toEqual([]);
+    const unchanged = apiContract.syncSource.responses[200].parse((await call("syncSource",params,{})).body).data;
+    expect(unchanged.snapshots).toHaveLength(0);
+    expect(unchanged.source.currentSnapshotIds).toEqual(first.source.currentSnapshotIds);
+    state = "restricted";
+    const partial = apiContract.syncSource.responses[200].parse((await call("syncSource",params,{})).body).data;
+    expect(partial.source.currentSnapshotIds).toEqual(first.source.currentSnapshotIds);
+    expect(partial.source.lastSuccessfulSyncAt).toBe(first.source.lastSuccessfulSyncAt);
+    expect(partial.job).toMatchObject({ status: "failed" });
+    expect(await t.f.db.collection("knowledge_snapshots").countDocuments()).toBe(2);
+  } finally { await t.f.close(); }
+},60_000);

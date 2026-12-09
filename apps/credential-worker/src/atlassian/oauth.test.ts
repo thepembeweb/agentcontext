@@ -9,7 +9,7 @@ import type { AtlassianSender } from "./transport";
 const application = atlassianOAuthApplication.parse({
   id: "central", applicationId: "approved-application", clientId: "registered-client", revision: 1,
   redirectUri: "https://agentcontext.example.test/oauth/atlassian",
-  profiles: ["jira", "confluence-spaces", "confluence-pages", jiraTaskCreationOAuthProfile], clientSecretReference: "protected-client-reference",
+  profiles: ["jira", "confluence-spaces", "confluence-pages", "confluence-trees-v1", jiraTaskCreationOAuthProfile], clientSecretReference: "protected-client-reference",
   grantRegistryDatabase: "atlassian_fixture_registry"
 });
 const state = Buffer.alloc(32, 7).toString("base64url"), code = "synthetic-authorization-code";
@@ -34,7 +34,8 @@ describe("Atlassian protected OAuth protocol", () => {
     ["jira", "read:jira-user read:jira-work offline_access"],
     [jiraTaskCreationOAuthProfile, "read:jira-user read:jira-work write:jira-work offline_access"],
     ["confluence-spaces", "read:confluence-user read:space:confluence offline_access"],
-    ["confluence-pages", "read:confluence-user read:space:confluence read:page:confluence offline_access"]
+    ["confluence-pages", "read:confluence-user read:space:confluence read:page:confluence offline_access"],
+    ["confluence-trees-v1", "read:confluence-user read:space:confluence read:page:confluence read:hierarchical-content:confluence offline_access"]
   ] as const)("builds the fixed consent request for %s", (profile, scopes) => {
     const url = new URL(authorizationUrl(application, profile, state));
     expect(url.origin + url.pathname).toBe("https://auth.atlassian.com/authorize");

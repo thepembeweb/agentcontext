@@ -38,6 +38,7 @@ export { githubDisclosureBasis, githubDisclosureRequestDigest, type GitHubDisclo
 export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies } from "./execution-governance";
 export { KnowledgeRequest } from "./knowledge-state";
 export { sealGitHubSource } from "./github-source-acquisition";
+export { sealConfluenceSource, type ConfluenceSourceFence } from "./confluence-source-seal";
 export { MongoKnowledgeDocuments } from "./knowledge-documents";
 export { MongoKnowledgeSources, type ManagedSourceFixture } from "./knowledge-sources";
 export { MongoRefinery } from "./knowledge-refinery";

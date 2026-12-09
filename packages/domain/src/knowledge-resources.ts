@@ -154,6 +154,10 @@ export async function githubSourceSnapshotId(sourceId: string, acquisitionId: st
   return "snapshot-"+await sha256(JSON.stringify(["github-source-snapshot-v1",sourceId,acquisitionId,externalResourceId]));
 }
 
+export async function confluenceSourceSnapshotId(sourceId: string, acquisitionId: string, externalResourceId: string) {
+  return "snapshot-" + await sha256(JSON.stringify(["confluence-source-snapshot-v1",sourceId,acquisitionId,externalResourceId]));
+}
+
 export function sourceSnapshotItem({ id: _id, workspaceId: _workspace, sourceId: _source, capturedAt: _time, ...item }: SourceSnapshot): SourceSnapshotItem {
   return item;
 }

@@ -10,6 +10,7 @@ import { canonicalJson, guardrailLimits, inspectJson, sha256 } from "@agentconte
 import type { ToolInvocationIntent } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
+import type { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { AtlassianFailure } from "./transport";
 
 export type JiraExecutionAuthority = ExecutionAuthority;
@@ -19,7 +20,22 @@ type Unit = Parameters<Parameters<MongoExecutionStore["withExecution"]>[2]>[0];
 export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attribution, clock: Clock, ids: IdGenerator,
   authority: JiraExecutionAuthority, request: AtlassianJiraRead, cancellation: AbortSignal,
   currentConnector: (tx: TransactionContext, binding: AtlassianOperationalBinding, result: boolean) => Promise<number>) {
-  const { receipt, projects } = request, { fence } = receipt;
+  return atlassianExecutionRead(runtime, actor, clock, ids, authority, request, cancellation, currentConnector, {
+    provider: "jira", version: jiraReadVersion, capability: jiraReadCapability, resources: request.projects,
+    resultSchema: atlassianJiraReadResult, evidenceSchema: atlassianJiraEvidence, evidenceResources: "projects"
+  });
+}
+
+export function atlassianExecutionRead<Result extends { binding: AtlassianOperationalBinding; result: unknown },
+  Evidence extends Result & { args: unknown }>(
+  runtime: MongoInfrastructure, actor: Attribution, clock: Clock, ids: IdGenerator, authority: JiraExecutionAuthority,
+  request: { receipt: z.infer<typeof ToolAttemptReceiptDto>; operation: string; args: unknown; deadline: number; id: string },
+  cancellation: AbortSignal,
+  currentConnector: (tx: TransactionContext, binding: AtlassianOperationalBinding, result: boolean) => Promise<number>,
+  config: { provider: "jira" | "confluence"; version: number; capability: string; resources: readonly string[];
+    resultSchema: z.ZodType<Result>; evidenceSchema: z.ZodType<Evidence>; evidenceResources: keyof Evidence & ("projects" | "resources") }) {
+  const { receipt } = request, { fence } = receipt;
+  const { resources, capability } = config;
   const args = ToolArgumentsDto.parse(request.args);
   let deadline = Math.min(request.deadline, clock.now().getTime() + 30_000);
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(Math.max(0, deadline - clock.now().getTime()))]);
@@ -34,7 +50,7 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
   const store = new MongoExecutionStore(runtime, actor, fence.simulationGeneration, authority, clock, ids, signal);
   const argumentHash = sha256(canonicalJson(args));
   let admittedEpoch: number | undefined, publicationPin: AtlassianOperationalBinding | undefined;
-  const tool = { id: request.operation, version: jiraReadVersion };
+  const tool = { id: request.operation, version: config.version };
 
   async function check(u: Unit, intent: ToolInvocationIntent) {
     const { row, scope, tx, now } = u, { value: record } = row;
@@ -43,27 +59,28 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
     const binding = record.compositionSnapshot.connectorBindings.find(item => item.connectorId === request.id);
     const resource = intent.resource;
     if (!row.authorityRole || record.trigger || pinnedTool?.connectorId !== request.id ||
-        binding?.mode !== "independent" || !binding.requiredCapabilities.includes(jiraReadCapability) ||
-        projects.some(id => !binding.resourceIds.includes(id)) ||
+        binding?.mode !== "independent" || !binding.requiredCapabilities.includes(capability) ||
+        resources.some(id => !binding.resourceIds.includes(id)) ||
         fingerprint(intent.tool) !== fingerprint(tool) || intent.effect !== "read-only" ||
         intent.invocationId !== receipt.invocationId || intent.connectorId !== request.id ||
         intent.argumentsHash !== await argumentHash || !resource || resource.region !== undefined ||
-        resource.id !== projects[0] || (resource.members?.some(member => member.region !== undefined) ?? false) ||
-        fingerprint(resource.members?.map(member => member.id) ?? [resource.id]) !== fingerprint(projects)) return deny();
+        resource.id !== resources[0] || (resource.members?.some(member => member.region !== undefined) ?? false) ||
+        fingerprint(resource.members?.map(member => member.id) ?? [resource.id]) !== fingerprint(resources)) return deny();
 
     const state = new IamState(tx, scope.organisationId);
+    if (config.provider === "confluence" && (await state.workspace(scope.workspaceId))?.type !== "agent") return deny();
     const stored = await state.one("exec_definitions", { workspaceId: scope.workspaceId, kind: "tool",
       "value.id": tool.id, "value.version": tool.version });
     const definition = ToolDefinitionDto.safeParse(stored?.value);
     if (!definition.success || definition.data.status !== "active" || definition.data.sideEffect !== "read-only" ||
-        definition.data.connectorRequirement?.providerId !== "jira" ||
-        fingerprint(definition.data.connectorRequirement.capabilities) !== fingerprint([jiraReadCapability])) return deny();
+        definition.data.connectorRequirement?.providerId !== config.provider ||
+        fingerprint(definition.data.connectorRequirement.capabilities) !== fingerprint([capability])) return deny();
     const decision = await currentExecutionPolicy(tx, {
       ...scope, generation: scope.simulationGeneration, role: row.authorityRole, principalId: row.principalId,
       agentProfileId: record.agentProfileId, profileVersionId: record.compositionSnapshot.agentProfileVersionId,
       graph: record.compositionSnapshot.graph, tool, invocationId: intent.invocationId, resource,
       connectorId: request.id, argumentHash: intent.argumentsHash, attemptId: receipt.attemptId,
-      capability: jiraReadCapability
+      capability
     }, now);
     // Protected read composition currently admits operations that require no human approval.
     if (decision.effect !== "allow" || (admittedEpoch !== undefined && decision.epoch !== admittedEpoch)) return deny();
@@ -102,15 +119,15 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
       publicationPin = binding;
       const stored = await effects.retrieve(receipt.invocationId, "tool:" + receipt.attemptId, budget);
       checkLocal();
-      const evidence = atlassianJiraEvidence.safeParse(stored?.value);
+      const evidence = config.evidenceSchema.safeParse(stored?.value);
       if (!stored || !evidence.success || stored.attemptId !== receipt.attemptId ||
           fingerprint(evidence.data.binding) !== fingerprint(binding) ||
           fingerprint(evidence.data.args) !== fingerprint(args) ||
-          fingerprint(evidence.data.projects) !== fingerprint(projects)) return deny();
+          fingerprint(evidence.data[config.evidenceResources]) !== fingerprint(resources)) return deny();
       return evidence.data;
     },
-    async publish(value: z.infer<typeof atlassianJiraReadResult>) {
-      const { result, binding } = atlassianJiraReadResult.parse(value);
+    async publish(value: Result) {
+      const { result, binding } = config.resultSchema.parse(value);
       const inspection = inspectJson(result, guardrailLimits.providerBytes, { content: true });
       if (inspection !== "allow" && inspection !== "instruction-like") throw new AtlassianFailure("malformed-response");
       const invocation = await effects.find(receipt.invocationId);
@@ -119,7 +136,7 @@ export function jiraExecutionRead(runtime: MongoInfrastructure, actor: Attributi
       publicationPin = binding;
       await effects.publish(receipt, { effect: "completed", resultRef: "tool:" + receipt.attemptId }, {
         tool, connectorId: request.id, attemptId: receipt.attemptId, argumentHash: argsHash,
-        resource: invocation.resource, value: CheckpointJsonDto.parse(atlassianJiraEvidence.parse({ ...value, args, projects }))
+        resource: invocation.resource, value: CheckpointJsonDto.parse(config.evidenceSchema.parse({ ...value, args, [config.evidenceResources]: resources }))
       }, budget);
       checkLocal();
     }

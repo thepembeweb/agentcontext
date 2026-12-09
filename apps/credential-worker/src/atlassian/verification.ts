@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { atlassianResourceDiscovery, atlassianScopesByProfile, jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianResourceDiscovery, atlassianScopesByProfile, confluenceTreeOAuthProfile, jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import {
   atlassianConnection, atlassianFingerprint, atlassianIndependentScope, atlassianInstant, atlassianOpaqueId,
   atlassianPage, atlassianPathId, atlassianProject, atlassianSelection, atlassianSiteDiscovery, atlassianSpace,
@@ -17,8 +17,10 @@ const enrollment = z.object({
   connection: atlassianConnection, scope: atlassianIndependentScope, credential: reference,
   originId: credentialBinding.shape.originId,
   selection: atlassianSelection,
-  jiraTaskCreation: z.literal(true).optional()
-}).strict().superRefine(({ connection, scope, credential, selection, originId, jiraTaskCreation }, context) => {
+  jiraTaskCreation: z.literal(true).optional(),
+  confluenceTrees: z.literal(true).optional(),
+  confluencePages: z.literal(true).optional()
+}).strict().superRefine(({ connection, scope, credential, selection, originId, jiraTaskCreation, confluenceTrees, confluencePages }, context) => {
   const expected = credentialIdentity({
     organisationId: scope.organisationId, connectorId: scope.connectorId,
     workspaceId: scope.workspaceId, ownerId: scope.ownerId, originId,
@@ -26,7 +28,9 @@ const enrollment = z.object({
   });
   if (selection.product !== connection.product || credential.credentialId !== expected
       || credential.organisationId !== scope.organisationId || (jiraTaskCreation &&
-        (selection.product !== "jira" || selection.projectIds.length !== 1))) {
+        (selection.product !== "jira" || selection.projectIds.length !== 1)) ||
+      (confluenceTrees && (selection.product !== "confluence" || selection.selection.kind !== "page-tree")) ||
+      (confluencePages && (selection.product !== "confluence" || confluenceTrees))) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent Atlassian enrollment" });
   }
 });
@@ -82,7 +86,9 @@ const pageResponse = z.object({
 function configurationFingerprint(value: Enrollment) {
   return createHash("sha256").update(JSON.stringify([
     "atlassian-verification-v1", value.connection, value.scope, value.credential, value.originId, value.selection,
-    ...(value.jiraTaskCreation ? [jiraTaskCreationOAuthProfile] : [])
+    ...(value.jiraTaskCreation ? [jiraTaskCreationOAuthProfile] : []),
+    ...(value.confluenceTrees ? [confluenceTreeOAuthProfile] : []),
+    ...(value.confluencePages ? ["confluence-pages"] : [])
   ])).digest("hex");
 }
 
@@ -132,13 +138,15 @@ export async function observePendingSites(transport: AtlassianTransport, product
   });
 }
 
-async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean, taskCreation?: true) {
+async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean,
+  taskCreation?: true, confluenceTrees?: true) {
   const { siteIds, productSites } = await siteInventory(transport, connection.product);
   if (!siteIds.has(connection.cloudId)) throw new AtlassianFailure("site-inaccessible");
   const selected = productSites.get(connection.cloudId);
   if (!selected) throw new AtlassianFailure("product-inaccessible");
   const required: readonly string[] = atlassianScopesByProfile[taskCreation ? jiraTaskCreationOAuthProfile :
-    connection.product === "jira" ? "jira" : needsPage ? "confluence-pages" : "confluence-spaces"];
+    connection.product === "jira" ? "jira" : confluenceTrees ? confluenceTreeOAuthProfile :
+      needsPage ? "confluence-pages" : "confluence-spaces"];
   const eligible = (site: typeof selected) => required.every(scope => site.scopes.includes(scope));
   if (!eligible(selected)) throw new AtlassianFailure("insufficient-scope");
   return {
@@ -297,20 +305,20 @@ export class AtlassianVerification {
     if (!credential.success || credential.data.bindingFingerprint !== fingerprint) throw new AtlassianFailure("invalid-credential");
     const { accessToken, expiresAt } = credential.data;
     const transport = new AtlassianTransport(this.send, this.clock, authority, accessToken, expiresAt);
-    const { connection, selection, scope, jiraTaskCreation } = trusted.data;
-    const needsPage = selection.product === "confluence" && selection.selection.kind !== "spaces";
-    return { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation };
+    const { connection, selection, scope, jiraTaskCreation, confluenceTrees, confluencePages } = trusted.data;
+    const needsPage = confluencePages === true || (selection.product === "confluence" && selection.selection.kind !== "spaces");
+    return { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation, confluenceTrees };
   }
 
   async discoverSites(input: unknown, grant: unknown, authority: AtlassianAuthority) {
-    const { transport, connection, needsPage, jiraTaskCreation } = this.establish(input, grant, authority);
-    const result = await observeSites(transport, connection, needsPage, jiraTaskCreation);
+    const { transport, connection, needsPage, jiraTaskCreation, confluenceTrees } = this.establish(input, grant, authority);
+    const result = await observeSites(transport, connection, needsPage, jiraTaskCreation, confluenceTrees);
     return transport.finish(atlassianSiteDiscovery, result);
   }
 
   async verify(input: unknown, grant: unknown, authority: AtlassianAuthority): Promise<AtlassianVerificationResult> {
-    const { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation } = this.establish(input, grant, authority);
-    const discovery = await observeSites(transport, connection, needsPage, jiraTaskCreation);
+    const { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation, confluenceTrees } = this.establish(input, grant, authority);
+    const discovery = await observeSites(transport, connection, needsPage, jiraTaskCreation, confluenceTrees);
     const site = discovery.sites[0];
     let result;
     if (selection.product === "jira") {

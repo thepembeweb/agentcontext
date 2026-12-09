@@ -50,7 +50,7 @@ If a linked case depends on this data, complete it in the current generation fir
 
 ## Known limitations
 
-This case uses synthetic data in the selected fixture. See the runtime guide for persistence and authority boundaries.
+This case uses synthetic data in the selected fixture. The separate protected fixture checks exact saved-source acquisition, signed provenance and preservation of the prior inventory on incomplete sync. [M6.10e](../../../docs/milestone-6/m6.10e-authorized-confluence-reads.md)
 
 ## Execution status
 

@@ -112,6 +112,7 @@ export class KnowledgeRequest {
     requireState(result.modifiedCount && Number.isSafeInteger(this.dependency+Number(advance)));
     this.live();
   }
+  fenceRead(tx: TransactionContext) { return this.fence(tx,false); }
   async retrievalTransaction<T>(operation: string, body: (rows: KnowledgeRows) => Promise<T>, budget?: TransactionBudget) {
     return this.runtime.transaction(operation,async tx => {
       await this.fence(tx,false);

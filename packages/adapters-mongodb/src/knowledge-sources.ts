@@ -1,6 +1,9 @@
 import type { AuditEvent, Connector, ConnectorResource, IngestionJob, IngestionOutput, KnowledgeSource, SourceSnapshot } from "@agentcontext/domain";
 import type { AuthorisationWriteProof as Proof, IngestionDirectory, IngestionTransactions, SourceDirectory, SourceSyncCommit, SourceTransactions } from "@agentcontext/ports";
 import { IngestionOutputDto } from "@agentcontext/contracts";
+import { retainedConfluenceSourceIsAuthentic,validateConfluenceSourceCommit,type ConfluenceSourceFence } from "./confluence-source-seal";
+import { confluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
+import { IamState } from "./iam-state";
 import { githubRepositoryInventory } from "@agentcontext/contracts/github-reads";
 import type { z } from "zod";
 import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from "./knowledge-state";
@@ -45,7 +48,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections,
-    private readonly githubSealKeys?: ReadonlyMap<string,string>,private readonly canonicalGitHub?: CanonicalGitHubSources) {
+    private readonly githubSealKeys?: ReadonlyMap<string,string>,private readonly canonicalGitHub?: CanonicalGitHubSources,
+    private readonly confluence?: { key: string; fence: ConfluenceSourceFence; inventory(connectorId: string): Promise<unknown> }) {
     this.fixtures = structuredClone(fixtures);
   }
   async managed(ws: string, id: string) {
@@ -97,7 +101,28 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     this.request.narrow(result.validUntil);
     return result;
   }
+  async managesConfluence(ws: string,id: string) {
+    if (ws !== this.request.scope.workspaceId) return false;
+    return this.request.read(ws,async rows => !!await new IamState(rows.tx,rows.scope.organisationId).one("atlassian_connector_setups",
+      { id, "data.product": "confluence", "data.ownership.workspaceId": ws }));
+  }
+
+  async confluenceProjection(ws: string,id: string) {
+    if (!this.confluence || !await this.managesConfluence(ws,id)) return null;
+    const result = confluenceSourceProjection.parse(await this.confluence.inventory(id));
+    requireState(result.binding.id === id && this.request.clock.now().getTime() < result.validUntil);
+    this.request.narrow(result.validUntil);
+    return result;
+  }
+
   async findConnector(ws: string,id: string): Promise<Connector | null> {
+    if (await this.managesConfluence(ws,id)) {
+      const projection = await this.confluenceProjection(ws,id);
+      if (!projection) return null;
+      return { id,workspaceId: ws,ownership: { type: "workspace",organisationId: this.request.scope.organisationId,workspaceId: ws },
+        provider: "confluence",name: "Confluence",configuration: { accountLabel: "Confluence" },status: "active",
+        credentialReference: null,createdBy: projection.ownerId,createdAt: projection.issuedAt,updatedAt: projection.issuedAt };
+    }
     const github = await this.githubProjection(ws,id);
     if (!github) return (await this.managed(ws,id))?.fixture.connector ?? null;
     const common = { id,provider: "github" as const,name: "GitHub",configuration: { accountLabel: "GitHub" },
@@ -110,7 +135,9 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     if (ws !== this.request.actor.workspaceId) return [];
     const activations = this.canonicalGitHub ? await this.request.read(ws,rows =>
       rows.list("connector_activations",{ status: "active",githubEnrollment: { $exists: true } },128)) : [];
-    const protectedIds = new Set([...(this.github?.keys() ?? []),...activations.map(row => row.id)]);
+    const confluence = this.confluence ? await this.request.read(ws,rows => new IamState(rows.tx,rows.scope.organisationId)
+      .bounded("atlassian_connector_setups",{ "data.product": "confluence","data.progress": "operational","data.ownership.workspaceId": ws },128)) : [];
+    const protectedIds = new Set([...(this.github?.keys() ?? []),...activations.map(row => row.id),...confluence.map(row => row.id)]);
     const ids = new Set([...this.fixtures.map(f => f.connector.id),...protectedIds]);
     const rows = await Promise.all([...ids].map(id => this.findConnector(ws,id).catch((error: unknown) => {
       if (protectedIds.has(id)) return null;
@@ -123,6 +150,16 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   listConnectorShares = unsupported;
   listConnectorResources(id: string) { return this.listSharedResources(this.request.actor.workspaceId,id); }
   async listSharedResources(ws: string,id: string): Promise<ConnectorResource[]> {
+    if (await this.managesConfluence(ws,id)) {
+      const projection = await this.confluenceProjection(ws,id);
+      if (!projection) return [];
+      const { selection,binding } = projection;
+      const resources: { providerResourceId: string; kind: ConnectorResource["kind"] }[] = selection.kind === "spaces"
+        ? selection.spaceIds.map(providerResourceId => ({ kind: "space",providerResourceId }))
+        : [{ kind: selection.kind,providerResourceId: selection.kind === "page-tree" ? "tree:" + selection.pageId : selection.pageId }];
+      return resources.map(resource => ({ ...resource,id: fingerprint([id,binding.enrollmentId,resource]),connectorId: id,
+        installationId: binding.enrollmentId,name: resource.providerResourceId,capabilities: ["read"] }));
+    }
     const github = await this.githubProjection(ws,id);
     if (!github) return (await this.managed(ws,id))?.resources ?? [];
     return github.repositories.map(repositoryId => {
@@ -147,7 +184,10 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     stored.sort((a,b) => a.ordinal-b.ordinal);
     const history: typeof stored = [];
     for (const row of stored) {
-      if (await retainedGitHubSourceIsAuthentic(rows,row,source,id => this.githubVerificationKey(id))) history.push(row);
+      const authentic = row.confluenceAcquisition || source?.type === "confluence"
+        ? await retainedConfluenceSourceIsAuthentic(rows,row,source,this.confluence?.key)
+        : await retainedGitHubSourceIsAuthentic(rows,row,source,id => this.githubVerificationKey(id));
+      if (authentic) history.push(row);
     }
     return { history,nextOrdinal: (stored.at(-1)?.ordinal ?? -1)+1 };
   }
@@ -185,13 +225,14 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       const ids = history.map(row => row.id);
       requireState(same(ids,c.expectedSnapshotIds));
       const githubAcquisition = await validateGitHubSourcePublication(r,this.request,c,history,id => this.githubVerificationKey(id));
+      const confluenceAcquisition = await validateConfluenceSourceCommit(r,this.request,c,history,this.confluence);
       const version = await this.advanceSource(r,c.previous,c.updated);
       for (const doc of c.documents) requireState(same((await r.one("knowledge_documents",{ id: doc.id }))?.value ?? null,doc));
       for (const note of c.notes) requireState(same((await r.one("knowledge_notes",{ id: note.id }))?.value ?? null,note));
       for (const snapshot of c.snapshots) {
         requireState(snapshot.sourceId === c.previous.id && digestText(snapshot.content) === snapshot.contentHash);
         await r.insert("knowledge_snapshots",{ id: snapshot.id,value: snapshot,bindingVersion: version,ordinal: ordinal++,
-          ...(githubAcquisition && { githubAcquisition }) });
+          ...(githubAcquisition && { githubAcquisition }), ...(confluenceAcquisition && { confluenceAcquisition }) });
         ids.push(snapshot.id);
       }
       const known = new Set(ids);

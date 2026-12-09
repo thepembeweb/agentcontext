@@ -9,14 +9,19 @@ import {
 const id = AwsSetupCreate.shape.operationId;
 const revision = AwsSetupRevision.shape.expectedRevision;
 export const jiraTaskCreationOAuthProfile = "jira-task-create-v1" as const;
-export const atlassianOAuthProfile = z.enum(["jira", jiraTaskCreationOAuthProfile, "confluence-spaces", "confluence-pages"]);
+export const confluenceTreeOAuthProfile = "confluence-trees-v1" as const;
+export const atlassianOAuthProfile = z.enum(["jira", jiraTaskCreationOAuthProfile,
+  "confluence-spaces", "confluence-pages", confluenceTreeOAuthProfile]);
 export type AtlassianOAuthProfile = z.infer<typeof atlassianOAuthProfile>;
 export const atlassianProductForProfile = (profile: AtlassianOAuthProfile) => profile === "jira" || profile === jiraTaskCreationOAuthProfile ? "jira" : "confluence";
+const confluenceSpaceScopes = ["read:confluence-user", "read:space:confluence"] as const;
+const confluencePageScopes = [...confluenceSpaceScopes, "read:page:confluence"] as const;
 export const atlassianScopesByProfile = {
   jira: ["read:jira-user", "read:jira-work"],
   [jiraTaskCreationOAuthProfile]: ["read:jira-user", "read:jira-work", "write:jira-work"],
-  "confluence-spaces": ["read:confluence-user", "read:space:confluence"],
-  "confluence-pages": ["read:confluence-user", "read:space:confluence", "read:page:confluence"]
+  "confluence-spaces": confluenceSpaceScopes,
+  "confluence-pages": confluencePageScopes,
+  [confluenceTreeOAuthProfile]: [...confluencePageScopes, "read:hierarchical-content:confluence"]
 } as const satisfies Record<AtlassianOAuthProfile, readonly string[]>;
 export const atlassianSetupCreate = z.object({ operationId: id, profile: atlassianOAuthProfile }).strict();
 export const atlassianSetupKey = z.object({ id }).strict();
