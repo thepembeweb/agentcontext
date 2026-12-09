@@ -1269,7 +1269,7 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
   }
 
   async updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean,
-    audit: AuditEvent, revision: number, change?: { restrictions: import("@agentcontext/domain").ConnectorRestrictions; expectedRevision: number },
+    audit: AuditEvent, revision: number, change?: Parameters<PlatformTransactions["updateConnectorPolicy"]>[5],
     current: () => boolean = () => true): Promise<PlatformWriteResult> {
     return this.state.write(async () => {
       if (!this.matchesRevision(revision)) return "stale_authorisation";
@@ -1284,7 +1284,8 @@ export class InMemoryPlatformStore extends InMemoryIdentityStore implements Plat
         throw new Error("Invalid organisation connector policy update");
       }
       const updated = { ...organisation, connectorPolicy: { ...organisation.connectorPolicy, allowIndependentConnectors: next,
-        ...(change && { restrictions: structuredClone(change.restrictions) }),
+        ...(change?.restrictions && { restrictions: structuredClone(change.restrictions) }),
+        ...(change?.allowIndependentJiraTaskCreation !== undefined && { allowIndependentJiraTaskCreation: change.allowIndependentJiraTaskCreation }),
         ...((change || organisation.connectorPolicy.revision) && { revision: (organisation.connectorPolicy.revision ?? 0) + 1 }) }, updatedAt: audit.timestamp };
       const durable = this.state.durable;
       let event = copyEvent(audit);

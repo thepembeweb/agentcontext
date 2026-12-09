@@ -1,13 +1,13 @@
 import type { z } from "zod";
 import {
   atlassianAuthorizationStart, atlassianProductForProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate,
-  atlassianOperationalBinding, atlassianSetupStatus, type atlassianSetupVersion
+  atlassianOperationalBinding, atlassianSetupStatus, jiraTaskCreationOAuthProfile, type atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSelection, AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
 import { storeFor, versionReference } from "@agentcontext/credential-management";
 import type { StorageProvider } from "@agentcontext/credential-management";
-import { defaultConnectorRestrictions, permitsCredential } from "@agentcontext/domain";
+import { defaultConnectorRestrictions, permitsCredential, permitsIndependentJiraTaskCreation } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import type { CredentialPermission } from "./credential-lifecycle";
@@ -49,10 +49,11 @@ function exact(row: AtlassianSetup, version: Version) {
   if (row.data.setupRevision !== version.setupRevision || row.data.accessRevision !== version.accessRevision) fail("conflict");
 }
 
-function matchesObservation(selection: AtlassianSelection, observation: AtlassianVerificationResult) {
+function matchesObservation(selection: AtlassianSelection, observation: AtlassianVerificationResult, profile: Profile) {
   if (observation.coverage !== "complete") return false;
   if (observation.product === "jira" && selection.product === "jira") {
-    return fingerprint(observation.projects.map(project => project.id)) === fingerprint(selection.projectIds);
+    return fingerprint(observation.projects.map(project => project.id)) === fingerprint(selection.projectIds) &&
+      (profile !== jiraTaskCreationOAuthProfile || (observation.projects.length === 1 && observation.projects[0]?.canCreateTask === true));
   }
   if (observation.product !== "confluence" || selection.product !== "confluence") return false;
   const scope = selection.selection;
@@ -90,7 +91,8 @@ export class MongoAtlassianSetup {
     // Cleanup retains the exact owner, session and workspace fence after enrollment is disabled.
     const cleanup = access === "cleanup";
     if (!cleanup && (workspace.mode !== "independent" ||
-      !permitsCredential(organisation.connectorPolicy, row.data.product, row.data.authentication, true))) fail("not_found");
+      !permitsCredential(organisation.connectorPolicy, row.data.product, row.data.authentication, true) ||
+      (row.data.profile === jiraTaskCreationOAuthProfile && !permitsIndependentJiraTaskCreation(organisation.connectorPolicy)))) fail("not_found");
     const deadline = await this.permission.fence(tx, actor, binding, cleanup ? "recover" : "bind");
     if (deadline <= this.clock.now().getTime()) fail("not_found");
     this.configuration.assertCurrent();
@@ -211,6 +213,7 @@ export class MongoAtlassianSetup {
       const now = this.clock.now().getTime(), desired = profile ?? row.data.profile;
       if (row.data.progress === "abandoned" || !this.configuration.profiles.includes(desired) ||
         atlassianProductForProfile(desired) !== row.data.product ||
+        ((desired === jiraTaskCreationOAuthProfile || row.data.profile === jiraTaskCreationOAuthProfile) && desired !== row.data.profile) ||
         (attempt?.status === "claimed" && now < Math.min(attempt.expiresAt, (attempt.claimedAt ?? 0) + exchangeMs))) fail("conflict");
       if (attempt?.reservation && !["retiring", "retired"].includes(attempt.status)) fail("conflict");
       if (row.configurationPin !== this.configuration.pin && row.data.configurationRevision >= this.configuration.revision) fail("conflict");
@@ -474,7 +477,7 @@ export class MongoAtlassianSetup {
         observation.expiresAt !== accessExpiresAt || scope.organisationId !== row.organisationId ||
         scope.workspaceId !== row.data.ownership.workspaceId || scope.ownerId !== row.data.ownerId ||
         scope.connectorId !== row.id || scope.configurationRevision !== row.data.configurationRevision) fail("conflict");
-      if (!matchesObservation(row.data.selection, observation)) fail("conflict");
+      if (!matchesObservation(row.data.selection, observation, row.data.profile)) fail("conflict");
       return this.change(state, actor, row, { evidence: {
         attemptId: attempt.id, setupRevision: row.data.setupRevision + 1, accessRevision: row.data.accessRevision,
         credential: ref, observation
@@ -489,7 +492,7 @@ export class MongoAtlassianSetup {
       const now = this.clock.now().getTime();
       if (data.progress !== "verified_inactive" || attempt?.status !== "stored" || !evidence || !data.selection ||
         now >= evidence.observation.expiresAt || evidence.observation.observedAt > now ||
-        !matchesObservation(data.selection, evidence.observation)) fail("conflict");
+        !matchesObservation(data.selection, evidence.observation, data.profile)) fail("conflict");
       const { ref } = await this.assertStored(state, attempt);
       if (fingerprint(evidence.credential) !== fingerprint(ref)) fail("conflict");
       await publish(state.tx, attempt, this.reservationOf(attempt));
@@ -506,7 +509,7 @@ export class MongoAtlassianSetup {
     const { data, evidence } = row;
     if (data.progress !== "operational" || attempt?.status !== "stored" || !attempt.grant || !evidence ||
       !data.selection || !data.cloudId || !data.accountId || data.configurationRevision !== this.configuration.revision ||
-      !matchesObservation(data.selection, evidence.observation) ||
+      !matchesObservation(data.selection, evidence.observation, data.profile) ||
       fingerprint(attempt.grant.ref) !== fingerprint(evidence.credential)) fail("not_found");
     const reservation = this.reservationOf(attempt);
     if (reservation.grantKey !== row.grantKey || attempt.reservation?.candidate.accountId !== data.accountId) fail("conflict");

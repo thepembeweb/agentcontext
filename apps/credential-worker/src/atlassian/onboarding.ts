@@ -4,7 +4,7 @@ import type { Attribution, MongoInfrastructure } from "@agentcontext/adapters-mo
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianRefresh, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianSetupSnapshot } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import {
-  atlassianCallbackContinuation, atlassianOAuthProfile, atlassianPageCandidate, atlassianSelectResources,
+  atlassianCallbackContinuation, atlassianOAuthProfile, atlassianProductForProfile, jiraTaskCreationOAuthProfile, atlassianPageCandidate, atlassianSelectResources,
   atlassianScopesByProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate, atlassianSetupKey,
   atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
@@ -60,8 +60,10 @@ function connectionOf(row: AtlassianSetupSnapshot["row"], applicationId: string)
 }
 
 function eligible(selection: AtlassianSelection, profile: z.infer<typeof atlassianOAuthProfile>) {
-  if (selection.product === "jira") return profile === "jira" && selection.projectIds.length > 0;
-  return selection.selection.kind === "spaces" ? profile !== "jira" && selection.selection.spaceIds.length > 0 :
+  if (selection.product !== atlassianProductForProfile(profile)) return false;
+  if (selection.product === "jira") return profile === jiraTaskCreationOAuthProfile
+    ? selection.projectIds.length === 1 : selection.projectIds.length > 0;
+  return selection.selection.kind === "spaces" ? selection.selection.spaceIds.length > 0 :
     profile === "confluence-pages";
 }
 
@@ -87,7 +89,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   clock: Clock, ids: IdGenerator, settings: AtlassianOnboardingConfiguration) {
   const application = inputOf(atlassianOAuthApplication, settings.currentApplication());
   const receiptKey = Uint8Array.from(settings.receiptKey);
-  if (settings.jiraExecutionAuthority && !settings.operationalFixtures) throw new AtlassianFailure("invalid-configuration");
+  if ((settings.jiraExecutionAuthority || application.profiles.includes(jiraTaskCreationOAuthProfile)) &&
+    !settings.operationalFixtures) throw new AtlassianFailure("invalid-configuration");
   if (settings.operationalFixtures && (settings.env.CREDENTIAL_PROVIDER_MODE !== "local-test" ||
     !runtime.sharesCredentialFixture(grantRegistryRuntime))) throw new AtlassianFailure("invalid-configuration");
   if (receiptKey.length !== 32 || grantRegistryRuntime.db.databaseName !== application.grantRegistryDatabase ||
@@ -245,7 +248,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
       connection, scope: { ownership: "workspace", organisationId: row.organisationId,
         workspaceId: row.data.ownership.workspaceId, ownerId: row.data.ownerId, connectorId: row.id,
         configurationRevision: row.data.configurationRevision },
-      originId: attempt.id, selection, credential: grant.ref
+      originId: attempt.id, selection, credential: grant.ref,
+      ...(row.data.profile === jiraTaskCreationOAuthProfile && { jiraTaskCreation: true as const })
     };
     const observation = await verifier.verify(enrollment, { ...token, bindingFingerprint: atlassianEnrollmentFingerprint(enrollment) },
       { enrollment, ...authority(actor, snapshot, signal, scoped(snapshot, connection.cloudId)) });

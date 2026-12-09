@@ -50,7 +50,7 @@ If a linked case depends on this data, complete it in the current generation fir
 
 ## Known limitations
 
-Jira task creation is entirely synthetic. External provider dispatch is outside this case.
+This case exercises Managed synthetic Jira Task creation. The protected Independent Jira eligibility tests use the same approval lifecycle under the worker's deterministic fixtures. [M6.10d.2](../../../docs/milestone-6/m6.10d.2-independent-jira-write-authority.md)
 
 ## Execution status
 

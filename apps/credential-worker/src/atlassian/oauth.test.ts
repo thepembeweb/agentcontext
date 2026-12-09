@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { validateMaterial } from "@agentcontext/credential-management";
 import {
   atlassianOAuthApplication, authorizationUrl, callbackQuery, exchangeAuthorizationCode, type ExchangeAuthority
@@ -8,7 +9,7 @@ import type { AtlassianSender } from "./transport";
 const application = atlassianOAuthApplication.parse({
   id: "central", applicationId: "approved-application", clientId: "registered-client", revision: 1,
   redirectUri: "https://agentcontext.example.test/oauth/atlassian",
-  profiles: ["jira", "confluence-spaces", "confluence-pages"], clientSecretReference: "protected-client-reference",
+  profiles: ["jira", "confluence-spaces", "confluence-pages", jiraTaskCreationOAuthProfile], clientSecretReference: "protected-client-reference",
   grantRegistryDatabase: "atlassian_fixture_registry"
 });
 const state = Buffer.alloc(32, 7).toString("base64url"), code = "synthetic-authorization-code";
@@ -31,6 +32,7 @@ function boundary() {
 describe("Atlassian protected OAuth protocol", () => {
   it.each([
     ["jira", "read:jira-user read:jira-work offline_access"],
+    [jiraTaskCreationOAuthProfile, "read:jira-user read:jira-work write:jira-work offline_access"],
     ["confluence-spaces", "read:confluence-user read:space:confluence offline_access"],
     ["confluence-pages", "read:confluence-user read:space:confluence read:page:confluence offline_access"]
   ] as const)("builds the fixed consent request for %s", (profile, scopes) => {
@@ -119,6 +121,20 @@ describe("Atlassian protected OAuth protocol", () => {
     await expect(exchangeAuthorizationCode(send, clock, application, "jira", code, clientSecret, boundary().authority))
       .rejects.toMatchObject({ code: "insufficient-scope" });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, "read:jira-user read:jira-work", "read:jira-user read:jira-work write:jira-work write:confluence-content"])(
+    "rejects incomplete or unexpected Jira Task creation scopes %s", async scope => {
+      const send = vi.fn<AtlassianSender>(async () => response({ ...baseToken, scope }));
+      await expect(exchangeAuthorizationCode(send, clock, application, jiraTaskCreationOAuthProfile, code, clientSecret, boundary().authority))
+        .rejects.toMatchObject({ code: "insufficient-scope" });
+    }
+  );
+
+  it("keeps the read profile from accepting a returned write scope", async () => {
+    const send = vi.fn<AtlassianSender>(async () => response({ ...baseToken, scope: baseToken.scope + " write:jira-work" }));
+    await expect(exchangeAuthorizationCode(send, clock, application, "jira", code, clientSecret, boundary().authority))
+      .rejects.toMatchObject({ code: "insufficient-scope" });
   });
 
   it.each(["track", "reserve"] as const)("does not invoke the sender when authority is withdrawn during %s", async hook => {

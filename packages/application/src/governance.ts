@@ -49,20 +49,24 @@ export class GovernanceService {
   }
 
   async updateConnectorPolicy(actor: RequestActor, input: { allowIndependentConnectors: boolean; expectedAllowIndependentConnectors: boolean;
-    restrictions?: import("@agentcontext/domain").ConnectorRestrictions | undefined; expectedRevision?: number | undefined }, current = () => true) {
+    restrictions?: import("@agentcontext/domain").ConnectorRestrictions | undefined; allowIndependentJiraTaskCreation?: boolean | undefined;
+    expectedRevision?: number | undefined }, current = () => true) {
     const revision = await this.deps.authorisation.require({ ...actor, action: "organisation:connector-policy:manage" });
+    const { restrictions, allowIndependentJiraTaskCreation, expectedRevision } = input;
+    const change = restrictions || allowIndependentJiraTaskCreation !== undefined
+      ? { restrictions, allowIndependentJiraTaskCreation, expectedRevision: expectedRevision ?? -1 } : undefined;
     const event = this.deps.auditService.createEvent({
       organisationId: actor.organisationId, workspaceId: null, actorId: actor.principalId,
       action: "organisation:connector-policy:update", resourceType: "organisation", resourceId: actor.organisationId,
       outcome: "success", requestId: actor.requestId, metadata: {
-        ...(input.restrictions && input.expectedRevision !== undefined && { connectorAccessRevision: input.expectedRevision + 1 }),
+        ...(change && expectedRevision !== undefined && { connectorAccessRevision: expectedRevision + 1 }),
+        ...(allowIndependentJiraTaskCreation !== undefined && { allowIndependentJiraTaskCreation }),
         previousAllowIndependentConnectors: input.expectedAllowIndependentConnectors,
         allowIndependentConnectors: input.allowIndependentConnectors
       }
     });
     const result = await this.deps.transactions.updateConnectorPolicy(actor.organisationId, input.expectedAllowIndependentConnectors,
-      input.allowIndependentConnectors, event, revision, input.restrictions
-        ? { restrictions: input.restrictions, expectedRevision: input.expectedRevision ?? -1 } : undefined, current);
+      input.allowIndependentConnectors, event, revision, change, current);
     if (result === "not_found") throw new PlatformNotFoundError("Organisation not found");
     if (result !== "updated") throw new PlatformConflictError("Connector policy or access changed; retry");
     return this.connectorPolicy(actor);

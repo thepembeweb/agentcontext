@@ -1,7 +1,7 @@
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { ApprovalBindingDto, ResolveApprovalDto } from "@agentcontext/contracts";
 import { ApprovalConsumptionCommittedError, effectiveApprovalStatus, evaluateToolPolicies, maxWorkspaceApprovals,
-  maxWorkspaceToolPolicies, WorkspaceRoles, type ApprovalBinding, type AuditEvent, type HumanApproval,
+  maxWorkspaceToolPolicies, independentJiraTaskCreation, WorkspaceRoles, type ApprovalBinding, type AuditEvent, type HumanApproval,
   type RetiredToolPolicy, type ToolPermissionPolicy, type ToolPolicyContext, type WorkspaceRole } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, type ExecutionFence, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import type { TransactionContext } from "./transaction";
@@ -12,12 +12,12 @@ import { fail } from "./errors";
 import type { MongoExecutionStore } from "./execution-store";
 import { captureFence,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 
-export async function currentExecutionPolicy(tx: TransactionContext,input: ToolPolicyContext,now: number) {
+export async function currentExecutionPolicy(tx: TransactionContext,input: ToolPolicyContext,now: number,protectedIndependentJira = false) {
   const context = structuredClone(input), scope = tenantOf(context);
   const current = (await tx.collection("exec_policy_current").page(scope,{ "value.id": 1 },maxWorkspaceToolPolicies+1))
     .map(row => decode("exec_policy_current",row).value);
   if (current.length > maxWorkspaceToolPolicies) fail("invalid_record");
-  return evaluateToolPolicies(context,current,await policyEpoch(tx,scope),now);
+  return evaluateToolPolicies(context,current,await policyEpoch(tx,scope),now,protectedIndependentJira);
 }
 export class MongoExecutionPolicies {
   constructor(private readonly store: MongoExecutionStore) {}
@@ -31,6 +31,15 @@ export class MongoExecutionPolicies {
       if (expectedEpoch !== epoch || expectedRevision !== (prior?.revision ?? 0) || policy.revision !== next(expectedRevision) ||
           policy.organisationId !== tenant.organisationId || policy.workspaceId !== tenant.workspaceId || event.actorId !== this.store.actor.principalId ||
           event.organisationId !== tenant.organisationId || event.workspaceId !== tenant.workspaceId || event.resourceId !== policy.id || event.outcome !== "success") return false;
+      const affectsIndependentJira = (candidate: ToolPermissionPolicy | null) => candidate?.tool.id === independentJiraTaskCreation.tool.id &&
+        (candidate.tool.kind === "family" || candidate.tool.version === independentJiraTaskCreation.tool.version);
+      if (affectsIndependentJira(prior) || (policy.status !== "retired" && affectsIndependentJira(policy))) {
+        // Protected eligibility writes this same workspace fence while checking the applicable policy epoch.
+        const fence = await u.tx.collection("workspace_modes").updateOne({
+          ...tenant, status: "active", fence: { $lt: Number.MAX_SAFE_INTEGER }
+        }, { $inc: { fence: 1 } });
+        if (!fence.modifiedCount) fail("not_found");
+      }
       const version = { ...tenant,schemaVersion: 1,epoch: next(epoch) };
       if (policy.status === "retired") {
         if (!prior || event.action !== "tool-policy:retire") return false;

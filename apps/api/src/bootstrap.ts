@@ -35,7 +35,7 @@ function validOwnershipMetadata(metadata: Record<string, string | number | boole
 }
 function validConnectorPolicyMetadata(metadata: Record<string, string | number | boolean | null>): boolean {
   const revision = metadata.connectorAccessRevision;
-  return Object.keys(metadata).every(key => ["previousAllowIndependentConnectors", "allowIndependentConnectors", "connectorAccessRevision"].includes(key)) &&
+  return Object.keys(metadata).every(key => ["previousAllowIndependentConnectors", "allowIndependentConnectors", "allowIndependentJiraTaskCreation", "connectorAccessRevision"].includes(key)) &&
     (revision === undefined || (typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0)) &&
     typeof metadata.previousAllowIndependentConnectors === "boolean" &&
     typeof metadata.allowIndependentConnectors === "boolean";

@@ -12,8 +12,10 @@ export function Preview({ detail }: { detail: Detail }) {
     fields.push(["Capability", target.capability], [target.resource.members ? "Inventory anchor" : "Resource", target.resource.id]);
     if (target.resource.region) fields.push([target.resource.members ? "Anchor region" : "Region", target.resource.region]);
   } else fields.push(["Knowledge workspaces", target.workspaces.join(", ")]);
-  if (p.operation === "jira-create-issue@1") {
-    fields.push(["Provider","Simulated Jira"],["Project",p.parameters.projectKey],["Issue type",p.issueType],
+  if (p.operation === "jira-create-issue@1" || p.operation === "jira-create-issue@2") {
+    fields.push(["Provider", p.provider === "atlassian-jira" ? "Jira Cloud" : "Simulated Jira"]);
+    if (p.operation === "jira-create-issue@2") fields.push(["Cloud site ID", p.cloudId], ["Project ID", p.projectId]);
+    fields.push(["Project",p.parameters.projectKey],["Issue type",p.issueType],
       ["Summary",p.parameters.summary],["Description",p.parameters.description],["Required reviewer role",detail.minimumRole]);
   } else if ("parameters" in p) {
     for (const [name, value] of Object.entries(p.parameters)) {

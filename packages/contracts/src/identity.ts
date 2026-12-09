@@ -12,7 +12,7 @@ const timestamp = z.string().datetime();
 const name = z.string().trim().min(1).max(100);
 
 export const OrganisationConnectorPolicyDto = z.object({
-  allowIndependentConnectors: z.boolean(), restrictions: ConnectorRestrictionsDto.optional(), revision: z.number().int().positive().safe().optional()
+  allowIndependentConnectors: z.boolean(), allowIndependentJiraTaskCreation: z.boolean().optional(), restrictions: ConnectorRestrictionsDto.optional(), revision: z.number().int().positive().safe().optional()
 }).strict();
 export const OrganisationConnectorPolicyResponse = z.object({ data: OrganisationConnectorPolicyDto }).strict();
 export const UpdateOrganisationConnectorPolicyInput = OrganisationConnectorPolicyDto.omit({ revision: true }).extend({
@@ -117,7 +117,7 @@ const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metada
   generation: auditRevision, revision: auditCount,
   role: z.enum(WorkspaceRoles), workspaceType: z.enum(WorkspaceTypes), permission: z.enum(Permissions), reasonCode: z.string().regex(/^[A-Z_]{1,64}$/u),
   previousConnectorAccessMode: z.enum(ConnectorAccessModes), connectorAccessMode: z.enum(ConnectorAccessModes),
-  previousAllowIndependentConnectors: z.boolean(), allowIndependentConnectors: z.boolean(), previousRequireIndependentReview: z.boolean(), requireIndependentReview: z.boolean(),
+  previousAllowIndependentConnectors: z.boolean(), allowIndependentConnectors: z.boolean(), allowIndependentJiraTaskCreation: z.boolean(), previousRequireIndependentReview: z.boolean(), requireIndependentReview: z.boolean(),
   previousPublicationPolicy: PublicationPolicyDto, publicationPolicy: PublicationPolicyDto, reviewPolicy: PublicationPolicyDto,
   reviewerId: auditId, authorId: auditId, revisionId: auditId, selfApproval: z.boolean(), connectorShareStatus: z.enum(["active","revoked"]),
   connectorShareRevision: auditRevision, connectorShareResourceCount: auditCount, connectorAccessRevision: auditRevision,

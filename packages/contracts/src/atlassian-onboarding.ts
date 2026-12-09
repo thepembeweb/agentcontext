@@ -8,11 +8,13 @@ import {
 
 const id = AwsSetupCreate.shape.operationId;
 const revision = AwsSetupRevision.shape.expectedRevision;
-export const atlassianOAuthProfile = z.enum(["jira", "confluence-spaces", "confluence-pages"]);
+export const jiraTaskCreationOAuthProfile = "jira-task-create-v1" as const;
+export const atlassianOAuthProfile = z.enum(["jira", jiraTaskCreationOAuthProfile, "confluence-spaces", "confluence-pages"]);
 export type AtlassianOAuthProfile = z.infer<typeof atlassianOAuthProfile>;
-export const atlassianProductForProfile = (profile: AtlassianOAuthProfile) => profile === "jira" ? "jira" : "confluence";
+export const atlassianProductForProfile = (profile: AtlassianOAuthProfile) => profile === "jira" || profile === jiraTaskCreationOAuthProfile ? "jira" : "confluence";
 export const atlassianScopesByProfile = {
   jira: ["read:jira-user", "read:jira-work"],
+  [jiraTaskCreationOAuthProfile]: ["read:jira-user", "read:jira-work", "write:jira-work"],
   "confluence-spaces": ["read:confluence-user", "read:space:confluence"],
   "confluence-pages": ["read:confluence-user", "read:space:confluence", "read:page:confluence"]
 } as const satisfies Record<AtlassianOAuthProfile, readonly string[]>;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { atlassianResourceDiscovery, atlassianScopesByProfile } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianResourceDiscovery, atlassianScopesByProfile, jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import {
   atlassianConnection, atlassianFingerprint, atlassianIndependentScope, atlassianInstant, atlassianOpaqueId,
   atlassianPage, atlassianPathId, atlassianProject, atlassianSelection, atlassianSiteDiscovery, atlassianSpace,
@@ -16,15 +16,17 @@ import type { AtlassianSender, VerificationAuthority } from "./transport";
 const enrollment = z.object({
   connection: atlassianConnection, scope: atlassianIndependentScope, credential: reference,
   originId: credentialBinding.shape.originId,
-  selection: atlassianSelection
-}).strict().superRefine(({ connection, scope, credential, selection, originId }, context) => {
+  selection: atlassianSelection,
+  jiraTaskCreation: z.literal(true).optional()
+}).strict().superRefine(({ connection, scope, credential, selection, originId, jiraTaskCreation }, context) => {
   const expected = credentialIdentity({
     organisationId: scope.organisationId, connectorId: scope.connectorId,
     workspaceId: scope.workspaceId, ownerId: scope.ownerId, originId,
     provider: connection.product, authentication: connection.authentication
   });
   if (selection.product !== connection.product || credential.credentialId !== expected
-      || credential.organisationId !== scope.organisationId) {
+      || credential.organisationId !== scope.organisationId || (jiraTaskCreation &&
+        (selection.product !== "jira" || selection.projectIds.length !== 1))) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent Atlassian enrollment" });
   }
 });
@@ -60,7 +62,10 @@ const projectPage = z.object({
   values: z.array(project).max(pageSize)
 });
 const jiraPermission = z.object({
-  permissions: z.object({ BROWSE_PROJECTS: z.object({ key: z.literal("BROWSE_PROJECTS"), havePermission: z.boolean() }) })
+  permissions: z.object({
+    BROWSE_PROJECTS: z.object({ key: z.literal("BROWSE_PROJECTS"), havePermission: z.boolean() }),
+    CREATE_ISSUES: z.object({ key: z.literal("CREATE_ISSUES"), havePermission: z.boolean() }).optional()
+  })
 });
 const space = atlassianSpace.strip();
 const spacePage = z.object({
@@ -76,7 +81,8 @@ const pageResponse = z.object({
 
 function configurationFingerprint(value: Enrollment) {
   return createHash("sha256").update(JSON.stringify([
-    "atlassian-verification-v1", value.connection, value.scope, value.credential, value.originId, value.selection
+    "atlassian-verification-v1", value.connection, value.scope, value.credential, value.originId, value.selection,
+    ...(value.jiraTaskCreation ? [jiraTaskCreationOAuthProfile] : [])
   ])).digest("hex");
 }
 
@@ -126,13 +132,13 @@ export async function observePendingSites(transport: AtlassianTransport, product
   });
 }
 
-async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean) {
+async function observeSites(transport: AtlassianTransport, connection: Enrollment["connection"], needsPage: boolean, taskCreation?: true) {
   const { siteIds, productSites } = await siteInventory(transport, connection.product);
   if (!siteIds.has(connection.cloudId)) throw new AtlassianFailure("site-inaccessible");
   const selected = productSites.get(connection.cloudId);
   if (!selected) throw new AtlassianFailure("product-inaccessible");
-  const required: readonly string[] = atlassianScopesByProfile[connection.product === "jira" ? "jira" :
-    needsPage ? "confluence-pages" : "confluence-spaces"];
+  const required: readonly string[] = atlassianScopesByProfile[taskCreation ? jiraTaskCreationOAuthProfile :
+    connection.product === "jira" ? "jira" : needsPage ? "confluence-pages" : "confluence-spaces"];
   const eligible = (site: typeof selected) => required.every(scope => site.scopes.includes(scope));
   if (!eligible(selected)) throw new AtlassianFailure("insufficient-scope");
   return {
@@ -186,7 +192,7 @@ async function jiraInventory(transport: AtlassianTransport, cloudId: string) {
   return { resources, complete };
 }
 
-async function observeJira(transport: AtlassianTransport, connection: Enrollment["connection"], ids: readonly string[]) {
+async function observeJira(transport: AtlassianTransport, connection: Enrollment["connection"], ids: readonly string[], taskCreation?: true) {
   const { cloudId, accountId } = connection;
   await observePendingAccount(transport, "jira", cloudId, accountId);
   const { resources, complete } = await jiraInventory(transport, cloudId);
@@ -194,12 +200,13 @@ async function observeJira(transport: AtlassianTransport, connection: Enrollment
   const projects = [];
   for (const item of selected) {
     if (item.archived || (item.status && item.status !== "live")) throw new AtlassianFailure("project-inaccessible");
-    const { data } = await transport.read({ operation: "jira-permission", cloudId, id: item.id }, jiraPermission, "permission-unconfirmed");
-    if (!data.permissions.BROWSE_PROJECTS.havePermission) throw new AtlassianFailure("permission-unconfirmed");
+    const { data } = await transport.read({ operation: "jira-permission", cloudId, id: item.id, ...(taskCreation && { taskCreation }) },
+      jiraPermission, "permission-unconfirmed");
+    if (!data.permissions.BROWSE_PROJECTS.havePermission || (taskCreation && data.permissions.CREATE_ISSUES?.havePermission !== true)) throw new AtlassianFailure("permission-unconfirmed");
     projects.push({
       id: item.id, key: item.key, name: item.name,
       ...(item.projectTypeKey !== undefined && { projectTypeKey: item.projectTypeKey }),
-      observation: "browse-projects" as const
+      observation: "browse-projects" as const, ...(taskCreation && { canCreateTask: taskCreation })
     });
   }
   return { complete, projects };
@@ -290,24 +297,24 @@ export class AtlassianVerification {
     if (!credential.success || credential.data.bindingFingerprint !== fingerprint) throw new AtlassianFailure("invalid-credential");
     const { accessToken, expiresAt } = credential.data;
     const transport = new AtlassianTransport(this.send, this.clock, authority, accessToken, expiresAt);
-    const { connection, selection, scope } = trusted.data;
+    const { connection, selection, scope, jiraTaskCreation } = trusted.data;
     const needsPage = selection.product === "confluence" && selection.selection.kind !== "spaces";
-    return { transport, connection, selection, scope, expiresAt, fingerprint, needsPage };
+    return { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation };
   }
 
   async discoverSites(input: unknown, grant: unknown, authority: AtlassianAuthority) {
-    const { transport, connection, needsPage } = this.establish(input, grant, authority);
-    const result = await observeSites(transport, connection, needsPage);
+    const { transport, connection, needsPage, jiraTaskCreation } = this.establish(input, grant, authority);
+    const result = await observeSites(transport, connection, needsPage, jiraTaskCreation);
     return transport.finish(atlassianSiteDiscovery, result);
   }
 
   async verify(input: unknown, grant: unknown, authority: AtlassianAuthority): Promise<AtlassianVerificationResult> {
-    const { transport, connection, selection, scope, expiresAt, fingerprint, needsPage } = this.establish(input, grant, authority);
-    const discovery = await observeSites(transport, connection, needsPage);
+    const { transport, connection, selection, scope, expiresAt, fingerprint, needsPage, jiraTaskCreation } = this.establish(input, grant, authority);
+    const discovery = await observeSites(transport, connection, needsPage, jiraTaskCreation);
     const site = discovery.sites[0];
     let result;
     if (selection.product === "jira") {
-      const { complete, projects } = await observeJira(transport, connection, selection.projectIds);
+      const { complete, projects } = await observeJira(transport, connection, selection.projectIds, jiraTaskCreation);
       result = { product: "jira", projects, coverage: complete ? "complete" : "page-limit" };
     } else {
       const { complete, spaces, page } = await observeConfluence(transport, connection, selection.selection);

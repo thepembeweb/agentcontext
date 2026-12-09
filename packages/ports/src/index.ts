@@ -355,7 +355,8 @@ export interface PlatformTransactions {
   /** Compare the stored workspace snapshot and reject connector mode changes with incompatible bindings atomically. */
   updateWorkspace(workspace: Workspace, previous: Workspace, audit: AuditEvent, revision: number | null): Promise<PlatformWriteResult>;
   updateConnectorPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number,
-    change?: { restrictions: import("@agentcontext/domain").ConnectorRestrictions; expectedRevision: number }, current?: () => boolean): Promise<PlatformWriteResult>;
+    change?: { restrictions?: import("@agentcontext/domain").ConnectorRestrictions | undefined; allowIndependentJiraTaskCreation?: boolean | undefined; expectedRevision: number },
+    current?: () => boolean): Promise<PlatformWriteResult>;
   updateOrganisationPublicationPolicy(organisationId: string, previous: boolean, next: boolean, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
   updateWorkspacePublicationPolicy(workspaceId: string, previous: PublicationPolicy, next: PublicationPolicy, audit: AuditEvent, revision: number): Promise<PlatformWriteResult>;
   addMember(membership: WorkspaceMembership, account: AccountRecord | null, audit: readonly AuditEvent[], revision: number | null): Promise<PlatformWriteResult>;

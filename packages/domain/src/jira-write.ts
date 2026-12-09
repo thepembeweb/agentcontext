@@ -11,10 +11,22 @@ export const jiraCreate = {
   effect: "provider-idempotent"
 } as const;
 
+export const independentJiraTaskCreation = {
+  tool: { id: jiraCreate.tool.id, version: 2 },
+  inputSchema: jiraCreate.inputSchema,
+  capability: jiraCreate.capability,
+  provider: jiraCreate.provider,
+  effect: "non-idempotent"
+} as const;
+
 export const jiraTaskAckSchema = { id: "schema-jira-follow-up-ack", version: 1 } as const;
 
 export function isJiraCreate(tool: VersionedReference) {
   return tool.id === jiraCreate.tool.id && tool.version === jiraCreate.tool.version;
+}
+
+export function isIndependentJiraTaskCreation(tool: VersionedReference) {
+  return tool.id === independentJiraTaskCreation.tool.id && tool.version === independentJiraTaskCreation.tool.version;
 }
 
 export interface JiraIssueInput { projectKey: string; summary: string; description: string }

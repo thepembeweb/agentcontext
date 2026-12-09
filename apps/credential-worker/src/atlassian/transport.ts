@@ -57,7 +57,7 @@ const request = z.discriminatedUnion("operation", [
   z.object({ operation: z.enum(["jira-identity", "confluence-identity"]), ...cloud }).strict(),
   z.object({ operation: z.literal("jira-projects"), ...cloud,
     startAt: z.number().int().min(0).max(pageSize * maxPages - 1) }).strict(),
-  z.object({ operation: z.literal("jira-permission"), ...cloud, id: atlassianOpaqueId }).strict(),
+  z.object({ operation: z.literal("jira-permission"), ...cloud, id: atlassianOpaqueId, taskCreation: z.literal(true).optional() }).strict(),
   z.object({ operation: z.literal("jira-project"), ...cloud, projectId: jiraProjectId }).strict(),
   z.object({ operation: z.literal("jira-search"), ...cloud,
     projects: z.array(jiraNumericId).min(1).max(jiraReadLimits.projects), limit: jiraPageSize,
@@ -89,7 +89,7 @@ function endpoint(operation: z.output<typeof request>) {
     }
     case "jira-permission": {
       const url = new URL(jira + "/mypermissions", origin);
-      url.search = new URLSearchParams({ projectId: operation.id, permissions: "BROWSE_PROJECTS" }).toString();
+      url.search = new URLSearchParams({ projectId: operation.id, permissions: operation.taskCreation ? "BROWSE_PROJECTS,CREATE_ISSUES" : "BROWSE_PROJECTS" }).toString();
       return url;
     }
     case "jira-project":
