@@ -2,7 +2,7 @@ import { z } from "zod";
 import { independentJiraTaskCreation, jiraCreate, jiraProjectId } from "@agentcontext/domain";
 import { VersionedReferenceDto } from "./agent-composition";
 import { atlassianOperationalBinding, jiraTaskCreationOAuthProfile } from "./atlassian-onboarding";
-import { atlassianInstant } from "./atlassian-verification";
+import { atlassianInstant, atlassianPathId } from "./atlassian-verification";
 import { jiraNumericId } from "./jira-reads";
 import { ToolAttemptReceiptDto, ToolInvocationIntentDto } from "./tool-invocation";
 
@@ -24,16 +24,20 @@ const independentTool = z.object({
   version: z.literal(independentJiraTaskCreation.tool.version)
 }).strict();
 const projectId = jiraNumericId;
+export const IndependentJiraTaskMetadataDto = z.object({ issueTypeId: jiraNumericId, fieldsHash: digest }).strict();
 const target = z.object({ binding: atlassianOperationalBinding.extend({ product: z.literal("jira") }).strict(),
   profile: z.literal(jiraTaskCreationOAuthProfile), projectId, configurationId: id,
   organisationPolicyRevision: VersionedReferenceDto.shape.version
 }).strict();
+const proposalTarget = target.extend({ creation: IndependentJiraTaskMetadataDto.optional() }).strict();
+const creationTarget = target.extend({ creation: IndependentJiraTaskMetadataDto }).strict();
 export const IndependentJiraTaskApprovalPreviewDto = z.object({
   operation: z.literal("jira-create-issue@2"), parameters: JiraCreateInputDto, issueType: z.literal("Task"),
-  provider: z.literal("atlassian-jira"), cloudId: atlassianOperationalBinding.shape.cloudId, projectId, authorityHash: digest
+  provider: z.literal("atlassian-jira"), cloudId: atlassianOperationalBinding.shape.cloudId, projectId, authorityHash: digest,
+  creation: IndependentJiraTaskMetadataDto.optional()
 }).strict();
 
-const proposal = z.object({ target, deadline: atlassianInstant }).strict();
+const proposal = z.object({ target: proposalTarget, deadline: atlassianInstant }).strict();
 export const IndependentJiraTaskProposalDto = proposal.extend({
   fence: ToolAttemptReceiptDto.shape.fence,
   intent: ToolInvocationIntentDto.extend({ tool: independentTool, effect: z.literal(independentJiraTaskCreation.effect),
@@ -41,18 +45,50 @@ export const IndependentJiraTaskProposalDto = proposal.extend({
   args: JiraCreateInputDto
 }).strict();
 export const IndependentJiraTaskPreparationDto = z.object({ target, validUntil: atlassianInstant }).strict();
+export const IndependentJiraTaskCreationPreparationDto = IndependentJiraTaskPreparationDto.extend({ target: creationTarget }).strict();
 export const IndependentJiraTaskReviewDto = proposal.extend({ executionId: id,
   simulationGeneration: ToolAttemptReceiptDto.shape.fence.shape.simulationGeneration, approvalId: id }).strict();
 export const IndependentJiraTaskEligibilityDto = proposal.extend({
   receipt: ToolAttemptReceiptDto, approvalId: id, args: JiraCreateInputDto
 }).strict();
+export const IndependentJiraTaskMutationDto = IndependentJiraTaskEligibilityDto.extend({
+  target: creationTarget, receipt: ToolAttemptReceiptDto.extend({ ordinal: z.literal(1) }).strict()
+}).strict();
+const projectReference = z.object({ id: jiraNumericId }).strict();
+const descriptionText = z.object({ type: z.literal("text"), text: JiraCreateInputDto.shape.description }).strict();
+const descriptionParagraph = z.object({ type: z.literal("paragraph"), content: z.tuple([descriptionText]) }).strict();
+export const JiraTaskCreationOperationDto = z.object({
+  operation: z.literal("jira-task-create"), cloudId: atlassianPathId, projectKey: JiraProjectKeyDto,
+  body: z.object({ fields: z.object({
+    project: projectReference, issuetype: projectReference, summary: JiraCreateInputDto.shape.summary,
+    description: z.object({ version: z.literal(1), type: z.literal("doc"), content: z.tuple([descriptionParagraph]) }).strict()
+  }).strict() }).strict()
+}).strict();
+export const IndependentJiraTaskIssueDto = z.object({
+  provider: z.literal("atlassian-jira"), projectId, issueTypeId: jiraNumericId, issueId: jiraNumericId,
+  issueKey: z.string().regex(/^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,15}$/u)
+}).strict();
+const mutationIdentity = z.object({ executionId: id, invocationId: ToolAttemptReceiptDto.shape.invocationId }).strict();
+export const IndependentJiraTaskOutcomeDto = z.discriminatedUnion("status", [
+  mutationIdentity.extend({ status: z.literal("confirmed"), issue: IndependentJiraTaskIssueDto }).strict(),
+  mutationIdentity.extend({ status: z.enum(["in-flight", "not-issued", "fresh-approval-required", "rejected", "operator-review-required"]) }).strict()
+]);
+export const IndependentJiraTaskProviderOutcomeDto = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("confirmed"), issue: IndependentJiraTaskIssueDto }).strict(),
+  z.object({ status: z.literal("rejected") }).strict(),
+  z.object({ status: z.literal("unknown"), code: z.enum(["unobserved", "timeout", "cancelled"]) }).strict()
+]);
 export const IndependentJiraTaskEligibilityResultDto = IndependentJiraTaskEligibilityDto.omit({ deadline: true }).extend({
   observation: z.literal("eligible"), organisationId: id, workspaceId: id, principalId: id, tool: independentTool,
   capability: z.literal(independentJiraTaskCreation.capability), argumentHash: digest, policyEpoch: z.number().int().nonnegative().safe(),
   observedAt: atlassianInstant, validUntil: atlassianInstant
 }).strict();
-export type IndependentJiraTaskTarget = z.infer<typeof target>;
+export type IndependentJiraTaskTarget = z.infer<typeof proposalTarget>;
 export type IndependentJiraTaskEligibility = z.infer<typeof IndependentJiraTaskEligibilityDto>;
+export type IndependentJiraTaskMutation = z.infer<typeof IndependentJiraTaskMutationDto>;
+export type IndependentJiraTaskOutcome = z.infer<typeof IndependentJiraTaskOutcomeDto>;
+export type JiraTaskCreationOperation = z.infer<typeof JiraTaskCreationOperationDto>;
+export type IndependentJiraTaskProviderOutcome = z.infer<typeof IndependentJiraTaskProviderOutcomeDto>;
 
 export const JiraEffectDto = z.object({
   binding: z.object({

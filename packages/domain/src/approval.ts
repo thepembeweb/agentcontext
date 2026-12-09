@@ -16,7 +16,8 @@ type LambdaTarget = Pick<LambdaResource, "resourceId" | "region">;
 export type ApprovalPreview =
   | { operation: "jira-create-issue@1"; parameters: import("./jira-write").JiraIssueInput; issueType: "Task"; provider: "synthetic-jira" }
   | { operation: "jira-create-issue@2"; parameters: import("./jira-write").JiraIssueInput; issueType: "Task";
-      provider: "atlassian-jira"; cloudId: string; projectId: string; authorityHash: string }
+      provider: "atlassian-jira"; cloudId: string; projectId: string; authorityHash: string;
+      creation?: { issueTypeId: string; fieldsHash: string } | undefined }
   | { operation: "lambda-list@2"; parameters: { region?: LambdaResource["region"] | undefined } }
   | { operation: "lambda-config@2"; parameters: LambdaTarget }
   | { operation: "lambda-metrics@1"; parameters: { functionName: string; minutes: number } }

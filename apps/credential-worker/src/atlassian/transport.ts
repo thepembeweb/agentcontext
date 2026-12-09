@@ -1,5 +1,8 @@
 import { atlassianOpaqueId, atlassianPathId } from "@agentcontext/contracts/atlassian-verification";
 import { jiraIssueReference, jiraNumericId, jiraPageSize, jiraProjectId, jiraReadLimits, jiraSearchFilters } from "@agentcontext/contracts/jira-reads";
+import {
+  IndependentJiraTaskIssueDto, JiraTaskCreationOperationDto, type IndependentJiraTaskProviderOutcome, type JiraTaskCreationOperation
+} from "@agentcontext/contracts/jira-write";
 import { interruptible } from "@agentcontext/credential-management";
 import type { Clock } from "@agentcontext/ports";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +12,8 @@ const origin = "https://api.atlassian.com";
 export const pageSize = 50;
 export const maxPages = 20;
 const maxResponseBytes = 2 * 1024 * 1024;
+const jiraTaskRequestBytes = 8 * 1024;
+const jiraTaskResponseBytes = 16 * 1024;
 const requestMs = 5_000;
 const operationMs = 30_000;
 const maxPhysicalRequests = 2 * (maxPages + 64 + 3);
@@ -19,7 +24,7 @@ export type AtlassianFailureCode =
   "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
   "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
   "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
-  "invalid-query" | "issue-inaccessible" | "authority-denied" | "grant-conflict" | "cancelled" | "timeout" |
+  "invalid-query" | "issue-inaccessible" | "authority-denied" | "fresh-approval-required" | "grant-conflict" | "cancelled" | "timeout" |
   "unknown-authorization-exchange" | "unknown-refresh-exchange" | "refresh-storage-pending" | "reauthorization-required";
 
 export class AtlassianFailure extends Error {
@@ -36,7 +41,7 @@ export interface VerificationAuthority {
    * The protected caller must synchronously abort this signal when that validated authority becomes
    * stale locally, including a configuration or exact credential change. Disclosure has its own check.
    */
-  assertCurrent(operation: Readonly<Request> | "disclosure"): Promise<AbortSignal>;
+  assertCurrent(operation: Readonly<Request | JiraTaskCreationOperation> | "disclosure"): Promise<AbortSignal>;
   /** Reserve a request slot. A successful reservation stays consumed if dispatch is then denied. */
   beforeDispatch(): void;
   /** Register the physical work before it can invoke the sender and retain it through cleanup. */
@@ -75,6 +80,16 @@ const request = z.discriminatedUnion("operation", [
 ]);
 
 type Request = z.input<typeof request>;
+
+const createdIssue = z.object({ id: jiraNumericId, key: IndependentJiraTaskIssueDto.shape.issueKey,
+  self: z.string().url().max(512) });
+const rejectionText = z.string().min(1).max(512);
+const taskFieldErrors = z.object({
+  project: rejectionText, issuetype: rejectionText, summary: rejectionText, description: rejectionText
+}).partial().strict().refine(errors => Object.keys(errors).length > 0);
+const validationRejection = z.object({
+  errorMessages: z.array(rejectionText).max(16).optional(), errors: taskFieldErrors
+}).strict();
 
 function endpoint(operation: z.output<typeof request>) {
   if (operation.operation === "sites") return new URL("/oauth/token/accessible-resources", origin);
@@ -239,7 +254,7 @@ export class AtlassianTransport {
     if (now >= this.expiresAt) throw new AtlassianFailure("expired-credential");
   }
 
-  private async currentFence(operation: Readonly<Request> | "disclosure", signal = this.signal) {
+  private async currentFence(operation: Parameters<VerificationAuthority["assertCurrent"]>[0], signal = this.signal) {
     this.check(signal);
     let fence: AbortSignal;
     try {
@@ -279,6 +294,77 @@ export class AtlassianTransport {
       };
     } finally {
       if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+    }
+  }
+
+  private async taskOutcome(response: Response, url: URL, operation: JiraTaskCreationOperation): Promise<IndependentJiraTaskProviderOutcome> {
+    const unknown = { status: "unknown", code: "unobserved" } as const;
+    const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (response.redirected || (response.url && response.url !== url.href) ||
+        ![201, 400].includes(response.status) || contentType !== "application/json") return unknown;
+    const data = await readAtlassianJson(response, AbortSignal.timeout(requestMs), jiraTaskResponseBytes);
+    if (response.status === 400) return validationRejection.safeParse(data).success ? { status: "rejected" } : unknown;
+    const result = createdIssue.safeParse(data);
+    if (!result.success || !result.data.key.startsWith(operation.projectKey + "-")) return unknown;
+    const self = new URL(result.data.self);
+    const suffix = "/rest/api/3/issue/" + result.data.id;
+    if (self.protocol !== "https:" || self.username || self.password || self.port || self.search || self.hash ||
+        !(self.origin === url.origin && self.pathname === url.pathname + "/" + result.data.id ||
+          self.hostname.endsWith(".atlassian.net") && self.pathname === suffix)) return unknown;
+    const { project, issuetype } = operation.body.fields;
+    const issue = IndependentJiraTaskIssueDto.parse({ provider: "atlassian-jira", projectId: project.id,
+      issueTypeId: issuetype.id, issueId: result.data.id, issueKey: result.data.key });
+    return JSON.stringify(issue).includes(this.token) ? unknown : { status: "confirmed", issue };
+  }
+
+  async createJiraTask(raw: JiraTaskCreationOperation, fixture: AtlassianSender,
+    issue: (budget: { signal: AbortSignal; remainingMS(): number }) => Promise<number>,
+    settle: (outcome: IndependentJiraTaskProviderOutcome) => Promise<void>) {
+    const operation = Object.freeze(JiraTaskCreationOperationDto.parse(raw));
+    const body = JSON.stringify(operation.body);
+    if (Buffer.byteLength(body, "utf8") > jiraTaskRequestBytes || body.includes(this.token)) {
+      throw new AtlassianFailure("invalid-configuration");
+    }
+    const url = new URL("/ex/jira/" + operation.cloudId + "/rest/api/3/issue", origin);
+    const deadline = Math.min(this.deadline, this.expiresAt, this.clock.now().getTime() + requestMs);
+    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(requestMs)]);
+    const fence = await this.currentFence(operation, signal);
+    const dispatchSignal = AbortSignal.any([signal, fence]);
+    const unresolved = () => ({ status: "unknown", code: this.authority.signal.aborted || fence.aborted ? "cancelled" :
+      signal.aborted || this.clock.now().getTime() >= deadline ? "timeout" : "unobserved" } as const);
+    let tracking = false, admitted = false;
+    const physical = Promise.resolve().then(async () => {
+      if (!tracking) throw new AtlassianFailure("authority-denied");
+      this.check(dispatchSignal, deadline);
+      this.requireFence(fence);
+      this.authority.beforeDispatch();
+      const authorizedUntil = await issue({ signal: dispatchSignal,
+        remainingMS: () => dispatchSignal.aborted ? 0 : deadline - this.clock.now().getTime() });
+      admitted = true;
+      let response: Response | undefined;
+      let outcome: IndependentJiraTaskProviderOutcome;
+      try {
+        this.check(dispatchSignal, Math.min(deadline, authorizedUntil));
+        this.requireFence(fence);
+        response = await fixture(new URL(url), { method: "POST", redirect: "error", signal: dispatchSignal, body,
+          headers: { accept: "application/json", "content-type": "application/json", authorization: "Bearer " + this.token } });
+        outcome = await this.taskOutcome(response, url, operation);
+      } catch {
+        outcome = unresolved();
+      } finally {
+        if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+      }
+      await settle(outcome);
+    });
+    void physical.catch(() => {});
+    this.authority.trackTransport(physical);
+    tracking = true;
+    try {
+      await interruptible(physical, dispatchSignal);
+    } catch (error) {
+      if (!admitted) throw error;
+      // The tracked provider callback may still bring attributable evidence to custody.
+      await settle(unresolved());
     }
   }
 

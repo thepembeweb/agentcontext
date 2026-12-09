@@ -14,7 +14,10 @@ export function Preview({ detail }: { detail: Detail }) {
   } else fields.push(["Knowledge workspaces", target.workspaces.join(", ")]);
   if (p.operation === "jira-create-issue@1" || p.operation === "jira-create-issue@2") {
     fields.push(["Provider", p.provider === "atlassian-jira" ? "Jira Cloud" : "Simulated Jira"]);
-    if (p.operation === "jira-create-issue@2") fields.push(["Cloud site ID", p.cloudId], ["Project ID", p.projectId]);
+    if (p.operation === "jira-create-issue@2") {
+      fields.push(["Cloud site ID", p.cloudId], ["Project ID", p.projectId]);
+      if (p.creation) fields.push(["Task issue type ID", p.creation.issueTypeId]);
+    }
     fields.push(["Project",p.parameters.projectKey],["Issue type",p.issueType],
       ["Summary",p.parameters.summary],["Description",p.parameters.description],["Required reviewer role",detail.minimumRole]);
   } else if ("parameters" in p) {

@@ -58182,6 +58182,24 @@
                                 "authorityHash": {
                                   "type": "string",
                                   "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "creation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "issueTypeId": {
+                                      "type": "string",
+                                      "pattern": "^[1-9][0-9]{0,31}$"
+                                    },
+                                    "fieldsHash": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "issueTypeId",
+                                    "fieldsHash"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -59464,6 +59482,24 @@
                                 "authorityHash": {
                                   "type": "string",
                                   "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "creation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "issueTypeId": {
+                                      "type": "string",
+                                      "pattern": "^[1-9][0-9]{0,31}$"
+                                    },
+                                    "fieldsHash": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "issueTypeId",
+                                    "fieldsHash"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [

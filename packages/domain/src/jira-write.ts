@@ -14,6 +14,7 @@ export const jiraCreate = {
 export const independentJiraTaskCreation = {
   tool: { id: jiraCreate.tool.id, version: 2 },
   inputSchema: jiraCreate.inputSchema,
+  outputSchema: { id: "schema-jira-independent-task-outcome", version: 1 },
   capability: jiraCreate.capability,
   provider: jiraCreate.provider,
   effect: "non-idempotent"
