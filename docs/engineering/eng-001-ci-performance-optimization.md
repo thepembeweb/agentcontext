@@ -41,6 +41,8 @@ flowchart LR
   Event --> Secrets[Both secret providers and isolation]
 ```
 
+[ENG-002](eng-002-temporary-accelerated-pilot-delivery.md) defines a temporary scheduling exception for eligible pilot delivery. It requires independent review and explicit merge authorization, keeps labeled comparisons and trusted dispatch available, and requires restoration of standard CI at the start of M7.8. Use this ENG-001 procedure for the ENG-002 candidate itself and for work outside the activated scope.
+
 ## Validation tiers
 
 Tier 1 runs the frozen install, selector and evidence tests, affected lint, typecheck and workspace tests, shared ESLint and boundaries. It runs OpenAPI validation with the affected contracts and targeted offline AWS units with credential impact. Tier 2 includes impacted integration jobs and browser modes. Both use the same PR run so that they supersede together. The offline job reports results independently of integration. Lint, typecheck and unit tests use separate Turbo phases to preserve the accepted CPU load within a runner. Tier 3 runs the complete [accepted gate inventory](eng-001-validation-inventory.md). A development fallback can run the full suite. Its result is still development evidence.
