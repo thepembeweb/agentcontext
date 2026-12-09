@@ -9,7 +9,7 @@ import { IndependentJiraTaskCreationPreparationDto, IndependentJiraTaskEligibili
   IndependentJiraTaskProposalDto } from "@agentcontext/contracts/jira-write";
 import { CheckpointJsonDto, ExecutionCheckpointInputDto, ToolArgumentsDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
-import { AuditService, ConnectorGovernance, PlatformConflictError, PlatformNotFoundError } from "@agentcontext/application";
+import { AuditService, AuthorisationDeniedError, ConnectorGovernance, PlatformConflictError, PlatformNotFoundError } from "@agentcontext/application";
 import { ProtectedToolGateway, ToolRegistry } from "@agentcontext/application/execution";
 import type { AuthorisationService } from "@agentcontext/ports";
 import { scopedAccess } from "../../api/src/durable-execution";
@@ -3101,7 +3101,7 @@ it("M6.10e-R01 reaches a protected Confluence publication proposal and reproduce
     const unpublished = await call("searchKnowledge",p,search);
     expect(apiContract.searchKnowledge.responses[200].parse(unpublished.body).data).toEqual([]);
     await expect(call("searchKnowledge",p,search,other)).rejects.toBeInstanceOf(PlatformNotFoundError);
-    await expect(call("searchKnowledge",{ id: "another-workspace" },search)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("searchKnowledge",{ id: "another-workspace" },search)).rejects.toBeInstanceOf(AuthorisationDeniedError);
     await t.f.db.collection("knowledge_snapshots").updateOne({ id: snapshot.id },{ $set: { "value.content": "Mismatched evidence" } });
     await expect(call("publishReview",reviewParams,version)).rejects.toBeInstanceOf(PlatformNotFoundError);
     expect(await t.f.db.collection("knowledge_approvals").countDocuments()).toBe(0);
