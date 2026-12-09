@@ -2104,8 +2104,14 @@ it("keeps one canonical refresh owner across the read and write Jira profiles", 
     await expect(writing.api.status({ id: reader.id })).resolves.toMatchObject({ progress: "grant_conflict" });
     await expect(writing.operations.binding({ id: writePin.id })).resolves.toEqual(writePin);
     const current = await writing.api.status({ id: writePin.id });
-    await expect(writing.api.retire(command(current, "retire-write"))).resolves.toMatchObject({ retirement: "scheduled" });
+    let retired = await writing.api.retire(command(current, "retire-write"));
     await expect(writing.operations.binding({ id: writePin.id })).rejects.toMatchObject({ code: "not_found" });
+    for (let step = 0; step < 4 && retired.retirement === "due"; step++) {
+      retired = await writing.api.recoverRetirement(command(retired, "retire-write-" + step));
+    }
+    expect(retired).toMatchObject({ progress: "reauthorization_required", retirement: "scheduled" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: writePin.grantGeneration }))
+      .toMatchObject({ kind: "closed" });
   } finally { await t.f.close(); }
 }, 30_000);
 
