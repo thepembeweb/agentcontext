@@ -33,7 +33,7 @@ M3: logical plane boundaries, model gateway, worker/queue/checkpoint/lease/ledge
 M4: approval interrupt/resume, simulated write tool idempotency/reconciliation, policy and credential isolation contracts, audit and evaluation.
 M5: Scout/scheduled execution reuse, integrated showcase.
 M6: real MongoDB persistence/checkpointer, SQS/outbox, OpenAI, AWS/provider adapters, restricted action identity and deployment integration tests.
-M7: physical isolation validation, autoscaling, observability, backup/restore, failure injection and security review.
+M7: controlled pilot infrastructure, actual physical isolation validation, mandatory security, bounded fixed capacity, essential logging/health, rollback and backup/recovery, and core functionality acceptance. M8: full autoscaling, observability, disaster recovery, advanced security, failure injection and production acceptance. See the sequencing and per-capability live gates in spec 14; no external action before applicable isolation and approval.
 Backlog: untrusted programmatic tool execution sandbox, self-hosted inference, advanced distributed scaling. M2 refinery application-managed checkpoint remains unchanged.
 
 ## Acceptance

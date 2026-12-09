@@ -1,6 +1,6 @@
 # AWS Connector V1 — organisation-owned cross-account access
 
-Status: approved product direction; implementation staged in M3–M7. Defines Managed AWS onboarding; Independent mode supports temporary credentials or workspace-specific roles.
+Status: approved product direction; implementation staged in M3–M8. Defines Managed AWS onboarding; Independent mode supports temporary credentials or workspace-specific roles.
 
 ## Ownership and scope
 One organisation-owned connector per AWS account and access profile (V1 pilot: one account, read-only profile, multiple regions). One CloudFormation stack and IAM role can serve all authorised users and agents. Organisation owners manage connectors and explicit workspace shares; workspace owners manage permitted local usage within the share, never expand upstream privileges. Active membership, workspace share, connector-use grant, tool policy and resource/region scope are mandatory for execution. Organisation ownership alone does not grant resource access. No per-user AWS stack or credentials. Shared role does not inherit individual AWS IAM permissions. Separate roles/connectors for stronger AWS-enforced boundaries are future extensions.
@@ -26,7 +26,7 @@ M3: organisation connector contracts, workspace sharing, simulated onboarding/ve
 M4: tool policy and audit integration, negative tests.
 M5: shared connector reuse by Scouts and showcase.
 M6: live SDK/STS, CloudFormation onboarding, durable MongoDB configuration, real integration tests.
-M7: production threat model, operational security, revocation/rotation, monitoring and deployment validation.
+M7: pilot threat review, mandatory operational security, revocation/rotation, essential monitoring and actual deployment isolation validation before approved live actions. M8: comprehensive production threat model, advanced monitoring, operational hardening and production acceptance. See spec 14 for unchanged live gates.
 
 ## Acceptance
 - Twenty users and multiple authorised workspaces/agents reuse one connector, one stack and one role; onboarding another user requires no AWS setup.
