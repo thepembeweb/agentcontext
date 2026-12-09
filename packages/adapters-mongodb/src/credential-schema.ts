@@ -12,12 +12,14 @@ export const credentialSchemas = {
     binding: credentialBinding, revision: time, activeVersion: digest.nullable(), initialOperation: internalId,
     createdBy: internalId, createdAt: time, revokedAt: time.nullable(), cleanup: z.enum(["none","due","scheduled"]),
     pendingAtlassian: z.literal(true).optional(),
-    operationalAtlassian: z.literal(true).optional()
+    operationalAtlassian: z.literal(true).optional(),
+    atlassianRetirement: z.object({ cursor: internalId, revisit: z.boolean() }).strict().optional()
   }).refine(r => r.organisationId === r.binding.organisationId && (r.revokedAt === null || r.activeVersion === null) &&
     (!r.pendingAtlassian || (r.activeVersion === null && r.binding.authentication === "atlassian-delegated-oauth" &&
       r.binding.workspaceId !== null && r.binding.ownerId !== null)) &&
     (!r.operationalAtlassian || (!r.pendingAtlassian && r.revision > 0 && r.binding.authentication === "atlassian-delegated-oauth" &&
-      r.binding.workspaceId !== null && r.binding.ownerId !== null))),
+      r.binding.workspaceId !== null && r.binding.ownerId !== null)) &&
+    (!r.atlassianRetirement || (r.operationalAtlassian && r.cleanup === "due" && r.revokedAt !== null))),
   connector_credential_versions: base.extend({ operationId: internalId, ref: reference, expiresAt: time.nullable(),
     createdAt: time, createdBy: internalId }).refine(r => r.ref.credentialId === r.credentialId && r.ref.organisationId === r.organisationId),
   connector_credential_operations: base.extend({ command: storageCommand, operationId: internalId, proof: digest,

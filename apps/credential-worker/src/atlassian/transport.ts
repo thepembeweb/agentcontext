@@ -19,7 +19,8 @@ export type AtlassianFailureCode =
   "account-mismatch" | "site-inaccessible" | "product-inaccessible" | "project-inaccessible" |
   "space-inaccessible" | "page-inaccessible" | "permission-unconfirmed" | "rate-limited" |
   "provider-unavailable" | "malformed-response" | "response-limit" | "pagination-limit" |
-  "invalid-query" | "issue-inaccessible" | "authority-denied" | "grant-conflict" | "cancelled" | "timeout" | "unknown-authorization-exchange" | "unknown-refresh-exchange";
+  "invalid-query" | "issue-inaccessible" | "authority-denied" | "grant-conflict" | "cancelled" | "timeout" |
+  "unknown-authorization-exchange" | "unknown-refresh-exchange" | "refresh-storage-pending" | "reauthorization-required";
 
 export class AtlassianFailure extends Error {
   constructor(readonly code: AtlassianFailureCode, readonly retryAt: number | null = null) {

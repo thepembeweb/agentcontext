@@ -8,6 +8,8 @@ import { fail } from "./errors";
 
 type Outcome = AtlassianRefreshAttempt["outcome"];
 type Block = Extract<Outcome, { phase: "blocked" }>["reason"];
+type RefreshClaim = { held: AtlassianRefreshAttempt } |
+  { unavailable: "unknown-refresh-exchange" | "refresh-storage-pending" | "reauthorization-required" };
 
 export class MongoAtlassianRefresh {
   constructor(private readonly database: string, private readonly grants: MongoAtlassianGrantRegistry,
@@ -60,32 +62,37 @@ export class MongoAtlassianRefresh {
     return next;
   }
 
-  async claim(tx: TransactionContext, generation: string, previous: SecretReference, attemptId: string, authority: string, deadline: number) {
+  async claim(tx: TransactionContext, generation: string, previous: SecretReference, attemptId: string, authority: string,
+    deadline: number): Promise<RefreshClaim> {
     const now = this.clock.now().getTime();
     if (now >= deadline) fail("not_found");
     const current = await this.current(tx, generation, previous);
     if (current) {
-      if (current.outcome.phase === "blocked" || current.outcome.phase === "committed" || now < current.deadline) return null;
+      const { phase } = current.outcome;
+      if (phase === "reauthorization-required") return { unavailable: "reauthorization-required" };
+      const unavailable = phase === "storage-uncertain" ? "refresh-storage-pending" : "unknown-refresh-exchange";
+      if (phase === "blocked" || phase === "committed" || now < current.deadline) return { unavailable };
       if (current.outcome.phase === "dispatched") {
         await this.change(tx, current, { outcome: { phase: "blocked", reason: "outcome-unknown" } });
-        return null;
+        return { unavailable };
       }
-      if (current.outcome.phase === "admitting" && current.authority !== authority) return null;
-      return this.change(tx, current, { deadline, authority, fence: current.fence + 1,
-        attemptId: current.outcome.phase === "claimed" ? attemptId : current.attemptId });
+      if (phase !== "claimed" && current.authority !== authority) return { unavailable };
+      return { held: await this.change(tx, current, { deadline, authority, fence: current.fence + 1,
+        attemptId: phase === "claimed" ? attemptId : current.attemptId }) };
     }
     const claimed = decode("atlassian_refresh_attempts", {
       schemaVersion: 1, id: fingerprint([generation, previous.versionId]), generation, previous,
       deadline, attemptId, authority, fence: 1, changedAt: now, outcome: { phase: "claimed" }
     });
     await this.attempts(tx).insertOne({ ...claimed });
-    return claimed;
+    return { held: claimed };
   }
 
   advance(tx: TransactionContext, row: AtlassianRefreshAttempt, outcome: Outcome) {
     const allowed = row.outcome.phase === "claimed" ? outcome.phase === "dispatched"
       : row.outcome.phase === "dispatched" ? outcome.phase === "admitting" || outcome.phase === "blocked"
-      : row.outcome.phase === "admitting" && outcome.phase === "committed" &&
+      : (row.outcome.phase === "admitting" || row.outcome.phase === "storage-uncertain") &&
+        (outcome.phase === "committed" || outcome.phase === "storage-uncertain" || outcome.phase === "reauthorization-required") &&
         fingerprint(row.outcome.intent) === fingerprint(outcome.intent);
     if (!allowed || this.clock.now().getTime() >= row.deadline) fail("conflict");
     return this.change(tx, row, { outcome });

@@ -7,8 +7,8 @@ The integrated development QA baseline is `752485fdc6192bd87962d9f4557ee7666f0f6
 | M6.9e-P02-001 | Open. Ordinary database authority over authorization dependencies remains a concern. A passing browser denial exercises the local policy path and does not establish deployment-level authority isolation. |
 | M6.9e-P02-002 | Open. Retained source provenance downgrade remains a concern. The synthetic source withdrawal test checks supported current-authority behavior. |
 | M6.9e-P02-003 | Open. Exact-candidate protected deployment evidence is incomplete. An isolated developer runtime cannot close this evidence requirement. |
-| M6.10c-001 | Open. An interrupted refresh-material admission may strand the enrollment. Protected Jira reads use the existing exact custody checks and fail closed. |
-| M6.10c-002 | Open. Retirement can stall on unobservable custody. Local withdrawal still removes dispatch eligibility. |
+| M6.10c-001 | Remediation implemented. An exact admission receipt determines whether recovery requires fresh consent or retains possible late custody. Independent acceptance is pending. [M6.10c-R01](../docs/milestone-6/m6.10c-r01-refresh-retirement-recovery.md) |
+| M6.10c-002 | Remediation implemented. A persisted operation cursor progresses through historical custody, and unresolved custody holds the grant. Independent acceptance is pending. [M6.10c-R01](../docs/milestone-6/m6.10c-r01-refresh-retirement-recovery.md) |
 
 | Gate | Accepted evidence and remaining dependency |
 |---|---|
