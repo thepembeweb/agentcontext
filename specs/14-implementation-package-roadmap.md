@@ -1,8 +1,8 @@
-# Focused implementation package roadmap (M3â€“M7)
+# Focused implementation package roadmap (M3–M8)
 
 Approved delivery decomposition; architecture specs remain authoritative. M2 unchanged. Package count evolves through explicit approved splits and amendments. IDs are stable; packages are assignments, not necessarily services or PRs. Start only after predecessor acceptance and reconcile current branch/ADRs. Implementation status and acceptance evidence are maintained in package documentation and PRs.
 
-## M3 â€” Agent Framework
+## M3 — Agent Framework
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
@@ -11,7 +11,7 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 | M3.3 Execution lifecycle | M3.1,M3.2 | Execution repository, queue, worker and legal transitions | Duplicate delivery and cancellation tested |
 | M3.4 Checkpoints and leases | M3.3 | LangGraph-compatible checkpoint port, leases and fencing | Worker replacement resumes; stale commits rejected |
 | M3.5 Tool invocation ledger | M3.4 | Stable invocation IDs, argument hashes, intent/outcome and replay | Completed results reused; unknown outcomes classified |
-| M3.6 LangGraph runtime | M3.2â€“M3.5 | Actual graph, routing, context and bounded loops; gateway port | Real graph recovery and scripted tool calls |
+| M3.6 LangGraph runtime | M3.2–M3.5 | Actual graph, routing, context and bounded loops; gateway port | Real graph recovery and scripted tool calls |
 | M3.7 Tool Gateway | M3.1,M3.5 | Registry, schema validation, permission and connector resolver, redaction | Denied calls never reach adapter; writes disabled until M4 |
 | M3.8 Simulated AWS connector | M3.7 | Managed onboarding, Independent configuration, shares and capability probes | Wrong scope and revoked shares denied; no credentials |
 | M3.9 Lambda tool library | M3.8 | Synthetic inventory, configuration, metrics and logs | Deterministic scoped tool results |
@@ -19,11 +19,11 @@ Approved delivery decomposition; architecture specs remain authoritative. M2 unc
 | M3.11 Knowledge Assistant | M3.6,M3.7 | Authorised retrieval, clarification, abstention and citations | Restricted evidence excluded |
 | M3.12 Agent Workspace management | M3.1,M3.7,M3.8 | Catalog, profiles, skills, tools, bindings and configuration UI | Role-scoped management journeys |
 | M3.13 Agent execution experience | M3.6,M3.10,M3.11 | Chat, ordered streaming/replay, history, cancellation and basic traces | Reconnect and revocation tests; mock labelled replay if needed |
-| M3.14 Integration and acceptance | M3.1â€“M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
+| M3.14 Integration and acceptance | M3.1–M3.13 | Recovery, permissions, parity and agent journeys | M3 gate green; no external credentials |
 
 M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contracts for usage evidence. The lifecycle remains provider-independent. See [M3.3 execution lifecycle](../docs/milestone-3/m3.03-execution-lifecycle.md) for scope, accounting guarantees, test evidence and limitations.
 
-## M4 â€” Governance
+## M4 — Governance
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
@@ -35,10 +35,10 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M4.6 Connector governance | M4.1 | Delegation, provider restrictions, scheduled consent and revocation | Creator-only default; expired/revoked grants denied |
 | M4.7 Tracing and audit | M4.3,M4.4 | Correlated model/tool/approval/checkpoint events | Redacted trace and audit with scoped access |
 | M4.8 Agent evaluation engine | M4.7 | Versioned datasets, trajectory/policy/task assertions, judge port | Regression detected; scripted scores labelled; metric access scoped |
-| M4.9 Governance and evaluation UI | M4.1â€“M4.8 | Policy editor, approval inbox, trace explorer and evaluation comparisons | Authorised end-to-end journeys |
-| M4.10 Security and acceptance | M4.1â€“M4.9 | Replay, bypass, evaluation isolation and parity | Approval graph resumes safely; denial no side effect |
+| M4.9 Governance and evaluation UI | M4.1–M4.8 | Policy editor, approval inbox, trace explorer and evaluation comparisons | Authorised end-to-end journeys |
+| M4.10 Security and acceptance | M4.1–M4.9 | Replay, bypass, evaluation isolation and parity | Approval graph resumes safely; denial no side effect |
 
-## M5 â€” Integrated Product
+## M5 — Integrated Product
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
@@ -52,9 +52,9 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M5.8 AI-assisted skill authoring](../docs/milestone-5/m5.08-ai-assisted-skill-authoring.md) | M5.6 | Guided questions, reviewable drafts, user-specific versions | No privilege expansion; version pinning |
 | M5.9 Connector management extensions | M4 acceptance and M5.8 | Workspace Resource Groups, exact destination mappings, transactional activation and attributable recovery | [M5.9 acceptance evidence](../docs/milestone-5/m5.09-connector-management-extensions.md) covers filtered scope, rollback, fresh consent and explicit resumption |
 | M5.10 Scenario Lab | M5.1,M5.2 | Virtual clock, fault injection, scenario/reset controls | Reset fences jobs; demo controls excluded from live |
-| [M5.11 Integrated showcase](../docs/milestone-5/m5.11-integrated-showcase.md) | M5.1â€“M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
+| [M5.11 Integrated showcase](../docs/milestone-5/m5.11-integrated-showcase.md) | M5.1–M5.10 | Flagship journey, accessibility and UX polish | All three pillars offline; restricted-user variant |
 
-## M6 â€” Live Infrastructure
+## M6 — Live Infrastructure
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
@@ -83,9 +83,9 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.11B.2 Background Execution Authority and Integrated Delivery | Independently accepted and merged M6.11B.1 | Task-bound consent and credential delegation, scheduled principal, transactional execution dispatch, webhook ingress, revocation, integrated monitoring, delivery, retention and existing UI | End-to-end authorization, recovery, security, operator evidence and independent review |
 | M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A, M6.11A.1, M6.11B.1 and M6.11B.2 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 
-#[ENG-002](../docs/engineering/eng-002-temporary-accelerated-pilot-delivery.md) permits temporary validation deferral on eligible packages after explicit activation and accepted predecessors. Standard ENG-001 validation must be restored at the start of M7.8, and exact integrated evidence and register closure are required for M7.8 acceptance. Existing security and live gates apply throughout.
+[ENG-002](../docs/engineering/eng-002-temporary-accelerated-pilot-delivery.md) permits temporary validation deferral on eligible packages after explicit activation and accepted predecessors. Standard ENG-001 validation must be restored at the start of M7.8, and exact integrated evidence and register closure are required for M7.8 acceptance. Existing security and live gates apply throughout.
 
-## M6.10 Live Atlassian implementation packages
+### M6.10 Live Atlassian implementation packages
 
 | Package | Responsibility | Dependency |
 | --- | --- | --- |
@@ -125,18 +125,40 @@ M6.1 must condition the workspace mode update on the reviewed source mode and ex
 
 M6.12 must exercise those guarantees across process crashes, concurrent confirmation and stale distributed workers. Fence workers against the committed configuration generation and invalidate old credential caches before admitting destination work. Verify that executions, approvals, profile and skill versions, knowledge provenance and artifact bytes and digests retain their immutable historical evidence. [M5.9 offline fixtures and limits](../docs/milestone-5/m5.09-connector-management-extensions.md#independent-review-m59-002)
 
-## M7 â€” Production Readiness
+## M7 — Controlled Pilot Deployment and Core Functionality Acceptance
+
+### Owner-approved sequencing amendment (2026-12-09)
+
+The owner prioritizes earlier core-functionality testing and a cost-conscious, controlled internal pilot. M7 is narrowed to pilot deployment and acceptance; comprehensive production hardening moves to M8. Historical package IDs remain stable: M7.3–M7.7 are deferred in full scope and mapped to M8.1–M8.5, not reused. M7.8 is narrowed to pilot acceptance; full production acceptance moves to M8.7. M7.1 and M7.2 retain their IDs and mandatory security requirements. This amendment supersedes earlier M7 operational sequencing statements, not their security or live-acceptance requirements.
 
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
-| M7.1 CDK infrastructure | M6 acceptance | Networking, ECS, Lambda, queues, storage and config | Reviewed synth and controlled deployment |
-| M7.2 Physical execution isolation | M7.1 | Separate workload identities and restricted action egress | Orchestrator cannot read connector secrets |
-| M7.3 CI/CD and environments | M7.1 | Staging/production gates, deployment and rollback | Rollback rehearsed; no unapproved cloud changes |
-| M7.4 Observability | M7.1,M7.2 | OpenTelemetry, CloudWatch, correlation and alerts | Stuck jobs, unknown outcomes and lease loss observable |
-| M7.5 Independent workload scaling | M7.4 | Queue scaling, backpressure, quotas and provider limits | Load tests demonstrate bounded resource pressure |
-| M7.6 Backup and disaster recovery | M7.1 | Backup, restore, artifacts and recovery objectives | Restore exercise meets agreed objectives |
-| M7.7 Security hardening | M7.2,M7.3 | Threat model, TLS, secrets, scanning, retention and remediation | Security review and negative tests |
-| M7.8 Production acceptance | M7.1â€“M7.7 | Load/failure injection, runbooks and release decision | Explicit release approval; no production certification assumed |
+| M7.1 Minimal pilot CDK infrastructure | M6 acceptance; isolated preparation exception below | Cost-conscious single pilot environment, required API/workers, networking, queues, storage, database and selected secret provider | Reviewed synth, controlled deployment and bounded costs |
+| M7.2 Essential physical execution isolation and security | M7.1 pilot infrastructure | Separate workload identities, protected credential/key custody, least privilege, authenticated workload communication, restricted egress, applicable threat review and mandatory remediation | Actual deployment isolation evidence; ordinary orchestration cannot obtain connector secrets or decryption keys |
+| M7.P1 Pilot deployment and configuration | M7.1, M7.2 | Repeatable operator-controlled deployment, configuration, migration gates, basic rollback, essential logging/health/alerts, bounded capacity, budget limits and essential backup/recovery | Smoke checks, rollback and minimum recovery exercised; named operator and incident/stop procedure |
+| M7.8 Controlled pilot and core functionality acceptance | M6 acceptance, M7.1, M7.2, M7.P1; per-capability gates below | Representative internal users, controlled accounts and data, core Agent and Knowledge Workspace journeys, approved integrations, approvals, artifacts and applicable durable tasks | Explicit pilot-only approval; documented enabled capability matrix, limitations, feedback and exit/stop conditions |
+
+**Continuous core functionality testing:** use QA-001 now for local mock/simulated journeys, synthetic data, personas, Scenario Lab and recorded feedback. Controlled actual adapter tests remain subject to their M6 gates. No need to wait for M8 for approved pilot testing. After M6, prioritize defects and essential pilot usability fixes; advanced Phase 2 features remain deferred.
+
+**Sequencing and live safety:** M6 acceptance remains required for M7 pilot acceptance. To avoid circular dependencies where M6.12 or connector acceptance requires actual physical isolation evidence, isolated M7.1 infrastructure preparation and M7.2 deployment/isolation verification may proceed before full M6 acceptance only as necessary to establish those prerequisites, under explicit owner approval of the deployment scope. This does not authorize external connector actions. Local/synthetic testing remains available. No actual connector or model operation is authorized by this roadmap alone. Before enabling any actual capability, require its applicable selected-provider compatibility, upstream permission, protected deployment isolation, current authorization, security finding disposition and separately approved controlled live operation. M6.9e-P02-001–003 and all other applicable unresolved mandatory findings remain open until independently resolved; disable affected capabilities until their gates pass. Background execution requires accepted M6.11B.2. No production/customer access is authorized by pilot acceptance.
+
+**Pilot minimums are not deferred:** TLS, authentication/authorization, secret protection, minimum privilege and egress isolation, applicable security remediation, safe migration and rollback, essential health/logging and alerts for failed/stuck or unknown outcomes, fixed bounded capacity and cost controls, essential backups and tested recovery, retention and incident response. Use non-sensitive or explicitly approved test data and restricted users; avoid production credentials/data unless specifically authorized through applicable gates. Existing ENG-001 and independent review rules remain unchanged. Record disabled capabilities and residual risks; no public release or production certification.
+
+## M8 — Production Hardening and Operational Maturity
+
+Full production readiness remains mandatory before broader customer access or production release. Pilot feedback may inform sizing and prioritization; it does not waive acceptance.
+
+| Package | Historical mapping | Dependencies | Scope and acceptance |
+|---|---|---|---|
+| M8.1 Full CI/CD and environments | M7.3 | M7 pilot acceptance | Staging/production gates, automated releases, migration safety and rehearsed rollback |
+| M8.2 Advanced observability | M7.4 | M7 pilot acceptance | OpenTelemetry, CloudWatch, correlation, dashboards, SLOs and actionable alerts; operational failure modes observable |
+| M8.3 Independent workload scaling | M7.5 | M8.2 | Queue scaling, backpressure, quotas, provider limits and load tests demonstrating bounded resource pressure |
+| M8.4 Comprehensive backup and disaster recovery | M7.6 | M7 pilot acceptance | Full backup/restore, artifact recovery, agreed RTO/RPO and rehearsed recovery |
+| M8.5 Advanced security hardening | M7.7 | M7.2, M8.1 | Comprehensive threat model, scanning, TLS, secrets, retention, incident response and independent remediation; mandatory pilot controls already enforced |
+| M8.6 Cost optimization and capacity planning | New | M8.2, M8.3 | Pilot-informed usage, cost budgets, capacity and resilience tradeoffs; measured cost and capacity evidence |
+| M8.7 Full production acceptance and release | Remaining M7.8 scope | M7 acceptance, M8.1–M8.6 | Load/failure injection, security and recovery evidence, operational runbooks and explicit release decision |
+
+M7.3–M7.7 are historical IDs, deferred to their M8 mappings; do not commence them as separate M7 packages. Existing references to production release or full M7 readiness refer to M8.7 under this amendment. Phase 2 remains separate.
 
 ## Sequencing and subassignments
 M3.6 uses the ToolGateway port; integrate actual gateway in M3.7 before agents. M3.10 chart output is structured data; full artifact lifecycle M5. Accepted M6.11A.1 precedes M6.8–10; trigger/artifact work follows its own dependencies. M6.8a template/pending setup, b onboarding/verification, c STS/cache, d SDK tools, e revocation/integration. M6.9 completes after independent acceptance of M6.9a through M6.9e. M6.12 requires that full acceptance. M6.9a adds no migration. Published migrations 001–010 and their checksums are immutable. Accepted M6.8a (PR #58) published `009-aws-connector-setup`. M6.11B.1 (PR #60) published 010 for durable tasks and artifacts. M6.9b allocates 011 for GitHub setups and immutable coverage. Split other large packages similarly with explicit review gates. Validate MongoDB checkpoint compatibility, Atlas index consistency, AWS IAM constraints and Atlassian authentication before live implementation. Physical credential isolation is required before live external action use, not postponed until public release.
@@ -148,9 +170,9 @@ Each assignment identifies baseline SHA, target branch, predecessor acceptance, 
 Copilot default for routine contracts, services, UI, adapters and tests; Codex preferentially for checkpoints, leases, ledger, graph, tool gateway, approvals, reconciliation and database concurrency. Allocation flexible; handoff includes commit, tests, remaining findings. Independent reviewer must not approve its own implementation. No guarantee of reduced usage.
 
 ## Scope and gates
-M3â€“M5 infrastructure-free. M6 real adapters and controlled integration; M7 operational validation. Preserve existing backlog: additional agents/Scouts, FinOps, Pinger, Security, full GraphRAG, programmatic sandbox, advanced artifact sharing/slides, self-hosted inference and behavior library. M5 Resource Groups optional, never access grants. Follow specs 01â€“09, 11â€“13 and accepted ADRs; no new functional scope implied by decomposition. Detailed individual prompts generated just in time against accepted baseline, not pre-generated here.
+M3–M5 infrastructure-free. M6 real adapters and controlled integration; M7 controlled pilot and core functionality acceptance; M8 full production hardening and release. Preserve existing backlog: additional agents/Scouts, FinOps, Pinger, Security, full GraphRAG, programmatic sandbox, advanced artifact sharing/slides, self-hosted inference and behavior library. M5 Resource Groups optional, never access grants. Follow specs 01–09, 11–13 and accepted ADRs; no new functional scope implied by decomposition. Detailed individual prompts generated just in time against accepted baseline, not pre-generated here.
 
-## M5 extension â€” Agent Tasks and Notifications
+## M5 extension — Agent Tasks and Notifications
 | Package | Dependencies | Scope | Acceptance |
 |---|---|---|---|
 | [M5.12 Agent Tasks lifecycle](../docs/milestone-5/m5.12-agent-tasks-lifecycle.md) | M5.1,M4.6,M3.3 | Versioned tasks, consent, dispatch, run history, fencing | Idempotent creation and lifecycle, revocation blocks dispatch |
@@ -158,7 +180,7 @@ M3â€“M5 infrastructure-free. M6 real adapters and controlled integration; M
 | [M5.14 Conditional monitoring and delivery](../docs/milestone-5/m5.14-conditional-monitoring-delivery.md) | M5.12,M5.2 | Verdicts, condition state, outbox, dedup, stop rule, in-app channels | Silent no-match; one notification per match; retry and revocation tests |
 | M5.15 [Task management and notification centre](../docs/milestone-5/m5.15-task-management-notification-centre.md) | M5.13,M5.14 | Management UI, inbox, history and deep links | Permission-aware lifecycle and delivery journeys |
 
-M5.11 depends additionally on M5.12â€“M5.15. M6.11B includes durable task/run/notification/outbox storage and EventBridge scheduling; M7 validates operational recovery. See [spec 15](15-agent-tasks-notifications.md). M3/M4 unchanged.
+M5.11 depends additionally on M5.12–M5.15. M6.11B includes durable task/run/notification/outbox storage and EventBridge scheduling; M7 validates essential pilot recovery; M8 validates comprehensive production recovery. See [spec 15](15-agent-tasks-notifications.md). M3/M4 unchanged.
 
 ## M5.10 integration handoff
 
@@ -170,7 +192,7 @@ M6.11A shared implementation and migration 007 are accepted for integration on r
 
 M6.11A.1 adds an encrypted MongoDB secret-material provider as the default for new deployments, with AWS Secrets Manager explicitly selectable. Reuse the shared lifecycle, governance and exact-version ports. MongoDB may persist authenticated ciphertext and wrapped data keys, never plaintext credential material or unwrapped master keys. Master keys are provisioned outside MongoDB and unavailable to orchestration. Existing AWS references remain AWS-bound. No silent fallback or instant provider migration. Configuration is deployment-level in V1; per-organisation overrides and automated provider migration are deferred. See [M6.11A.1 specification](16-mongodb-secret-provider.md) once published.
 
-Acceptance is separated into shared implementation, selected-provider service compatibility, and actual deployment isolation. M6.8–M6.10 implementation starts after M6.11A.1 acceptance; live external actions require the selected provider's applicable live compatibility and actual physical isolation evidence, including inability of orchestration to obtain secrets or decryption keys. MongoDB clients need not test AWS Secrets Manager; AWS connector STS/customer IAM remains required when using AWS resources. M6.12 exercises the selected provider end to end; M7.2 validates production deployment isolation and hardening. Dedicated distributed acceptance infrastructure is optional and justified by risk, not a prerequisite to merging the foundation. A trusted coordinator with bounded local journal may support service compatibility testing, but does not prove physical deployment isolation.
+Acceptance is separated into shared implementation, selected-provider service compatibility, and actual deployment isolation. M6.8–M6.10 implementation starts after M6.11A.1 acceptance; live external actions require the selected provider's applicable live compatibility and actual physical isolation evidence, including inability of orchestration to obtain secrets or decryption keys. MongoDB clients need not test AWS Secrets Manager; AWS connector STS/customer IAM remains required when using AWS resources. M6.12 exercises the selected provider end to end; M7.2 validates actual pilot deployment isolation and mandatory security; M8.5 completes advanced production hardening. Dedicated distributed acceptance infrastructure is optional and justified by risk, not a prerequisite to merging the foundation. A trusted coordinator with bounded local journal may support service compatibility testing, but does not prove physical deployment isolation.
 
 Engineering backlog: [ENG-001 CI performance and validation optimization](../docs/engineering/eng-001-ci-performance-optimization.md) stages measurement, shadow development checks and exact-candidate full acceptance before any required gate transition.
 
