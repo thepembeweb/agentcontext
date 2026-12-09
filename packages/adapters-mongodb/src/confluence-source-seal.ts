@@ -40,9 +40,8 @@ export async function sealConfluenceSource(rows: KnowledgeRows, request: Knowled
 }
 
 export async function retainedConfluenceSourceIsAuthentic(rows: KnowledgeRows, snapshot: Row<"knowledge_snapshots">,
-  source: KnowledgeSource | undefined, key?: string) {
+  source: KnowledgeSource | undefined, historical: KnowledgeSource | undefined, key?: string) {
   const { value,confluenceAcquisition: seal } = snapshot;
-  const historical = (await rows.one("source_binding_versions",{ id: value.sourceId,revision: snapshot.bindingVersion }))?.value;
   if (!seal) {
     if (value.metadata.provider === "atlassian-confluence") return false;
     const ids = [source,historical].flatMap(row => row?.type === "confluence" ? [row.connectorId] : []);
