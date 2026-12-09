@@ -1,7 +1,7 @@
 import { ToolAttemptReceiptDto } from "@agentcontext/contracts/execution";
 import { ApprovalBindingDto, ResolveApprovalDto } from "@agentcontext/contracts";
 import { ApprovalConsumptionCommittedError, effectiveApprovalStatus, evaluateToolPolicies, maxWorkspaceApprovals,
-  maxWorkspaceToolPolicies, independentJiraTaskCreation, WorkspaceRoles, type ApprovalBinding, type AuditEvent, type HumanApproval,
+  maxWorkspaceToolPolicies, WorkspaceRoles, type ApprovalBinding, type AuditEvent, type HumanApproval,
   type RetiredToolPolicy, type ToolPermissionPolicy, type ToolPolicyContext, type WorkspaceRole } from "@agentcontext/domain";
 import { sameToolAttemptReceipt, type ExecutionFence, type ToolAttemptReceipt } from "@agentcontext/domain/execution";
 import type { TransactionContext } from "./transaction";
@@ -31,15 +31,6 @@ export class MongoExecutionPolicies {
       if (expectedEpoch !== epoch || expectedRevision !== (prior?.revision ?? 0) || policy.revision !== next(expectedRevision) ||
           policy.organisationId !== tenant.organisationId || policy.workspaceId !== tenant.workspaceId || event.actorId !== this.store.actor.principalId ||
           event.organisationId !== tenant.organisationId || event.workspaceId !== tenant.workspaceId || event.resourceId !== policy.id || event.outcome !== "success") return false;
-      const affectsIndependentJira = (candidate: ToolPermissionPolicy | null) => candidate?.tool.id === independentJiraTaskCreation.tool.id &&
-        (candidate.tool.kind === "family" || candidate.tool.version === independentJiraTaskCreation.tool.version);
-      if (affectsIndependentJira(prior) || (policy.status !== "retired" && affectsIndependentJira(policy))) {
-        // Protected eligibility writes this same workspace fence while checking the applicable policy epoch.
-        const fence = await u.tx.collection("workspace_modes").updateOne({
-          ...tenant, status: "active", fence: { $lt: Number.MAX_SAFE_INTEGER }
-        }, { $inc: { fence: 1 } });
-        if (!fence.modifiedCount) fail("not_found");
-      }
       const version = { ...tenant,schemaVersion: 1,epoch: next(epoch) };
       if (policy.status === "retired") {
         if (!prior || event.action !== "tool-policy:retire") return false;
@@ -58,6 +49,12 @@ export class MongoExecutionPolicies {
         }
         await u.tx.collection("exec_policies").insertOne(decode("exec_policies",row));
       }
+      // Every successful mutation advances the workspace-wide policy epoch.
+      // Protected consumers contend here even when the changed policy does not apply to their tool.
+      const fence = await u.tx.collection("workspace_modes").updateOne({
+        ...tenant, status: "active", fence: { $lt: Number.MAX_SAFE_INTEGER }
+      }, { $inc: { fence: 1 } });
+      if (!fence.modifiedCount) fail("not_found");
       await appendAudit(u.tx,event);
       return true;
     });

@@ -40,6 +40,7 @@ export const IndependentJiraTaskProposalDto = proposal.extend({
     maxAttempts: z.literal(1) }).strict(),
   args: JiraCreateInputDto
 }).strict();
+export const IndependentJiraTaskPreparationDto = z.object({ target, validUntil: atlassianInstant }).strict();
 export const IndependentJiraTaskReviewDto = proposal.extend({ executionId: id,
   simulationGeneration: ToolAttemptReceiptDto.shape.fence.shape.simulationGeneration, approvalId: id }).strict();
 export const IndependentJiraTaskEligibilityDto = proposal.extend({

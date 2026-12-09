@@ -50,7 +50,7 @@ If a linked case depends on this data, complete it in the current generation fir
 
 ## Known limitations
 
-This case exercises Managed synthetic Jira Task creation. The protected Independent Jira eligibility tests use the same approval lifecycle under the worker's deterministic fixtures. [M6.10d.2](../../../docs/milestone-6/m6.10d.2-independent-jira-write-authority.md)
+This case exercises Managed synthetic Jira Task creation. The protected Independent Jira tests use the canonical approval lifecycle under both deterministic secret providers. They exercise fresh approval after credential rotation, expiry and reviewer withdrawal, and canonical cancellation of an unissued attempt. The manual status below applies to this Managed scenario. [M6.10d.2](../../../docs/milestone-6/m6.10d.2-independent-jira-write-authority.md)
 
 ## Execution status
 

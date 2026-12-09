@@ -23,7 +23,9 @@ type Proposal = z.infer<typeof IndependentJiraTaskProposalDto>;
 type Review = z.infer<typeof IndependentJiraTaskReviewDto>;
 type Args = z.infer<typeof JiraCreateInputDto>;
 type Unit = Parameters<Parameters<MongoExecutionStore["withProtectedToolExecution"]>[2]>[0];
-type Connector = (tx: TransactionContext, owner: Attribution, target: IndependentJiraTaskTarget, key: string) => Promise<number>;
+export type JiraTaskCredentialCheck = "binding" | "prepare" | "ready";
+type Connector = (tx: TransactionContext, owner: Attribution, target: IndependentJiraTaskTarget, key: string,
+  check: JiraTaskCredentialCheck) => Promise<number>;
 const { tool, capability, effect, inputSchema } = independentJiraTaskCreation;
 const deny = (): never => { throw new AtlassianFailure("authority-denied"); };
 
@@ -33,7 +35,7 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
   const store = (generation: number) => new MongoExecutionStore(runtime, actor, generation, authority, clock, ids, signal);
 
   async function assess(u: Unit, target: IndependentJiraTaskTarget, deadline: number, intent: ToolInvocationIntent, args: Args,
-    attemptId: string | null = null) {
+    check: JiraTaskCredentialCheck = "binding", attemptId: string | null = null) {
     const { row, scope, tx } = u, e = row.value, id = target.binding.id;
     const pinned = e.compositionSnapshot.tools.find(entry => isIndependentJiraTaskCreation(entry.tool));
     const binding = e.compositionSnapshot.connectorBindings.find(entry => entry.connectorId === id);
@@ -55,7 +57,6 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
 
     const owner = { organisationId: scope.organisationId, workspaceId: scope.workspaceId,
       principalId: row.principalId, sessionId: row.sessionId };
-    const connectorUntil = await connector(tx, owner, target, args.projectKey);
     const decision = await currentExecutionPolicy(tx, {
       ...scope, generation: scope.simulationGeneration, principalId: row.principalId, role: row.authorityRole,
       agentProfileId: e.agentProfileId, profileVersionId: e.compositionSnapshot.agentProfileVersionId,
@@ -73,6 +74,7 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
     const obligations = requiringApproval.length ? requiringApproval.map(row => row.ref) : [decision.governing];
     const rules = requiringApproval.length ? requiringApproval.map(row => row.rule) : [defaultApprovalRule];
     const minimumRole = WorkspaceRoles[Math.min(...rules.map(rule => WorkspaceRoles.indexOf(rule.minimumRole)))]!;
+    const connectorUntil = await connector(tx, owner, target, args.projectKey, check);
     const validUntil = Math.min(deadline, connectorUntil, row.deadlineMs, row.authorityUntil,
       u.dispatchUntil ?? Infinity, decision.validUntil ?? Infinity);
     if (now() >= validUntil) deny();
@@ -111,15 +113,36 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
     return deadline;
   }
 
-  function approvals(owner: MongoExecutionStore, target: IndependentJiraTaskTarget, deadline: number) {
+  type Assessment = Awaited<ReturnType<typeof assess>>;
+  async function admissionApproval(u: Unit, current: Assessment, approvalId: string) {
+    const state = new IamState(u.tx, u.scope.organisationId);
+    const row = (await state.one("exec_approvals", { ...u.scope, "value.id": approvalId }))?.value;
+    if (!row || !["approved", "consumed"].includes(row.status) || row.resolution?.decision !== "approved" ||
+        row.epoch !== current.epoch || row.minimumRole !== current.minimumRole ||
+        !row.binding.connectorId || fingerprint(row.binding) !== fingerprint(current.binding)) return deny();
+    if (row.consumption) {
+      const receipt = row.consumption.receipt;
+      const invocation = await state.one("exec_invocations", { ...u.scope, "value.invocationId": receipt.invocationId });
+      const attempt = await state.one("exec_attempts", { ...u.scope, "value.invocationId": receipt.invocationId, "value.ordinal": 1 });
+      if (invocation?.value.status !== "running" || !attempt || attempt.issuedAt || attempt.outcome ||
+          !sameToolAttemptReceipt(attempt.value, receipt)) return deny();
+    }
+    const reviewerUntil = await reviewer(u, current.minimumRole, row.resolution.actorId, row.binding.connectorId);
+    const validUntil = Math.min(current.validUntil, reviewerUntil, Date.parse(row.expiresAt));
+    if (signal.aborted || now() >= validUntil) return deny();
+    return validUntil;
+  }
+
+  function approvals(owner: MongoExecutionStore, target: IndependentJiraTaskTarget, deadline: number, admissionId?: string) {
     return new MongoExecutionApprovals(owner, async (u, binding, stage) => {
       if (binding.preview.operation !== "jira-create-issue@2") return deny();
       const state = new IamState(u.tx, u.scope.organisationId);
       const intent = await state.one("exec_invocations", { ...u.scope, "value.invocationId": binding.invocationId });
       if (!intent) return deny();
-      const current = await assess(u, target, deadline, intent.value, binding.preview.parameters);
+      const current = await assess(u, target, deadline, intent.value, binding.preview.parameters, admissionId ? "ready" : "binding");
       const caller = await new IamPlatform(state).memberships.findByWorkspaceAndUser(u.scope.workspaceId, actor.principalId);
       if (!caller || caller.status !== "active") return deny();
+      if (admissionId) return { ...current, actorRole: caller.role, validUntil: await admissionApproval(u, current, admissionId) };
       const prior = await state.one("exec_approvals", { ...u.scope, "value.binding.invocationId": binding.invocationId });
       const reviewerId = stage === "review" ? actor.principalId : prior?.value.resolution?.actorId;
       const until = reviewerId ? await reviewer(u, current.minimumRole, reviewerId, target.binding.id) : Infinity;
@@ -127,17 +150,25 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
     });
   }
 
-  function proposal(request: Proposal) {
+  function proposal(request: Proposal, admissionId?: string) {
     const { target, deadline, fence, intent, args } = request;
     const owner = store(fence.simulationGeneration);
     const effects = new MongoExecutionTools(owner, fence, async (u, pending) => {
-      const { validUntil } = await assess(u, target, deadline, pending, args);
+      const current = await assess(u, target, deadline, pending, args, admissionId ? "ready" : "binding");
+      const validUntil = admissionId ? await admissionApproval(u, current, admissionId) : current.validUntil;
       return { approvalRequired: true, validUntil };
     });
-    return { owner, effects, approval: approvals(owner, target, deadline), target, deadline, fence, intent, args };
+    return { owner, effects, approval: approvals(owner, target, deadline, admissionId), target, deadline, fence, intent, args };
   }
 
   return {
+    prepare(tx: TransactionContext, draft: Proposal) {
+      return store(draft.fence.simulationGeneration).withProtectedToolExecution(tx, draft.fence, async u => {
+        if (u.dispatchUntil === undefined) return deny();
+        const current = await assess(u, draft.target, draft.deadline, draft.intent, draft.args, "prepare");
+        return { validUntil: current.validUntil, epoch: current.epoch };
+      });
+    },
     async request(input: Proposal) {
       const p = proposal(input);
       const admitted = await p.effects.ensureIntent(p.intent);
@@ -152,15 +183,12 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
         .resolve(input.executionId, input.approvalId, ResolveApprovalDto.parse(raw));
     },
     async admit(input: Proposal, approvalId: string) {
-      const p = proposal(input);
+      const p = proposal(input, approvalId);
       const current = await p.approval.lookup(p.fence, p.intent.invocationId);
       if (!current || current.id !== approvalId || !["approved", "consumed"].includes(current.status) ||
           now() >= Date.parse(current.expiresAt)) return deny();
       const invocation = await p.effects.find(p.intent.invocationId);
       if (!invocation) return deny();
-      const binding = await p.owner.withExecution(p.fence.executionId, "tool",
-        async u => (await assess(u, p.target, p.deadline, invocation, p.args)).binding, p.fence);
-      if (fingerprint(current.binding) !== fingerprint(binding)) return deny();
       const receipt = invocation.status === "running" ? invocation.attempts.at(-1) :
         await p.effects.claim(invocation.invocationId, invocation.revision).then(result => "receipt" in result ? result.receipt : undefined);
       if (!receipt || fingerprint(receipt.fence) !== fingerprint(p.fence)) return deny();
@@ -179,7 +207,7 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
             !sameToolAttemptReceipt(attempt.value, receipt) || attempt.issuedAt || attempt.outcome ||
             !approval?.consumption || !sameToolAttemptReceipt(approval.consumption.receipt, receipt) ||
             approval.resolution?.decision !== "approved") return deny();
-        const current = await assess(u, target, deadline, invocation.value, args, receipt.attemptId);
+        const current = await assess(u, target, deadline, invocation.value, args, "ready", receipt.attemptId);
         if (approval.epoch !== current.epoch || fingerprint(approval.binding) !== fingerprint(current.binding) ||
             approval.minimumRole !== current.minimumRole || u.dispatchUntil === undefined) return deny();
         const approverUntil = await reviewer(u, current.minimumRole, approval.resolution.actorId, target.binding.id);
