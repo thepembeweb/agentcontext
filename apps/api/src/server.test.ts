@@ -1899,6 +1899,11 @@ for (const mode of ["mock", "simulated"] as const) {
       expect(await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
         ...body, allowIndependentJiraTaskCreation: false, expectedRevision: 1
       }) })).toMatchObject({ data: { revision: 2, allowIndependentJiraTaskCreation: false } });
+      const events = await check("listAuditEvents", 200, { ...admin, query: "?action=organisation%3Aconnector-policy%3Aupdate" });
+      expect(events).toMatchObject({ data: { items: expect.arrayContaining([
+        expect.objectContaining({ actorId: "user-olivia", metadata: expect.objectContaining({ allowIndependentJiraTaskCreation: true, connectorAccessRevision: 1 }) }),
+        expect.objectContaining({ actorId: "user-olivia", metadata: expect.objectContaining({ allowIndependentJiraTaskCreation: false, connectorAccessRevision: 2 }) })
+      ]) } });
     });
 
     it("enforces organisation connector policy for existing sources in both transports", async () => {
