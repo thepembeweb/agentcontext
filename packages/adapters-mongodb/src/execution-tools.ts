@@ -366,6 +366,17 @@ export class MongoExecutionTools implements DurableToolEffects {
     return value;
   }
   find(id: string) { return this.work(u => invocation(u,id)); }
+  async issuedInvocation(u: ExecutionUnit,receipt: ToolAttemptReceipt,historical: boolean) {
+    const record = await invocation(u,receipt.invocationId), latest = record?.attempts.at(-1);
+    if (record?.status !== (historical ? "succeeded" : "running") || !latest ||
+        !sameToolAttemptReceipt(latest,receipt)) fail("not_found");
+    const exact = await new IamState(u.tx,u.scope.organisationId).one("exec_attempts",{
+      ...u.scope,"value.invocationId": receipt.invocationId,"value.ordinal": receipt.ordinal
+    });
+    if (!exact?.issuedAt || !sameToolAttemptReceipt(exact.value,receipt) ||
+        (historical ? exact.outcome?.effect !== "completed" : exact.outcome !== null)) fail("not_found");
+    return record;
+  }
   retainLateEvidence(input: ToolAttemptReceipt, observed: unknown) {
     const receipt = parse(ToolAttemptReceiptDto,input), late = parse(ToolOutcomeEvidenceDto,observed);
     const proof = this.#issued.get(receipt.attemptId);
@@ -611,7 +622,7 @@ export class MongoExecutionTools implements DurableToolEffects {
     await u.trace({ kind: "gateway",stage: "claimed",invocationId: r.invocationId,attemptId: receipt.attemptId });
     return true;
   }
-  async markIssue(input: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject) {
+  async markIssue(input: ToolAttemptReceipt, operationKey: string, args: ModelJsonObject,budget?: TransactionBudget) {
     const receipt = parse(ToolAttemptReceiptDto,input), argumentsHash = sha256(canonicalJson(args)), proof = issueSecret();
     const issued = await this.work(async u => {
       const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record, a = r?.attempts.at(-1);
@@ -624,7 +635,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         if (approval && Date.parse(approval.expiresAt) <= this.store.clock.now().getTime()) fail("not_found");
         return true;
       });
-    });
+    },budget);
     if (issued) this.#issued.set(receipt.attemptId,proof);
     return issued;
   }
@@ -698,7 +709,7 @@ export class MongoExecutionTools implements DurableToolEffects {
       });
     },publicationBudget);
   }
-  retrieve(invocationId: string,ref: string): Promise<ProtectedToolResult | null> {
+  retrieve(invocationId: string,ref: string,budget?: TransactionBudget): Promise<ProtectedToolResult | null> {
     return this.work(async u => {
       const admitted = await readInvocation(u,invocationId), r = admitted?.record, attempt = r?.attempts.at(-1);
       if (!admitted || !r || !attempt || protectedGitHubRead(r.tool) || r.status !== "succeeded" ||
@@ -715,7 +726,7 @@ export class MongoExecutionTools implements DurableToolEffects {
         return { ...(approvalId && { approvalId }), argumentHash: r.argumentsHash, tool: r.tool, connectorId: r.connectorId,
           resource: r.resource, attemptId: attempt.attemptId, value: entry.value };
       });
-    });
+    },budget);
   }
   settle(input: ToolAttemptReceipt, expectedRevision: number, observed: ToolAttemptOutcome, evidence?: ModelJson) {
     const receipt = parse(ToolAttemptReceiptDto,input), outcome = parse(ToolAttemptOutcomeDto,observed), data = structuredClone(evidence);

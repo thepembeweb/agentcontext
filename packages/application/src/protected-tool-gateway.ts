@@ -170,8 +170,9 @@ export class ProtectedToolGateway implements ToolGateway {
     const protectedAws = this.protectedRead?.(def) ?? false;
     if (this.protectedRead && def.connectorRequirement?.providerId === "aws" && !protectedAws)
       throw new ToolGatewayError("UNREGISTERED_TOOL");
-    const protectedGitHub = def.connectorRequirement?.providerId === "github" && adapter.kind !== "write" && !!adapter.executeAdmitted;
-    const resolved = await toolResourceScope(e,def,this.deps,protectedAws ? "aws" : protectedGitHub ? "github" : undefined);
+    const provider = def.connectorRequirement?.providerId;
+    const admitted = (provider === "github" || provider === "jira") && adapter.kind !== "write" && !!adapter.executeAdmitted;
+    const resolved = await toolResourceScope(e,def,this.deps,protectedAws ? "aws" : admitted ? provider : undefined);
     return { ...resolved, role, current: (time: number) => resolved.current() &&
       version === this.deps.catalog.toolAccessRevision() && proofs.every(p => this.deps.proofCurrent(p, time)) };
   }
@@ -388,7 +389,8 @@ export class ProtectedToolGateway implements ToolGateway {
         return timer.check();
       };
       verify("preparation");
-      if (def.connectorRequirement?.providerId === "github" && external && external.adapter.kind !== "write" && external.adapter.executeAdmitted) {
+      const provider = def.connectorRequirement?.providerId;
+      if ((provider === "github" || provider === "jira") && external && external.adapter.kind !== "write" && external.adapter.executeAdmitted) {
         const adapter = external.adapter;
         if (!context.effects || !adapterRequest || e.trigger) throw new ToolGatewayError("TOOL_PERMISSION");
         await timer.run(() => this.audit(e,"tool:dispatch","success",tool,"ALLOWED",receipt,"preparation",decision));

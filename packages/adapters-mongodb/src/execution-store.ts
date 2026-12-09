@@ -112,40 +112,50 @@ export class MongoExecutionStore {
       return result;
     },fence);
   }
+  /** Fence a protected tool inside its caller's credential transaction. */
+  withProtectedToolExecution<T>(tx: TransactionContext, fence: ExecutionFence, body: Work<T>) {
+    return this.executeInTransaction(tx,fence.executionId,"tool",async u => {
+      u.fenceProtectedTool();
+      return body(u);
+    },captureFence(fence));
+  }
+  private async executeInTransaction<T>(tx: TransactionContext,executionId: string,purpose: ExecutionOperation,body: Work<T>,
+    fence?: ExecutionFence,leaseOperation?: "renew"|"release",disclosingGraphState?: boolean) {
+    const workerMutation = leaseOperation !== "release" && (purpose === "work" || purpose === "tool");
+    if (workerMutation && this.workSignal?.aborted) fail("conflict");
+    const row = await this.row(tx,executionId);
+    const proof = await this.authorized(tx,row,purpose,disclosingGraphState);
+    const now = this.clock.now().getTime();
+    if (now >= proof.validUntil) fail("not_found");
+    if ((purpose === "work" || purpose === "tool") && !await verifiedThrough(tx,row,proof.revision,now)) fail("conflict");
+    const filter = { ...this.tenant(), executionId, epoch: row.epoch, eventHead: row.eventHead, traceHead: row.traceHead,
+      "value.revision": row.value.revision };
+    const originalLease = row.lease, deadline = row.deadlineMs;
+    if (fence && (!owns(row,fence,now) || !row.claimed || row.value.status !== "running" || row.value.cancellationRequestedAt ||
+        deadline === null || now >= deadline)) fail("conflict");
+    const before = fingerprint(row);
+    const u = unit(tx,row,now);
+    // Only the currently owned, historically verified fence can issue protected work.
+    const dispatchUntil = fence && Number.isFinite(proof.validUntil) ? Math.min(proof.validUntil,row.authorityUntil,
+      Date.parse(originalLease!.expiresAt),deadline!) : undefined;
+    const result = await body(dispatchUntil === undefined ? u : { ...u,dispatchUntil });
+    if (before !== fingerprint(row)) {
+      const replaced = await tx.collection("exec_records").replaceOne(filter,decode("exec_records",row));
+      if (replaced.matchedCount !== 1) fail("conflict");
+    }
+    const end = this.clock.now().getTime();
+    if (workerMutation && this.workSignal?.aborted) fail("conflict");
+    if (end < now || end >= proof.validUntil) fail("not_found");
+    const requiresOriginalLease = fence !== undefined || (leaseOperation === "renew" && result !== null);
+    if (requiresOriginalLease && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
+    return result;
+  }
   private executeUnit<T>(executionId: string, purpose: ExecutionOperation, body: Work<T>, fence?: ExecutionFence,
     afterCommit?: (result: T) => Promise<void>,leaseOperation?: "renew"|"release",budget?: TransactionBudget,disclosingGraphState?: boolean) {
     fence = fence && captureFence(fence);
     // Heartbeats share the next database turn without waiting on a committed checkpoint callback.
-    const transaction = () => sequenced(this.transactions,executionId,() => this.runtime.transaction("execution-"+purpose,async tx => {
-      const workerMutation = leaseOperation !== "release" && (purpose === "work" || purpose === "tool");
-      if (workerMutation && this.workSignal?.aborted) fail("conflict");
-      const row = await this.row(tx,executionId);
-      const proof = await this.authorized(tx,row,purpose,disclosingGraphState);
-      const now = this.clock.now().getTime();
-      if (now >= proof.validUntil) fail("not_found");
-      if ((purpose === "work" || purpose === "tool") && !await verifiedThrough(tx,row,proof.revision,now)) fail("conflict");
-      const filter = { ...this.tenant(), executionId, epoch: row.epoch, eventHead: row.eventHead, traceHead: row.traceHead,
-        "value.revision": row.value.revision };
-      const originalLease = row.lease, deadline = row.deadlineMs;
-      if (fence && (!owns(row,fence,now) || !row.claimed || row.value.status !== "running" || row.value.cancellationRequestedAt ||
-          deadline === null || now >= deadline)) fail("conflict");
-      const before = fingerprint(row);
-      const u = unit(tx,row,now);
-      // Only the currently owned, historically verified fence can issue protected work.
-      const dispatchUntil = fence && Number.isFinite(proof.validUntil) ? Math.min(proof.validUntil,row.authorityUntil,
-        Date.parse(originalLease!.expiresAt),deadline!) : undefined;
-      const result = await body(dispatchUntil === undefined ? u : { ...u,dispatchUntil });
-      if (before !== fingerprint(row)) {
-        const replaced = await tx.collection("exec_records").replaceOne(filter,decode("exec_records",row));
-        if (replaced.matchedCount !== 1) fail("conflict");
-      }
-      const end = this.clock.now().getTime();
-      if (workerMutation && this.workSignal?.aborted) fail("conflict");
-      if (end < now || end >= proof.validUntil) fail("not_found");
-      const requiresOriginalLease = fence !== undefined || (leaseOperation === "renew" && result !== null);
-      if (requiresOriginalLease && (end >= Date.parse(originalLease!.expiresAt) || end >= deadline!)) fail("conflict");
-      return result;
-    },"snapshot",budget));
+    const transaction = () => sequenced(this.transactions,executionId,() => this.runtime.transaction("execution-"+purpose,tx =>
+      this.executeInTransaction(tx,executionId,purpose,body,fence,leaseOperation,disclosingGraphState),"snapshot",budget));
     if (leaseOperation) return transaction();
     return sequenced(this.pending,executionId,async () => {
       const result = await transaction();

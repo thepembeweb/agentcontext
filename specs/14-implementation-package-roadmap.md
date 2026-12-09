@@ -90,11 +90,19 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | [M6.10a](../docs/milestone-6/m6.10-live-atlassian-connectors.md) | Authentication feasibility and provider verification | M6.2 and accepted M6.11A.1 |
 | M6.10b | Pending onboarding, credential admission and resource selection | Accepted M6.10a |
 | M6.10c | Protected credential action workload | Accepted M6.10b |
-| M6.10d | Authorized Jira reads and governed writes | Accepted M6.10c |
+| M6.10d | Authorized Jira reads and governed writes | Accepted M6.10c, with the isolated commencement exception in [M6-SEQ-001](#owner-approved-sequencing-amendment-m6-seq-001) |
 | M6.10e | Authorized Confluence reads and knowledge acquisition | Accepted M6.10c |
 | M6.10f | Management UI, protected deployment and integrated acceptance | Accepted M6.10d and M6.10e |
 
 M6.10d and M6.10e may progress independently once their shared protected contracts are stable. M6.10 completes after independent acceptance of all applicable implementation and live gates. The existing M6.12 prerequisites apply.
+
+### Owner-approved sequencing amendment M6-SEQ-001
+
+On 2026-12-08 the owner authorized M6.10d to start isolated deterministic implementation, integration testing, engineering documentation and independent source review before M6.10c independent acceptance. The decision applies to baseline `b3e2d7a520cfa8fb6222396ee626ebca30e91488`. The [PR #80 integration exception](https://github.com/thepembeweb/agentcontext/pull/80#issuecomment-7526348879) allows the M6.10c merge. M6.10c-001 and M6.10c-002 remain open and M6.10c-R01 remains a separate obligation. M6.10d must fail closed wherever those predecessor recovery or authority conditions prevent safe operation. [M6.10d owner decision and implementation record](../docs/milestone-6/m6.10d-authorized-jira-tools.md#owner-decision-m6-seq-001)
+
+This decision is limited to M6.10d commencement. Independent M6.10d source review and deterministic acceptance remain mandatory. Integration into main requires separate owner authorization after review. M6.10e and M6.10f retain their predecessor gates. Deterministic Jira reads are delivered subject to independent acceptance. The Managed and Independent authority boundary blocks protected governed writes, and write-capable OAuth consent requires separate implementation and acceptance. The package decomposition remains as approved above.
+
+Actual Jira operations, external OAuth consent and registration, live dispatch, production writes and background credential authority remain outside this approval. Applicable security findings, actual provider and selected-secret-provider compatibility, protected deployment isolation, explicit live approval and existing M6.12 and M7 prerequisites still gate live acceptance.
 
 ### Durable connector mode migration conformance
 

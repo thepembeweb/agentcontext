@@ -1,8 +1,21 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { applyMigrations, migrationStatus, verifyIndexes } from "@agentcontext/adapters-mongodb";
+import { applyMigrations, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState,
+  verifyIndexes, type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
-import type { AtlassianOAuthProfile, AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
+import type { AtlassianOAuthProfile, AtlassianOperationalBinding, AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
+import { CheckpointJsonDto, ExecutionCheckpointInputDto, ToolArgumentsDto } from "@agentcontext/contracts/execution";
+import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
+import { AuditService, ConnectorGovernance } from "@agentcontext/application";
+import { ProtectedToolGateway, ToolRegistry } from "@agentcontext/application/execution";
+import type { AuthorisationService } from "@agentcontext/ports";
+import { scopedAccess } from "../../api/src/durable-execution";
+import { fenceCurrentPermission } from "../../api/src/current-iam";
+import { atlassianJiraEvidence, jiraReadCatalogue, jiraReadVersion, type JiraReadId } from "@agentcontext/contracts/jira-reads";
+import { canonicalJson, evaluateToolPolicies, sha256, type ModelJsonObject, type ToolPermissionPolicy } from "@agentcontext/domain";
+import { executionBudgetSnapshot, toolOperationKey } from "@agentcontext/domain/execution";
+import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
+import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
 import { credentialBinding, reference, versionReference } from "@agentcontext/credential-management";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
 import type { AtlassianOnboardingConfiguration } from "../src/atlassian/onboarding";
@@ -87,7 +100,7 @@ async function fixture() {
     const begun = await api.begin(command(created, "consent"));
     return { api, service, created, begun, query: callback(begun.authorizationUrl) };
   };
-  return { f, attach, initialize, callback, independent, send, proof, advance: (ms: number) => { time += ms; } };
+  return { f, attach, initialize, callback, independent, send, proof, testClock, advance: (ms: number) => { time += ms; } };
 }
 
 
@@ -1206,3 +1219,398 @@ it("denies a second local tenant a conflicting grant reservation on the same app
     }
   } finally { await shared.close(); await second.f.close(); await first.f.close(); }
 }, 30_000);
+
+const jiraReadIssue = { id: "10050", key: "RENAMED-7", fields: {
+  project: { id: project.id, key: project.key }, summary: "Observe checkout",
+  status: { id: "1", name: "Open" }, issuetype: { id: "2", name: "Task" }, priority: null,
+  assignee: { displayName: "Fixture user", emailAddress: "private@example.test" }, labels: ["checkout"],
+  created: "2026-01-01T00:00:00.000+0000", updated: "2026-01-01T00:00:00.000+0000",
+  description: { type: "doc", version: 1, content: [
+    { type: "paragraph", content: [{ type: "text", text: "Untrusted issue text" }] }
+  ] },
+  customfield_10001: "secret fixture custom field"
+} };
+const jiraExecutionAuthority: ExecutionAuthority = {
+  async check(tx, actor, record) {
+    const { workspaceId } = actor;
+    const mode = await new IamState(tx, actor.organisationId).one("workspace_modes", { workspaceId, mode: "independent", status: "active" });
+    if (!mode || record.trigger || !record.compositionSnapshot.tools[0]?.connectorId) throw Error("Fixture execution unavailable");
+    const [tool] = record.compositionSnapshot.tools;
+    const { pin } = await fenceCurrentPermission(tx, actor, "agent:execute",
+      async () => ({ scope: { resource: { type: "agent", id: record.agentProfileId, workspaceId } }, value: null }), clock, [
+        { action: "tool:execute", scope: { resource: { type: "tool", id: tool!.tool.id, workspaceId } } },
+        { action: "connector:read", scope: { resource: { type: "connector", id: tool!.connectorId!, workspaceId } } }
+      ]);
+    return { role: pin.role, revision: pin.revision, validUntil: pin.validUntil };
+  }
+};
+
+async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, operation: JiraReadId, args: ModelJsonObject,
+  projects = [project.id], sequence = 1, leaseMs = 30_000) {
+  const { actor, runtime } = t.f, clock = t.testClock;
+  const { organisationId, workspaceId, principalId } = actor;
+  const tool = { id: operation, version: jiraReadVersion };
+  const base = executionFixture(), timestamp = clock.now().toISOString(), executionId = "jira-read-" + sequence;
+  let ordinal = 0;
+  const ids = { next: (prefix: string) => prefix + "-" + sequence + "-" + ++ordinal };
+  const limits = { ...base.effectiveLimits, maxDurationMs: 30_000 };
+  const snapshot = { ...base.compositionSnapshot, organisationId, workspaceId, executionLimits: limits,
+    tools: [{ tool, connectorId: pin.id }], connectorBindings: [{ connectorId: pin.id, mode: "independent" as const,
+      resourceIds: projects, requiredCapabilities: ["read"] }] };
+  const execution = { ...base, id: executionId, organisationId, workspaceId, principalId, compositionSnapshot: snapshot,
+    effectiveLimits: limits, budget: executionBudgetSnapshot(limits, [], 0),
+    createdAt: timestamp, updatedAt: timestamp, queuedAt: timestamp };
+  const transportOnly = async (): Promise<never> => { throw Error("fixture tests do not dispatch through this registry"); };
+  const registration = jiraReadRegistrations({ createdBy: principalId, createdAt: timestamp },
+    { binding: transportOnly, readJira: transportOnly, retrieveJira: transportOnly }, clock).find(row => row.definition.id === operation)!;
+  await runtime.transaction("jira-read-fixture", async tx => {
+    const state = new IamState(tx, organisationId);
+    const prior = await state.one("exec_definitions", { workspaceId, kind: "tool", "value.id": operation });
+    if (!prior) await state.insert("exec_definitions", { organisationId, workspaceId, schemaVersion: 1, kind: "tool", value: registration.definition });
+  });
+  const store = new MongoExecutionStore(runtime, actor, 1, jiraExecutionAuthority, clock, ids);
+  expect(await store.create(execution)).toBe("created");
+  const leased = await store.acquireLease(executionId, "jira-fixture", leaseMs);
+  if (leased.status !== "acquired") throw Error("Fixture lease missing");
+  const lease = leased.lease;
+  expect((await store.transition(lease, 1, "running", null)).status).toBe("updated");
+  const occurrence = { namespace: "", nodeId: "tools", occurrence: "turn-1", ordinal: 0 };
+  const graph = snapshot.graph, checkpointId = "jira-proposal";
+  const checkpoint = new MongoGraphState(store, lease);
+  expect(await checkpoint.persistCheckpoint(ExecutionCheckpointInputDto.parse({
+    id: checkpointId, parentId: null, namespace: "", graph, formatVersion: 1, pendingWrites: [],
+    state: { format: 1, checkpoint: { v: 4, id: checkpointId, ts: timestamp, channel_versions: {}, versions_seen: {},
+      channel_values: { data: { format: 1, graph, executionId, steps: 2, turn: 1, messages: [], edge: null, finished: false,
+        outcome: { kind: "tool-calls", calls: [{ id: "proposal", modelCallId: "turn-1", tool, arguments: args }] } } }
+    }, metadata: { source: "loop", step: 2, parents: {} }, newVersions: {} }
+  }))).toBe("persisted");
+  const invocationId = await sha256(JSON.stringify(["agentcontext-invocation-v1", organisationId, workspaceId,
+    executionId, 1, graph.id, graph.version, "", "tools", "turn-1", 0]));
+  const resource = "projectId" in args ? { id: String(args.projectId) } : { id: projects[0]!, members: projects.map(id => ({ id })) };
+  const argumentsHash = await sha256(canonicalJson(args));
+  const idempotencyKey = await toolOperationKey(invocationId, tool, pin.id, resource, argumentsHash);
+  const ledger = new MongoExecutionTools(store, lease, async () => ({
+    approvalRequired: false, validUntil: clock.now().getTime() + 30_000
+  }));
+  const intent = await ledger.ensureIntent({ tool, connectorId: pin.id, resource, invocationId, idempotencyKey,
+    argumentsHash, argumentHashAlgorithm: "sha256-json-v1", checkpointId, occurrence, effect: "read-only", maxAttempts: 1 });
+  if (intent.status !== "created") throw Error("Fixture invocation missing");
+  const attempt = await ledger.claim(invocationId, intent.record.revision);
+  if (attempt.status !== "admitted") throw Error("Fixture attempt missing");
+  return { ledger, ids, store, execution, request: { ...pin, operation, args, projects, receipt: attempt.receipt,
+    deadline: clock.now().getTime() + 30_000, requestBudget: 60 } };
+}
+
+async function jiraFixtureGateway(t: TestFixture, attempt: Awaited<ReturnType<typeof admitJiraRead>>,
+  workload: NonNullable<Api["operational"]>) {
+  const { organisationId, workspaceId, principalId } = t.f.actor;
+  const { binding } = workload;
+  const pin = await binding({ id: attempt.request.id });
+  const snapshot = await t.f.runtime.transaction("jira-gateway-fixture", async tx => {
+    const state = new IamState(tx, organisationId);
+    return { organisation: await state.organisation(), workspace: await state.workspace(workspaceId),
+      member: await state.one("iam_memberships", { workspaceId, userId: principalId }) };
+  });
+  if (!snapshot.organisation || !snapshot.workspace || !snapshot.member) throw Error("Jira gateway fixture authority missing");
+  const { organisation, workspace, member } = snapshot;
+  const signal = new AbortController().signal;
+  const refuse = (): never => { throw Error("Unsupported Jira fixture operation"); };
+  const audit = new AuditService(new MongoAuditEvents(t.f.runtime), clock, attempt.ids);
+  const proof = { revision: 1, validUntil: attempt.request.deadline, evaluatedAt: clock.now().getTime(),
+    decision: { allowed: true, reasonCode: "jira-fixture", policyVersion: "1" } };
+  const iam: AuthorisationService = {
+    evaluate: async () => proof.decision, evaluateWithValidity: async () => proof, require: async () => 1,
+    requireForWrite: async () => proof, evaluateResources: refuse, requireResourceScope: refuse
+  };
+  const ownership = { type: "workspace" as const, organisationId, workspaceId };
+  const organisations = { findById: async () => organisation };
+  const workspaces = { findById: async () => workspace, listByOrganisation: async () => [workspace] };
+  const resources = attempt.request.projects.map(providerResourceId => ({ connectorId: pin.id, providerResourceId, capabilities: ["read"] }));
+  const governance = new ConnectorGovernance({
+    directory: { async credential() {
+      return { active: true, connectorId: pin.id, ownership, ownerId: principalId, provider: "jira",
+        authentication: "atlassian-delegated-oauth", version: 1, issuedAt: clock.now().getTime(), expiresAt: proof.validUntil,
+        targets: resources.map(row => ({ providerResourceId: row.providerResourceId, capability: "read", region: null })) };
+    }, grants: () => [], revision: () => 1, stamp: () => 1, revoked: () => false, commit: refuse },
+    iam, organisations, workspaces, clock, current: () => true, generationCurrent: () => true, ids: attempt.ids, audit,
+    profiles: { findProfile: refuse, findProfileVersion: refuse, profileRevision: refuse, selection: refuse }
+  });
+  const registrations = jiraReadRegistrations({ createdBy: principalId, createdAt: clock.now().toISOString() }, workload, clock);
+  const gateway = new ProtectedToolGateway({
+    governance, audit, organisations, workspaces, iam, clock, scheduler: { schedule: () => () => {} },
+    catalog: { readTool: tool => registrations.find(registered => registered.definition.id === tool.id &&
+      registered.definition.version === tool.version)?.definition ?? null, toolAccessRevision: () => 1 },
+    policies: { prepare: context => time => evaluateToolPolicies(context, [], 0, time) },
+    permitsWriteObservation: () => false, approvals: refuse, approvalPreview: refuse, execution: refuse,
+    memberships: { findByWorkspaceAndUser: async () => member, listByWorkspace: async () => [member] },
+    connectors: { findConnector: async () => ({ id: pin.id, provider: "jira", status: "active", ownership }),
+      listConnectorResources: async () => resources, listSharedResources: async () => [], syntheticConnection: () => false, revision: () => 1 },
+    results: { claim: refuse, put: refuse, get: refuse, depend: refuse, current: refuse },
+    proofCurrent: (value, time) => value.validUntil !== null && time < value.validUntil,
+    registry: new ToolRegistry(registrations.map(row => row.entry), registrations.map(row => row.adapter), {
+      resolve: ref => registrations.flatMap(row => row.schemas)
+        .find(entry => entry.reference.id === ref.id && entry.reference.version === ref.version)?.schema ?? null
+    }),
+    codecs: { definition: ToolDefinitionDto, args: ToolArgumentsDto, bounded: CheckpointJsonDto }
+  }).forDurableReadExecution(attempt.execution);
+  const context = { access: await scopedAccess(attempt.store, attempt.request.receipt.fence, signal),
+    effects: jiraReadEffects(attempt.ledger, workload, clock, signal), retainLate: async () => {}, signal };
+  return { gateway, context };
+}
+
+it("publishes a projected Jira issue through the Tool Gateway on both custody configurations", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const admitted = await admitJiraRead(t, pin, "jira.issue.get", { projectId: project.id, issue: jiraReadIssue.key });
+    const { request, ledger } = admitted;
+    const exchanges = setRefresh(t);
+    const fallback = t.send.getMockImplementation()!;
+    t.send.mockImplementation(async (url, init) => {
+      if (!url.pathname.includes("/rest/api/3/issue/")) return fallback(url, init);
+      expect(url.origin).toBe("https://api.atlassian.com");
+      expect(init).toMatchObject({ method: "GET", redirect: "error" });
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + rotatedAccess);
+      expect(url.pathname).toMatch(/^\/ex\/jira\/cloud-one\/rest\/api\/3\/issue\/(RENAMED-7|10050)$/u);
+      expect(url.searchParams.has("expand")).toBe(false);
+      return Response.json(jiraReadIssue);
+    });
+    const { gateway, context } = await jiraFixtureGateway(t, admitted, operations);
+    const invocation = (await ledger.find(request.receipt.invocationId))!;
+    const resource = await gateway.selectResource(context, invocation.tool, request.args);
+    const result = await gateway.dispatch(context, { tool: invocation.tool, resource,
+      arguments: request.args, receipt: request.receipt, idempotencyKey: invocation.idempotencyKey });
+    expect(result).toEqual({ effect: "completed", resultRef: "tool:" + request.receipt.attemptId });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    const settled = await ledger.find(request.receipt.invocationId);
+    expect(settled).toMatchObject({ status: "succeeded", attempts: [{ evidence: { effect: "completed" } }] });
+    const persisted = await ledger.retrieve(request.receipt.invocationId, "tool:" + request.receipt.attemptId);
+    const stored = atlassianJiraEvidence.parse(persisted?.value);
+    expect(jiraReadCatalogue["jira.issue.get"].result.parse(stored.result)).toMatchObject({
+      trust: "untrusted-external", issue: { id: jiraReadIssue.id, project: { id: project.id, key: project.key },
+        assignee: "Fixture user", description: "Untrusted issue text" }
+    });
+    expect(JSON.stringify(persisted)).not.toMatch(/synthetic-(access|successor|central)|private@example.test|customfield/u);
+    const current = await operations.binding({ id: pin.id });
+    expect(current.credentialVersion).not.toBe(pin.credentialVersion);
+    const replay = await gateway.retrieve(context, request.receipt.invocationId, "tool:" + request.receipt.attemptId);
+    expect(replay).toEqual(stored.result);
+    const readable = t.send.getMockImplementation()!;
+    t.send.mockImplementation(async (url, init) => url.pathname.includes("/rest/api/3/issue/")
+      ? new Response(null, { status: 404 }) : readable(url, init));
+    await expect(gateway.retrieve(context, request.receipt.invocationId, "tool:" + request.receipt.attemptId))
+      .rejects.toMatchObject({ reason: "RESULT_ACCESS" });
+    t.send.mockClear();
+    await expect(operations.readJira({ ...request, ...current })).rejects.toMatchObject({ code: "authority-denied" });
+    expect(t.send).not.toHaveBeenCalled();
+  } finally { await t.f.close(); await registry.close(); }
+}, 45_000);
+
+it("denies out-of-scope Jira projects, forged operations and stale receipts before acquisition", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const { request } = await admitJiraRead(t, pin, "jira.project.get", { projectId: project.id });
+    t.send.mockClear();
+    const denials = [
+      { ...request, projects: ["12345"], args: { projectId: "12345" } },
+      { ...request, operation: "jira-create-issue", args: { projectId: project.id, summary: "Unauthorized effect" } },
+      { ...request, credentialVersion: "0".repeat(64) },
+      { ...request, grantGeneration: "f".repeat(64) },
+      { ...request, cloudId: secondCloud },
+      { ...request, receipt: { ...request.receipt, fence: { ...request.receipt.fence, fencingToken: 42 } } }
+    ];
+    for (const invalid of denials) await expect(operations.readJira(invalid)).rejects.toBeDefined();
+    expect(t.send).not.toHaveBeenCalled();
+  } finally { await t.f.close(); await registry.close(); }
+}, 45_000);
+
+it("does not claim refresh or acquire credentials after the originating Jira lease is superseded", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  const entered = deferred<void>(), release = deferred<void>();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const { request, store, execution } = await admitJiraRead(t, pin, "jira.project.get", { projectId: project.id });
+    const exchange = setRefresh(t);
+    t.send.mockClear();
+    const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...args) => {
+      if (args[0] === "atlassian-refresh-claim") {
+        entered.resolve();
+        await release.promise;
+      }
+      return transaction(...args);
+    });
+    pending = operations.readJira(request).catch((error: unknown) => error);
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Jira action ended before refresh admission"); })]);
+    expect(await store.releaseLease(request.receipt.fence)).toBe(true);
+    expect(await store.acquireLease(execution.id, "successor", 30_000)).toMatchObject({ status: "acquired" });
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ code: "authority-denied" });
+    expect(exchange).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(await registry.db.collection("atlassian_refresh_attempts").countDocuments({})).toBe(0);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ invocationId: request.receipt.invocationId })).toBe(0);
+  } finally {
+    release.resolve();
+    await pending;
+    vi.restoreAllMocks();
+    await t.f.close();
+    await registry.close();
+  }
+}, 45_000);
+
+it.each([
+  { change: "lease expiry", boundary: "atlassian-refresh-claim" },
+  { change: "tool policy withdrawal", boundary: "atlassian-refresh-claim" },
+  { change: "attempt invalidation", boundary: "atlassian-refresh-claim" },
+  { change: "cached token lease withdrawal", boundary: "atlassian-action-check" },
+  { change: "lease withdrawal before refresh dispatch", boundary: "atlassian-refresh-dispatch-fence" },
+  { change: "lease withdrawal before rotation publication", boundary: "atlassian-refresh-publish" },
+  { change: "historical result withdrawal", boundary: "atlassian-action-check" }
+])("fences protected Jira work after $change", async ({ change, boundary }) => {
+  const t = await fixture(), registry = await testDatabase();
+  const entered = deferred<void>(), release = deferred<void>();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const reads = vi.fn();
+    const compose = provider.composeStorage;
+    const custodySpy = vi.spyOn(provider, "composeStorage").mockImplementation(async (...args) => {
+      const ports = await compose(...args);
+      return { ...ports, async reader() {
+        const reader = await ports.reader();
+        return {
+          readExact: (...params: Parameters<typeof reader.readExact>) => {
+            reads();
+            return reader.readExact(...params);
+          },
+          close: () => reader.close()
+        };
+      } };
+    });
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const args = { projectId: project.id }, exchange = setRefresh(t);
+    const respond = t.send.getMockImplementation()!;
+    t.send.mockImplementation(async (url, init) => url.pathname.endsWith("/project/" + project.id)
+      ? Response.json(project) : respond(url, init));
+    const history = change === "historical result withdrawal", cached = change === "cached token lease withdrawal";
+    const initial = await admitJiraRead(t, pin, "jira.project.get", args, [project.id], 1, change === "lease expiry" ? 1_000 : 30_000);
+    let subject = initial;
+    if (cached || history) {
+      await expect(operations.readJira(initial.request)).resolves.toMatchObject({ result: { project } });
+      const current = await operations.binding({ id: pin.id });
+      subject = history ? { ...initial, request: { ...initial.request, ...current } }
+        : await admitJiraRead(t, current, "jira.project.get", args, [project.id], 2);
+    }
+    const { request, ledger, store, execution } = subject;
+    const receipt = request.receipt;
+    const tenant = { organisationId: t.f.actor.organisationId, workspaceId: t.f.actor.workspaceId };
+    const actorId = t.f.actor.principalId, timestamp = t.testClock.now().toISOString();
+    const policy: ToolPermissionPolicy = { id: "jira-read-policy", ...tenant, name: "Jira read policy", revision: 1,
+      subject: { kind: "members" }, tool: { id: request.operation, version: jiraReadVersion, kind: "exact" },
+      agentProfileId: null, scope: { kind: "any" }, effect: "allow", status: "active", expiresAt: null,
+      createdBy: actorId, updatedBy: actorId, createdAt: timestamp, updatedAt: timestamp };
+    const policyWriter = new MongoExecutionPolicies(store);
+    const event = { ...tenant, actorId, resourceType: "tool-policy", resourceId: policy.id, outcome: "success" as const,
+      timestamp, metadata: {} };
+    if (change === "tool policy withdrawal") {
+      expect(await policyWriter.commit(execution.id, policy, 0, 0,
+        { ...event, id: "jira-allow", requestId: "jira-allow", action: "tool-policy:create" })).toBe(true);
+    }
+    const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+    let held = false;
+    const barrier = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...params) => {
+      if (!held && params[0] === boundary) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return transaction(...params);
+    });
+    reads.mockClear();
+    exchange.mockClear();
+    t.send.mockClear();
+    pending = (history ? operations.retrieveJira(request) : operations.readJira(request)).catch((error: unknown) => error);
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Jira action ended before " + boundary); })]);
+    const priorReads = reads.mock.calls.length, priorSends = t.send.mock.calls.length;
+    if (change === "lease expiry") {
+      t.advance(1_000);
+    } else if (change === "tool policy withdrawal") {
+      expect(await policyWriter.commit(execution.id, { ...policy, effect: "deny", revision: 2 }, 1, 1,
+        { ...event, id: "jira-deny", requestId: "jira-deny", action: "tool-policy:update" })).toBe(true);
+      expect(await t.f.db.collection("exec_policy_current").findOne({ "value.id": policy.id }))
+        .toMatchObject({ epoch: 2, value: { revision: 2, effect: "deny" } });
+    } else if (change === "attempt invalidation") {
+      const record = await ledger.find(receipt.invocationId);
+      expect(await ledger.settle(receipt, record!.revision, { effect: "unknown", code: "unobserved" })).toBeDefined();
+      expect(await ledger.find(receipt.invocationId)).toMatchObject({ attempts: [{ evidence: { effect: "unknown" } }] });
+    } else {
+      expect(await store.releaseLease(receipt.fence)).toBe(true);
+    }
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ code: expect.stringMatching(/^(authority-denied|cancelled)$/u) });
+    expect(reads).toHaveBeenCalledTimes(priorReads);
+    expect(t.send).toHaveBeenCalledTimes(priorSends);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ invocationId: receipt.invocationId })).toBe(history ? 1 : 0);
+    if (change === "lease withdrawal before rotation publication") {
+      expect(exchange).toHaveBeenCalledTimes(1);
+      expect(await registry.db.collection("atlassian_refresh_attempts").findOne({ "previous.versionId": pin.credentialVersion }))
+        .toMatchObject({ outcome: { phase: "admitting", intent: { ref: { credentialId: pin.credentialId } } } });
+      expect((await operations.binding({ id: pin.id })).credentialVersion).toBe(pin.credentialVersion);
+    } else {
+      expect(exchange).not.toHaveBeenCalled();
+    }
+    barrier.mockRestore();
+    custodySpy.mockRestore();
+  } finally {
+    release.resolve();
+    await pending;
+    vi.restoreAllMocks();
+    await t.f.close();
+    await registry.close();
+  }
+}, 45_000);
+
+it("rejects an issue that moves out of the selected Jira project after initial resolution", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const { request, ledger } = await admitJiraRead(t, pin, "jira.issue.get", { projectId: project.id, issue: jiraReadIssue.key });
+    setRefresh(t);
+    const fallback = t.send.getMockImplementation()!;
+    let reads = 0;
+    t.send.mockImplementation(async (url, init) => {
+      if (!url.pathname.includes("/rest/api/3/issue/")) return fallback(url, init);
+      return Response.json(++reads < 3 ? jiraReadIssue : { ...jiraReadIssue,
+        fields: { ...jiraReadIssue.fields, project: { id: "54321", key: "OTHER" } } });
+    });
+    await expect(operations.readJira(request)).rejects.toMatchObject({ code: "issue-inaccessible" });
+    expect(reads).toBe(3);
+    expect(await ledger.retrieve(request.receipt.invocationId, "tool:" + request.receipt.attemptId)).toBeNull();
+  } finally { await t.f.close(); await registry.close(); }
+}, 45_000);
+
+it("lists only the selected Jira project when the upstream site also returns an unselected project", async () => {
+  const t = await fixture(), registry = await testDatabase();
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const { request } = await admitJiraRead(t, pin, "jira.projects.list", {});
+    setRefresh(t);
+    const fallback = t.send.getMockImplementation()!;
+    t.send.mockImplementation(async (url, init) => url.pathname.endsWith("/project/search")
+      ? Response.json({ startAt: 0, maxResults: 50, isLast: true, values: [project,
+        { id: "9999", key: "PRIVATE", name: "Unselected project" }] })
+      : fallback(url, init));
+    t.send.mockClear();
+    await expect(operations.readJira(request)).resolves.toMatchObject({ result: { projects: [project] } });
+    expect(t.send.mock.calls.filter(([url]) => url.pathname.endsWith("/mypermissions"))
+      .map(([url]) => url.searchParams.get("projectId"))).toEqual([project.id]);
+  } finally { await t.f.close(); await registry.close(); }
+}, 45_000);
