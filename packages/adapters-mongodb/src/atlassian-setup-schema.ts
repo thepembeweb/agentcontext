@@ -60,6 +60,9 @@ const refreshPhase = z.discriminatedUnion("phase", [
   z.object({ phase: z.literal("claimed") }).strict(),
   z.object({ phase: z.literal("dispatched") }).strict(),
   z.object({ phase: z.literal("admitting"), intent: refreshIntent }).strict(),
+  z.object({ phase: z.literal("storage-uncertain"), intent: refreshIntent }).strict(),
+  z.object({ phase: z.literal("reauthorization-required"), intent: refreshIntent,
+    reason: z.enum(["successor-not-admitted", "successor-proof-mismatch"]) }).strict(),
   z.object({ phase: z.literal("committed"), intent: refreshIntent }).strict(),
   z.object({ phase: z.literal("blocked"), reason: z.enum(["rejected", "scope-withdrawn", "outcome-unknown"]) }).strict()
 ]);

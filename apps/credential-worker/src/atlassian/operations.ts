@@ -9,7 +9,7 @@ import {
 } from "@agentcontext/contracts/atlassian-onboarding";
 import { atlassianProject, type AtlassianSelection, type AtlassianVerificationResult } from "@agentcontext/contracts/atlassian-verification";
 import { atlassianJiraRead, atlassianJiraReadResult, type AtlassianJiraRead } from "@agentcontext/contracts/jira-reads";
-import { atlassianRefreshMaterial, interruptible, matchesResubmissionProof, resubmissionProof, versionReference,
+import { atlassianRefreshMaterial, interruptible, matchesResubmissionProof, resubmissionProof, SecretFailure, versionReference,
   type SecretReference, type StorageCommand } from "@agentcontext/credential-management";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
@@ -245,8 +245,8 @@ export async function composeAtlassianOperations(settings: Configuration) {
             refresh.claim(tx, row.reservation.generation, row.version.ref,
               fingerprint(["atlassian-refresh-v1", row.reservation.generation, row.version.ref.versionId, attemptId]),
               row.authority, now() + Math.min(remainingMS(), 15_000)));
-          if (!claim) throw new AtlassianFailure("unknown-refresh-exchange");
-          let held: AtlassianRefreshAttempt = claim;
+          if ("unavailable" in claim) throw new AtlassianFailure(claim.unavailable);
+          let held: AtlassianRefreshAttempt = claim.held;
           function assertClaim(tx: TransactionContext, row: Current) {
             return refresh.current(tx, row.reservation.generation, row.version.ref).then(found => {
               if (!found || fingerprint(found) !== fingerprint(held) || now() >= held.deadline) deny();
@@ -299,7 +299,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
               refresh.advance(tx, await assertClaim(tx, row), { phase: "admitting", intent: { ref, proof } }), held.deadline);
           }
 
-          if (held.outcome.phase !== "admitting") deny();
+          if (held.outcome.phase !== "admitting" && held.outcome.phase !== "storage-uncertain") deny();
           const { intent } = held.outcome;
           const command: StorageCommand = { operationId: held.attemptId, connectorId: active.pin.id,
             expectedRevision: active.credential.revision, expiresAt: active.version.expiresAt };
@@ -308,25 +308,52 @@ export async function composeAtlassianOperations(settings: Configuration) {
             await assertClaim(tx, row);
             return now() + remainingMS(held.deadline);
           };
-          const physicalGuard = execution && { beforePhysical: checkHeld, budget: budget(held.deadline) };
+          const physicalGuard = { beforePhysical: checkHeld, budget: budget(held.deadline) };
+          if (!replacement) {
+            const admitted = await transact("refresh-recovery-admission", async (tx, row) => {
+              const exact = await assertClaim(tx, row);
+              if (await lifecycle.atlassianRotationAdmitted(tx, row.attempt.binding, command, intent)) return true;
+              if (exact.outcome.phase !== "admitting") deny();
+              // Admission contends on the same grant and checks this exact claim in its transaction.
+              await refresh.advance(tx, exact, { phase: "reauthorization-required", intent, reason: "successor-not-admitted" });
+              return false;
+            }, held.deadline);
+            if (!admitted) throw new AtlassianFailure("reauthorization-required");
+          }
+          const recoveryOutcome = (outcome: Extract<AtlassianRefreshAttempt["outcome"],
+            { phase: "storage-uncertain" | "reauthorization-required" }>) => transact("refresh-recovery-outcome",
+            async (tx, row) => refresh.advance(tx, await assertClaim(tx, row), outcome), held.deadline);
           const inspector = storage.inspector();
           try {
+            let stored;
             if (replacement) {
               const writer = await storage.writer();
               try {
-                await lifecycle.storeAtlassianRotation(actor, active.attempt, active.pin.setupRevision, active.version.ref,
+                stored = await lifecycle.storeAtlassianRotation(actor, active.attempt, active.pin.setupRevision, active.version.ref,
                   command, intent.proof, replacement, writer, inspector, fence, signal, physicalGuard);
               } finally { writer.close(); }
             } else {
-              if (execution) {
-                await checkClaim();
-                checkHeld();
-              }
-              if (await inspector.inspect(intent.ref) !== "present") throw new AtlassianFailure("unknown-refresh-exchange");
-              await lifecycle.reconcileAtlassianRotation(actor, active.attempt, active.pin.setupRevision, active.version.ref,
-                command, intent.proof, inspector, fence, physicalGuard);
+              stored = await lifecycle.reconcileAtlassianRotation(actor, active.attempt, active.pin.setupRevision, active.version.ref,
+                command, intent.proof, inspector, fence, physicalGuard).catch(error => {
+                if (error instanceof SecretFailure) return "unknown";
+                throw error;
+              });
             }
-            await material(intent.ref, intent.proof, signal, checkClaim, execution && checkHeld);
+            if (stored !== "stored") {
+              if (held.outcome.phase !== "storage-uncertain") await recoveryOutcome({ phase: "storage-uncertain", intent });
+              throw new AtlassianFailure("refresh-storage-pending");
+            }
+            try {
+              await material(intent.ref, intent.proof, signal, checkClaim, checkHeld);
+            } catch (error) {
+              if (error instanceof AtlassianFailure && error.code === "invalid-credential") {
+                await recoveryOutcome({ phase: "reauthorization-required", intent, reason: "successor-proof-mismatch" });
+                throw new AtlassianFailure("reauthorization-required");
+              }
+              if (!(error instanceof SecretFailure)) throw error;
+              if (held.outcome.phase !== "storage-uncertain") await recoveryOutcome({ phase: "storage-uncertain", intent });
+              throw new AtlassianFailure("refresh-storage-pending");
+            }
           } finally { inspector.close(); }
           const vault = await storage.loadVault?.();
           await transact("refresh-publish", async (tx, row) => {
