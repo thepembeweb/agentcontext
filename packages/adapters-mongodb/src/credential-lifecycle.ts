@@ -63,6 +63,9 @@ export interface VerificationChallenge {
   aws?: ReturnType<typeof currentAwsEnrollment>;
 }
 function requireMatch(condition: unknown): asserts condition { if (!condition) fail("conflict"); }
+function uncertainStorage(operation: Operation) {
+  return ["admitted", "unknown", "failed"].includes(operation.state);
+}
 function attribution(actor: Attribution) {
   return { principalId: actor.principalId,sessionId: actor.sessionId,workspaceId: actor.workspaceId };
 }
@@ -285,38 +288,78 @@ export class MongoCredentialLifecycle {
         assertLive(this.clock.now().getTime(), deadline);
         return result;
       });
-    const next = await check(async ({ tx, credential }) => {
+    const updateCursor = async ({ tx, credential }: StorageContext, cursor: Credential["atlassianRetirement"]) => {
+      requireMatch(credential?.operationalAtlassian && credential.cleanup === "due");
+      const changed = await tx.collection("connector_credentials").updateOne({ ...key, revision: credential.revision, cleanup: "due" },
+        cursor ? { $set: { atlassianRetirement: cursor } } : { $unset: { atlassianRetirement: "" } });
+      requireMatch(changed.matchedCount);
+    };
+    const next = await check(async context => {
+      const { tx, credential } = context;
       if (!credential?.operationalAtlassian) return null;
       if (credential.cleanup === "scheduled") return { kind: "done" as const };
-      const operations = tx.collection("connector_credential_operations");
-      const unknown = await operations.findOne({ ...key, state: { $in: ["admitted", "unknown", "failed"] } });
-      if (unknown) return { kind: "uncertain" as const, op: decode("connector_credential_operations", unknown) };
-      if (this.storageProvider === "aws-secrets-manager") return { kind: "container" as const, ref: grant.ref };
-      const installed = await operations.findOne({ ...key, atlassianRetiredAt: { $exists: false } });
-      if (!installed) return { kind: "complete" as const };
-      const op = decode("connector_credential_operations", installed);
-      return { kind: "version" as const, op, ref: op.ref };
+      const progress = credential.atlassianRetirement;
+      const aws = this.storageProvider === "aws-secrets-manager";
+      const pageSize = 16;
+      // Use the published operation index for a range scan. Filtering after the limit bounds work
+      // even when the history consists entirely of already reconciled operations.
+      const page = await tx.collection("connector_credential_operations").page({
+        ...key, ...(progress && { operationId: { $gt: progress.cursor } })
+      }, { operationId: 1 }, pageSize, "credential_operation");
+      for (const raw of page) {
+        const op = decode("connector_credential_operations", raw);
+        if (uncertainStorage(op)) return { kind: "uncertain" as const, op, progress, aws };
+        if (!aws && op.atlassianRetiredAt === undefined) return { kind: "version" as const, op, progress, aws };
+      }
+      if (page.length === pageSize) {
+        const last = decode("connector_credential_operations", page[pageSize - 1]);
+        await updateCursor(context, { cursor: last.operationId, revisit: progress?.revisit ?? false });
+        return { kind: "due" as const };
+      }
+      if (progress?.revisit) {
+        await updateCursor(context, undefined);
+        return { kind: "due" as const };
+      }
+      if (aws) return { kind: "container" as const };
+      await this.completeCleanup(context, credential.revision);
+      return { kind: "done" as const };
     });
     if (!next) return null;
     if (next.kind === "done") return "retirement-scheduled";
-    if (next.kind === "uncertain" && await inspector.inspect(next.op.ref) !== "present") return "cleanup-due";
-    if (next.kind === "version" || next.kind === "container") await retirement.scheduleDeletion(next.ref);
+    if (next.kind === "due") return "cleanup-due";
+    if (next.kind === "container") {
+      await retirement.scheduleDeletion(grant.ref);
+      await check(async context => {
+        requireMatch(context.credential?.operationalAtlassian);
+        await this.completeCleanup(context, context.credential.revision);
+      });
+      return "retirement-scheduled";
+    }
+    let settled = false;
+    try {
+      if (next.kind === "uncertain") settled = await inspector.inspect(next.op.ref) === "present";
+      else {
+        await retirement.scheduleDeletion(next.op.ref);
+        settled = true;
+      }
+    } catch (error) {
+      if (!(error instanceof SecretFailure)) throw error;
+    }
     await check(async context => {
       const { credential, state, tx } = context;
       requireMatch(credential?.operationalAtlassian);
-      if (next.kind === "uncertain" || next.kind === "version") {
-        const op = await this.operation(state, binding, next.op.operationId);
-        requireMatch(fingerprint(op.ref) === fingerprint(next.op.ref));
-        if (next.kind === "uncertain" && ["admitted", "unknown", "failed"].includes(op.state)) {
-          await this.update(tx, op, { state: "orphan" });
-        } else if (next.kind === "version") {
-          await this.update(tx, op, { atlassianRetiredAt: this.clock.now().getTime() });
-        }
-      } else {
-        await this.completeCleanup(context, credential.revision);
+      if (credential.cleanup === "scheduled" ||
+        fingerprint(credential.atlassianRetirement ?? null) !== fingerprint(next.progress ?? null)) return;
+      const op = await this.operation(state, binding, next.op.operationId);
+      requireMatch(fingerprint(op.ref) === fingerprint(next.op.ref));
+      if (settled && next.kind === "uncertain" && uncertainStorage(op)) await this.update(tx, op, { state: "orphan" });
+      if (settled && next.kind === "version" && op.atlassianRetiredAt === undefined) {
+        await this.update(tx, op, { atlassianRetiredAt: this.clock.now().getTime() });
       }
+      await updateCursor(context, { cursor: op.operationId,
+        revisit: !!next.progress?.revisit || !settled || (next.kind === "uncertain" && !next.aws) });
     });
-    return next.kind === "version" || next.kind === "uncertain" ? "cleanup-due" : "retirement-scheduled";
+    return "cleanup-due";
   }
 
   private atlassianRotation(attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
@@ -334,10 +377,24 @@ export class MongoCredentialLifecycle {
     return this.submitMaterial(who, attempt.binding, command, material, writer, inspector, pending);
   }
 
+  // The caller holds the exact refresh claim and the current grant/credential transaction fence.
+  async atlassianRotationAdmitted(tx: TransactionContext, binding: CredentialBinding, command: StorageCommand,
+    intent: { ref: SecretReference; proof: string }) {
+    const ref = versionReference(binding, command.operationId, this.storageProvider);
+    requireMatch(command.connectorId === binding.connectorId && fingerprint(intent.ref) === fingerprint(ref));
+    const state = new IamState(tx, binding.organisationId);
+    const op = await state.one("connector_credential_operations", { credentialId: ref.credentialId, operationId: command.operationId });
+    if (!op) return false;
+    requireMatch(op.proof === intent.proof && fingerprint(op.ref) === fingerprint(ref) &&
+      fingerprint(op.command) === fingerprint(command) && op.original.workspaceId === binding.workspaceId &&
+      op.original.principalId === binding.ownerId);
+    return true;
+  }
+
   reconcileAtlassianRotation(who: Attribution, attempt: AtlassianAttempt, setupRevision: number, previous: SecretReference,
     command: StorageCommand, proof: string, inspector: SecretInspector, fence: SetupFence, guard?: AtlassianPhysicalGuard) {
     const pending = this.atlassianRotation(attempt, setupRevision, previous, command, proof, fence, undefined, guard);
-    return this.reconcileStorage(who, attempt.binding, command.operationId, inspector, pending);
+    return this.reconcileStorage(who, attempt.binding, command.operationId, inspector, pending, true);
   }
 
   async publishAtlassianVersion(tx: TransactionContext, actor: Attribution, binding: CredentialBinding, ref: SecretReference,
@@ -575,15 +632,16 @@ export class MongoCredentialLifecycle {
   reconcile(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector) {
     return this.reconcileStorage(who,input,id,inspector);
   }
-  private async reconcileStorage(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector,pending?: PendingSetupAdmission) {
+  private async reconcileStorage(who: Attribution, input: CredentialBinding, id: string, inspector: SecretInspector,
+    pending?: PendingSetupAdmission, confirmStored = false) {
     const actor = actorOf(who), binding = parse(credentialBinding,input), operationId = parse(internalId,id);
     const op = await this.storageTransaction(actor,binding,"recover",({ state }) => this.operation(state,binding,operationId),pending);
-    if (!["admitted","unknown","failed"].includes(op.state)) return op.state;
+    if (!uncertainStorage(op) && !(confirmStored && op.state === "stored")) return op.state;
     if (pending && "atlassian" in pending.setup) pending.setup.rotation?.guard?.beforePhysical();
     const observation = await inspector.inspect(op.ref);
     return this.storageTransaction(actor,binding,"recover",async ({ tx,state,credential,key }) => {
       const current = await this.operation(state,binding,operationId);
-      if (!["admitted","unknown","failed"].includes(current.state)) return current.state;
+      if (!uncertainStorage(current)) return confirmStored && current.state === "stored" && observation !== "present" ? "unknown" : current.state;
       requireMatch(credential);
       const recoveredBy = attribution(actor);
       if (observation !== "present") {
@@ -912,7 +970,7 @@ export class MongoCredentialLifecycle {
     requireMatch(credential && credential.revokedAt !== null && credential.revision === expectedRevision);
     if (credential.cleanup === "scheduled") return;
     requireMatch((await tx.collection("connector_credentials").updateOne({ ...key,revision: expectedRevision,cleanup: "due" },
-      { $set: { cleanup: "scheduled" } })).modifiedCount);
+      { $set: { cleanup: "scheduled" }, ...(credential.atlassianRetirement && { $unset: { atlassianRetirement: "" } }) })).modifiedCount);
     await this.audit(tx,actor,key.credentialId,"cleanup-scheduled",credential.initialOperation,organisationScoped);
   }
   /** The trusted action/ingestion adapter derives the binding, use and verified grants from its issue context. */

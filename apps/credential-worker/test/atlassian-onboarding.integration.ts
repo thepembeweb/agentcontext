@@ -516,6 +516,240 @@ it("reads a committed local rotation after a lost acknowledgement without replay
   } finally { vi.restoreAllMocks(); await child.close(); await t.f.close(); }
 }, 30_000);
 
+it("M6.10c-001 requires fresh consent after an interrupted intent without a storage receipt", async () => {
+  const t = await fixture(), child = await openChild(t.f.database), concurrent = await openChild(t.f.database);
+  try {
+    const { api, service, operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const original = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await original(name, ...args);
+      if (name === "atlassian-refresh-intent") throw new Error("synthetic-interruption-after-intent");
+      return result;
+    });
+    const exchanges = setRefresh(t);
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    const attempts = t.f.db.collection("atlassian_refresh_attempts");
+    const before = await attempts.findOne({ generation: pin.grantGeneration });
+    expect(before).toMatchObject({ fence: 1, outcome: { phase: "admitting" } });
+    const receipts = t.f.db.collection("connector_credential_operations");
+    expect(await receipts.findOne({ operationId: before?.attemptId })).toBeNull();
+
+    t.advance(15_000);
+    const first = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    const second = (await t.attach(concurrent, concurrent, { operationalFixtures: true })).api.operational!;
+    const outcomes = await Promise.allSettled([first.verify(action(pin)), second.verify(action(pin))]);
+    expect(outcomes).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "reauthorization-required" }) });
+    for (const result of outcomes) {
+      if (result.status !== "rejected") throw new Error("Recovery returned operational access");
+      expect(["reauthorization-required", "unknown-refresh-exchange"]).toContain(result.reason.code);
+    }
+    const classified = await attempts.findOne({ id: before?.id });
+    expect(classified).toMatchObject({ attemptId: before?.attemptId, fence: 2,
+      outcome: { phase: "reauthorization-required", reason: "successor-not-admitted", intent: before?.outcome.intent } });
+    t.advance(15_000);
+    await expect(first.verify(action(pin))).rejects.toMatchObject({ code: "reauthorization-required" });
+    expect(await attempts.findOne({ id: before?.id })).toEqual(classified);
+    expect(await receipts.findOne({ operationId: before?.attemptId })).toBeNull();
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    noDisclosure(classified);
+
+    let retired = await api.retire(command(await api.status({ id: pin.id }), "retire-unrecoverable"));
+    for (let step = 0; step < 3 && retired.retirement === "due"; step++) {
+      retired = await api.recoverRetirement(command(retired, "retire-unrecoverable-" + step));
+    }
+    expect(retired).toMatchObject({ progress: "reauthorization_required", retirement: "scheduled" });
+    t.send.mockImplementation(async (url, init) => response(url, init));
+    const consent = await api.begin(command(retired, "fresh-consent"));
+    const callback = await service.stageCallback(t.f.actor.organisationId, t.callback(consent.authorizationUrl));
+    const next = await selectSite(api, await api.continueCallback(callback), cloudId, "fresh-site");
+    const selected = await api.selectResources({ ...command(next, "fresh-projects"), selection: { product: "jira", projectIds: [project.id] } });
+    const fresh = await first.activate(command(await api.verify(command(selected, "fresh-verification")), "fresh-activation"));
+    expect(fresh.grantGeneration).not.toBe(pin.grantGeneration);
+    expect(fresh.credentialVersion).not.toBe(pin.credentialVersion);
+    await expect(second.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    const generations = t.f.db.collection("atlassian_grant_reservations");
+    expect(await generations.findOne({ id: pin.grantGeneration })).toMatchObject({ kind: "closed" });
+    expect(await generations.findOne({ id: fresh.grantGeneration })).toMatchObject({ kind: "held" });
+    expect(await generations.countDocuments({ kind: "owner" })).toBe(1);
+    expect(await t.f.db.collection("connector_credentials").countDocuments({ revokedAt: null })).toBe(1);
+  } finally { vi.restoreAllMocks(); await concurrent.close(); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it("M6.10c-001 retains an admitted receipt when a worker stops before entering the store", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  try {
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const original = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await original(name, ...args);
+      if (name === "atlassian-pending-credential-manage") throw new Error("synthetic-interruption-after-admission");
+      return result;
+    });
+    const exchanges = setRefresh(t);
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    const attempts = t.f.db.collection("atlassian_refresh_attempts");
+    const before = await attempts.findOne({ generation: pin.grantGeneration });
+    expect(before).toMatchObject({ fence: 1, outcome: { phase: "admitting" } });
+    const receipts = t.f.db.collection("connector_credential_operations");
+    expect(await receipts.findOne({ operationId: before?.attemptId })).toMatchObject({ state: "admitted", ref: before?.outcome.intent.ref });
+
+    t.advance(15_000);
+    const reopened = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    await expect(reopened.verify(action(pin))).rejects.toMatchObject({ code: "refresh-storage-pending" });
+    const uncertain = await attempts.findOne({ id: before?.id });
+    expect(uncertain).toMatchObject({ fence: 2, outcome: { phase: "storage-uncertain", intent: before?.outcome.intent } });
+    await expect(reopened.verify(action(pin))).rejects.toMatchObject({ code: "refresh-storage-pending" });
+    expect(await attempts.findOne({ id: before?.id })).toEqual(uncertain);
+    expect(await receipts.findOne({ operationId: before?.attemptId })).toMatchObject({ state: "unknown", attempts: 1 });
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: pin.grantGeneration })).toMatchObject({ kind: "held" });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it("M6.10c-001 refuses to publish an exact provider version that fails its keyed proof", async () => {
+  const t = await fixture(), child = await openChild(t.f.database);
+  const compose = provider.composeStorage;
+  let candidate: ReturnType<typeof reference.parse> | undefined;
+  try {
+    vi.spyOn(provider, "composeStorage").mockImplementation(async (...args) => {
+      const ports = await compose(...args);
+      return { ...ports, writer: async () => {
+        const writer = await ports.writer();
+        return { ...writer, async store(ref, material, initial, signal) {
+          await writer.store(ref, material, initial, signal);
+          if (!initial) candidate = ref;
+        } };
+      }, reader: async () => {
+        const reader = await ports.reader();
+        return { ...reader, async readExact(ref, authentication, signal) {
+          const material = await reader.readExact(ref, authentication, signal);
+          return ref.versionId === candidate?.versionId && material.authentication === "atlassian-delegated-oauth"
+            ? { ...material, refreshToken: "synthetic-mismatched-successor" } : material;
+        } };
+      } };
+    });
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate"));
+    const exchanges = setRefresh(t);
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "reauthorization-required" });
+    expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({ generation: pin.grantGeneration })).toMatchObject({
+      outcome: { phase: "reauthorization-required", reason: "successor-proof-mismatch", intent: { ref: candidate } }
+    });
+    const reopened = (await t.attach(child, child, { operationalFixtures: true })).api.operational!;
+    expect(await reopened.binding({ id: pin.id })).toEqual(pin);
+    t.advance(15_000);
+    await expect(reopened.verify(action(pin))).rejects.toMatchObject({ code: "reauthorization-required" });
+    expect(exchanges).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await child.close(); await t.f.close(); }
+}, 30_000);
+
+it.each(["recover", "withdraw"] as const)("M6.10c-001 and M6.10c-002 %s after a late exact provider write", async disposition => {
+  const t = await fixture(), child = await openChild(t.f.database), restarted = await openChild(t.f.database);
+  const entered = deferred<void>(), release = deferred<void>();
+  const store = provider.composeStorage;
+  const inspected = vi.fn(), scheduled = vi.fn();
+  let heldOnce = false;
+  let pending: Promise<unknown> | undefined;
+  try {
+    vi.spyOn(provider, "composeStorage").mockImplementation(async (...args) => {
+      const ports = await store(...args);
+      return { ...ports, inspector: () => {
+        const inspector = ports.inspector();
+        return { ...inspector, inspect: ref => { inspected(ref); return inspector.inspect(ref); } };
+      }, retirement: () => {
+        const retirement = ports.retirement();
+        return { ...retirement, scheduleDeletion: ref => { scheduled(ref); return retirement.scheduleDeletion(ref); } };
+      }, writer: async () => {
+        const writer = await ports.writer();
+        return { ...writer, async store(ref, material, initial, signal) {
+          if (initial || heldOnce) return writer.store(ref, material, initial, signal);
+          heldOnce = true;
+          entered.resolve();
+          await release.promise;
+          // Model an already dispatched provider request that completes after local withdrawal.
+          await writer.store(ref, material, initial);
+        } };
+      } };
+    });
+    const { operations, verified } = await operationalEnrollment(t);
+    const pin = await operations.activate(command(verified, "activate")), previous = await stored(t);
+    let exchangeNumber = 0;
+    const exchanges = setRefresh(t, () => refreshResponse(++exchangeNumber === 1 ? rotated : rotated + "-again"));
+    pending = operations.verify(action(pin)).then(value => ({ value }), error => ({ error }));
+    await Promise.race([entered.promise, pending.then(() => { throw new Error("Refresh ended before the provider barrier"); })]);
+    t.advance(15_000);
+    const first = (await t.attach(child, child, { operationalFixtures: true })).api;
+    if (disposition === "recover") {
+      await expect(first.operational!.verify(action(pin))).rejects.toMatchObject({ code: "refresh-storage-pending" });
+    }
+    const journal = t.f.db.collection("atlassian_refresh_attempts");
+    const row = await journal.findOne({ generation: pin.grantGeneration });
+    expect(row).toMatchObject(disposition === "recover" ? { fence: 2, outcome: { phase: "storage-uncertain" } }
+      : { fence: 1, outcome: { phase: "admitting" } });
+    const ref = reference.parse(row?.outcome.intent.ref);
+    expect(exchanges).toHaveBeenCalledTimes(1);
+    expect(await first.operational!.binding({ id: pin.id })).toEqual(pin);
+    const replacement = (await t.attach(restarted, restarted, { operationalFixtures: true })).api;
+    if (disposition === "recover") {
+      release.resolve();
+      expect(await pending).toMatchObject({ error: { code: "authority-denied" } });
+      t.advance(15_000);
+      await expect(replacement.operational!.verify(action(pin))).resolves.toMatchObject({ target: verifyTarget });
+      expect(exchanges).toHaveBeenCalledTimes(2);
+      expect(await journal.findOne({ id: row?.id })).toMatchObject({ fence: 3, outcome: { phase: "committed", intent: row?.outcome.intent } });
+      const exchangedTokens = t.send.mock.calls.filter(([url]) => url.origin === "https://auth.atlassian.com").slice(-2)
+        .map(([, request]) => JSON.parse(String(request.body)).refresh_token);
+      expect(exchangedTokens).toEqual([refresh, rotated]);
+      return;
+    }
+
+    inspected.mockClear();
+    scheduled.mockClear();
+    let status = await first.retire(command(await first.status({ id: pin.id }), "withdraw-with-write-in-flight"));
+    expect(status).toMatchObject({ progress: "reauthorization_required", retirement: "due" });
+    const credentials = t.f.db.collection("connector_credentials");
+    const identity = { credentialId: pin.credentialId };
+    const visit = (await credentials.findOne(identity))?.atlassianRetirement;
+    expect(visit).toMatchObject({ cursor: expect.any(String) });
+    await t.f.db.collection("iam_organisations").updateOne({}, {
+      $set: { "connectorPolicy.allowIndependentConnectors": false }, $inc: { revision: 1 }
+    });
+    const beforeRestartWork = inspected.mock.calls.length + scheduled.mock.calls.length;
+    status = await replacement.recoverRetirement(command(status, "resume-after-policy-withdrawal"));
+    expect(inspected.mock.calls.length + scheduled.mock.calls.length - beforeRestartWork).toBeLessThanOrEqual(1);
+    expect((await credentials.findOne(identity))?.atlassianRetirement).not.toEqual(visit);
+    expect(status.retirement).toBe("due");
+    expect(inspected).toHaveBeenCalledWith(ref);
+    if (testProvider === "mongodb") expect(scheduled).toHaveBeenCalledWith(previous);
+    else expect(scheduled).not.toHaveBeenCalled();
+    expect(await credentials.findOne(identity)).toMatchObject({ cleanup: "due", activeVersion: null });
+    const grants = t.f.db.collection("atlassian_grant_reservations");
+    expect(await grants.findOne({ id: pin.grantGeneration })).toMatchObject({ kind: "held" });
+    await expect(replacement.operational!.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+
+    release.resolve();
+    expect(await pending).toMatchObject({ error: { code: "authority-denied" } });
+    for (let step = 0; step < 7 && status.retirement === "due"; step++) {
+      const previousWork = inspected.mock.calls.length + scheduled.mock.calls.length;
+      status = await replacement.recoverRetirement(command(status, "retire-late-version-" + step));
+      expect(inspected.mock.calls.length + scheduled.mock.calls.length - previousWork).toBeLessThanOrEqual(1);
+    }
+    expect(status.retirement).toBe("scheduled");
+    expect(await credentials.findOne(identity)).toMatchObject({ cleanup: "scheduled", activeVersion: null });
+    expect(await journal.findOne({ id: row?.id })).toEqual(row);
+    const op = await t.f.db.collection("connector_credential_operations").findOne({ ...identity, operationId: row?.attemptId });
+    expect(op).toMatchObject({ ref, state: "orphan" });
+    expect(await grants.findOne({ id: pin.grantGeneration })).toMatchObject({ kind: "closed" });
+    if (testProvider === "mongodb") {
+      expect(op).toMatchObject({ atlassianRetiredAt: expect.any(Number) });
+      expect(scheduled.mock.calls).toEqual([[previous], [ref]]);
+    } else expect(scheduled.mock.calls).toEqual([[previous]]);
+    expect(exchanges).toHaveBeenCalledTimes(1);
+  } finally { release.resolve(); await pending; vi.restoreAllMocks(); await restarted.close(); await child.close(); await t.f.close(); }
+}, 30_000);
+
 it.each(["connector", "configuration", "session", "workspace"] as const)(
   "fences refresh publication when %s authority changes during physical dispatch", async withdrawal => {
     const t = await fixture(), child = await openChild(t.f.database);
@@ -1459,6 +1693,61 @@ it("does not claim refresh or acquire credentials after the originating Jira lea
     release.resolve();
     await pending;
     vi.restoreAllMocks();
+    await t.f.close();
+    await registry.close();
+  }
+}, 45_000);
+
+it("M6.10c-001 fences a withdrawing Jira lease during recovery and fails closed on a current Jira read", async () => {
+  const t = await fixture(), registry = await testDatabase(), child = await openChild(t.f.database);
+  const entered = deferred<void>(), release = deferred<void>();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const { operations, verified } = await operationalEnrollment(t, "jira", { jiraExecutionAuthority }, registry.runtime);
+    const pin = await operations.activate(command(verified, "activate"));
+    const original = t.f.runtime.transaction.bind(t.f.runtime);
+    vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await original(name, ...args);
+      if (name === "atlassian-refresh-intent") throw new Error("synthetic-interruption-after-intent");
+      return result;
+    });
+    const exchange = setRefresh(t);
+    await expect(operations.verify(action(pin))).rejects.toMatchObject({ code: "authority-denied" });
+    t.advance(15_000);
+    const replacement = (await t.attach(child, registry.runtime, { operationalFixtures: true, jiraExecutionAuthority })).api.operational!;
+    const args = { projectId: project.id };
+    const { request, store, execution } = await admitJiraRead(t, pin, "jira.project.get", args);
+    const transaction = child.transaction.bind(child);
+    const barrier = vi.spyOn(child, "transaction").mockImplementation(async (...params) => {
+      if (params[0] === "atlassian-refresh-recovery-admission") {
+        entered.resolve();
+        await release.promise;
+      }
+      return transaction(...params);
+    });
+    pending = replacement.readJira(request).catch((error: unknown) => error);
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Jira read ended before recovery classification"); })]);
+    expect(await store.releaseLease(request.receipt.fence)).toBe(true);
+    expect(await store.acquireLease(execution.id, "successor", 30_000)).toMatchObject({ status: "acquired" });
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ code: "authority-denied" });
+    barrier.mockRestore();
+    const journal = registry.db.collection("atlassian_refresh_attempts");
+    expect(await journal.findOne({ generation: pin.grantGeneration })).toMatchObject({ fence: 2, outcome: { phase: "admitting" } });
+
+    t.advance(15_000);
+    const current = await admitJiraRead(t, pin, "jira.project.get", args, [project.id], 2);
+    await expect(replacement.readJira(current.request)).rejects.toMatchObject({ code: "reauthorization-required" });
+    expect(await journal.findOne({ generation: pin.grantGeneration })).toMatchObject({ fence: 3, outcome: { phase: "reauthorization-required" } });
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ invocationId: { $in: [
+      request.receipt.invocationId, current.request.receipt.invocationId
+    ] } })).toBe(0);
+    expect(exchange).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    await pending;
+    vi.restoreAllMocks();
+    await child.close();
     await t.f.close();
     await registry.close();
   }
