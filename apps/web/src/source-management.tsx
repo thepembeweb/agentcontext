@@ -339,7 +339,9 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
       {source ? "Update source" : "Create source"}</button>}
     {source && permission.visible && <button type="button" disabled={!permission.allowed || sync.isPending}
       onClick={() => sync.mutate()}>Synchronize saved source</button>}
-    {sync.data && <p role={sync.data.outcome === "failed" || sync.data.outcome === "partial" ? "alert" : "status"}>{
+    {source?.type === "confluence" && source.syncStatus === "syncing"
+      ? <p role="status">More pages remain. Synchronize the saved source to continue.</p>
+      : sync.data && <p role={sync.data.outcome === "failed" || sync.data.outcome === "partial" ? "alert" : "status"}>{
       sync.data.outcome === "failed" || sync.data.outcome === "partial" ? sync.data.job?.error?.message : sync.data.outcome === "unchanged"
         ? "Source unchanged; no new snapshot or job." : sync.data.outcome === "recovered"
           ? "Source recovered; ingestion job queued."

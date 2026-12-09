@@ -19,7 +19,7 @@ Runtime counts overlap when the same executable case runs in both Mock and Simul
 
 QA-CON-004 and the governed Jira approval cases use the Managed synthetic Jira scenario. The protected integration suite discovers the eight deterministic Jira reads and Independent Jira Task creation cases for encrypted MongoDB and the Secrets Manager emulator. It checks confirmed creation, known rejection, and unknown outcomes that require operator review. [Protected integration](../apps/credential-worker/test/atlassian-onboarding.integration.ts) · [Task creation transport](../apps/credential-worker/src/atlassian/jira-task.test.ts) · [Operational scope](../docs/milestone-6/m6.10d.3-protected-jira-task-creation.md)
 
-Protected Confluence reads and saved-source acquisition use the both-provider Atlassian fixture. QA-KW-003 continues to exercise synthetic Confluence in the browser. [Protected conformance](../apps/credential-worker/test/atlassian-onboarding.integration.ts) · [M6.10e](../docs/milestone-6/m6.10e-authorized-confluence-reads.md)
+The both-provider Atlassian fixture covers protected Confluence reads, multi-batch saved-source sync, immutable provenance, and the Independent reviewer denial through publication proposal. QA-KW-003 continues to exercise synthetic Confluence in the browser. [Protected conformance](../apps/credential-worker/test/atlassian-onboarding.integration.ts) · [M6.10e](../docs/milestone-6/m6.10e-authorized-confluence-reads.md)
 
 | Test ID | Feature | Title | Priority | Runtime | Persona | Scenario | Implementation status | Automated coverage |
 |---|---|---|---|---|---|---|---|---|

@@ -1,5 +1,5 @@
 import type { Connector, ConnectorResource, ConnectorWorkspaceShare, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
-import { confluenceSourceSnapshotId, githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
+import { confluenceSourceSnapshotId, githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, confluenceSourceSyncOutcome, sourceSyncOutcome, type ConfluenceAcquisition, type RepositoryAcquisition } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
   SourceDirectory, SourceTransactions, PlatformWriteResult, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
@@ -58,7 +58,7 @@ export class SourceService {
     fixtureGit?: (connectorId: string, repository: string) => { commitSha: string; content: string; path: string } | null;
     confluenceSource?: {
       manages(connectorId: string): boolean | Promise<boolean>;
-      snapshot(source: Extract<KnowledgeSource,{ type: "confluence" }>): Promise<RepositoryAcquisition>;
+      snapshot(source: Extract<KnowledgeSource,{ type: "confluence" }>): Promise<ConfluenceAcquisition>;
     };
     repositorySource?: {
       manages(connectorId: string): boolean | Promise<boolean>;
@@ -271,7 +271,7 @@ export class SourceService {
     const read = await this.requireSourceRead(actor, workspaceId, previous, "derived-read");
     const update = await this.requireProof(actor, workspaceId, "knowledge:update", this.sourceScope(previous));
     const related = await this.requireRelated(actor, workspaceId, input);
-    const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.syncStatus,
+    const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.type === "confluence" && previous.syncStatus === "syncing" ? "not-synced" : previous.syncStatus,
       lastSyncedAt: previous.lastSyncedAt, lastSuccessfulSyncAt: previous.lastSuccessfulSyncAt,
       currentSnapshotIds: [...previous.currentSnapshotIds],
       createdBy: previous.createdBy, createdAt: previous.createdAt, updatedAt: this.deps.clock.now().toISOString() };
@@ -451,7 +451,10 @@ export class SourceService {
       snapshots.push(snapshot);
       currentSnapshots.push(snapshot);
     }
-    const planned = sourceSyncOutcome(previous,currentSnapshots.map(snapshot => snapshot.id),snapshots.length,acquired.failures,now);
+    const snapshotIds = currentSnapshots.map(snapshot => snapshot.id);
+    const planned = confluenceAcquisition
+      ? confluenceSourceSyncOutcome(previous,[...confluenceAcquisition.priorSnapshotIds,...snapshotIds],confluenceAcquisition,now)
+      : sourceSyncOutcome(previous,snapshotIds,snapshots.length,acquired.failures,now);
     const { updated,outcome } = planned;
     const job = planned.job && { id: this.deps.ids.next("ingestion-job"),...planned.job };
     this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: acquired.documents,

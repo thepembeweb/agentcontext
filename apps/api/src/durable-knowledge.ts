@@ -175,8 +175,8 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
       if (!result.success || result.data.projection.binding.id !== source.connectorId) return missing();
       request.narrow(result.data.projection.validUntil);
       await request.disclose();
-      const { acquisitionId,items,failures } = result.data;
-      return { acquisitionId,items,failures };
+      const { acquisitionId,items,failures,priorSnapshotIds,remaining } = result.data;
+      return { acquisitionId,items,failures,priorSnapshotIds,remaining };
     } },
     catalogue: { github: [],jira: [],confluence: [] } });
   const ingestion = new IngestionService({ reader: sourceRepo,transactions: sourceRepo,sources,clock,audit });

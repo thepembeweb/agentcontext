@@ -7,7 +7,7 @@ import { IamState } from "./iam-state";
 import { githubRepositoryInventory } from "@agentcontext/contracts/github-reads";
 import type { z } from "zod";
 import { KnowledgeRequest, KnowledgeRows, digestText, requireState, same } from "./knowledge-state";
-import { fingerprint } from "./schema";
+import { fingerprint, type Row } from "./schema";
 import { fail } from "./errors";
 import { prepareFailure,type AdmittedStage } from "./ingestion-failure";
 import { retainedGitHubSourceIsAuthentic,validateGitHubSourcePublication } from "./github-source-acquisition";
@@ -218,11 +218,12 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       await this.advanceSource(r,c.previous,c.updated);
     });
   }
-  private async advanceSource(r: KnowledgeRows,previous: KnowledgeSource,updated: KnowledgeSource) {
+  private async advanceSource(r: KnowledgeRows,previous: KnowledgeSource,updated: KnowledgeSource,
+    checkpoint?: Row<"source_bindings">["confluenceCheckpoint"]) {
     const row = await r.one("source_bindings",{ id: previous.id });
     requireState(row && same(previous,row.value) && updated.id === previous.id && updated.type === previous.type &&
       updated.createdBy === previous.createdBy && updated.createdAt === previous.createdAt);
-    await r.replace("source_bindings",row.id,row.revision,{ value: updated });
+    await r.replace("source_bindings",row.id,row.revision,{ value: updated,...(checkpoint && { confluenceCheckpoint: checkpoint }) });
     await r.insert("source_binding_versions",{ id: row.id,revision: row.revision+1,value: updated });
     return row.revision;
   }
@@ -234,13 +235,13 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       requireState(same(ids,c.expectedSnapshotIds));
       const githubAcquisition = await validateGitHubSourcePublication(r,this.request,c,history,id => this.githubVerificationKey(id));
       const confluenceAcquisition = await validateConfluenceSourceCommit(r,this.request,c,history,this.confluence);
-      const version = await this.advanceSource(r,c.previous,c.updated);
+      const version = await this.advanceSource(r,c.previous,c.updated,confluenceAcquisition?.checkpoint);
       for (const doc of c.documents) requireState(same((await r.one("knowledge_documents",{ id: doc.id }))?.value ?? null,doc));
       for (const note of c.notes) requireState(same((await r.one("knowledge_notes",{ id: note.id }))?.value ?? null,note));
       for (const snapshot of c.snapshots) {
         requireState(snapshot.sourceId === c.previous.id && digestText(snapshot.content) === snapshot.contentHash);
         await r.insert("knowledge_snapshots",{ id: snapshot.id,value: snapshot,bindingVersion: version,ordinal: ordinal++,
-          ...(githubAcquisition && { githubAcquisition }), ...(confluenceAcquisition && { confluenceAcquisition }) });
+          ...(githubAcquisition && { githubAcquisition }), ...(confluenceAcquisition && { confluenceAcquisition: confluenceAcquisition.seal }) });
         ids.push(snapshot.id);
       }
       const known = new Set(ids);

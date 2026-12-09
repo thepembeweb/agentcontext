@@ -1,7 +1,8 @@
 import {
   confluenceReadCatalogue, confluenceReadLimits, confluenceReadResource, type ConfluenceReadQuery, type ConfluencePage
 } from "@agentcontext/contracts/confluence-reads";
-import type { ConfluenceSourceFailure } from "@agentcontext/contracts/confluence-source";
+import { confluenceAcquisitionLimits, type ConfluenceSourceFailure } from "@agentcontext/contracts/confluence-source";
+import { sha256 } from "@agentcontext/domain";
 import { confluenceTreeOAuthProfile, type AtlassianOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { atlassianPage, atlassianPathId, atlassianSpace, type AtlassianSelection } from "@agentcontext/contracts/atlassian-verification";
 import { z } from "zod";
@@ -56,7 +57,13 @@ const bodyPage = page.extend({
   }) })
 });
 
-export type ConfluenceCapture = { pages: { page: ConfluencePage; content: string }[]; failures: Set<ConfluenceSourceFailure> };
+export type ConfluenceCapture = {
+  pages: { page: ConfluencePage; content: string }[];
+  failures: Set<ConfluenceSourceFailure>;
+  resume?: { inventory: string; offset: number };
+  requestsLeft(): number;
+  progress?: { inventory: string; offset: number; total: number };
+};
 
 export function confluenceReadObservation(request: ConfluenceReadQuery) {
   const { cloudId, args, operation } = request;
@@ -182,10 +189,15 @@ export function confluenceReadObservation(request: ConfluenceReadQuery) {
     if (rootId) await current(rootId);
     let complete = await discover(transport, rootId ? "descendants" : "space-pages", anchor);
     const pages: ConfluencePage[] = [];
-    const ids = acquisition && rootId ? [rootId, ...candidates] : [...candidates];
-    const limit = acquisition ? 8 : confluenceReadLimits.results;
-    // Bound rechecks in addition to the provider cursor and request budgets.
-    for (const id of ids.slice(0, limit)) {
+    const ids = acquisition ? [...(rootId ? [rootId] : []), ...[...candidates].sort()] : [...candidates];
+    const boundedInventory = complete && ids.length <= confluenceAcquisitionLimits.inventory;
+    const inventory = acquisition && boundedInventory ? await sha256(JSON.stringify(ids)) : undefined;
+    const offset = inventory && acquisition?.resume?.inventory === inventory ? acquisition.resume.offset : 0;
+    const limit = acquisition ? confluenceAcquisitionLimits.batch : confluenceReadLimits.results;
+    // Reserve enough requests to recheck the longest allowed chain on both sides of the body read.
+    const requestCost = rootId ? 2 * confluenceReadLimits.ancestry + 4 : 3;
+    for (const id of ids.slice(offset, offset + limit)) {
+      if (acquisition && acquisition.requestsLeft() < requestCost) break;
       try {
         if (acquisition) {
           const result = await contentOf(id);
@@ -201,8 +213,12 @@ export function confluenceReadObservation(request: ConfluenceReadQuery) {
       }
     }
     if (rootId) await current(rootId, true);
-    const limited = !complete || ids.length > limit;
-    if (limited) acquisition?.failures.add("incomplete-inventory");
+    const limited = !complete || offset + pages.length < ids.length;
+    if (acquisition && complete && inventory && (pages.length || !ids.length)) {
+      acquisition.progress = { inventory,offset,total: ids.length };
+    } else if (acquisition && (limited || !boundedInventory)) {
+      acquisition.failures.add("incomplete-inventory");
+    }
     return transport.finish(confluenceReadCatalogue[operation].result, {
       ...base, pages, coverage: limited ? "limited" : "complete"
     });

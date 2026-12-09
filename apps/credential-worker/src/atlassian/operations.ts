@@ -1,4 +1,4 @@
-import { IamState, MongoCredentialLifecycle, PersistenceError, fingerprint, sealConfluenceSource } from "@agentcontext/adapters-mongodb";
+import { IamState, MongoCredentialLifecycle, PersistenceError, fingerprint, resumeConfluenceSource, sealConfluenceSource } from "@agentcontext/adapters-mongodb";
 import type { Attribution, MongoInfrastructure, TransactionContext } from "@agentcontext/adapters-mongodb";
 import { MongoAtlassianRefresh } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianRefreshAttempt, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
@@ -213,6 +213,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
         binding: AtlassianOperationalBinding;
         evidence: AtlassianVerificationResult;
         transport: AtlassianTransport;
+        requestsLeft(): number;
       };
 
       async function withAccess<T>(requestPin: AtlassianOperationalBinding, deadline: number, requestBudget: number,
@@ -447,7 +448,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
         if (evidence.coverage !== "complete") throw new AtlassianFailure("pagination-limit");
         const binding = atlassianOperationalBinding.parse(active.pin);
         const transport = new AtlassianTransport(settings.send, clock, authority, token.accessToken, token.expiresAt);
-        const result = await observe({ binding, evidence, transport });
+        const result = await observe({ binding, evidence, transport, requestsLeft: () => remaining });
         await material(active.version.ref, active.operation.proof, signal, usable, execution && check);
         await usable();
         cache.remember(cacheKey(active), token, active.pin.id, active.pin.credentialVersion);
@@ -565,7 +566,9 @@ export async function composeAtlassianOperations(settings: Configuration) {
           const admitted = await runtime.transaction("confluence-source-admit",tx =>
             admitConfluenceSource(runtime,tx,actor,clock,{ ...request,deadline: end }),"snapshot",{ signal,remainingMS });
           const { source, request: authority } = admitted;
-          const query = sourceQuery(projectConfluenceSource(active),source.value);
+          const selected = projectConfluenceSource(active);
+          const checkpoint = resumeConfluenceSource(source,authority,selected,sourceSigning.verificationKey);
+          const query = sourceQuery(selected,source.value);
           const observation = confluenceReadObservation(query);
           const select = (selected: AtlassianSelection, profile: AtlassianOAuthProfile) => selectConfluenceRead(query,selected,profile);
           async function fence(tx: TransactionContext) {
@@ -577,9 +580,10 @@ export async function composeAtlassianOperations(settings: Configuration) {
             checkLocal();
           }
           const acquired = await withAccess(active.pin,authority.deadline,confluenceReadLimits.requests,signal,select,observation.permits,
-            async ({ binding,evidence,transport }) => {
+            async ({ binding,evidence,transport,requestsLeft }) => {
               if (evidence.product !== "confluence") return deny();
-              const capture: ConfluenceCapture = { pages: [],failures: new Set() };
+              const capture: ConfluenceCapture = { pages: [],failures: new Set(),requestsLeft,
+                ...(checkpoint && { resume: { inventory: checkpoint.inventory,offset: checkpoint.snapshotIds.length } }) };
               try {
                 await observation.observe(transport,evidence.spaces.map(space => atlassianSpace.strip().parse(space)),capture);
               } catch (error) {
@@ -612,16 +616,23 @@ export async function composeAtlassianOperations(settings: Configuration) {
                   spaceId: page.spaceId,pageId: page.id,parentId: page.parentId ?? "",rootId,normalizationVersion: "1" }
               };
             }));
-            const observed = new Set(items.map(item => item.externalResourceId));
-            let priorPageUnconfirmed = false;
-            for (const id of source.value.currentSnapshotIds) {
-              const saved = await rows.one("knowledge_snapshots",{ id });
-              if (!saved || !observed.has(saved.value.externalResourceId)) priorPageUnconfirmed = true;
-            }
+            const { progress } = acquired;
+            const remaining = progress ? progress.total - progress.offset - items.length : 0;
+            const priorSnapshotIds = progress?.offset && checkpoint ? checkpoint.snapshotIds : [];
             const failures = new Set(acquired.failures);
-            if (priorPageUnconfirmed) failures.add("previous-page-unconfirmed");
-            const result = confluenceSourceBatch.parse({ acquisitionId: ids.next("confluence-source"),projection,items,failures: [...failures].sort() });
-            await sealConfluenceSource(rows,authority,currentSource,result,sourceSigning.sign);
+            if (priorSnapshotIds.length && fingerprint(resumeConfluenceSource(currentSource,authority,projection,
+                sourceSigning.verificationKey) ?? null) !== fingerprint(checkpoint ?? null)) return deny();
+            if (!failures.size && !remaining && source.value.currentSnapshotIds.length) {
+              const prior = priorSnapshotIds.length ? await rows.list("knowledge_snapshots",{ id: { $in: priorSnapshotIds } }) : [];
+              if (prior.length !== priorSnapshotIds.length) return deny();
+              const observed = new Set([...prior.map(row => row.value.externalResourceId),...items.map(item => item.externalResourceId)]);
+              const current = await rows.list("knowledge_snapshots",{ id: { $in: source.value.currentSnapshotIds } });
+              if (current.length !== source.value.currentSnapshotIds.length ||
+                  current.some(row => !observed.has(row.value.externalResourceId))) failures.add("previous-page-unconfirmed");
+            }
+            const result = confluenceSourceBatch.parse({ acquisitionId: ids.next("confluence-source"),projection,items,
+              failures: [...failures].sort(),priorSnapshotIds,remaining });
+            await sealConfluenceSource(rows,authority,currentSource,result,sourceSigning.verificationKey,sourceSigning.sign,progress?.inventory);
             return result;
           },{ signal,remainingMS });
           checkLocal();

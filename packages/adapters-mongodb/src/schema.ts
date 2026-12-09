@@ -16,7 +16,7 @@ import { outboxSchema } from "./outbox-schema";
 import { taskSchemas } from "./task-schema";
 import { awsAttemptRecord, awsSetupSchemas } from "./aws-setup-schema";
 import { githubSetupSchemas } from "./github-setup-schema";
-import { confluenceSourceSeal } from "./confluence-source-seal-schema";
+import { confluenceSourceCheckpoint, confluenceSourceSeal } from "./confluence-source-seal-schema";
 import { atlassianSetupSchemas } from "./atlassian-setup-schema";
 import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
 import { githubSourceSeal } from "./github-source-seal-schema";
@@ -51,7 +51,8 @@ const share = fields.extend({ connectorId: id, status: z.enum(["active","staged"
   .refine(row => row.targets === undefined || row.githubRepositoryIds === undefined);
 const binding = fields.extend({ value: KnowledgeSourceDto }).refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
 const sourceBinding = fields.extend({ value: KnowledgeSourceDto, githubAcquisition: githubSourceSeal.partial({ itemDigests: true }).optional(),
-  confluenceAcquisition: confluenceSourceSeal.optional() })
+  confluenceAcquisition: confluenceSourceSeal.optional(), confluenceCheckpoint: confluenceSourceCheckpoint.optional(),
+  confluenceNextCheckpoint: confluenceSourceCheckpoint.optional() })
   .refine(b => b.id === b.value.id && b.workspaceId === b.value.workspaceId);
 const stamp = z.object({ id, revision }).strict();
 const stamps = z.array(stamp).max(groupLimits.choices).refine(a => new Set(a.map(x=>x.id)).size === a.length);
