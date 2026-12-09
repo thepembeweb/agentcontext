@@ -1,4 +1,4 @@
-import { isJiraCreate, jiraProjectId } from "./jira-write";
+import { isIndependentJiraTaskCreation, isJiraCreate, jiraProjectId } from "./jira-write";
 import type { AwsCapability, AwsRegion } from "./aws-connector";
 import type { VersionedReference } from "./agent-composition";
 import type { WorkspaceRole } from "./identity";
@@ -60,7 +60,8 @@ export interface ToolPolicyDecision {
   effect: ToolPolicyEffect;
   reason: typeof toolPolicyReasons[number];
 }
-export function evaluateToolPolicies(context: ToolPolicyContext, policies: readonly ToolPermissionPolicy[], epoch: number, time: number): ToolPolicyDecision {
+export function evaluateToolPolicies(context: ToolPolicyContext, policies: readonly ToolPermissionPolicy[], epoch: number, time: number,
+  protectedIndependentJira = false): ToolPolicyDecision {
   const applicable: VersionedReference[] = [];
   let governing: VersionedReference | null = null;
   let effect: ToolPolicyEffect = "allow";
@@ -95,6 +96,10 @@ export function evaluateToolPolicies(context: ToolPolicyContext, policies: reado
   }
   applicable.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   if (isJiraCreate(context.tool) && effect === "allow") effect = "deny";
+  if (isIndependentJiraTaskCreation(context.tool)) {
+    if (!protectedIndependentJira || !governing) effect = "deny";
+    else if (effect === "allow") effect = "approval-required";
+  }
   return { context, epoch, evaluatedAt: time, validUntil, applicable, governing, effect, reason: effect === "deny" ? "TOOL_POLICY_DENIED" :
     effect === "approval-required" ? "TOOL_APPROVAL_REQUIRED" : applicable.length ? "POLICY_ALLOWED" : "NO_MATCH" };
 }

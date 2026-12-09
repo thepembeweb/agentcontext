@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { applyMigrations, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState,
+import { applyMigrations, fingerprint, IamPlatform, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState,
   verifyIndexes, type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
-import type { AtlassianOAuthProfile, AtlassianOperationalBinding, AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianProductForProfile, jiraTaskCreationOAuthProfile, type AtlassianOAuthProfile, type AtlassianOperationalBinding,
+  type AtlassianSetupStatus } from "@agentcontext/contracts/atlassian-onboarding";
+import { IndependentJiraTaskEligibilityResultDto, IndependentJiraTaskPreparationDto, IndependentJiraTaskProposalDto } from "@agentcontext/contracts/jira-write";
 import { CheckpointJsonDto, ExecutionCheckpointInputDto, ToolArgumentsDto } from "@agentcontext/contracts/execution";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { AuditService, ConnectorGovernance } from "@agentcontext/application";
@@ -12,7 +14,7 @@ import type { AuthorisationService } from "@agentcontext/ports";
 import { scopedAccess } from "../../api/src/durable-execution";
 import { fenceCurrentPermission } from "../../api/src/current-iam";
 import { atlassianJiraEvidence, jiraReadCatalogue, jiraReadVersion, type JiraReadId } from "@agentcontext/contracts/jira-reads";
-import { canonicalJson, evaluateToolPolicies, sha256, type ModelJsonObject, type ToolPermissionPolicy } from "@agentcontext/domain";
+import { canonicalJson, evaluateToolPolicies, independentJiraTaskCreation, jiraProjectId, sha256, type ModelJsonObject, type ToolDefinition, type ToolPermissionPolicy } from "@agentcontext/domain";
 import { executionBudgetSnapshot, toolOperationKey } from "@agentcontext/domain/execution";
 import { executionFixture } from "../../../packages/adapters-mongodb/test/execution-conformance";
 import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
@@ -258,7 +260,7 @@ async function operationalEnrollment(t: TestFixture, profile: AtlassianOAuthProf
   const callback = await service.stageCallback(t.f.actor.organisationId, t.callback(started.authorizationUrl));
   const admitted = await api.continueCallback(callback);
   const bound = await selectSite(api, admitted);
-  const selection = profile === "jira" ? { product: "jira", projectIds: [project.id] } :
+  const selection = atlassianProductForProfile(profile) === "jira" ? { product: "jira", projectIds: [project.id] } :
     { product: "confluence", selection: { kind: "page-tree", spaceId: space.id, pageId: page.id } };
   const selected = await api.selectResources({ ...command(bound, "select"), selection });
   const verified = await api.verify(command(selected, "verify"));
@@ -1479,28 +1481,25 @@ const jiraExecutionAuthority: ExecutionAuthority = {
   }
 };
 
-async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, operation: JiraReadId, args: ModelJsonObject,
-  projects = [project.id], sequence = 1, leaseMs = 30_000) {
+async function jiraExecutionProposal(t: TestFixture, pin: AtlassianOperationalBinding, definition: ToolDefinition, args: ModelJsonObject,
+  resource: { id: string; members?: { id: string }[] }, projects: string[], sequence: number, leaseMs: number) {
   const { actor, runtime } = t.f, clock = t.testClock;
   const { organisationId, workspaceId, principalId } = actor;
-  const tool = { id: operation, version: jiraReadVersion };
+  const tool = { id: definition.id, version: definition.version };
   const base = executionFixture(), timestamp = clock.now().toISOString(), executionId = "jira-read-" + sequence;
   let ordinal = 0;
   const ids = { next: (prefix: string) => prefix + "-" + sequence + "-" + ++ordinal };
   const limits = { ...base.effectiveLimits, maxDurationMs: 30_000 };
   const snapshot = { ...base.compositionSnapshot, organisationId, workspaceId, executionLimits: limits,
     tools: [{ tool, connectorId: pin.id }], connectorBindings: [{ connectorId: pin.id, mode: "independent" as const,
-      resourceIds: projects, requiredCapabilities: ["read"] }] };
+      resourceIds: projects, requiredCapabilities: [...definition.connectorRequirement!.capabilities] }] };
   const execution = { ...base, id: executionId, organisationId, workspaceId, principalId, compositionSnapshot: snapshot,
     effectiveLimits: limits, budget: executionBudgetSnapshot(limits, [], 0),
     createdAt: timestamp, updatedAt: timestamp, queuedAt: timestamp };
-  const transportOnly = async (): Promise<never> => { throw Error("fixture tests do not dispatch through this registry"); };
-  const registration = jiraReadRegistrations({ createdBy: principalId, createdAt: timestamp },
-    { binding: transportOnly, readJira: transportOnly, retrieveJira: transportOnly }, clock).find(row => row.definition.id === operation)!;
-  await runtime.transaction("jira-read-fixture", async tx => {
+  await runtime.transaction("jira-execution-fixture", async tx => {
     const state = new IamState(tx, organisationId);
-    const prior = await state.one("exec_definitions", { workspaceId, kind: "tool", "value.id": operation });
-    if (!prior) await state.insert("exec_definitions", { organisationId, workspaceId, schemaVersion: 1, kind: "tool", value: registration.definition });
+    const prior = await state.one("exec_definitions", { workspaceId, kind: "tool", "value.id": tool.id, "value.version": tool.version });
+    if (!prior) await state.insert("exec_definitions", { organisationId, workspaceId, schemaVersion: 1, kind: "tool", value: definition });
   });
   const store = new MongoExecutionStore(runtime, actor, 1, jiraExecutionAuthority, clock, ids);
   expect(await store.create(execution)).toBe("created");
@@ -1520,16 +1519,27 @@ async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, o
   }))).toBe("persisted");
   const invocationId = await sha256(JSON.stringify(["agentcontext-invocation-v1", organisationId, workspaceId,
     executionId, 1, graph.id, graph.version, "", "tools", "turn-1", 0]));
-  const resource = "projectId" in args ? { id: String(args.projectId) } : { id: projects[0]!, members: projects.map(id => ({ id })) };
   const argumentsHash = await sha256(canonicalJson(args));
   const idempotencyKey = await toolOperationKey(invocationId, tool, pin.id, resource, argumentsHash);
+  const intent = { tool, connectorId: pin.id, resource, invocationId, idempotencyKey, argumentsHash,
+    argumentHashAlgorithm: "sha256-json-v1" as const, checkpointId, occurrence, effect: definition.sideEffect, maxAttempts: definition.maxAttempts };
+  return { store, lease, ids, execution, intent };
+}
+
+async function admitJiraRead(t: TestFixture, pin: AtlassianOperationalBinding, operation: JiraReadId, args: ModelJsonObject,
+  projects = [project.id], sequence = 1, leaseMs = 30_000) {
+  const clock = t.testClock;
+  const transportOnly = async (): Promise<never> => { throw Error("fixture tests do not dispatch through this registry"); };
+  const { definition } = jiraReadRegistrations({ createdBy: t.f.actor.principalId, createdAt: clock.now().toISOString() },
+    { binding: transportOnly, readJira: transportOnly, retrieveJira: transportOnly }, clock).find(row => row.definition.id === operation)!;
+  const resource = "projectId" in args ? { id: String(args.projectId) } : { id: projects[0]!, members: projects.map(id => ({ id })) };
+  const { store, lease, ids, execution, intent: proposed } = await jiraExecutionProposal(t, pin, definition, args, resource, projects, sequence, leaseMs);
   const ledger = new MongoExecutionTools(store, lease, async () => ({
     approvalRequired: false, validUntil: clock.now().getTime() + 30_000
   }));
-  const intent = await ledger.ensureIntent({ tool, connectorId: pin.id, resource, invocationId, idempotencyKey,
-    argumentsHash, argumentHashAlgorithm: "sha256-json-v1", checkpointId, occurrence, effect: "read-only", maxAttempts: 1 });
+  const intent = await ledger.ensureIntent(proposed);
   if (intent.status !== "created") throw Error("Fixture invocation missing");
-  const attempt = await ledger.claim(invocationId, intent.record.revision);
+  const attempt = await ledger.claim(proposed.invocationId, intent.record.revision);
   if (attempt.status !== "admitted") throw Error("Fixture attempt missing");
   return { ledger, ids, store, execution, request: { ...pin, operation, args, projects, receipt: attempt.receipt,
     deadline: clock.now().getTime() + 30_000, requestBudget: 60 } };
@@ -1903,3 +1913,531 @@ it("lists only the selected Jira project when the upstream site also returns an 
       .map(([url]) => url.searchParams.get("projectId"))).toEqual([project.id]);
   } finally { await t.f.close(); await registry.close(); }
 }, 45_000);
+
+
+const writeScopes = [...jira, "write:jira-work"];
+const writeApplication = (database: string) => ({ ...application, grantRegistryDatabase: database,
+  profiles: [...application.profiles, jiraTaskCreationOAuthProfile] });
+
+async function jiraTaskOptIn(t: TestFixture, allowed: boolean, expectedRevision = 0) {
+  const { actor } = t.f;
+  await t.f.runtime.transaction("jira-task-fixture-policy", async tx => {
+    const state = new IamState(tx, actor.organisationId);
+    expect(await new IamPlatform(state).updateConnectorPolicy(actor.organisationId, true, true, {
+      id: "jira-task-policy-" + expectedRevision, organisationId: actor.organisationId, workspaceId: null,
+      actorId: actor.principalId, action: "organisation:connector-policy:update", resourceType: "organisation",
+      resourceId: actor.organisationId, outcome: "success", timestamp: t.testClock.now().toISOString(), requestId: "jira-fixture",
+      metadata: { allowIndependentJiraTaskCreation: allowed, connectorAccessRevision: expectedRevision + 1 }
+    }, await state.revision(), { expectedRevision, allowIndependentJiraTaskCreation: allowed })).toBe("updated");
+  });
+}
+
+function jiraTaskSender(t: TestFixture, opts: { scope?: string; siteScopes?: string[]; create?: boolean;
+    refreshSeconds?: number; beforeRefresh?: () => Promise<void>; beforePermissions?: () => Promise<void> } = {}) {
+  t.send.mockImplementation(async (url, req) => {
+    if (url.origin === "https://auth.atlassian.com") {
+      expect(url.pathname).toBe("/oauth/token");
+      const request = JSON.parse(String(req.body));
+      const rotating = request.grant_type === "refresh_token";
+      if (rotating) await opts.beforeRefresh?.();
+      return Response.json({ access_token: access, token_type: "Bearer", expires_in: rotating ? opts.refreshSeconds ?? 3600 : 3600,
+        refresh_token: rotating ? request.refresh_token + "-next" : refresh, scope: opts.scope ?? writeScopes.join(" ") });
+    }
+    if (url.pathname === "/oauth/token/accessible-resources") return Response.json([
+      site(cloudId, opts.siteScopes ?? writeScopes), site(secondCloud, jira)
+    ]);
+    if (url.pathname.endsWith("/mypermissions") && url.searchParams.get("permissions")?.includes("CREATE_ISSUES")) {
+      expect(req.method).toBe("GET");
+      expect(url.searchParams.get("projectId")).toBe(project.id);
+      await opts.beforePermissions?.();
+      return Response.json({ permissions: { BROWSE_PROJECTS: { key: "BROWSE_PROJECTS", havePermission: true },
+        CREATE_ISSUES: { key: "CREATE_ISSUES", havePermission: opts.create ?? true } } });
+    }
+    return response(url, req);
+  });
+}
+
+it("requires revisioned opt-in and trusted explicit Jira write consent before enrollment", async () => {
+  const t = await fixture();
+  try {
+    await t.independent();
+    const profile = jiraTaskCreationOAuthProfile, input = { operationId: "write-create", profile };
+    const { api: standard } = await t.attach();
+    await expect(standard.create(input)).rejects.toMatchObject({ code: "not_found" });
+    const settings = { operationalFixtures: true as const, currentApplication: () => writeApplication(t.f.database) };
+    const { api, service } = await t.attach(t.f.runtime, t.f.runtime, settings);
+    await expect(api.create(input)).rejects.toMatchObject({ code: "not_found" });
+    await jiraTaskOptIn(t, true);
+    const read = await api.create({ operationId: "read-create", profile: "jira" });
+    await expect(api.begin(command(read, "promote"), profile)).rejects.toMatchObject({ code: "conflict" });
+    const created = await api.create(input);
+    const start = await api.begin(command(created, "write-consent"));
+    expect(new URL(start.authorizationUrl!).searchParams.get("scope")?.split(" ")).toEqual([...writeScopes, "offline_access"]);
+    jiraTaskSender(t, { scope: jira.join(" ") });
+    const handle = await service.stageCallback(t.f.actor.organisationId, t.callback(start.authorizationUrl));
+    await expect(api.continueCallback(handle)).resolves.toMatchObject({ progress: "authorization_denied" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").countDocuments()).toBe(0);
+  } finally { await t.f.close(); }
+}, 30_000);
+
+it.each([
+  ["selected site without write scope", { siteScopes: jira }, "site-inaccessible"],
+  ["selected project without Create Issues", { create: false }, "permission-unconfirmed"]
+] as const)("rejects a write enrollment with %s", async (_label, providerEvidence, errorCode) => {
+  const t = await fixture();
+  try {
+    await jiraTaskOptIn(t, true);
+    jiraTaskSender(t, { ...providerEvidence });
+    await expect(operationalEnrollment(t, jiraTaskCreationOAuthProfile, {
+      currentApplication: () => writeApplication(t.f.database)
+    })).rejects.toMatchObject({ code: errorCode });
+    expect(await t.f.db.collection("connector_credentials").countDocuments({ operationalAtlassian: true })).toBe(0);
+  } finally { await t.f.close(); }
+}, 30_000);
+
+async function jiraTaskProposalFixture(t: TestFixture, options: { refreshSeconds?: number; family?: boolean; leaseMs?: number } = {}) {
+  await jiraTaskOptIn(t, true);
+  jiraTaskSender(t, options);
+  const enrollment = await operationalEnrollment(t, jiraTaskCreationOAuthProfile, {
+    currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority
+  });
+  const { service, operations } = enrollment;
+  const initial = await operations.activate(command(enrollment.verified, "activate-write"));
+  const draftTarget = { binding: initial, configurationId: application.id, profile: jiraTaskCreationOAuthProfile,
+    organisationPolicyRevision: 1, projectId: project.id };
+  const args = { projectKey: project.key, summary: "Review the issue", description: "Verify the selected project and proposed Task." };
+  const { tool, inputSchema, effect, capability } = independentJiraTaskCreation;
+  const definition: ToolDefinition = { ...tool, name: "Create Jira Task", description: "Review one proposed Jira Task.",
+    inputSchema, outputSchema: { id: "jira-task-creation-fixture-output", version: 1 },
+    createdAt: t.testClock.now().toISOString(), createdBy: t.f.actor.principalId, status: "active", capabilities: ["external-write"],
+    connectorRequirement: { providerId: "jira", capabilities: [capability] }, sideEffect: effect, maxAttempts: 1, timeoutMs: 30_000 };
+  let sequence = 80;
+  const start = async (target: typeof draftTarget) => {
+    const started = await jiraExecutionProposal(t, target.binding, definition, args,
+      { id: jiraProjectId(project.key) }, [project.id], sequence++, options.leaseMs ?? 30_000);
+    const proposal = IndependentJiraTaskProposalDto.parse({ target, args, intent: started.intent,
+      fence: IndependentJiraTaskProposalDto.shape.fence.strip().parse(started.lease),
+      deadline: t.testClock.now().getTime() + 25_000 });
+    return { ...started, proposal };
+  };
+  const { store, execution, intent, proposal: draft } = await start(draftTarget);
+  const timestamp = t.testClock.now().toISOString(), { organisationId, workspaceId, principalId } = t.f.actor;
+  const policy: ToolPermissionPolicy = {
+    id: "jira-fixture-allow", name: "Allow Jira proposal", organisationId, workspaceId, revision: 1,
+    createdBy: principalId, updatedBy: principalId, createdAt: timestamp, updatedAt: timestamp,
+    subject: { kind: "members" }, tool: options.family ? { kind: "family", id: tool.id } : { kind: "exact", ...tool }, agentProfileId: null,
+    scope: { kind: "jira-project", connectorId: initial.id, projectKey: project.key, capability },
+    effect: "allow", status: "active", expiresAt: null
+  };
+  const audit = { id: "jira-fixture-policy-created", organisationId, workspaceId, actorId: principalId,
+    timestamp, action: "tool-policy:create", resourceType: "tool-policy", resourceId: policy.id,
+    outcome: "success" as const, metadata: {}, requestId: "jira-fixture" };
+  const policies = new MongoExecutionPolicies(store);
+  expect(await policies.commit(execution.id, policy, 0, 0, audit)).toBe(true);
+  const { target } = IndependentJiraTaskPreparationDto.parse(await operations.prepareIndependentJiraTask(draft));
+  const proposal = { ...draft, target }, { binding } = target;
+  expect(binding.credentialVersion).not.toEqual(initial.credentialVersion);
+  expect(await t.f.db.collection("exec_invocations").countDocuments({ executionId: execution.id })).toBe(0);
+  expect(await t.f.db.collection("exec_approvals").countDocuments({ executionId: execution.id })).toBe(0);
+  const reviewerProof = { sessionToken: "r".repeat(43), csrfToken: "c".repeat(43) };
+  const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
+  await t.f.db.collection("iam_sessions").updateOne({ id: t.f.second.sessionId }, {
+    $set: { secretHash: digest(reviewerProof.sessionToken), csrfSecretHash: digest(reviewerProof.csrfToken) }
+  });
+  const reviewer = (await service.authenticate(organisationId, workspaceId, reviewerProof)).operational!;
+  const review = (pending: { id: string }, current = proposal) => ({ target: current.target, executionId: current.fence.executionId,
+    simulationGeneration: current.fence.simulationGeneration, approvalId: pending.id, deadline: current.deadline });
+  const resolution = (pending: { revision: number }, decision: "approved" | "denied") =>
+    ({ expectedRevision: pending.revision, decision, reason: "reviewed" });
+  return { proposal, start, store, target, args, binding, operations, execution, intent, tool, policy, policies, audit, review, resolution,
+    approve: (pending: { id: string; revision: number }, decision: "approved" | "denied", current = proposal) =>
+      reviewer.resolveIndependentJiraTaskApproval(review(pending, current), resolution(pending, decision)) };
+}
+
+it("requires current exact human approval and an unissued foreground attempt for Jira eligibility", async () => {
+  const t = await fixture();
+  try {
+    const { proposal, target, args, binding, operations, execution, intent, tool, policy, policies, audit, review, resolution, approve } =
+      await jiraTaskProposalFixture(t);
+    const refreshCalls = () => t.send.mock.calls.filter(([url]) => url.origin === "https://auth.atlassian.com").length;
+    const before = refreshCalls();
+    await expect(operations.prepareIndependentJiraTask(proposal)).resolves.toMatchObject({ target });
+    expect(refreshCalls()).toBe(before);
+    await expect(operations.requestIndependentJiraTaskApproval({ ...proposal, target: { ...target, projectId: "123" } })).rejects.toThrow();
+    await expect(operations.requestIndependentJiraTaskApproval({ ...proposal, intent: { ...intent, tool: { ...tool, version: 1 } } })).rejects.toThrow();
+    await expect(operations.admitIndependentJiraTask(proposal, "absent")).rejects.toThrow();
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    expect(pending).toMatchObject({ status: "pending", minimumRole: "owner", binding: {
+      argumentHash: intent.argumentsHash, invocationId: intent.invocationId, preview: { provider: "atlassian-jira", cloudId, projectId: project.id }
+    } });
+    await expect(operations.admitIndependentJiraTask(proposal, pending.id)).rejects.toThrow();
+    await expect(operations.resolveIndependentJiraTaskApproval(review(pending), resolution(pending, "approved"))).rejects.toThrow();
+    await expect(approve(pending, "approved")).resolves.toMatchObject({ status: "approved" });
+    const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+    const request = { target, args, receipt, approvalId: pending.id, deadline: proposal.deadline };
+    expect(IndependentJiraTaskEligibilityResultDto.parse(await operations.checkIndependentJiraTask(request))).toMatchObject({
+      observation: "eligible", receipt, approvalId: pending.id, policyEpoch: 1, argumentHash: intent.argumentsHash
+    });
+    const attempt = await t.f.db.collection("exec_attempts").findOne({ executionId: execution.id });
+    expect(attempt).toMatchObject({ issuedAt: null, outcome: null });
+    expect(t.send.mock.calls.filter(([url, req]) => url.origin === "https://api.atlassian.com" && req.method !== "GET")).toEqual([]);
+    const denied = { ...policy, effect: "deny" as const, id: "jira-fixture-deny", name: "Deny Jira" };
+    const withdrawDuringVerification = vi.fn(async () => {
+      expect(await policies.commit(execution.id, denied, 1, 0, { ...audit, id: "jira-deny-created", resourceId: denied.id })).toBe(true);
+    });
+    jiraTaskSender(t, { beforePermissions: withdrawDuringVerification });
+    await expect(operations.checkIndependentJiraTask(request)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(withdrawDuringVerification).toHaveBeenCalledTimes(1);
+    for (const altered of [{ ...request, args: { ...args, summary: "Changed intent" } },
+      { ...request, target: { ...target, binding: { ...binding, cloudId: secondCloud } } },
+      { ...request, target: { ...target, binding: { ...binding, credentialVersion: "8".repeat(64) } } },
+      { ...request, target: { ...target, binding: { ...binding, grantGeneration: "7".repeat(64) } } },
+      { ...request, approvalId: "other" }, { ...request, receipt: { ...receipt, ordinal: 2, attemptId: intent.invocationId + ":a2" } }]) {
+      await expect(operations.checkIndependentJiraTask(altered)).rejects.toMatchObject({ code: "authority-denied" });
+    }
+    await jiraTaskOptIn(t, false, 1);
+    await expect(operations.checkIndependentJiraTask(request)).rejects.toThrow();
+    const currentSetup = await t.f.db.collection("atlassian_connector_setups").findOne({ id: binding.id });
+    expect(currentSetup?.data.progress).toBe("operational");
+  } finally { await t.f.close(); }
+}, 45_000);
+
+
+
+function expectNoJiraMutation(t: TestFixture) {
+  expect(t.send.mock.calls.filter(([url, req]) => url.origin === "https://api.atlassian.com" && req.method !== "GET")).toEqual([]);
+}
+
+type JiraProposal = ReturnType<typeof IndependentJiraTaskProposalDto.parse>;
+
+async function cancelJiraAttempt(t: TestFixture, store: MongoExecutionStore, proposal: JiraProposal) {
+  const { fence } = proposal, executionId = fence.executionId;
+  const row = await t.f.db.collection("exec_records").findOne({ executionId });
+  const requested = await store.requestCancellation(executionId, row!.value.revision);
+  expect(requested.status).toBe("updated");
+  if (requested.status !== "updated") throw Error("Cancellation unavailable");
+  if (requested.execution.status !== "cancelled") {
+    expect(await store.transition(fence, requested.execution.revision, "cancelled", { status: "cancelled" }))
+      .toMatchObject({ status: "updated" });
+  }
+  expect(await t.f.db.collection("exec_attempts").findOne({ executionId })).toMatchObject({
+    issuedAt: null, outcome: { effect: "not-executed", code: "not-dispatched" }
+  });
+  expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId })).toBe(1);
+}
+
+it.each(["pending", "approved", "consumed"] as const)("recovers after a Jira access token expires with %s approval", async status => {
+  const t = await fixture();
+  try {
+    const { proposal, start, operations, approve, store } = await jiraTaskProposalFixture(t, { refreshSeconds: 5 });
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    if (status !== "pending") await approve(pending, "approved");
+    const receipt = status === "consumed" ? await operations.admitIndependentJiraTask(proposal, pending.id) : null;
+    t.advance(5001);
+    if (receipt) {
+      await expect(operations.checkIndependentJiraTask({ target: proposal.target, args: proposal.args, receipt,
+        approvalId: pending.id, deadline: proposal.deadline })).rejects.toMatchObject({ code: "expired-credential" });
+      await cancelJiraAttempt(t, store, proposal);
+    } else {
+      await expect(operations.admitIndependentJiraTask(proposal, pending.id)).rejects.toMatchObject({ code: "expired-credential" });
+      expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId: proposal.fence.executionId })).toBe(0);
+    }
+    const draft = receipt ? (await start(proposal.target)).proposal : proposal;
+    const { target } = await operations.prepareIndependentJiraTask(draft);
+    expect(target.binding.credentialVersion).not.toBe(proposal.target.binding.credentialVersion);
+    await expect(operations.admitIndependentJiraTask({ ...proposal, target }, pending.id)).rejects.toThrow();
+    if (status === "pending") await expect(approve(pending, "approved")).rejects.toThrow();
+    await expect(operations.requestIndependentJiraTaskApproval({ ...proposal, target })).rejects.toThrow();
+    const replacement = receipt ? { ...draft, target } : (await start(target)).proposal;
+    const fresh = await operations.requestIndependentJiraTaskApproval(replacement);
+    await approve(fresh, "approved", replacement);
+    const successor = await operations.admitIndependentJiraTask(replacement, fresh.id);
+    await expect(operations.checkIndependentJiraTask({ target, args: replacement.args, receipt: successor,
+      approvalId: fresh.id, deadline: replacement.deadline })).resolves.toMatchObject({ observation: "eligible" });
+    expect(await t.f.db.collection("exec_attempts").findOne({ executionId: replacement.fence.executionId }))
+      .toMatchObject({ issuedAt: null, outcome: null });
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 90_000);
+
+it("keeps an approval that expires during Jira preparation unusable", async () => {
+  const t = await fixture();
+  try {
+    const { proposal, operations, approve } = await jiraTaskProposalFixture(t, { refreshSeconds: 5 });
+    const pending = await operations.requestIndependentJiraTaskApproval({ ...proposal, deadline: t.testClock.now().getTime() + 8000 });
+    t.advance(5001);
+    jiraTaskSender(t, { beforeRefresh: async () => { t.advance(3000); } });
+    const ready = await operations.prepareIndependentJiraTask(proposal);
+    expect(t.testClock.now().getTime()).toBeGreaterThan(Date.parse(pending.expiresAt));
+    await expect(approve(pending, "approved")).rejects.toThrow();
+    await expect(operations.admitIndependentJiraTask({ ...proposal, target: ready.target }, pending.id)).rejects.toThrow();
+    expect(await t.f.db.collection("exec_attempts").countDocuments()).toBe(0);
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 90_000);
+
+it.each(["overlap", "organisation-withdrawal"] as const)("keeps canonical Jira preparation custody during %s", async scenario => {
+  const t = await fixture();
+  try {
+    const { proposal, operations } = await jiraTaskProposalFixture(t, { refreshSeconds: 5 });
+    t.advance(5001);
+    const entered = deferred<void>(), release = deferred<void>();
+    const beforeRefresh = vi.fn(async () => { entered.resolve(); await release.promise; });
+    jiraTaskSender(t, { beforeRefresh });
+    const first = operations.prepareIndependentJiraTask(proposal);
+    // Attach a rejection handler before driving the independent mutation.
+    void first.catch(() => {});
+    try {
+      await Promise.race([entered.promise, first]);
+      if (scenario === "overlap") {
+        await expect(operations.prepareIndependentJiraTask(proposal)).rejects.toMatchObject({ code: "unknown-refresh-exchange" });
+      } else {
+        await jiraTaskOptIn(t, false, 1);
+      }
+    } finally { release.resolve(); }
+    if (scenario === "overlap") {
+      await expect(first).resolves.toMatchObject({ target: { binding: { id: proposal.target.binding.id } } });
+      const successor = await operations.binding({ id: proposal.target.binding.id });
+      expect(successor.credentialVersion).not.toBe(proposal.target.binding.credentialVersion);
+    } else {
+      await expect(first).rejects.toMatchObject({ code: "unknown-refresh-exchange" });
+      await expect(operations.requestIndependentJiraTaskApproval(proposal)).rejects.toThrow();
+      expect(await t.f.db.collection("atlassian_refresh_attempts").findOne({
+        "previous.versionId": proposal.target.binding.credentialVersion
+      })).toMatchObject({ outcome: { phase: "dispatched" } });
+    }
+    expect(beforeRefresh).toHaveBeenCalledTimes(1);
+    expect(await t.f.db.collection("exec_approvals").countDocuments()).toBe(0);
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 90_000);
+
+it("recovers a cold protected worker through exact successor preparation and fresh approval", async () => {
+  const t = await fixture();
+  try {
+    const { proposal, operations, start, approve, store } = await jiraTaskProposalFixture(t);
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    await approve(pending, "approved");
+    const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+    const restarted = (await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority })).api.operational!;
+    const calls = t.send.mock.calls.length;
+    await expect(restarted.binding({ id: proposal.target.binding.id })).resolves.toEqual(proposal.target.binding);
+    await expect(restarted.checkIndependentJiraTask({ target: proposal.target, args: proposal.args, receipt,
+      approvalId: pending.id, deadline: proposal.deadline })).rejects.toMatchObject({ code: "expired-credential" });
+    expect(t.send).toHaveBeenCalledTimes(calls);
+    const { target } = await restarted.prepareIndependentJiraTask(proposal);
+    expect(target.binding.credentialVersion).not.toBe(proposal.target.binding.credentialVersion);
+    expect(target.binding.grantGeneration).toBe(proposal.target.binding.grantGeneration);
+    await expect(restarted.admitIndependentJiraTask({ ...proposal, target }, pending.id)).rejects.toThrow();
+    await cancelJiraAttempt(t, store, proposal);
+    const next = (await start(target)).proposal;
+    await expect(restarted.admitIndependentJiraTask(next, pending.id)).rejects.toThrow();
+    const fresh = await restarted.requestIndependentJiraTaskApproval(next);
+    expect(fresh.binding.preview).not.toEqual(pending.binding.preview);
+    await approve(fresh, "approved", next);
+    const nextReceipt = await restarted.admitIndependentJiraTask(next, fresh.id);
+    expect(nextReceipt).toMatchObject({ ordinal: 1 });
+    expect(nextReceipt.invocationId).not.toBe(receipt.invocationId);
+    await expect(restarted.checkIndependentJiraTask({ target, receipt: nextReceipt, args: next.args,
+      deadline: next.deadline, approvalId: fresh.id })).resolves.toMatchObject({ observation: "eligible" });
+    expect(await t.f.db.collection("exec_approvals").findOne({ "value.id": pending.id }))
+      .toMatchObject({ value: { status: "consumed", binding: pending.binding, consumption: { receipt } } });
+    expect(await t.f.db.collection("exec_attempts").findOne({ executionId: next.fence.executionId }))
+      .toMatchObject({ issuedAt: null, outcome: null });
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 90_000);
+
+it("contends on the workspace fence for an unrelated policy that advances the global epoch", async () => {
+  const t = await fixture();
+  try {
+    const { policy, execution, audit } = await jiraTaskProposalFixture(t);
+    const actor = t.f.actor;
+    const store = new MongoExecutionStore(t.f.runtime, actor, execution.simulationGeneration, {
+      check: async () => ({ revision: 1, role: "owner", validUntil: Infinity })
+    }, t.testClock, { next: prefix => prefix + "-policy-fence" });
+    const example = { ...policy, id: "unrelated-fixture-policy", tool: { kind: "family" as const, id: "unrelated-tool" } };
+    const workspace = { organisationId: actor.organisationId, workspaceId: actor.workspaceId };
+    const modes = t.f.db.collection("workspace_modes");
+    const before = await modes.findOne(workspace);
+    expect(before).not.toBeNull();
+    expect(await new MongoExecutionPolicies(store).commit(execution.id, example, 1, 0,
+      { ...audit, id: "unrelated-fixture-audit", resourceId: example.id })).toBe(true);
+    expect(await t.f.db.collection("exec_policies").findOne({ ...workspace, epoch: 2 })).not.toBeNull();
+    expect((await modes.findOne(workspace))?.fence).toBe(before!.fence + 1);
+  } finally { await t.f.close(); }
+}, 40_000);
+
+
+it.each(["family", "exact", "governing", "approval rule", "retirement", "unrelated epoch",
+  "reviewer membership", "reviewer account", "reviewer scoped grant", "organisation opt-in"] as const)(
+  "rejects a paused Jira eligibility check after %s changes", async change => {
+    const t = await fixture();
+    try {
+      const { proposal, operations, approve, policies, policy, audit, execution, store } =
+        await jiraTaskProposalFixture(t, { family: change === "family" });
+      const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+      await approve(pending, "approved");
+      const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+      const request = { target: proposal.target, args: proposal.args, deadline: proposal.deadline, approvalId: pending.id, receipt };
+
+      const entered = deferred<void>(), release = deferred<void>();
+      const beforePermissions = vi.fn(async () => { entered.resolve(); await release.promise; });
+      jiraTaskSender(t, { beforePermissions });
+      const observing = operations.checkIndependentJiraTask(request);
+      void observing.catch(() => {});
+      try {
+        await Promise.race([entered.promise, observing]);
+        if (change === "organisation opt-in") {
+          await jiraTaskOptIn(t, false, 1);
+        } else if (change === "reviewer membership" || change === "reviewer account" || change === "reviewer scoped grant") {
+          const { organisationId, workspaceId, principalId } = t.f.actor, reviewer = t.f.second.principalId;
+          await t.f.runtime.transaction("fixture-change-reviewer-authority", async tx => {
+            const state = new IamState(tx, organisationId), platform = new IamPlatform(state), revision = await state.revision();
+            const event = { ...audit, id: "fixture-reviewer-withdrawal", timestamp: t.testClock.now().toISOString() };
+            if (change === "reviewer membership") {
+              const membership = await platform.memberships.findByWorkspaceAndUser(workspaceId, reviewer);
+              expect(await platform.removeMember(workspaceId, membership!.id, t.testClock.now(),
+                { ...event, action: "membership:remove", resourceType: "membership", resourceId: membership!.id }, revision)).toBe("updated");
+            } else if (change === "reviewer account") {
+              const { user } = (await state.account({ id: reviewer }))!;
+              expect(await platform.updateUser(user, { ...user, status: "suspended", updatedAt: event.timestamp }, null, true, t.testClock.now(),
+                { ...event, workspaceId: null, action: "user:suspend", resourceType: "user", resourceId: reviewer }, revision)).toBe("updated");
+            } else {
+              const grant = { id: "jira-reviewer-deny", workspaceId, resourceType: "connector", resourceId: proposal.target.binding.id,
+                subjectType: "user", subjectId: reviewer, actions: ["connector:read"], effect: "deny", createdBy: principalId,
+                createdAt: event.timestamp, expiresAt: null } as const;
+              expect(await platform.addGrant({ ...grant, actions: [...grant.actions] },
+                { ...event, action: "resource-grant:add", resourceType: "resource-grant", resourceId: grant.id }, revision)).toBe("created");
+            }
+          });
+        } else {
+          const changed = { ...policy, revision: 2, name: "Revised Jira policy" };
+          if (change === "retirement") {
+            expect(await policies.commit(execution.id, { id: policy.id, organisationId: policy.organisationId, workspaceId: policy.workspaceId,
+              revision: 2, status: "retired" }, 1, 1, { ...audit, id: "jira-retired", action: "tool-policy:retire" })).toBe(true);
+          } else if (change === "unrelated epoch") {
+            const unrelated = { ...policy, id: "fixture-unrelated", tool: { kind: "family" as const, id: "another-tool" } };
+            expect(await policies.commit(execution.id, unrelated, 1, 0,
+              { ...audit, id: "jira-unrelated", resourceId: unrelated.id })).toBe(true);
+          } else {
+            const revised: ToolPermissionPolicy = change === "family" || change === "exact" ? { ...changed, status: "disabled" } :
+              change === "approval rule" ? { ...changed, effect: "approval-required", approval: { minimumRole: "editor", lifetimeMs: 15_000 } } : changed;
+            expect(await policies.commit(execution.id, revised, 1, 1, { ...audit, id: "jira-policy-updated",
+              action: revised.status === "disabled" ? "tool-policy:disable" : "tool-policy:update" })).toBe(true);
+          }
+        }
+      } finally { release.resolve(); }
+      await expect(observing).rejects.toMatchObject({ code: "authority-denied" });
+      expect(beforePermissions).toHaveBeenCalledTimes(1);
+      await expect(operations.admitIndependentJiraTask(proposal, pending.id)).rejects.toThrow();
+      expect(await t.f.db.collection("exec_approvals").findOne({ "value.id": pending.id }))
+        .toMatchObject({ value: { status: "consumed", epoch: pending.epoch, binding: pending.binding } });
+      if (change === "exact") await cancelJiraAttempt(t, store, proposal);
+      else expect(await t.f.db.collection("exec_attempts").findOne({ executionId: execution.id }))
+        .toMatchObject({ issuedAt: null, outcome: null });
+      expectNoJiraMutation(t);
+    } finally { await t.f.close(); }
+  }, 45_000
+);
+
+it("classifies an unissued Independent Jira attempt after foreground lease replacement", async () => {
+  const t = await fixture();
+  try {
+    const { proposal, operations, approve, store, execution } = await jiraTaskProposalFixture(t, { leaseMs: 6000 });
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    await approve(pending, "approved");
+    const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+    t.advance(6001);
+    const next = await store.acquireLease(execution.id, "replacement-jira-worker", 15_000);
+    if (next.status !== "acquired") throw Error("Replacement lease unavailable");
+    const row = await t.f.db.collection("exec_records").findOne({ executionId: execution.id });
+    expect(await store.transition(next.lease, row!.value.revision, "running", null)).toMatchObject({ status: "updated" });
+    const ledger = new MongoExecutionTools(store, next.lease, async () => { throw Error("Recovery has no dispatch authority"); });
+    expect(await ledger.recover(receipt.invocationId)).toMatchObject({ status: "decision", record: { status: "failed", attempts: [
+      { ordinal: 1, evidence: { effect: "not-executed", code: "not-dispatched" } }
+    ] } });
+    await expect(operations.checkIndependentJiraTask({ target: proposal.target, args: proposal.args, receipt,
+      approvalId: pending.id, deadline: proposal.deadline })).rejects.toMatchObject({ code: "authority-denied" });
+    expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId: execution.id })).toBe(1);
+    expectNoJiraMutation(t);
+  } finally { await t.f.close(); }
+}, 45_000);
+
+it("keeps one canonical refresh owner across the read and write Jira profiles", async () => {
+  const t = await fixture();
+  try {
+    await jiraTaskOptIn(t, true);
+    jiraTaskSender(t);
+    const writing = await operationalEnrollment(t, jiraTaskCreationOAuthProfile, {
+      currentApplication: () => writeApplication(t.f.database)
+    });
+    const writePin = await writing.operations.activate(command(writing.verified, "activate-write"));
+    t.send.mockImplementation(async (url, req) => response(url, req));
+    const reader = await writing.api.create({ operationId: "competing-read-create", profile: "jira" });
+    const started = await writing.api.begin(command(reader, "competing-read-consent"));
+    const handle = await writing.service.stageCallback(t.f.actor.organisationId, t.callback(started.authorizationUrl));
+    const exchanged = await writing.api.continueCallback(handle);
+    await expect(selectSite(writing.api, exchanged, cloudId, "competing-read-site")).rejects.toMatchObject({ code: "grant-conflict" });
+    await expect(writing.api.status({ id: reader.id })).resolves.toMatchObject({ progress: "grant_conflict" });
+    await expect(writing.operations.binding({ id: writePin.id })).resolves.toEqual(writePin);
+    const current = await writing.api.status({ id: writePin.id });
+    let retired = await writing.api.retire(command(current, "retire-write"));
+    await expect(writing.operations.binding({ id: writePin.id })).rejects.toMatchObject({ code: "not_found" });
+    for (let step = 0; step < 4 && retired.retirement === "due"; step++) {
+      retired = await writing.api.recoverRetirement(command(retired, "retire-write-" + step));
+    }
+    expect(retired).toMatchObject({ progress: "reauthorization_required", retirement: "scheduled" });
+    expect(await t.f.db.collection("atlassian_grant_reservations").findOne({ id: writePin.grantGeneration }))
+      .toMatchObject({ kind: "closed" });
+  } finally { await t.f.close(); }
+}, 30_000);
+
+it.each(["denied", "expired"] as const)("blocks admission when the Independent Jira approval is %s", async decision => {
+  const t = await fixture();
+  try {
+    const { proposal, operations, execution, approve } = await jiraTaskProposalFixture(t);
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    const filter = { workspaceId: t.f.actor.workspaceId, userId: t.f.second.principalId };
+    await t.f.db.collection("iam_memberships").updateOne(filter, { $set: { role: "viewer" } });
+    await expect(approve(pending, "approved")).rejects.toThrow();
+    await t.f.db.collection("iam_memberships").updateOne(filter, { $set: { role: "owner" } });
+    await expect(approve(pending, decision === "expired" ? "approved" : "denied")).resolves.toMatchObject({
+      status: decision === "expired" ? "approved" : "denied"
+    });
+    if (decision === "expired") t.advance(25_000);
+    await expect(operations.admitIndependentJiraTask({ ...proposal, deadline: proposal.deadline + 4_000 }, pending.id)).rejects.toThrow();
+    expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId: execution.id })).toBe(0);
+  } finally { await t.f.close(); }
+}, 35_000);
+
+it("denies Jira eligibility while exact refresh custody is uncertain or requires reauthorization", async () => {
+  const t = await fixture();
+  try {
+    const { proposal, target, args, binding, operations, approve } = await jiraTaskProposalFixture(t);
+    const pending = await operations.requestIndependentJiraTaskApproval(proposal);
+    await approve(pending, "approved");
+    const receipt = await operations.admitIndependentJiraTask(proposal, pending.id);
+    const request = { target, args, receipt, approvalId: pending.id, deadline: proposal.deadline };
+    const previous = reference.parse((await t.f.db.collection("connector_credential_versions")
+      .findOne({ credentialId: binding.credentialId, "ref.versionId": binding.credentialVersion }))?.ref);
+    const doc = { schemaVersion: 1, id: fingerprint([binding.grantGeneration, previous.versionId]), generation: binding.grantGeneration,
+      previous, attemptId: "interrupted-refresh", authority: "b".repeat(64), fence: 1,
+      changedAt: t.testClock.now().getTime(), deadline: t.testClock.now().getTime() + 1000 };
+    const journal = t.f.db.collection("atlassian_refresh_attempts");
+    const intent = { ref: { ...previous, versionId: "f".repeat(64) }, proof: "a".repeat(64) };
+    const calls = t.send.mock.calls.length;
+    await journal.insertOne({ ...doc, outcome: { phase: "storage-uncertain", intent } });
+    await expect(operations.checkIndependentJiraTask(request)).rejects.toMatchObject({ code: "authority-denied" });
+    // A cold worker delegates the unresolved state to the canonical refresh claim path.
+    const restarted = (await t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true,
+      currentApplication: () => writeApplication(t.f.database), jiraExecutionAuthority })).api.operational!;
+    await expect(restarted.prepareIndependentJiraTask(proposal)).rejects.toMatchObject({ code: "refresh-storage-pending" });
+    await journal.updateOne({ id: doc.id }, { $set: { outcome: { phase: "reauthorization-required", intent,
+      reason: "successor-not-admitted" } } });
+    await expect(restarted.prepareIndependentJiraTask(proposal)).rejects.toMatchObject({ code: "reauthorization-required" });
+    await expect(operations.checkIndependentJiraTask(request)).rejects.toMatchObject({ code: "authority-denied" });
+    expect(t.send).toHaveBeenCalledTimes(calls);
+  } finally { await t.f.close(); }
+}, 40_000);

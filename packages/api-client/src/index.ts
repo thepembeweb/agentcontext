@@ -164,7 +164,7 @@ export class AgentContextApiClient {
   }
 
   async updateOrganisationConnectorPolicy(allowIndependentConnectors: boolean, expectedAllowIndependentConnectors: boolean,
-    change?: Pick<z.infer<typeof apiContract.updateOrganisationConnectorPolicy.body>, "expectedRevision" | "restrictions">, signal?: AbortSignal) {
+    change?: Pick<z.infer<typeof apiContract.updateOrganisationConnectorPolicy.body>, "expectedRevision" | "restrictions" | "allowIndependentJiraTaskCreation">, signal?: AbortSignal) {
     const response = await this.client.updateOrganisationConnectorPolicy({ body: { allowIndependentConnectors, expectedAllowIndependentConnectors, ...change }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return OrganisationConnectorPolicyResponse.parse(response.body).data;

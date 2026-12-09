@@ -17,7 +17,7 @@ Use the [run guide](README.md) and [implementation inventory](CAPABILITY-INVENTO
 
 Runtime counts overlap when the same executable case runs in both Mock and Simulated. Live-gated cases are included in the blocked count. Partial and blocked cases are excluded from executable totals.
 
-Protected deterministic Jira read evidence runs through the [both-provider integration suite](../apps/credential-worker/test/atlassian-onboarding.integration.ts) and [bounded transport tests](../apps/credential-worker/src/atlassian/jira-reads.test.ts). QA-CON-004 and the governed Jira approval cases still use their documented simulated scenarios. [Operational scope](../docs/milestone-6/m6.10d-authorized-jira-tools.md)
+Protected deterministic Jira read evidence runs through the [both-provider integration suite](../apps/credential-worker/test/atlassian-onboarding.integration.ts) and [bounded transport tests](../apps/credential-worker/src/atlassian/jira-reads.test.ts). QA-CON-004 and the governed Jira approval cases use their documented Managed synthetic Jira scenario. The same both-provider integration suite also exercises Independent write consent and exact-intent eligibility without dispatch. [Operational scope](../docs/milestone-6/m6.10d-authorized-jira-tools.md)
 
 | Test ID | Feature | Title | Priority | Runtime | Persona | Scenario | Implementation status | Automated coverage |
 |---|---|---|---|---|---|---|---|---|

@@ -21,6 +21,7 @@ export const defaultConnectorRestrictions: ConnectorRestrictions = {
 };
 export type OrganisationConnectorPolicy = {
   allowIndependentConnectors: boolean;
+  allowIndependentJiraTaskCreation?: boolean | undefined;
   restrictions?: ConnectorRestrictions | undefined;
   revision?: number | undefined;
 };
@@ -91,6 +92,11 @@ export const credentialStatuses = ["active", "retired", "expired", "policy-block
 export const grantStatuses = ["active", "expired", "revoked", "obsolete-version", "policy-blocked", "coverage-unavailable",
   "profile-unavailable"] as const;
 export type EffectiveConnectorGrant = ConnectorGrant & { effectiveStatus: typeof grantStatuses[number]; effectivePurposes: ConnectorPurpose[] };
+
+export function permitsIndependentJiraTaskCreation(policy: OrganisationConnectorPolicy): boolean {
+  return policy.allowIndependentJiraTaskCreation === true && policy.restrictions?.allowWrites !== false &&
+    permitsCredential(policy, "jira", "atlassian-delegated-oauth", true);
+}
 
 export function credentialExpiry(credential: CredentialAuthority, policy: OrganisationConnectorPolicy) {
   const rules = policy.restrictions ?? defaultConnectorRestrictions;

@@ -12,12 +12,12 @@ import { fail } from "./errors";
 import type { MongoExecutionStore } from "./execution-store";
 import { captureFence,next,policyEpoch,type ExecutionUnit } from "./execution-unit";
 
-export async function currentExecutionPolicy(tx: TransactionContext,input: ToolPolicyContext,now: number) {
+export async function currentExecutionPolicy(tx: TransactionContext,input: ToolPolicyContext,now: number,protectedIndependentJira = false) {
   const context = structuredClone(input), scope = tenantOf(context);
   const current = (await tx.collection("exec_policy_current").page(scope,{ "value.id": 1 },maxWorkspaceToolPolicies+1))
     .map(row => decode("exec_policy_current",row).value);
   if (current.length > maxWorkspaceToolPolicies) fail("invalid_record");
-  return evaluateToolPolicies(context,current,await policyEpoch(tx,scope),now);
+  return evaluateToolPolicies(context,current,await policyEpoch(tx,scope),now,protectedIndependentJira);
 }
 export class MongoExecutionPolicies {
   constructor(private readonly store: MongoExecutionStore) {}
@@ -49,6 +49,12 @@ export class MongoExecutionPolicies {
         }
         await u.tx.collection("exec_policies").insertOne(decode("exec_policies",row));
       }
+      // Every successful mutation advances the workspace-wide policy epoch.
+      // Protected consumers contend here even when the changed policy does not apply to their tool.
+      const fence = await u.tx.collection("workspace_modes").updateOne({
+        ...tenant, status: "active", fence: { $lt: Number.MAX_SAFE_INTEGER }
+      }, { $inc: { fence: 1 } });
+      if (!fence.modifiedCount) fail("not_found");
       await appendAudit(u.tx,event);
       return true;
     });

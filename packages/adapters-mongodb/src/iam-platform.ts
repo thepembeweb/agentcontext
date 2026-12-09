@@ -105,7 +105,8 @@ export class IamPlatform implements PlatformTransactions, UserTransactions {
     if (current?.() === false || policy.allowIndependentConnectors !== previous ||
         (change && change.expectedRevision !== (policy.revision ?? 0))) return "conflict";
     const connectorPolicy = { ...policy,allowIndependentConnectors: next,...((change || policy.revision) && { revision: (policy.revision ?? 0)+1 }),
-      ...(change && { restrictions: change.restrictions }) };
+      ...(change?.restrictions && { restrictions: change.restrictions }),
+      ...(change?.allowIndependentJiraTaskCreation !== undefined && { allowIndependentJiraTaskCreation: change.allowIndependentJiraTaskCreation }) };
     await this.tx.collection("iam_organisations").updateOne({ id },{ $set: { connectorPolicy,updatedAt: event.timestamp } });
     return this.finish([event],{ connectorPolicyChange: { previous: policy,next: connectorPolicy } },"updated");
   };

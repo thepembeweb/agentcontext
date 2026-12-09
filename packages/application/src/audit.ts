@@ -60,7 +60,7 @@ export interface AuditInput {
     exportFormat?: ReportFormat;
     role?: WorkspaceRole; workspaceType?: WorkspaceType; permission?: Permission; reasonCode?: string;
     previousConnectorAccessMode?: ConnectorAccessMode; connectorAccessMode?: ConnectorAccessMode;
-    previousAllowIndependentConnectors?: boolean; allowIndependentConnectors?: boolean;
+    previousAllowIndependentConnectors?: boolean; allowIndependentConnectors?: boolean; allowIndependentJiraTaskCreation?: boolean;
     previousRequireIndependentReview?: boolean; requireIndependentReview?: boolean;
     previousPublicationPolicy?: PublicationPolicy; publicationPolicy?: PublicationPolicy;
     reviewerId?: string; authorId?: string; revisionId?: string; reviewPolicy?: PublicationPolicy; selfApproval?: boolean;
@@ -138,7 +138,7 @@ export class AuditService {
       if (typeof input.metadata.selfApproval !== "boolean") throw new Error("Invalid publication audit flag");
       metadata.selfApproval = input.metadata.selfApproval;
     }
-    for (const key of ["previousAllowIndependentConnectors", "allowIndependentConnectors"] as const) {
+    for (const key of ["previousAllowIndependentConnectors", "allowIndependentConnectors", "allowIndependentJiraTaskCreation"] as const) {
       const value = input.metadata?.[key];
       if (value !== undefined) {
         if (typeof value !== "boolean") throw new Error("Invalid audit connector policy");

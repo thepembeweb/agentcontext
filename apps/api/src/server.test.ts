@@ -1882,6 +1882,30 @@ for (const mode of ["mock", "simulated"] as const) {
       }) });
     });
 
+    it("authorizes, audits and revision-checks the Independent Jira Task opt-in in both transports", async () => {
+      const login = async (email: string) => session(await checkResponse("login", 200, {
+        body: JSON.stringify({ email, password: demoPassword })
+      }));
+      const admin = await login("olivia@example.test"), member = await login("maya@example.test");
+      const initial = await check("getOrganisationConnectorPolicy", 200, admin) as { data: { allowIndependentConnectors: boolean } };
+      expect(initial.data).not.toHaveProperty("allowIndependentJiraTaskCreation");
+      const body = { allowIndependentConnectors: initial.data.allowIndependentConnectors,
+        expectedAllowIndependentConnectors: initial.data.allowIndependentConnectors, allowIndependentJiraTaskCreation: true };
+      await check("updateOrganisationConnectorPolicy", 403, { ...member, body: JSON.stringify({ ...body, expectedRevision: 0 }) });
+      await check("updateOrganisationConnectorPolicy", 409, { ...admin, body: JSON.stringify(body) });
+      expect(await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({ ...body, expectedRevision: 0 }) }))
+        .toMatchObject({ data: { revision: 1, allowIndependentJiraTaskCreation: true } });
+      await check("updateOrganisationConnectorPolicy", 409, { ...admin, body: JSON.stringify({ ...body, expectedRevision: 0 }) });
+      expect(await check("updateOrganisationConnectorPolicy", 200, { ...admin, body: JSON.stringify({
+        ...body, allowIndependentJiraTaskCreation: false, expectedRevision: 1
+      }) })).toMatchObject({ data: { revision: 2, allowIndependentJiraTaskCreation: false } });
+      const events = await check("listAuditEvents", 200, { ...admin, query: "?action=organisation%3Aconnector-policy%3Aupdate" });
+      expect(events).toMatchObject({ data: { items: expect.arrayContaining([
+        expect.objectContaining({ actorId: "user-olivia", metadata: expect.objectContaining({ allowIndependentJiraTaskCreation: true, connectorAccessRevision: 1 }) }),
+        expect.objectContaining({ actorId: "user-olivia", metadata: expect.objectContaining({ allowIndependentJiraTaskCreation: false, connectorAccessRevision: 2 }) })
+      ]) } });
+    });
+
     it("enforces organisation connector policy for existing sources in both transports", async () => {
       const login = async (email: string) => session(await checkResponse("login", 200, {
         body: JSON.stringify({ email, password: demoPassword })

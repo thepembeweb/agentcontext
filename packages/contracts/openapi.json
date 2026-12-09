@@ -58129,6 +58129,78 @@
                                 "operation": {
                                   "type": "string",
                                   "enum": [
+                                    "jira-create-issue@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "projectKey": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                    },
+                                    "summary": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 600
+                                    }
+                                  },
+                                  "required": [
+                                    "projectKey",
+                                    "summary",
+                                    "description"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "issueType": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Task"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "atlassian-jira"
+                                  ]
+                                },
+                                "cloudId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256,
+                                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                                },
+                                "projectId": {
+                                  "type": "string",
+                                  "pattern": "^[1-9][0-9]{0,31}$"
+                                },
+                                "authorityHash": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters",
+                                "issueType",
+                                "provider",
+                                "cloudId",
+                                "projectId",
+                                "authorityHash"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
                                     "lambda-list@2"
                                   ]
                                 },
@@ -59330,6 +59402,78 @@
                                 "parameters",
                                 "issueType",
                                 "provider"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "operation": {
+                                  "type": "string",
+                                  "enum": [
+                                    "jira-create-issue@2"
+                                  ]
+                                },
+                                "parameters": {
+                                  "type": "object",
+                                  "properties": {
+                                    "projectKey": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                    },
+                                    "summary": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 600
+                                    }
+                                  },
+                                  "required": [
+                                    "projectKey",
+                                    "summary",
+                                    "description"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "issueType": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Task"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "atlassian-jira"
+                                  ]
+                                },
+                                "cloudId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256,
+                                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                                },
+                                "projectId": {
+                                  "type": "string",
+                                  "pattern": "^[1-9][0-9]{0,31}$"
+                                },
+                                "authorityHash": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "operation",
+                                "parameters",
+                                "issueType",
+                                "provider",
+                                "cloudId",
+                                "projectId",
+                                "authorityHash"
                               ],
                               "additionalProperties": false
                             },
@@ -107689,6 +107833,9 @@
                         "allowIndependentConnectors": {
                           "type": "boolean"
                         },
+                        "allowIndependentJiraTaskCreation": {
+                          "type": "boolean"
+                        },
                         "restrictions": {
                           "type": "object",
                           "properties": {
@@ -108140,6 +108287,9 @@
                   "allowIndependentConnectors": {
                     "type": "boolean"
                   },
+                  "allowIndependentJiraTaskCreation": {
+                    "type": "boolean"
+                  },
                   "restrictions": {
                     "type": "object",
                     "properties": {
@@ -108231,6 +108381,9 @@
                       "type": "object",
                       "properties": {
                         "allowIndependentConnectors": {
+                          "type": "boolean"
+                        },
+                        "allowIndependentJiraTaskCreation": {
                           "type": "boolean"
                         },
                         "restrictions": {
@@ -153385,6 +153538,9 @@
                                   "allowIndependentConnectors": {
                                     "type": "boolean"
                                   },
+                                  "allowIndependentJiraTaskCreation": {
+                                    "type": "boolean"
+                                  },
                                   "previousRequireIndependentReview": {
                                     "type": "boolean"
                                   },
@@ -154281,6 +154437,9 @@
                               "type": "boolean"
                             },
                             "allowIndependentConnectors": {
+                              "type": "boolean"
+                            },
+                            "allowIndependentJiraTaskCreation": {
                               "type": "boolean"
                             },
                             "previousRequireIndependentReview": {

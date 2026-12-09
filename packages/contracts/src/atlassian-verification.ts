@@ -77,7 +77,7 @@ const evidence = {
 export const atlassianVerificationResult = z.discriminatedUnion("product", [
   z.object({
     ...evidence, product: z.literal("jira"), identity: atlassianConnection.extend({ product: z.literal("jira") }),
-    projects: z.array(atlassianProject.extend({ observation: z.literal("browse-projects") })).max(64)
+    projects: z.array(atlassianProject.extend({ observation: z.literal("browse-projects"), canCreateTask: z.literal(true).optional() })).max(64)
   }).strict(),
   z.object({
     ...evidence, product: z.literal("confluence"),

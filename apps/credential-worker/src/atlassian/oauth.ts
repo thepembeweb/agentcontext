@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { atlassianOAuthProfile, atlassianOpaqueState, atlassianScopesByProfile } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianOAuthProfile, atlassianOpaqueState, atlassianScopesByProfile, jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { atlassianInstant, atlassianOpaqueId } from "@agentcontext/contracts/atlassian-verification";
 import { internalId, interruptible } from "@agentcontext/credential-management";
@@ -21,7 +21,7 @@ export const atlassianOAuthApplication = z.object({
       return uri.protocol === "https:" && !uri.username && !uri.password && !uri.hash && !uri.search && uri.href === value;
     } catch { return false; }
   }),
-  profiles: z.array(atlassianOAuthProfile).min(1).max(3).refine(values => new Set(values).size === values.length),
+  profiles: z.array(atlassianOAuthProfile).min(1).max(atlassianOAuthProfile.options.length).refine(values => new Set(values).size === values.length),
   clientSecretReference: internalId,
   grantRegistryDatabase: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,60}$/u)
 }).strict();
@@ -74,7 +74,10 @@ const scopeResponse = z.object({ scope: oauthScopes.optional() });
 function requireScope(profile: AtlassianOAuthProfile, body: unknown) {
   const parsed = scopeResponse.safeParse(body);
   if (!parsed.success) throw new AtlassianFailure("insufficient-scope");
-  if (parsed.data.scope === undefined) return;
+  if (parsed.data.scope === undefined) {
+    if (profile === jiraTaskCreationOAuthProfile) throw new AtlassianFailure("insufficient-scope");
+    return;
+  }
   const returned = parsed.data.scope.split(" "), required = productScopes(profile);
   if (new Set(returned).size !== returned.length || required.some(value => !returned.includes(value)) ||
     returned.some(value => value !== "offline_access" && !required.includes(value))) throw new AtlassianFailure("insufficient-scope");

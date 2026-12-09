@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectorValidity, defaultConnectorRestrictions, type ConnectorGrant, type CredentialAuthority,
+import { connectorValidity, defaultConnectorRestrictions, permitsIndependentJiraTaskCreation, type ConnectorGrant, type CredentialAuthority,
   type ConnectorUse, type OrganisationConnectorPolicy } from "./connector-governance";
 
 const target = { capability: "cloudwatch:metrics", providerResourceId: "lambda-checkout", region: "eu-west-1" };
@@ -10,6 +10,18 @@ const grant: ConnectorGrant = { id: "grant", organisationId: "org", workspaceId:
   createdAt: 1, expiresAt: 80, revokedAt: null, revision: 1 };
 const use: ConnectorUse = { ...target, purpose: "interactive" };
 const policy: OrganisationConnectorPolicy = { allowIndependentConnectors: true };
+it("requires the exact Jira Task creation opt-in and preserves deny precedence", () => {
+  const optedIn = { ...policy, allowIndependentJiraTaskCreation: true };
+  expect(permitsIndependentJiraTaskCreation(policy)).toBe(false);
+  expect(permitsIndependentJiraTaskCreation(optedIn)).toBe(true);
+  expect(permitsIndependentJiraTaskCreation({ ...optedIn, allowIndependentConnectors: false })).toBe(false);
+  for (const restrictions of [{ allowWrites: false }, { allowedProviders: ["confluence" as const] },
+    { allowedAuthentication: ["atlassian-integration" as const] }]) {
+    expect(permitsIndependentJiraTaskCreation({ ...optedIn, restrictions: { ...defaultConnectorRestrictions, ...restrictions } }))
+      .toBe(false);
+  }
+});
+
 describe("credential use intersection", () => {
   it.each<Partial<ConnectorGrant>>([{ workspaceId: "other" }, { organisationId: "other" }, { connectorId: "other" }, { provider: "jira" },
     { principalId: "other" }, { ownerId: "other" }, { credentialVersion: 1 }, { revokedAt: 9 }, { expiresAt: 10 }, { createdAt: 11 },
