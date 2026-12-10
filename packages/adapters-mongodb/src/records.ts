@@ -11,14 +11,12 @@ import { attribution, decode, groupValue, id, parse, revision, scope, type Attri
 export const tenantOf = (a: Scope): Scope => parse(scope,{ organisationId: a.organisationId, workspaceId: a.workspaceId });
 export const actorOf = (a: Attribution): Attribution => parse(attribution,{ ...tenantOf(a), principalId: a.principalId, sessionId: a.sessionId });
 
+/** The GitHub caller already holds the organisation lock acquired with its IAM proof. */
 export async function lockWorkspaceMode(tx: TransactionContext,tenant: Scope,constraints: Document = {}) {
   const scope = tenantOf(tenant);
   const modes = tx.collection("workspace_modes");
   const filter = { ...constraints,...scope,schemaVersion: 1,fence: { $lt: Number.MAX_SAFE_INTEGER } };
-  if (githubAcceptanceDatabase.test(tx.databaseName)) {
-    await fenceGitHubOrganisation(tx,scope.organisationId);
-    return modes.findOne(filter);
-  }
+  if (githubAcceptanceDatabase.test(tx.databaseName)) return modes.findOne(filter);
   return modes.updateAndRead(filter,{ $inc: { fence: 1 } });
 }
 
@@ -51,6 +49,7 @@ export class WriteBoundary {
     const live = () => this.clock.now().getTime() < proof.validUntil;
     return this.runtime.transaction(intent,async tx => {
       if (!live()) fail("not_found");
+      if (!proof.fence && githubAcceptanceDatabase.test(tx.databaseName)) fail("not_found");
       await proof.fence?.(tx);
       const row = await lockWorkspaceMode(tx,actor,{ status: "active",authorityRevision: proof.revision });
       if (!row) fail("not_found");
