@@ -1,0 +1,23 @@
+{
+  "name": "@agentcontext/pilot-infrastructure",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.26.0",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "review": "cdk synth --strict --no-lookups --output dist/review -c config=review.json --quiet",
+    "verify": "pnpm build && pnpm test && pnpm review && node scripts/verify-review.mjs"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.278.0",
+    "constructs": "10.8.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.11",
+    "aws-cdk": "2.1150.0",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3"
+  }
+}

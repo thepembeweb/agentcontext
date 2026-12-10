@@ -117,6 +117,10 @@ jobs:
       - run: pnpm check:boundaries
       - run: pnpm check:openapi
       - run: pnpm build --concurrency=2
+      - name: Validate pilot CDK and reviewed CloudFormation
+        run: |
+          pnpm --dir infra/pilot install --ignore-workspace --frozen-lockfile
+          pnpm --dir infra/pilot verify
       - run: pnpm test:integration:tasks:live plan
       - if: needs.mode.outputs.defer != 'true'
         run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium

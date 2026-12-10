@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { App } from "aws-cdk-lib";
+import { Match, Template } from "aws-cdk-lib/assertions";
+import { parsePilotConfig, pilotName } from "../src/config";
+import { PilotStack } from "../src/stack";
+
+const raw = JSON.parse(readFileSync(new URL("../review.json", import.meta.url), "utf8"));
+function synth(input = raw) {
+  const config = parsePilotConfig(input, new Date("2026-12-10T00:00:00Z"));
+  const app = new App({ analyticsReporting: false });
+  const stack = new PilotStack(app, "Pilot", {
+    config, stackName: pilotName(config), env: { account: config.account, region: config.region }, terminationProtection: true
+  });
+  return Template.fromStack(stack);
+}
+
+test("offline review synthesizes task limits and private ingress without a default route", () => {
+  const template = synth();
+  template.resourceCountIs("AWS::EC2::Subnet", 2);
+  template.resourceCountIs("AWS::EC2::VPCEndpoint", 6);
+  for (const kind of ["AWS::EC2::NatGateway", "AWS::EC2::InternetGateway", "AWS::Lambda::Function",
+    "AWS::DocDB::DBCluster", "AWS::ApplicationAutoScaling::ScalableTarget"]) template.resourceCountIs(kind, 0);
+  template.hasResourceProperties("AWS::ElasticLoadBalancingV2::LoadBalancer", { Scheme: "internal" });
+  template.hasResourceProperties("AWS::ElasticLoadBalancingV2::Listener", { Protocol: "HTTPS", Port: 443 });
+  template.hasResourceProperties("AWS::ElasticLoadBalancingV2::TargetGroup", { HealthCheckPath: "/readyz" });
+  template.resourceCountIs("AWS::ECS::Service", 4);
+  for (const [role, settings] of Object.entries(raw.workloads)) {
+    const size = settings as typeof raw.workloads.api;
+    template.hasResourceProperties("AWS::ECS::Service", {
+      ServiceName: `ac-internal-review-example-${role}`, DesiredCount: size.desired,
+      DeploymentConfiguration: Match.objectLike({ MaximumPercent: 100, MinimumHealthyPercent: 0,
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true } }),
+      EnableExecuteCommand: false, NetworkConfiguration: { AwsvpcConfiguration: {
+        AssignPublicIp: "DISABLED", SecurityGroups: Match.anyValue(), Subnets: Match.anyValue()
+      } }
+    });
+    template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+      Family: `ac-internal-review-example-${role}`, Cpu: String(size.cpu), Memory: String(size.memoryMiB),
+      ContainerDefinitions: [Match.objectLike({
+        Image: Match.anyValue(), User: "1000:1000", StopTimeout: 60, HealthCheck: Match.anyValue(),
+        Secrets: [{ Name: "MONGODB_URI", ValueFrom: Match.stringLikeRegexp("arn:aws:secretsmanager:.*::[0-9]{32}$") }]
+      })]
+    });
+  }
+  const json = template.toJSON();
+  const tasks = JSON.stringify(template.findResources("AWS::ECS::TaskDefinition"));
+  for (const [role, settings] of Object.entries(raw.workloads)) {
+    const image = (settings as typeof raw.workloads.api).image as string;
+    assert.ok(tasks.includes(`pilot/${role}`));
+    assert.ok(tasks.includes(image.split("@")[1] ?? ""));
+  }
+  for (const route of Object.values(template.findResources("AWS::EC2::Route"))) {
+    assert.equal(route.Properties.DestinationCidrBlock, raw.network.peerCidr);
+  }
+  assert.deepEqual(json.Parameters.DeploymentApproval.AllowedValues, ["review-only"]);
+  assert.match(JSON.stringify(json.Rules), /owner-approved/u);
+  assert.doesNotMatch(JSON.stringify(json), /mongodb(?:\+srv)?:\/\/|SecretString|SecretBinary|CREDENTIAL_RECEIPT_KEY|OPENAI_API_KEY|AdministratorAccess/u);
+  template.hasResourceProperties("AWS::EC2::VPC", { Tags: Match.arrayWith([
+    { Key: "CostCenter", Value: "offline-review" }, { Key: "Deployment", Value: "review-example" },
+    { Key: "Environment", Value: "internal" }, { Key: "Owner", Value: "pilot-review" }
+  ]) });
+});
+
+test("M6.5 queues retain their canonical transport and least-privilege policies", () => {
+  const template = synth();
+  const { Resources: resources } = template.toJSON();
+  const queue = resources.ExecutionQueue;
+  const dead = resources.ExecutionDLQ;
+  assert.equal(queue.DeletionPolicy, "Retain");
+  assert.equal(dead.UpdateReplacePolicy, "Retain");
+  assert.equal(queue.Properties.QueueName, "ac-internal-review-example-execution");
+  assert.equal(queue.Properties.SqsManagedSseEnabled, true);
+  assert.equal(dead.Properties.SqsManagedSseEnabled, true);
+  assert.equal(queue.Properties.MessageRetentionPeriod, 345600);
+  assert.equal(dead.Properties.MessageRetentionPeriod, 1209600);
+  assert.equal(queue.Properties.VisibilityTimeout, 30);
+  assert.equal(queue.Properties.ReceiveMessageWaitTimeSeconds, 10);
+  assert.deepEqual(queue.Properties.RedrivePolicy, { deadLetterTargetArn: { "Fn::GetAtt": ["ExecutionDLQ", "Arn"] }, maxReceiveCount: 8 });
+  assert.equal(dead.Properties.RedriveAllowPolicy.redrivePermission, "byQueue");
+  assert.match(JSON.stringify(dead.Properties.RedriveAllowPolicy.sourceQueueArns), /ac-internal-review-example-execution/u);
+  assert.deepEqual(resources.TransportSecurity.Properties.PolicyDocument.Statement[0].Condition,
+    { Bool: { "aws:SecureTransport": "false" } });
+  assert.equal(resources.TransportSecurity.DeletionPolicy, "Retain");
+  assert.deepEqual(resources.PublisherPolicy.Properties.PolicyDocument.Statement[1].Action, ["sqs:SendMessage"]);
+  assert.deepEqual(resources.WorkerPolicy.Properties.PolicyDocument.Statement[1].Action,
+    ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility"]);
+  assert.deepEqual(resources.OperatorPolicy.Properties.PolicyDocument.Statement[1].Resource,
+    { "Fn::GetAtt": ["ExecutionDLQ", "Arn"] });
+  const attached = JSON.stringify(template.findResources("AWS::IAM::Role"));
+  assert.match(attached, /"Ref":"PublisherPolicy"/u);
+  assert.match(attached, /"Ref":"WorkerPolicy"/u);
+  assert.doesNotMatch(attached, /"Ref":"OperatorPolicy"/u);
+  template.resourceCountIs("AWS::Scheduler::ScheduleGroup", 1);
+  template.resourceCountIs("AWS::Scheduler::Schedule", 0);
+  template.hasOutput("ScheduleGroup", {});
+  template.hasOutput("ExecutionQueueUrl", {});
+  template.hasOutput("DeadLetterQueueUrl", {});
+});
+
+test("artifact objects are private and retained; IAM permits only the adapter key scope", () => {
+  const template = synth();
+  template.hasResource("AWS::S3::Bucket", {
+    DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain",
+    Properties: Match.objectLike({
+      VersioningConfiguration: { Status: "Enabled" },
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } }] },
+      OwnershipControls: { Rules: [{ ObjectOwnership: "BucketOwnerEnforced" }] },
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true },
+      LifecycleConfiguration: { Rules: [{ AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }, Status: "Enabled" }] }
+    })
+  });
+  const managed = template.findResources("AWS::IAM::ManagedPolicy");
+  const publish = Object.entries(managed).find(([id]) => id.startsWith("ArtifactsPublish"))?.[1].Properties.PolicyDocument.Statement;
+  assert.ok(publish);
+  assert.match(JSON.stringify(publish), new RegExp(`review-example/artifacts/${raw.artifactScopeHash}/\\*`, "u"));
+  assert.doesNotMatch(JSON.stringify(publish), /s3:\*|ListBucket|DeleteObject/u);
+  const artifactPolicy = Object.values(template.findResources("AWS::S3::BucketPolicy"))[0];
+  assert.equal(artifactPolicy?.DeletionPolicy, "Retain");
+  assert.match(JSON.stringify(artifactPolicy), /aws:SecureTransport/u);
+});
+
+test("MongoDB and Secrets Manager variants have separate grants and a gated budget", () => {
+  const mongo = synth();
+  mongo.hasOutput("SelectedSecretProvider", { Value: "mongodb" });
+  const mongoPolicies = JSON.stringify(mongo.findResources("AWS::IAM::Policy"));
+  assert.match(mongoPolicies, /bootstrap\/vault-kek-v1/u);
+  const statements = Object.values(mongo.findResources("AWS::IAM::Policy"))
+    .flatMap(resource => resource.Properties.PolicyDocument.Statement);
+  for (const statement of statements) {
+    if (statement.Effect === "Allow") assert.ok(!statement.Action.includes("kms:Decrypt"));
+  }
+
+  const provider = { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd",
+    kmsKeyArn: `arn:aws:kms:${raw.region}:${raw.account}:key/00000000-0000-4000-8000-000000000000` };
+  const approval = { mode: "approved", reference: "change-004", approvedBy: "Owner", cleanupOwner: "Operator",
+    deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, endsOn: "2027-01-10",
+    estimatedMonthlyUsd: 75, approvedMonthlyUsd: 100, estimatedInitialUsd: 0, approvedInitialUsd: 10,
+    alertEmails: ["owner@example.invalid"] };
+  const aws = synth({ ...raw, provider, approval });
+  aws.hasOutput("SelectedSecretProvider", { Value: "aws-secrets-manager" });
+  assert.deepEqual(aws.toJSON().Parameters.DeploymentApproval.AllowedValues, ["review-only", "owner-approved"]);
+  aws.hasResourceProperties("AWS::Budgets::Budget", {
+    Budget: Match.objectLike({ BudgetLimit: { Amount: 100, Unit: "USD" }, TimeUnit: "MONTHLY" })
+  });
+  const policies = JSON.stringify(aws.findResources("AWS::IAM::Policy"));
+  assert.match(policies, /agentcontext\/internal\/abcd\/\*/u);
+  assert.match(policies, /kms:EncryptionContext:SecretARN/u);
+  assert.doesNotMatch(policies, /bootstrap\/vault-/u);
+  const roles = JSON.stringify(aws.findResources("AWS::IAM::Role"));
+  assert.doesNotMatch(roles, /AdministratorAccess|AmazonECSTaskExecutionRolePolicy/u);
+});

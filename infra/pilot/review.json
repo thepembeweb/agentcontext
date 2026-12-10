@@ -1,0 +1,98 @@
+{
+  "account": "111122223333",
+  "region": "us-east-1",
+  "environment": "internal",
+  "deployment": "review-example",
+  "tags": {
+    "Owner": "pilot-review",
+    "CostCenter": "offline-review",
+    "Project": "AgentContext"
+  },
+  "network": {
+    "vpcCidr": "10.100.0.0/24",
+    "zones": [
+      "us-east-1a",
+      "us-east-1b"
+    ],
+    "peerVpcId": "vpc-00000000000000001",
+    "peerAccount": "111122223333",
+    "peerCidr": "10.90.0.0/16",
+    "ingressCidr": "10.90.1.0/24",
+    "mongoCidr": "10.90.2.0/24",
+    "s3PrefixList": "pl-00000000",
+    "certificateArn": "arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-4000-8000-000000000000",
+    "privateHostedZoneId": "Z0000000000",
+    "apiHost": "pilot.example.invalid"
+  },
+  "mongo": {
+    "database": "agentcontext_pilot",
+    "organisationId": "org-review",
+    "identities": {
+      "api": {
+        "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF",
+        "version": "11111111111111111111111111111111"
+      },
+      "publisher": {
+        "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF",
+        "version": "22222222222222222222222222222222"
+      },
+      "execution": {
+        "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF",
+        "version": "33333333333333333333333333333333"
+      },
+      "credential": {
+        "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF",
+        "version": "44444444444444444444444444444444"
+      }
+    }
+  },
+  "provider": {
+    "kind": "mongodb",
+    "activeKeyId": "kek-v1",
+    "keys": [
+      {
+        "id": "kek-v1",
+        "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-kek-v1-aBcDeF",
+        "version": "55555555555555555555555555555555"
+      }
+    ],
+    "receiptKey": {
+      "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-receipt-aBcDeF",
+      "version": "66666666666666666666666666666666"
+    }
+  },
+  "workloads": {
+    "api": {
+      "cpu": 256,
+      "memoryMiB": 1024,
+      "desired": 1,
+      "image": "111122223333.dkr.ecr.us-east-1.amazonaws.com/pilot/api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "publisher": {
+      "cpu": 256,
+      "memoryMiB": 512,
+      "desired": 0,
+      "image": "111122223333.dkr.ecr.us-east-1.amazonaws.com/pilot/publisher@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "execution": {
+      "cpu": 256,
+      "memoryMiB": 512,
+      "desired": 0,
+      "image": "111122223333.dkr.ecr.us-east-1.amazonaws.com/pilot/execution@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "credential": {
+      "cpu": 256,
+      "memoryMiB": 512,
+      "desired": 0,
+      "image": "111122223333.dkr.ecr.us-east-1.amazonaws.com/pilot/credential@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  },
+  "retention": {
+    "logDays": 14,
+    "abortMultipartDays": 7
+  },
+  "artifactScopeHash": "0123012301230123012301230123012301230123012301230123012301230123",
+  "approval": {
+    "mode": "review"
+  }
+}
